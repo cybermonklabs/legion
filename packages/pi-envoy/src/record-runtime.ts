@@ -210,13 +210,22 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     await reach("before-hand", identity);
     const receipt = send(message, { ...sendOptions, binding: journal });
     await untilClosed(receipt.admitted);
-    const stored = await untilClosed(receipt.durable).catch((error: unknown) => {
+    let stored: Awaited<typeof receipt.durable> | undefined;
+    let durableError: unknown;
+    try {
+      stored = await untilClosed(receipt.durable);
+    } catch (error) {
       if (signal.aborted) throw error;
-      return undefined;
-    });
+      durableError = error;
+    }
+    if (durableError !== undefined) {
+      // A queued card withdrawn on abort or journal switch never enters the journal; rethrow so
+      // the relay releases the frame instead of waiting for a row that will never appear.
+      const existing = await shown(identity);
+      if (existing !== undefined) return existing;
+      throw durableError;
+    }
     const row = stored === undefined ? undefined : await records.rowOf(stored.entryId);
-    // The journal keeps a card it took and could not yet save, and hands it over once it is saved.
-    // So a failed save confirms that row, and never sends the card again.
     if (row?.kind !== "found") return awaitRow(identity);
     await settled(
       async () =>

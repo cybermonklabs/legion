@@ -216,7 +216,9 @@ It answers `done` only after the durable effect and its append-only `envoy-host-
 are confirmed in the original journal (through `sendMessageConfirmed` and `appendEntryConfirmed` on
 confirming hosts, or after writing on older hosts), or when it deliberately skips the frame.
 While the session store does not answer, the frame stays pending with `progress` and is never failed
-or given up.
+or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
+message, tells the person which store does not answer, keeps their prompt to send once the store
+answers, and lets an abort end the turn.
 It answers `nak` when the host leaves the frame unwritten and unsettled outside a store outage.
 After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
@@ -323,7 +325,8 @@ that Stop is unavailable.
 On a host with `ctx.withdrawQueued`, Stop first withdraws that session's pending Dispatch Sends
 and Asides, then aborts the turn without awaiting anything between those steps.
 This includes accepted inputs whose pictures are still loading or whose ordered handoff has not
-started.
+started, and each message of a person, a shell command too, that Dispatch has not been asked to
+accept yet, as while the session's records cannot be read.
 A Send or Aside whose accept Dispatch has not yet answered when Stop arrives is not withdrawn,
 since Stop cannot know yet whether Dispatch accepts it. If Dispatch accepts it, it reaches the
 host after the stop, and the stopped answer does not name it.
@@ -332,6 +335,11 @@ Cards and inputs the host already wrote or sent to the model stay untouched.
 Once the abort call returns successfully, the plugin records each withdrawn frame as a `withdrawn`
 completion in a private `envoy-host-record` transcript entry before answering Stop, so it does not
 return as a card. Those entries reach neither the model nor a card.
+The stopped answer names only the messages whose record is saved within 1.5 seconds.
+For each other one the plugin tells the person in the message's thread that its outcome is not
+known, also while the session store is down, and its record ends as `stop-not-known`.
+The session does not run that attempt by itself unless its process ends before that record is
+saved; a new attempt runs.
 If abort throws synchronously, the frames are released for redelivery without a record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
 A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:

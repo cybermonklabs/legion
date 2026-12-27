@@ -4,8 +4,8 @@ import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import type { HandledOutcome } from "./host-records";
 import {
   type CardDelivery,
-  type FrameClaim,
   type HandedTurn,
+  type TurnClaim,
   UnwrittenFrames,
 } from "./unwritten-frames";
 
@@ -52,9 +52,9 @@ interface Handed {
   readonly dispatchMessageId?: string;
 }
 
-function notingClaim(saved = true) {
+function notingClaim(saved: boolean | Promise<boolean> = true) {
   const became: string[] = [];
-  const claim: FrameClaim = {
+  const claim: TurnClaim = {
     settle: async (outcome) => {
       became.push(outcome.kind);
       return saved;
@@ -62,13 +62,16 @@ function notingClaim(saved = true) {
     release: () => {
       became.push("released");
     },
+    reopen: () => {
+      became.push("reopened");
+    },
   };
   return { claim, became };
 }
 
 const turnOf = (
   identity: HandledIdentity,
-  claim: FrameClaim,
+  claim: TurnClaim,
   via: HandedTurn["via"] = "typed",
   sessionID = "s1"
 ): HandedTurn => ({ sessionID, identity, claim, via, delivery: DELIVERY });
@@ -95,6 +98,7 @@ function harness() {
   const handed: Handed[] = [];
   const saving: PromiseWithResolvers<HandledOutcome>[] = [];
   const told: (string | undefined)[] = [];
+  const toldAsWithdrawn: boolean[] = [];
   const withdrawn: [string, string][] = [];
   const failures: string[] = [];
   const notices: string[] = [];
@@ -129,9 +133,10 @@ function harness() {
       written.push(identity);
       return SHOWN;
     },
-    tellStopped: async ({ identity }) => {
+    tellStopped: async ({ identity }, asWithdrawn) => {
       if (state.refuseTell) throw new Error("Dispatch did not answer");
       told.push(identity.eventId);
+      toldAsWithdrawn.push(asWithdrawn);
       return NOT_KNOWN;
     },
     turnWithdrawn: (sessionID, messageID) => withdrawn.push([sessionID, messageID]),
@@ -158,6 +163,7 @@ function harness() {
     handed,
     saving,
     told,
+    toldAsWithdrawn,
     notices,
     withdrawn,
     failures,
@@ -676,7 +682,7 @@ describe("a person's turn withdrawn by Stop", () => {
   test("an accepted turn never handed to the host ends as withdrawn without awaiting a turn", async () => {
     const { frames, state, withdrawn } = harness();
     const { claim, became } = notingClaim();
-    expect(await frames.withdrawUnhanded("m-1", { sessionID: "s1", claim }, REASON)).toBe(true);
+    expect(await frames.withdrawUnhanded("m-1", turnOf(frameOf(1), claim), REASON)).toBe(true);
 
     expect(frames.typedTurns("s1")).toEqual([]);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
@@ -695,6 +701,31 @@ describe("a person's turn withdrawn by Stop", () => {
 
     expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
     expect(await frames.turnWithdrawn("m-unknown", REASON)).toBe(false);
+  });
+
+  test("a withdrawal that is not saved in time is told, again when Dispatch did not answer, and ends as not known", async () => {
+    const { frames, state, failures, told, toldAsWithdrawn } = harness();
+    const saving = Promise.withResolvers<boolean>();
+    const { claim, became } = notingClaim(saving.promise);
+    frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
+    state.refuseTell = true;
+    expect(await frames.turnWithdrawn("m-1", REASON)).toBe(false);
+    await settled();
+    expect(failures).toEqual(["m-1: Dispatch did not answer"]);
+    expect(became).toEqual(["withdrawn", "reopened"]);
+
+    state.refuseTell = false;
+    frames.turnStopped("m-1");
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(toldAsWithdrawn).toEqual([true]);
+    expect(became).toEqual(["withdrawn", "reopened", "stop-not-known"]);
+    saving.resolve(true);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
   });
 
   test("a turn removed before a throwing abort releases once and is not withdrawn", async () => {
@@ -763,7 +794,7 @@ describe("a person's turn withdrawn by Stop", () => {
 });
 
 describe("a person's turn a Stop found neither queued nor written", () => {
-  const stopped = (frames: UnwrittenFrames, claim: FrameClaim): void => {
+  const stopped = (frames: UnwrittenFrames, claim: TurnClaim): void => {
     frames.awaitTurn("m-1", turnOf(frameOf(1), claim));
     frames.turnSubmitted("m-1");
     frames.turnStopped("m-1");

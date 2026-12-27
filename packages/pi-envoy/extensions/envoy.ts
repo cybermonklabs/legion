@@ -399,7 +399,12 @@ import {
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
-import { type CardDelivery, type FrameClaim, UnwrittenFrames } from "../src/unwritten-frames";
+import {
+  type CardDelivery,
+  type FrameClaim,
+  type TurnClaim,
+  UnwrittenFrames,
+} from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
@@ -863,8 +868,8 @@ function commandNotKnownReply(state: CommandReceipt["state"] | undefined): strin
 const STOPPED_NOT_KNOWN =
   "Oh My Pi already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
 
-/** How long a Stop's answer waits for the names of what it withdrew, which only a save confirms. */
-const STOP_SAVE_WAIT_MS = 1_500;
+const WITHDRAWAL_NOT_SAVED =
+  "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it.";
 
 const WRITTEN_WAIT_MS = 1_000;
 
@@ -877,11 +882,14 @@ class FrameReturnedError extends Error {
 
 /** A relayed frame that ends with what became of its message, and so with its record. */
 interface HandledFrame extends Omit<ConsumerFrame, "done"> {
-  readonly saved: Promise<boolean>;
+  /** The kind of the outcome that the records hold, or undefined if the delivery ended without one. */
+  readonly saved: Promise<string | undefined>;
   complete(outcome: HandledOutcome): void;
+  /** Saves `told` over a withdrawal that the frame completed with, and answers the frame after it. */
+  correct(told: Promise<HandledOutcome>): void;
 }
 
-interface RelayDeliveryClaim extends FrameClaim {
+interface RelayDeliveryClaim extends TurnClaim {
   releaseReservation(): void;
   handoff(work: () => Promise<void>): Promise<void>;
 }
@@ -896,11 +904,14 @@ interface MovableBtw {
   readonly file: string;
 }
 
+/** A person's message on its way to Oh My Pi. */
 interface PendingDispatchInput {
   readonly address: CommandAddress;
   readonly cancellation: AbortController;
   readonly withdrawn: Promise<undefined>;
   readonly claim: RelayDeliveryClaim;
+  readonly identity: HandledIdentity;
+  readonly delivery: DispatchDelivery;
   state: "reserved" | "accepted" | "handed";
 }
 
@@ -1519,12 +1530,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (records === undefined) throw new Error("the records of its session are closed");
       return records.written(identity);
     },
-    tellStopped: async ({ identity, delivery, sessionID: stopped }) => {
+    tellStopped: async ({ identity, delivery, sessionID: stopped }, withdrawn) => {
       const records = recordsFor(stopped);
       if (records === undefined) throw new Error("the records of its session are closed");
-      const placed = await records.shown(identity);
-      if (placed !== undefined) return placed;
-      await postDispatchReply(delivery, { error: STOPPED_NOT_KNOWN }, stopped);
+      if (!withdrawn) {
+        const placed = await records.shown(identity);
+        if (placed !== undefined) return placed;
+      }
+      const error = withdrawn ? WITHDRAWAL_NOT_SAVED : STOPPED_NOT_KNOWN;
+      await postDispatchReply(delivery, { error }, stopped);
       return { kind: "stop-not-known", shown: false, answer: records.answered(delivery) };
     },
     tellStoppedFailed: (messageID, error) => {
@@ -2005,24 +2019,46 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return undefined;
   };
 
+  /** Lets a Stop reach a person's message for as long as it waits for the session's records. */
+  const heldByRecords = async <T>(
+    owner: Relay,
+    input: PendingDispatchInput,
+    wait: () => Promise<T>
+  ): Promise<T> => {
+    owner.heldInputs.set(input.claim, input);
+    try {
+      return await wait();
+    } finally {
+      owner.heldInputs.delete(input.claim);
+    }
+  };
+
   const acceptedUserTurn = (
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
     owner: Relay,
-    address: CommandAddress,
-    frame: HandledFrame,
-    identity: HandledIdentity
+    input: PendingDispatchInput,
+    frame: HandledFrame
   ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: owner.sessionID,
       checkRecipient: () => {
         if (relayOpen(owner)) return;
-        if (commandKind(rendered.delivery.body) !== undefined) markCommand(address, "refuse");
+        if (commandKind(rendered.delivery.body) !== undefined) markCommand(input.address, "refuse");
         throw new Error("the accepting session's relay is closed");
       },
-      dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
+      // A Stop can end the message while its attempt is saved, and then Dispatch is not asked.
+      dispatch: async () =>
+        input.cancellation.signal.aborted
+          ? undefined
+          : timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => owner.sessionID),
       frame,
       handle: async (key) => {
-        await owner.records.save("acceptance-attempt", { identity, acceptedAt: Date.now() });
+        await heldByRecords(owner, input, () =>
+          owner.records.save("acceptance-attempt", {
+            identity: input.identity,
+            acceptedAt: Date.now(),
+          })
+        );
         owner.attempts.add(key);
       },
       handled: (key) => owner.attempts.has(key),
@@ -2183,13 +2219,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
-    address: CommandAddress,
     key: string,
-    claim: FrameClaim,
-    frame: HandledFrame,
-    identity: HandledIdentity
+    input: PendingDispatchInput,
+    frame: HandledFrame
   ): Promise<HandoffAcceptance | undefined> => {
-    const accepted = await acceptedUserTurn(rendered, owner, address, frame, identity);
+    const { address, claim, identity } = input;
+    const accepted = await acceptedUserTurn(rendered, owner, input, frame);
     if (accepted === undefined) return undefined;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
@@ -2207,7 +2242,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
 
     // The records close with the relay, so an unreadable view leaves the closed session's answers.
-    const view = await owner.records.view().catch(() => undefined);
+    const view = await heldByRecords(owner, input, () => owner.records.view()).catch(
+      () => undefined
+    );
+    if (input.cancellation.signal.aborted) return undefined;
     if (view !== undefined && relayOpen(owner)) {
       if (decideCommand(view, identity, rendered.envelope?.issued_at).kind !== "launch") {
         return { ...accepted, neverRuns: true };
@@ -2364,20 +2402,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let handing = false;
     let releasedWhileHanding = false;
     let finished = false;
+    let correction: PromiseWithResolvers<HandledOutcome> | undefined;
     const claim: RelayDeliveryClaim = {
       releaseReservation: () => {
         owner.pendingInputs.delete(claim);
+        owner.heldInputs.delete(claim);
       },
-      settle: (outcome) => {
+      settle: async (outcome) => {
         claim.releaseReservation();
+        correction?.resolve(outcome);
         if (!finished) {
           finished = true;
           relayed.complete(outcome);
         }
-        return relayed.saved;
+        return (await relayed.saved) === outcome.kind;
+      },
+      reopen: () => {
+        correction = Promise.withResolvers<HandledOutcome>();
+        relayed.correct(correction.promise);
       },
       release: () => {
         claim.releaseReservation();
+        correction?.reject(new FrameReturnedError("claim_release"));
         if (finished) return;
         finished = true;
         if (handing) releasedWhileHanding = true;
@@ -2474,39 +2520,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const identity = frameIdentity(session, rendered, relayed);
     const placed = Promise.withResolvers<void>();
+    const admitted = Promise.withResolvers<void>();
+    const effect = Promise.withResolvers<HandledOutcome>();
+    for (const { promise } of [admitted, effect]) promise.catch(() => undefined);
     let handed = false;
+    let ended = false;
+    let corrected: Promise<void> | undefined;
+    const fail = (error: unknown): void => {
+      ended = true;
+      admitted.reject(error);
+      effect.reject(error);
+    };
     const handOver = (): DeliveryWork<HandledOutcome> => {
-      const admitted = Promise.withResolvers<void>();
-      const effect = Promise.withResolvers<HandledOutcome>();
-      const fail = (error: unknown): void => {
-        admitted.reject(error);
-        effect.reject(error);
-      };
-      const frame: HandledFrame = {
-        ...relayed,
-        saved,
-        release: () => admitted.resolve(),
-        complete: (outcome) => {
-          admitted.resolve();
-          effect.resolve(outcome);
-          // A command can end while the session stops, after its relay closed and before its
-          // journal does.
-          if (stoppedRelay === owner && transcriptSessionID() === session) {
-            void owner.records.complete(identity, outcome).catch(() => undefined);
-          }
-        },
-        nak: (refusal = "other") => {
-          relayed.nak(refusal);
-          fail(new FrameReturnedError(refusal));
-        },
-      };
-      void underWay(session, () => handFrame(owner, frame, rendered, identity, movable)).then(
-        () => {
+      if (claim !== undefined) owner.heldInputs.delete(claim);
+      // A Stop can end the message while it still waits for the records.
+      if (!ended) {
+        void underWay(session, () =>
+          handFrame(owner, frame, rendered, identity, claim, input, movable)
+        ).then(() => {
           handed = true;
           placed.resolve();
-        },
-        fail
-      );
+        }, fail);
+      }
       return { admitted: admitted.promise, effect: effect.promise };
     };
     const work = owner.records.deliver({
@@ -2518,30 +2553,88 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         effect: recoverCommand(owner, rendered.delivery),
       }),
     });
-    void work.admitted.then(relayed.release, () => undefined);
-    void work.effect.then(
-      () => {
-        failedFrames.delete(eventID ?? "");
-        relayed.done();
-        owner.delivery.persist();
-        placed.resolve();
-      },
-      (error: unknown) => {
-        if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
-        else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
-        else if (handed) relayed.nak("other");
-        else {
-          failedFrames.set(eventID ?? "", identity);
-          placed.reject(error);
-          return;
+    const frame: HandledFrame = {
+      ...relayed,
+      saved: work.effect.then(
+        ({ kind }) => kind,
+        () => undefined
+      ),
+      release: () => admitted.resolve(),
+      complete: (outcome) => {
+        ended = true;
+        admitted.resolve();
+        effect.resolve(outcome);
+        // A command can end while the session stops, after its relay closed and before its
+        // journal does.
+        if (stoppedRelay === owner && transcriptSessionID() === session) {
+          void owner.records.complete(identity, outcome).catch(() => undefined);
         }
-        placed.resolve();
+      },
+      correct: (told) => {
+        told.catch(() => undefined);
+        corrected = work.effect.then(async ({ kind }) => {
+          if (kind === "withdrawn") await owner.records.complete(identity, await told);
+        });
+        corrected.catch(() => undefined);
+      },
+      nak: (refusal = "other") => {
+        relayed.nak(refusal);
+        fail(new FrameReturnedError(refusal));
+      },
+    };
+    const claim = rendered.skip ? undefined : createRelayDeliveryClaim(owner, frame);
+    let input: PendingDispatchInput | undefined;
+    if (claim !== undefined && isUserTurnCandidate(rendered)) {
+      const { delivery } = rendered;
+      const cancellation = new AbortController();
+      const withdrawn = Promise.withResolvers<undefined>();
+      cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+        once: true,
+      });
+      input = {
+        address: { session_id: session, message_id: delivery.id, attempt: delivery.attempt },
+        cancellation,
+        withdrawn: withdrawn.promise,
+        claim,
+        identity,
+        delivery,
+        state: "reserved",
+      };
+      const receipt = dispatchCommands.get(handledAttemptKey(delivery.id, delivery.attempt));
+      // A second frame of a message joins the work of the first, which alone hands the message over.
+      const joins = owner.works.has(work);
+      if (!joins && (receipt === undefined || receipt.state === "pending")) {
+        owner.heldInputs.set(claim, input);
       }
-    );
-    const saved = work.effect.then(
-      () => true,
-      () => false
-    );
+    }
+    owner.works.add(work);
+    // The records hand the frames over in their order, so one that waits for them keeps no other
+    // from the reach of a Stop.
+    relayed.release();
+    void work.effect
+      .finally(() => {
+        if (claim !== undefined) owner.heldInputs.delete(claim);
+      })
+      .then(() => corrected)
+      .then(
+        () => {
+          failedFrames.delete(eventID ?? "");
+          relayed.done();
+          owner.delivery.persist();
+          placed.resolve();
+        },
+        (error: unknown) => {
+          if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
+          else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
+          else if (handed) relayed.nak("other");
+          else {
+            failedFrames.set(eventID ?? "", identity);
+            placed.reject(error);
+            return;
+          }
+          placed.resolve();
+        }
+      );
     await placed.promise;
   };
 
@@ -2550,11 +2643,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     relayed: HandledFrame,
     first: RenderInboundResult,
     identity: HandledIdentity,
+    claim: RelayDeliveryClaim | undefined,
+    held: PendingDispatchInput | undefined,
     movable: MovableBtw | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = first;
-    const claim = rendered.skip ? undefined : createRelayDeliveryClaim(owner, relayed);
     const returnBtw =
       claim !== undefined && movable !== undefined && !relayed.late
         ? () => {
@@ -2587,12 +2681,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       let accepted: HandoffAcceptance | undefined;
       let input: PendingDispatchInput | undefined;
       let resumedCommand: CommandReceipt | undefined;
-      if (claim !== undefined && isUserTurnCandidate(rendered)) {
-        const address = {
-          session_id: session,
-          message_id: rendered.delivery.id,
-          attempt: rendered.delivery.attempt,
-        };
+      if (claim !== undefined && held !== undefined && isUserTurnCandidate(rendered)) {
+        const { address } = held;
         const key = handledAttemptKey(address.message_id, address.attempt);
         const scoped = commandAnswerKey(address);
         const inFlight = acceptingDispatchAttempts.get(scoped);
@@ -2620,24 +2710,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           if (resumedCommand === undefined) {
             const canWithdraw = typeof activeSessionContext?.withdrawQueued === "function";
-            const reserve = (): PendingDispatchInput | undefined => {
-              if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages)
-                return undefined;
-              const cancellation = new AbortController();
-              const withdrawn = Promise.withResolvers<undefined>();
-              cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
-                once: true,
-              });
-              const reserved: PendingDispatchInput = {
-                address,
-                cancellation,
-                withdrawn: withdrawn.promise,
-                state: "reserved",
-                claim,
-              };
-              owner.pendingInputs.set(claim, reserved);
-              return reserved;
-            };
             const delivery = rendered.delivery;
             const refuseAtBound = async (): Promise<void> => {
               const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
@@ -2662,27 +2734,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               storedShell = body !== undefined && commandKind(body.body) === "shell";
             }
             if (needsReservation && !storedShell) {
-              input = reserve();
-              if (input === undefined) {
+              if (owner.pendingInputs.size >= AGENT_STREAM_LIMITS.withdrawnMessages) {
                 await refuseAtBound();
                 return;
               }
+              input = held;
+              owner.pendingInputs.set(claim, input);
             }
-            const accepting = acceptForHandoff(
-              owner,
-              rendered,
-              address,
-              key,
-              claim,
-              relayed,
-              identity
-            );
+            const accepting = acceptForHandoff(owner, rendered, key, held, relayed);
             acceptingDispatchAttempts.set(scoped, accepting);
             try {
               accepted = await accepting;
             } finally {
               acceptingDispatchAttempts.delete(scoped);
             }
+            if (held.cancellation.signal.aborted) return;
             if (accepted?.neverRuns === true) {
               await tellNotKnown(accepted.delivery, accepted.turn.body);
               return;
@@ -2702,7 +2768,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             !owner.pendingCommands.has(key) &&
             pendingShellTimeLeft(resumedCommand) > 0
           ) {
-            const view = await owner.records.view();
+            const view = await heldByRecords(owner, held, () => owner.records.view());
+            if (held.cancellation.signal.aborted) return;
             if (decideCommand(view, identity, rendered.envelope?.issued_at).kind !== "launch") {
               await tellNotKnown(rendered.delivery, resumedCommand.body);
               return;
@@ -3513,6 +3580,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
     readonly pendingCommands: Map<string, PendingCommandHandoff>;
     readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
+    /** The person's messages that wait for the session's records, each of which a Stop reaches. */
+    readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
+    /** The deliveries that a frame began, by which a second frame of the same message is known. */
+    readonly works: WeakSet<DeliveryWork<unknown>>;
     subscription: InboundSubscription | undefined;
     subagentDirect: boolean | undefined;
     missing: string | undefined;
@@ -3737,6 +3808,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       waitingHandoffs: new Map(),
       pendingCommands: new Map(),
       pendingInputs: new Map(),
+      heldInputs: new Map(),
+      works: new WeakSet(),
       subscription: undefined,
       subagentDirect: undefined,
       missing: undefined,
@@ -4553,7 +4626,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   interface StopWithdrawal {
-    readonly removed: ReadonlyMap<string, PendingDispatchInput | undefined>;
+    /** Each withdrawn message, with its input where Oh My Pi was not given it yet. */
+    readonly removed: readonly (readonly [string, PendingDispatchInput | undefined])[];
     /** The messages Oh My Pi was given and no longer queues, so that only a row can place them. */
     readonly unplaced: readonly string[];
   }
@@ -4562,32 +4636,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     context: SessionContext | undefined,
     turn: AgentStreamTurn
   ): StopWithdrawal => {
-    const removed = new Map<string, PendingDispatchInput | undefined>();
+    const removed: (readonly [string, PendingDispatchInput | undefined])[] = [];
     const unplaced: string[] = [];
     try {
       if (typeof context?.withdrawQueued !== "function") return { removed, unplaced };
       const owner = relay?.sessionID === turn.session ? relay : undefined;
       const typed = unwritten.typedTurns(turn.session);
-      const inputs = [...(owner?.pendingInputs ?? [])].filter(
-        ([, input]) =>
-          input.state === "accepted" ||
-          (input.state === "handed" && typed.includes(input.address.message_id))
-      );
-      const tags = [...new Set([...inputs.map(([, input]) => input.address.message_id), ...typed])];
+      const inputs = [
+        ...[...(owner?.pendingInputs.values() ?? [])].filter(
+          (input) =>
+            input.state === "accepted" ||
+            (input.state === "handed" && typed.includes(input.address.message_id))
+        ),
+        ...(owner?.heldInputs.values() ?? []),
+      ];
+      const tags = [...new Set([...inputs.map((input) => input.address.message_id), ...typed])];
       const withdrawn = new Set(
         context.withdrawQueued(tags, { forInterrupt: true }).withdrawn.map(({ tag }) => tag)
       );
-      for (const [held, input] of inputs) {
+      for (const input of inputs) {
         const messageID = input.address.message_id;
         if (input.state === "handed" && !withdrawn.has(messageID)) continue;
-        removed.set(messageID, input.state === "accepted" ? input : undefined);
+        removed.push([messageID, input.state === "handed" ? undefined : input]);
         input.cancellation.abort();
         input.claim.releaseReservation();
-        owner?.waitingHandoffs.delete(held);
+        owner?.waitingHandoffs.delete(input.claim);
       }
       for (const messageID of typed) {
-        if (removed.has(messageID)) continue;
-        if (withdrawn.has(messageID)) removed.set(messageID, undefined);
+        if (removed.some(([id, input]) => id === messageID && input === undefined)) continue;
+        if (withdrawn.has(messageID)) removed.push([messageID, undefined]);
         else unplaced.push(messageID);
       }
     } catch (error) {
@@ -4624,11 +4701,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (input !== undefined) {
           const owner = relay?.sessionID === turn.session ? relay : undefined;
           const key = handledAttemptKey(messageID, input.address.attempt);
-          const command = owner?.pendingCommands.get(key);
-          if (command !== undefined) {
+          const scoped = commandAnswerKey(input.address);
+          const command = dispatchCommands.get(key) ?? returnedShells.get(scoped)?.receipt;
+          if (command?.state === "pending") {
             owner?.pendingCommands.delete(key);
+            cancelReturnedShell(scoped);
             try {
-              markCommand(command.receipt, "spent");
+              markCommand(command, "spent");
             } catch (error) {
               failed(messageID, error);
             }
@@ -4640,7 +4719,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ? unwritten.turnWithdrawn(messageID, reason)
             : unwritten.withdrawUnhanded(
                 messageID,
-                { sessionID: turn.session, claim: input.claim },
+                {
+                  sessionID: turn.session,
+                  claim: input.claim,
+                  identity: input.identity,
+                  delivery: input.delivery,
+                  via: "typed",
+                },
                 reason
               );
         saved.push(
@@ -4658,7 +4743,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return Promise.all(saved).then((ids) => {
       if (!aborted || turn.stop === undefined) return;
-      for (const id of ids) if (id !== undefined) turn.stop.withdrawn.push(id);
+      // Dispatch takes no answer that names more messages than its limit.
+      const named = new Set(ids.filter((id) => id !== undefined));
+      turn.stop.withdrawn.push(...[...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages));
     });
   };
 
@@ -4715,11 +4802,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       const pending = abort.call(context);
       const saved = finishStopWithdrawal(turn, withdrawal, true);
-      if (withdrawal.removed.size > 0) {
-        stop.saving = within(saved, STOP_SAVE_WAIT_MS, "saving what a Stop withdrew").catch(
-          () => undefined
-        );
-      }
+      if (withdrawal.removed.length > 0) stop.saving = saved;
       const ended = stop.phase === "ended";
       stop.phase = "waiting";
       if (ended) settleAgentStreamTurn();

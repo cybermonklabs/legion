@@ -2,9 +2,13 @@ import { describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import type { ConfirmedHostRecords } from "@legion/envoy-client/host/records";
+import {
+  type ConfirmedHostRecords,
+  type HostRecord,
+  projectRecords,
+} from "@legion/envoy-client/host/records";
 import { recordsConformance } from "@legion/envoy-client/test/host-records-conformance";
-import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -32,8 +36,10 @@ import {
   useExtensionHarness,
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
+import { attemptsIn, withdrawnIn } from "../test/stored-records";
 import { cardDetails, createEntryRecords, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
+import { createRecordRuntime } from "./record-runtime";
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ROLE_TOPICS", "LEGION_HOST_RECORDS_PROOF_DIR"]);
@@ -56,7 +62,7 @@ const typedRows = (journal: ConfirmedJournal): JournalRow[] =>
 const names = (row: JournalRow, id: string): boolean => JSON.stringify(row).includes(id);
 
 /** Makes one step of a delivery unavailable, as a proof does, until it is cleared. */
-function refuseStep(operation: "before-hand" | "before-spawn") {
+function refuseStep(operation: "before-hand" | "before-spawn" | "read") {
   const directory = workDirectory();
   const events = join(directory, "events.jsonl");
   const control = { operation, action: "unavailable" };
@@ -594,6 +600,85 @@ describe("a person's shell command runs at most once", () => {
   );
 });
 
+/** What the Stop tests ask of a booted host. */
+interface StoppedHost {
+  readonly dispatch: RecordedDispatch;
+  journal(): ConfirmedJournal;
+  queued(id: string): boolean;
+  relay(sequence: number, raw: string, frame?: { readonly delivered?: number }): string;
+  settled(inbox: string): readonly string[];
+  shown(text: string): readonly unknown[];
+  stopAnswers(): readonly unknown[];
+}
+
+const WORDS = "Where is the dashboard?";
+
+/** What a later process reads of a person's attempt. */
+function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_MESSAGE) {
+  const { sessionId, journalId } = journal;
+  const saved = journal.reopened().rows.flatMap((row) => hostRecordsFromEntry(row) ?? []);
+  const view = projectRecords({ sessionId, journalId }, saved as HostRecord[]);
+  if (view.kind !== "found") throw new Error("the journal's records cannot be read");
+  return [...view.value.handledByIdentity.values()].find(
+    ({ identity: { person } }) => person?.id === id && person.attempt === attempt
+  )?.outcome.kind;
+}
+
+/** Where a Stop finds a person's message that Dispatch has accepted. */
+type Place = "queued by Oh My Pi" | "not yet handed to Oh My Pi";
+
+/** Relays a person's message as far as `place`. `letGo` ends what keeps it there. */
+async function bringTo(place: Place, host: StoppedHost, sequence: number, raw: string, id: string) {
+  const step = place === "not yet handed to Oh My Pi" ? refuseStep("before-hand") : undefined;
+  const inbox = host.relay(sequence, raw);
+  await until(
+    `the message to be ${place}`,
+    rowProbe(() => (step === undefined ? host.queued(id) : step.asked() > 0))
+  );
+  return { inbox, letGo: () => step?.clear() };
+}
+
+const toldNotKnown = (id = RECORDED_MESSAGE) => ({
+  path: `/api/v1/messages/${id}/reply`,
+  body: expect.objectContaining({ attempt: 1, error: expect.stringContaining("not known") }),
+});
+
+/** Waits for a Stop that names nothing, and for the person to be told of the one message it left out. */
+async function leftOut(host: StoppedHost): Promise<void> {
+  await until(
+    "the person to be told while the records are down",
+    rowProbe(() => host.dispatch.replies.length > 0)
+  );
+  await until(
+    "the Stop's answer",
+    rowProbe(() => host.stopAnswers().length > 0)
+  );
+  expect(host.dispatch.replies).toEqual([toldNotKnown()]);
+  expect(host.stopAnswers()).toEqual([expect.objectContaining({ withdrawn: [] })]);
+}
+
+/** The first attempt ended as not known and never shows, and a Retry shows the message once. */
+async function onlyRetryShows(host: StoppedHost, inbox: string, raw: string): Promise<void> {
+  const journal = host.journal();
+  await settlement(host, inbox);
+  expect(host.settled(inbox)).toEqual(["done"]);
+  expect(recorded(journal)).toBe("stop-not-known");
+  const again = host.relay(1, raw, { delivered: 2 });
+  await settlement(host, again);
+  expect(host.settled(again)).toEqual(["done"]);
+  expect(typedRows(journal)).toEqual([]);
+  expect(host.shown(WORDS)).toEqual([]);
+
+  const retry = host.relay(20, personMail({ attempt: 2 }));
+  await settlement(host, retry);
+  expect(host.settled(retry)).toEqual(["done"]);
+  expect(typedRows(journal)).toHaveLength(1);
+  expect(host.shown(WORDS)).toEqual([]);
+  expect(recorded(journal, 2)).toBe("conversation");
+  expect(recorded(journal)).toBe("stop-not-known");
+  expect(host.dispatch.replies).toEqual([toldNotKnown()]);
+}
+
 describe("a Stop says only what it knows", () => {
   test(
     "a message is named as withdrawn once its withdrawal is saved, and a restart does not run it",
@@ -622,6 +707,10 @@ describe("a Stop says only what it knows", () => {
       );
       expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
       expect(host.settled(inbox)).toEqual(["done"]);
+      expect(recorded(journal)).toBe("withdrawn");
+      expect(host.dispatch.replies).toEqual([]);
+      expect(typedRows(journal)).toEqual([]);
+      expect(host.shown(WORDS)).toEqual([]);
       const dispatch = new RecordedDispatch(host.dispatch);
       const kept = journal.reopened();
       await host.kill();
@@ -633,6 +722,296 @@ describe("a Stop says only what it knows", () => {
       expect(restarted.typed).toEqual([]);
       expect(restarted.shown("Where is the dashboard?")).toEqual([]);
     })
+  );
+
+  test.each<Place>(["queued by Oh My Pi", "not yet handed to Oh My Pi"])(
+    "a message %s is told as not known once, while the store that did not save its withdrawal in time is down",
+    async (place) =>
+      await inRow(async () => {
+        const raw = personMail();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`stop-store-down-${place.length}`, journal);
+        await host.startTurn();
+        const { inbox, letGo } = await bringTo(place, host, 1, raw, RECORDED_MESSAGE);
+
+        journal.fail(new Error("the journal's store did not answer"));
+        await host.pressStop();
+        await host.abortTurn();
+        await leftOut(host);
+        expect(host.settled(inbox)).toEqual([]);
+        expect(recorded(journal)).toBeUndefined();
+
+        letGo();
+        journal.fail(undefined);
+        await onlyRetryShows(host, inbox, raw);
+      })()
+  );
+
+  test.each<Place>(["queued by Oh My Pi", "not yet handed to Oh My Pi"])(
+    "a message %s whose withdrawal is on its way when the Stop is answered ends as not known too",
+    async (place) =>
+      await inRow(async () => {
+        const raw = personMail();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`stop-save-under-way-${place.length}`, journal);
+        await host.startTurn();
+        const { inbox, letGo } = await bringTo(place, host, 1, raw, RECORDED_MESSAGE);
+
+        journal.hold((row) => row.type === "custom");
+        await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the withdrawal's save to be under way",
+          rowProbe(() => withdrawnIn(journal.waiting()).length > 0)
+        );
+        await leftOut(host);
+        expect(withdrawnIn(journal.waiting())).toEqual([RECORDED_MESSAGE]);
+        expect(host.settled(inbox)).toEqual([]);
+
+        letGo();
+        journal.release();
+        await onlyRetryShows(host, inbox, raw);
+        expect(withdrawnIn(journal.rows)).toEqual([RECORDED_MESSAGE]);
+      })()
+  );
+
+  test(
+    "of a queued message and one not yet handed over, each is named or told by its own save",
+    inRow(async () => {
+      const later = "55555555-5555-4555-8555-555555555555";
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-both-places", journal);
+      await host.startTurn();
+      const first = await bringTo("queued by Oh My Pi", host, 1, personMail(), RECORDED_MESSAGE);
+      const second = await bringTo(
+        "not yet handed to Oh My Pi",
+        host,
+        2,
+        personMail({ message: later, event: "dispatch-later" }),
+        later
+      );
+
+      journal.hold((row) => withdrawnIn([row]).includes(later));
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      await until(
+        "the person to be told of the message whose withdrawal is not saved",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      expect(host.settled(first.inbox)).toEqual(["done"]);
+      expect(host.settled(second.inbox)).toEqual([]);
+
+      second.letGo();
+      journal.release();
+      await settlement(host, second.inbox);
+      expect(host.settled(second.inbox)).toEqual(["done"]);
+      expect(recorded(journal)).toBe("withdrawn");
+      expect(recorded(journal, 1, later)).toBe("stop-not-known");
+      expect(host.dispatch.replies).toEqual([toldNotKnown(later)]);
+      expect(typedRows(journal)).toEqual([]);
+    })
+  );
+
+  test(
+    "a message that waits for records nobody can read is told as not known while they are down",
+    inRow(async () => {
+      const raw = personMail();
+      const host = await bootRecordedHost("stop-unreadable", new ConfirmedJournal());
+      await host.startTurn();
+      const reads = refuseStep("read");
+      const inbox = host.relay(1, raw);
+      await until(
+        "the message to wait for the records",
+        rowProbe(() => reads.asked() > 0)
+      );
+
+      await host.pressStop();
+      await host.abortTurn();
+      await leftOut(host);
+      expect(host.settled(inbox)).toEqual([]);
+
+      reads.clear();
+      await onlyRetryShows(host, inbox, raw);
+      expect(host.dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#2`]);
+    })
+  );
+
+  test(
+    "a message that waits for unreadable records is named as withdrawn once they answer in time",
+    inRow(async () => {
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-readable-in-time", journal);
+      await host.startTurn();
+      const reads = refuseStep("read");
+      const inbox = host.relay(1, personMail());
+      await until(
+        "the message to wait for the records",
+        rowProbe(() => reads.asked() > 0)
+      );
+
+      const withdrawn = await host.pressStop();
+      reads.clear();
+      await host.abortTurn();
+      await settlement(host, inbox);
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([RECORDED_MESSAGE]);
+      expect(recorded(journal)).toBe("withdrawn");
+      expect(host.dispatch.replies).toEqual([]);
+      expect(host.dispatch.accepts).toEqual([]);
+      expect(typedRows(journal)).toEqual([]);
+      expect(host.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test(
+    "a message whose acceptance waits for its record is told as not known, and Dispatch is not asked to accept it",
+    inRow(async () => {
+      const raw = personMail();
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-attempt-unsaved", journal);
+      await host.startTurn();
+      journal.hold((row) => row.type === "custom");
+      const inbox = host.relay(1, raw);
+      await until(
+        "the message to wait for the record of its attempt",
+        rowProbe(() => attemptsIn(journal.waiting()).length > 0)
+      );
+
+      await host.pressStop();
+      await host.abortTurn();
+      await leftOut(host);
+      expect(host.settled(inbox)).toEqual([]);
+
+      journal.release();
+      await onlyRetryShows(host, inbox, raw);
+      expect(host.dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#2`]);
+    })
+  );
+
+  test(
+    "each person's message behind the first that waits for unreadable records is told, and other mail still shows",
+    inRow(async () => {
+      const later = "55555555-5555-4555-8555-555555555555";
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-unreadable-many", journal);
+      await host.startTurn();
+      const reads = refuseStep("read");
+      const mail = host.relay(1, sessionMail("in front"));
+      const first = host.relay(2, personMail());
+      const second = host.relay(3, personMail({ message: later, event: "dispatch-later" }));
+      await until(
+        "the first frame to wait for the records",
+        rowProbe(() => reads.asked() > 0)
+      );
+      await settle();
+
+      const withdrawn = await host.pressStop();
+      await host.abortTurn();
+      await until(
+        "the person to be told of both messages",
+        rowProbe(() => host.dispatch.replies.length > 1)
+      );
+      expect(withdrawn()).toEqual([]);
+
+      reads.clear();
+      for (const inbox of [mail, first, second]) await settlement(host, inbox);
+      expect([mail, first, second].map(host.settled)).toEqual([["done"], ["done"], ["done"]]);
+      expect(host.dispatch.replies).toHaveLength(2);
+      expect(host.dispatch.replies).toContainEqual(toldNotKnown());
+      expect(host.dispatch.replies).toContainEqual(toldNotKnown(later));
+      expect(recorded(journal)).toBe("stop-not-known");
+      expect(recorded(journal, 1, later)).toBe("stop-not-known");
+      expect(host.shown("words in front")).toHaveLength(1);
+      expect(typedRows(journal)).toEqual([]);
+    })
+  );
+
+  test(
+    "a message that the records already show is neither named nor told when it comes again before a Stop",
+    inRow(async () => {
+      const raw = personMail();
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("stop-already-shown", journal);
+      const shown = host.relay(1, raw);
+      await settlement(host, shown);
+      await host.startTurn();
+      const reads = refuseStep("read");
+      const again = host.relay(1, raw, { delivered: 2 });
+      await until(
+        "the message to wait for the records",
+        rowProbe(() => reads.asked() > 0)
+      );
+
+      const withdrawn = await host.pressStop();
+      reads.clear();
+      await host.abortTurn();
+      await settlement(host, again);
+      await until(
+        "the Stop's answer",
+        rowProbe(() => host.stopAnswers().length > 0)
+      );
+      expect(withdrawn()).toEqual([]);
+      expect(host.dispatch.replies).toEqual([]);
+      expect(recorded(journal)).toBe("conversation");
+      expect(typedRows(journal)).toHaveLength(1);
+    })
+  );
+
+  // Once a command is accepted, a withdrawal needs no read of the records, so it is saved in time.
+  test.each([
+    ["before", "stop-not-known"],
+    ["after", "withdrawn"],
+  ] as const)(
+    "a shell command that waits for unreadable records %s Dispatch accepts it ends as %s at a Stop, and only a Retry runs it",
+    async (when, outcome) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const runs = join(cwd, "runs");
+        const body = "!echo run >> runs";
+        const journal = new ConfirmedJournal();
+        const dispatch = new RecordedDispatch();
+        const host = await bootRecordedHost(`stop-command-${when}`, journal, { cwd, dispatch });
+        await host.startTurn();
+        let reads = when === "before" ? refuseStep("read") : undefined;
+        const answer = dispatch.answer.bind(dispatch);
+        dispatch.answer = (url, init) => {
+          if (url.pathname.endsWith("/accept")) reads ??= refuseStep("read");
+          return answer(url, init);
+        };
+        const inbox = host.relay(1, personMail({ body }));
+        await until(
+          "the command to wait for the records",
+          rowProbe(() => reads !== undefined && reads.asked() > 0)
+        );
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        if (outcome === "stop-not-known") await leftOut(host);
+        else {
+          await until(
+            "the Stop to name the command",
+            rowProbe(() => withdrawn().length > 0)
+          );
+          expect(host.dispatch.replies).toEqual([]);
+        }
+        reads?.clear();
+        await settlement(host, inbox);
+        expect(recorded(journal)).toBe(outcome);
+        expect(existsSync(runs)).toBe(false);
+
+        const retry = host.relay(2, personMail({ attempt: 2, body }));
+        await settlement(host, retry);
+        expect(host.settled(retry)).toEqual(["done"]);
+        expect(readFileSync(runs, "utf8")).toBe("run\n");
+      })()
   );
 
   test(
@@ -845,4 +1224,87 @@ recordsConformance({
       close: async () => undefined,
     };
   },
+});
+
+describe("showCard under confirmed request durability", () => {
+  test("rejects promptly when a queued confirmed card is withdrawn unwritten, and confirms a written row if durable fails after append", async () => {
+    const journal = new ConfirmedJournal([], "ses_withdrawn_card");
+    const { appendEntryConfirmed, ...confirming } = confirmCalls(() => journal);
+    let writeRowBeforeReject = false;
+    const host = {
+      appendEntry: () => {
+        throw new Error("confirmed runtime must not use unconfirmed appendEntry");
+      },
+      appendEntryConfirmed,
+      sendMessageConfirmed: (message: {
+        readonly customType: string;
+        readonly content: string;
+        readonly display: boolean;
+        readonly details?: unknown;
+      }) => {
+        if (writeRowBeforeReject) {
+          journal.append("custom_message", {
+            customType: message.customType,
+            content: message.content,
+            display: message.display,
+            details: message.details,
+          });
+        }
+        const durable = Promise.reject(new Error("queued message withdrawn"));
+        durable.catch(() => undefined);
+        return { admitted: Promise.resolve(), durable };
+      },
+    } as unknown as RecordHost;
+    const manager = {
+      ...confirming,
+      getEntries: () => [...journal.rows],
+      getLeafId: () => journal.branch().at(-1)?.id ?? null,
+      getSessionId: () => journal.sessionId,
+    } as unknown as SessionContext["sessionManager"];
+    const runtime = createRecordRuntime({ host, manager, log: () => undefined });
+    try {
+      const withdrawn = {
+        sessionId: journal.sessionId,
+        source: "agent",
+        sessionMail: true,
+        sender: "peer",
+        words: "dropped before write",
+        eventId: "ev-withdrawn",
+      };
+      const outcome = runtime.showCard(
+        withdrawn,
+        {
+          customType: ENVOY_MESSAGE,
+          content: "envoy:\n  id: ev-withdrawn",
+          display: true,
+          details: { envoyIdentity: cardDetails(withdrawn, "envoy:\n  id: ev-withdrawn") },
+        },
+        { deliverAs: "aside", triggerTurn: true }
+      );
+      await expect(outcome).rejects.toThrow("queued message withdrawn");
+
+      writeRowBeforeReject = true;
+      const written = {
+        sessionId: journal.sessionId,
+        source: "agent",
+        sessionMail: true,
+        sender: "peer",
+        words: "already appended",
+        eventId: "ev-written",
+      };
+      const confirmed = await runtime.showCard(
+        written,
+        {
+          customType: ENVOY_MESSAGE,
+          content: "envoy:\n  id: ev-written",
+          display: true,
+          details: { envoyIdentity: cardDetails(written, "envoy:\n  id: ev-written") },
+        },
+        { deliverAs: "aside", triggerTurn: true }
+      );
+      expect(confirmed.kind).toBe("conversation");
+    } finally {
+      runtime.close();
+    }
+  });
 });

@@ -6,11 +6,23 @@ import type { HeldReplayNotice } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
+/** How long a Stop waits for the save of a withdrawal, without which it names no message. */
+const STOP_SAVE_WAIT_MS = 1_500;
+
 /** A frame's one end: what became of its message, or its return to the stream. */
 export interface FrameClaim {
   /** Resolves to whether the session's records hold the outcome. */
   settle(outcome: HandledOutcome): Promise<boolean>;
   release(): void;
+}
+
+/** The claim of a person's turn, which a Stop can end before the records hold what it did. */
+export interface TurnClaim extends FrameClaim {
+  /**
+   * Lets a claim that settled as withdrawn settle once more. The records then hold that outcome in
+   * the withdrawal's place, and the frame is answered only after that.
+   */
+  reopen(): void;
 }
 
 interface Unwritten {
@@ -30,14 +42,15 @@ interface UnwrittenCard extends Unwritten {
 }
 
 export interface HandedTurn extends Unwritten {
+  readonly claim: TurnClaim;
   readonly via: "text" | "typed";
   readonly delivery: DispatchDelivery;
 }
 
 interface UnwrittenTurn extends HandedTurn {
   handedAt: number | undefined;
-  /** A Stop found the turn neither queued nor written. */
-  stopped: boolean;
+  /** A Stop found the turn neither queued nor written, or could not save its withdrawal in time. */
+  stopped: "unplaced" | "withdrawn" | undefined;
 }
 
 interface HeldNotice extends HeldReplayNotice {
@@ -61,8 +74,8 @@ export interface UnwrittenFramesHost {
   cardOf(message: unknown): HandledIdentity | undefined;
   matchTurn(message: unknown): string | undefined;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
-  /** Tells Dispatch what is known of a turn that a Stop found neither queued nor written. */
-  tellStopped(turn: HandedTurn): Promise<HandledOutcome>;
+  /** Tells Dispatch what is known of a turn that a Stop could not place, or not save as withdrawn. */
+  tellStopped(turn: HandedTurn, withdrawn: boolean): Promise<HandledOutcome>;
   turnWithdrawn(sessionID: string, messageID: string): void;
   handBackFailed(identity: HandledIdentity, error: unknown): void;
   tellStoppedFailed(messageID: string, error: unknown): void;
@@ -158,7 +171,7 @@ export class UnwrittenFrames {
     this.#turns.set(messageID, {
       ...turn,
       handedAt: turn.via === "text" ? this.#moments : undefined,
-      stopped: false,
+      stopped: undefined,
     });
   }
 
@@ -177,7 +190,7 @@ export class UnwrittenFrames {
 
   turnStopped(messageID: string): void {
     const turn = this.#turns.get(messageID);
-    if (turn !== undefined) turn.stopped = true;
+    if (turn !== undefined) turn.stopped ??= "unplaced";
   }
 
   /** Ends a turn that gets no row: the host ran it as a command, or refused it. */
@@ -191,13 +204,19 @@ export class UnwrittenFrames {
     return await this.withdrawUnhanded(messageID, turn, reason);
   }
 
-  async withdrawUnhanded(
-    messageID: string,
-    turn: Pick<HandedTurn, "claim" | "sessionID">,
-    reason: string
-  ): Promise<boolean> {
+  /** Resolves to whether the records hold the withdrawal in time. If not, the turn ends as not known. */
+  async withdrawUnhanded(messageID: string, turn: HandedTurn, reason: string): Promise<boolean> {
     this.#host.turnWithdrawn(turn.sessionID, messageID);
-    return await turn.claim.settle({ kind: "withdrawn", shown: false, reason });
+    const late = Promise.withResolvers<undefined>();
+    const timer = setTimeout(() => late.resolve(undefined), STOP_SAVE_WAIT_MS);
+    const saved = await Promise.race([
+      turn.claim.settle({ kind: "withdrawn", shown: false, reason }),
+      late.promise,
+    ]).finally(() => clearTimeout(timer));
+    if (saved !== undefined) return saved;
+    turn.claim.reopen();
+    this.#tellStopped(messageID, { ...turn, handedAt: this.#moments, stopped: "withdrawn" });
+    return false;
   }
 
   releaseTurn(messageID: string): void {
@@ -257,7 +276,7 @@ export class UnwrittenFrames {
       if (turn.sessionID !== sessionID || turn.handedAt === undefined || turn.handedAt >= since) {
         continue;
       }
-      if (turn.stopped) this.#tellStopped(messageID, turn);
+      if (turn.stopped !== undefined) this.#tellStopped(messageID, turn);
       else this.releaseTurn(messageID);
     }
   }
@@ -333,7 +352,7 @@ export class UnwrittenFrames {
   /** Keeps the turn until Dispatch has the answer, so that a later pass asks again. */
   #tellStopped(messageID: string, turn: UnwrittenTurn): void {
     this.#turns.delete(messageID);
-    void this.#host.tellStopped(turn).then(
+    void this.#host.tellStopped(turn, turn.stopped === "withdrawn").then(
       (outcome) => {
         this.#host.turnWithdrawn(turn.sessionID, messageID);
         void turn.claim.settle(outcome);

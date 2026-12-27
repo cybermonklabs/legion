@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   AGENT_STREAM_PROTOCOL,
+  type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   isAgentStreamTurnFrame,
@@ -240,6 +241,7 @@ export interface PersonMail {
   readonly body?: string;
   readonly event?: string;
   readonly issuedAt?: number;
+  readonly message?: string;
   readonly mode?: "aside" | "btw" | "steer";
 }
 
@@ -248,13 +250,14 @@ export function personMail(mail: PersonMail = {}): string {
   const mode = mail.mode ?? "steer";
   const body = mail.body ?? "Where is the dashboard?";
   const issuedAt = mail.issuedAt ?? Date.now();
+  const message = mail.message ?? RECORDED_MESSAGE;
   const person = { id: "alice", kind: "user" };
   return JSON.stringify({
     event_id: mail.event ?? `dispatch-send-${attempt}`,
     source: "dispatch",
     source_event_id: String(attempt),
     topic: RECORDED_AGENT,
-    dedupe_key: `agent.${RECORDED_SESSION}.${RECORDED_MESSAGE}:${mode}`,
+    dedupe_key: `agent.${RECORDED_SESSION}.${message}:${mode}`,
     issued_at: issuedAt,
     payload_summary: body,
     trace_id: `trace-send-${attempt}`,
@@ -267,7 +270,7 @@ export function personMail(mail: PersonMail = {}): string {
           body,
           created_at: new Date(issuedAt).toISOString(),
           deliveries: [],
-          id: RECORDED_MESSAGE,
+          id: message,
           in_reply_to: null,
           issue_key: null,
           target: `session:${RECORDED_SESSION}`,
@@ -282,6 +285,8 @@ export function personMail(mail: PersonMail = {}): string {
 /** Dispatch's side of a person's message. It takes one accept of an attempt, as the service does. */
 export class RecordedDispatch {
   readonly replies: { readonly path: string; readonly body: Record<string, unknown> }[] = [];
+  /** The attempts it was asked to accept, as `<message>#<attempt>`. */
+  readonly accepts: string[] = [];
   readonly #accepted: Map<string, string | null>;
   readonly #bodies: Map<string, { readonly body: string; readonly mode: string }>;
 
@@ -311,6 +316,7 @@ export class RecordedDispatch {
     const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname);
     if (accept !== null) {
       const attempt = `${accept[1]}#${accept[2]}`;
+      this.accepts.push(attempt);
       const stored = this.#bodies.get(attempt);
       if (stored === undefined) {
         return Response.json({ code: "NOT_FOUND", error: "no attempt" }, { status: 404, headers });
@@ -585,6 +591,13 @@ export async function bootRecordedHost(
     if (subscribed === undefined) throw new Error("the live view was never subscribed");
     return subscribed;
   };
+  let stopInbox: string | undefined;
+  const stopAnswers = (inbox: string): AgentStreamInterruptAnswer[] =>
+    published(inbox).map((packet) => {
+      const answer = parseAgentStreamInterruptAnswer(JSON.parse(packet));
+      if (answer === null) throw new Error(`invalid Stop answer ${packet}`);
+      return answer;
+    });
 
   return {
     dispatch,
@@ -657,19 +670,17 @@ export async function bootRecordedHost(
       if (turn?.running !== true) throw new Error("the live view shows no running turn");
       inboxes += 1;
       const inbox = `_INBOX.recorded.${label}.stop.${inboxes}`;
+      stopInbox = inbox;
       const { turnId } = turn;
       control().push(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }),
         inbox
       );
       await settle();
-      return () =>
-        published(inbox).flatMap((packet) => {
-          const answer = parseAgentStreamInterruptAnswer(JSON.parse(packet));
-          if (answer === null) throw new Error(`invalid Stop answer ${packet}`);
-          return answer.withdrawn ?? [];
-        });
+      return () => stopAnswers(inbox).flatMap((answer) => answer.withdrawn ?? []);
     },
+    /** What the newest Stop was answered, which stays empty until its turn has ended. */
+    stopAnswers: () => (stopInbox === undefined ? [] : stopAnswers(stopInbox)),
     follow: async (topic: string): Promise<void> => {
       const tool = fixture.tools.find(({ name }) => name === "envoy_subscribe");
       if (tool === undefined) throw new Error("envoy_subscribe was not registered");
