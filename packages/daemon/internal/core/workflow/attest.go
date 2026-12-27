@@ -853,10 +853,21 @@ func (st *stepping) mergeAttested(ti int) bool {
 		independentlyAttested(st.s, t)
 }
 
-// mergedImplementations are the implementation tasks a merge of t carries: the implementations it
-// joined, and t's own where t implements.
+// mergedImplementations are the implementation tasks a merge of t actually includes: the
+// implementations it joined that are not already on main, and t's own where t implements. An input
+// that a prior merge already delivered is not included in this one. Its own obligations stand where
+// they are — it does not complete on its author's pass, and a failure of it is recorded as a defect
+// whose corrective work owes its own independent pass — but they do not hold a later merge that
+// carries none of its work. Independence is checked on the work this merge includes, never on an
+// unrelated prior merge.
 func mergedImplementations(tasks []Task, t Task) []string {
-	included := implementationInputs(tasks, t)
+	var included []string
+	for _, id := range implementationInputs(tasks, t) {
+		if input, ok := taskOf(tasks, id); ok && onMain(input) {
+			continue
+		}
+		included = append(included, id)
+	}
 	if implements(t) && !slices.Contains(included, t.ID) {
 		included = append(included, t.ID)
 	}

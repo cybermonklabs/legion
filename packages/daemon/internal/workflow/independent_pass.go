@@ -65,20 +65,26 @@ func independentPassStands(stored *record.StoredPlan, task string, evidence []re
 	return core.IndependentPassStands(authors, known, passes)
 }
 
-// mergedImplementationsOf are the implementations a merge of the task carries: those it joined,
-// and its own where it implements.
-func mergedImplementationsOf(stored *record.StoredPlan, task string) []string {
-	included := stored.ImplementationInputs(task)
+// mergedImplementationsOf are the implementations a merge of the task actually includes: those it
+// joined that are not already on main, and its own where it implements. The core's
+// mergedImplementations says why a delivered input is not included.
+func mergedImplementationsOf(stored *record.StoredPlan, task string, onMain map[string]bool) []string {
+	var included []string
+	for _, id := range stored.ImplementationInputs(task) {
+		if !onMain[id] {
+			included = append(included, id)
+		}
+	}
 	if stored.Implements(task) && !slices.Contains(included, task) {
 		included = append(included, task)
 	}
 	return included
 }
 
-// everyMergedImplementationIndependent reports whether every implementation the merge carries
+// everyMergedImplementationIndependent reports whether every implementation the merge includes
 // holds a current pass from a named agent that wrote none of it.
-func everyMergedImplementationIndependent(stored *record.StoredPlan, task string, evidence []record.Attestation) bool {
-	for _, id := range mergedImplementationsOf(stored, task) {
+func everyMergedImplementationIndependent(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
+	for _, id := range mergedImplementationsOf(stored, task, onMain) {
 		if !independentPassStands(stored, id, evidence) {
 			return false
 		}
