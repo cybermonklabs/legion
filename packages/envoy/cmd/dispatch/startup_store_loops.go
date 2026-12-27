@@ -59,6 +59,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	go api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents)
 	go func() {
+		slog.Info("dispatch: the search word counts' walk waits for the search items fill and the BM25 counts fill")
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 		api.RunSearchWordCountsFill(ctx, database, searchItemsFillLeases)

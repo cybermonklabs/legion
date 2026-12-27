@@ -584,7 +584,7 @@ Each searchable write and its take are logged once their commits return: the con
 Both lines carry `kind`, `id` and `committed_at`, the moment the commit returned, so an item's taken line less its committed line is how long the keyword index took to answer the write; a write from outside the store's pools, such as the release before's during a roll, logs no committed line.
 The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
-Every writer of the table, the worker's batch, a search's own drain and the fill, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write (the code-rule analyzer `searchitemswriters` holds the Go code to that).
+Every writer of the table, the worker's batch, a search's own drain and the fill, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), when it refuses until the fill is recorded done, and what it answers while any of those indexes is still being built.
 
@@ -596,12 +596,41 @@ They count every row of a project off the list, and of a listed project only the
 The migration takes the search items lock, creates the triggers and lists every project of `projects` with its cursor at the start in one transaction, and reads no row of `search_items`; a project created later has no row of `search_word_projects`, so it is off the list and kept from its first row.
 The walk (`Store.FillSearchWordCounts`) fills the listed projects in one pass over `search_items` in key order, by keyset, in batches sized as the search items fill's are (`NextTimedBatch`, at most `SearchWordCountsFillBatch` rows, and one row where a batch starts the table or a kind), but against a shorter hold of the lock, `SearchWordCountsFillBatchTarget` (150 ms), so that its holds stay within 250 ms at p95, each under the search items lock: a batch starts after the smallest listed cursor, adds each row to its own project's counts where that project is listed and the row lies past its cursor, moves every listed cursor behind the batch's end to it, and takes every project off the list once no row lies past the smallest cursor.
 So a row is counted once, by the walk or by a trigger.
-`Store.RecountSearchWordCounts` lists a project again under the lock, its word counts deleted, its item count 0 and its cursor at the start, and the next walk fills it, also while a walk of another project is partway: the route for counts a write made without the triggers left wrong.
+`envoy-dispatch recount-search-words <KEY>` (`Store.RecountSearchWordCounts`) lists a project again under the lock, its word counts deleted, its item count 0 and its cursor at the start, and the next walk fills it, also while a walk of another project is partway: the route for counts a write made without the triggers left wrong.
 A statement whose changes would take a project's item count or one of its word counts below zero takes that route itself and does not fail: `search_word_counts_add` lists the project the same way in the statement's transaction, which holds the search items lock, applies none of the statement's changes to it, applies them to its other projects, records the relist on the project's row (`relists` one more, `relisted_word` the word it found wrong, or `''` for the item count) and raises a warning in Postgres's own log naming the project and the count; the term picker counts that project's rows itself until the walk has filled it again, so a wrong count never stops the worker, and the `check` stays as the backstop.
 A recount by hand leaves `relists` and `relisted_word` as they are, so they count the projects that a statement relisted, since a warning in a log is no count a reader of the deployment can rely on.
 The walk names each such project it fills, with both: at WARN, in one line `dispatch: the search word counts walk recounts a project that a statement listed again for a count it found wrong` as it begins or, for a relist while it runs, after its next batch, once for each growth of `relists` that the process has seen; and at its end in its `dispatch: the search word counts walk finished` line, as `relisted`.
 `api.RunSearchWordCountsFill` walks under the lease `search-word-counts-fill` whenever a project is listed and the search items fill is done, looking every minute.
 On its first look that finds no project listed, at its start and again after each look that found one listed, it logs `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` with `relists`, the sum of every project's `relists`, read in one statement with the list (`Store.SearchWordCountsOwed`), so that one line says both that every project is filled and whether a statement has ever relisted one.
+Until both fills before it end, every project stays listed; the boot says so in one line, `dispatch: the search word counts' walk waits for the search items fill and the BM25 counts fill`.
+Read the list and the relists from `search_word_projects`, not from the newest such line, which a later relist makes stale.
+A `relists` total above 0 says that a statement once found a count below zero, which a write made without the triggers causes.
+The walk has then counted that project again, and nothing resets the total, so only its growth is news.
+No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, compare them with their rows in one snapshot.
+This query answers one row for each count that differs in a project off the list, and none where all are right; recount each project that it names:
+
+```sql
+begin transaction isolation level repeatable read, read only;
+set local statement_timeout = '15min';
+with rows as (
+  select s.project_key, s.search from search_items s
+   where s.project_key is not null and length(s.search) > 0
+     and not exists (select from search_word_projects p where p.project_key = s.project_key and p.listed)
+), owed as (
+  select project_key, '' as word, count(*) as items from rows group by project_key
+  union all
+  select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
+   group by r.project_key, w.word
+), kept as (
+  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+  union all
+  select c.project_key, c.word, c.items from search_word_counts c join search_word_projects p using (project_key) where not p.listed
+)
+select project_key, word, o.items as rows_hold, k.items as kept
+  from owed o full join kept k using (project_key, word)
+ where o.items is distinct from k.items;
+commit;
+```
 
 **The file text table holds the text of each uploaded file's latest version.**
 Migration `20261224024523_file_text` creates `file_text`, one row for each artifact of kind `file` that an issue or a project owns and that has a version, keyed by the artifact with a foreign key that its delete cascades to.

@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The code-rule analyzer `searchitemswriters` is gone. Every writer of `search_items` still takes
+  the search items lock (`store.lockSearchItems`), and the tests of the word counts hold it.
+time: 2026-12-27T19:37:00Z
+custom:
+  Issue: INFRA-7302
