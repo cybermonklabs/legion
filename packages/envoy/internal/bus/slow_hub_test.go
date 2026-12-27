@@ -70,10 +70,9 @@ func (hub *slowHub) slowDown(t *testing.T, fake *clocktest.Fake, delay time.Dura
 
 func (request *slowRequest) drive(t *testing.T, fake *clocktest.Fake, start time.Time, limit, delay time.Duration, ended func() bool) (answered time.Time, sends int) {
 	t.Helper()
-	before := int(request.asked.Load())
 	return driveOpenReads(t, fake, start, limit, delay, func(send int, at time.Time, limit time.Duration) {
 		testwait.Until(t, request.subject+" to reach the slow hub", func() (int, bool) {
-			asked := int(request.asked.Load()) - before
+			asked := int(request.asked.Load())
 			return asked, asked >= send || ended()
 		})
 		requireArmed(t, fake, start.Add(delay), "the hub's answer to the first send")
