@@ -1,6 +1,6 @@
 // Package joblogrefusals reads, once, the log of each workflow job the CI lane owes a read
-// (cievents.JobLogOwedHandler), and writes one github_job_log_refusal line for each class of
-// GitHub rate refusal the log holds. A refusal of an Actions job's token, or of an App token a job
+// (cievents.JobLogOwedHandler), and writes one github_job_log_refusal line for each GitHub rate
+// refusal the log holds. A refusal of an Actions job's token, or of an App token a job
 // mints, reaches no Dispatch reading of GitHub's headers: the job's log is the one place it is
 // written.
 //
