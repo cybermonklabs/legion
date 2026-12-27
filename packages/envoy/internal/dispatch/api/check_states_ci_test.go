@@ -3770,6 +3770,9 @@ func refusedThenExpired(t *testing.T, inFlight bool) (*ciSettlementRig, *reconci
 		rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, settledH6)
+		if os.Getenv("ZZ_WAIT") != "" {
+			rig.awaitRecordProcessed(t, 70, settledH6)
+		}
 		wantCISuccess(t, "the webhook's success at H6", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	}
 	gaveUp := func() {
@@ -3964,6 +3967,9 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitSettlement(t, 70, 2)
 		rig.awaitSettled(t, 70, eachHeadH1)
+		if os.Getenv("ZZ_WAIT") != "" {
+			rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		}
 		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
 			t.Fatalf("the verified failure left %d marks of %s, want 2: the rerun's and the settlement's", marks, rig.issue)
 		}

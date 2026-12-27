@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -159,6 +160,9 @@ func recordedPullRequestOwed(gate string) string {
 }
 
 func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration, seen recordFacts) error {
+	if lag, err := time.ParseDuration(os.Getenv("ZZ_WATCH_LAG")); err == nil {
+		time.Sleep(lag)
+	}
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {
 		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key(), "error", err)
