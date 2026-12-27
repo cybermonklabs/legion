@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The suspended-mail check's case (6) times each session-mail message from its storage to the
+  moment its owner accepted the wake from its lane, not to the wake's own storage, so a recipient
+  that reads late fails the 2-second 99th percentile even when fan-out stored the wake promptly.
+  The owner stand-in records each wake's first accepted receipt on the wall clock as it reads it
+  (Owner.WakeReceivedAt); a refused message, one of another kind, and one a stopped owner never
+  read record none. The case requires all 67 receipts before it judges the percentile, logs each
+  source, wake and receipt, and has each owner suspend its sessions, so their agents are frozen
+  before the presence phase and the 10 kept present stay frozen.
+time: 2026-12-27T05:00:00Z
+custom:
+  Issue: INFRA-9512

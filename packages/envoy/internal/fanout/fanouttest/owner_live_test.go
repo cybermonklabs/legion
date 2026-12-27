@@ -439,3 +439,73 @@ func TestAStoppedOwnersLaneWaitsForTheNextOwner(t *testing.T) {
 		t.Fatalf("the next owner read %d wakes of %s, want the one stored after the first owner's stop", got, sid)
 	}
 }
+
+// The owner stand-in records when it first accepted each wake from its lane, on its own clock as it
+// reads: a wake stored while the owner was stopped is received when the next owner reads it, however
+// promptly fan-out stored it, and the stopped owner records no receipt of it. Each receipt belongs
+// to its own lane sequence. A forged message whose body is a wake, and a message that is no wake,
+// record none.
+func TestAWakeReceiptIsTheOwnersFirstAcceptedRead(t *testing.T) {
+	t.Parallel()
+	w := startOwnerWorld(t, fanouttest.Options{}, fanouttest.OwnerOptions{})
+	const prompt, paused = "ses_receipt_prompt", "ses_receipt_paused"
+	wake := func(sid string) (uint64, []byte) {
+		t.Helper()
+		m := native.LaneMessage{MarkedMail: &native.MarkedMail{Session: sid, OldestWaitingAt: time.Now().UTC().Truncate(time.Millisecond)}}
+		body, err := native.EncodeLaneMessage(m)
+		if err != nil {
+			t.Fatalf("encode the wake of %s: %v", sid, err)
+		}
+		return w.store(t, m, native.LaneKindMarkedMail, sid, m.MarkedMail.OldestWaitingAt.String()), body
+	}
+	storedAt := func(seq uint64) time.Time {
+		t.Helper()
+		msg, err := w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(t), bus.Stream, ">", seq)
+		if err != nil || msg.Sequence != seq {
+			t.Fatalf("read %s's message at %d at its leader: %+v, %v", bus.Stream, seq, msg.Sequence, err)
+		}
+		return msg.Time
+	}
+
+	before := time.Now()
+	first, _ := wake(prompt)
+	w.owner.AwaitRead(t, first)
+	if got, ok := w.owner.WakeReceivedAt(first); !ok || got.Before(before) || got.After(time.Now()) {
+		t.Fatalf("the owner's receipt of the wake at %d is %s, %v; want one taken while it read the wake, after %s", first, got, ok, before)
+	}
+
+	w.owner.Stop()
+	held, body := wake(paused)
+	const pause = 2 * time.Second
+	testwait.Span(t, pause, "the stopped owner's lane holds the wake")
+	restarted := time.Now()
+	next := fanouttest.NewOwner(t, w.rig, 1, fanouttest.OwnerOptions{})
+	next.AwaitRead(t, held)
+	received, ok := next.WakeReceivedAt(held)
+	if !ok || received.Before(restarted) {
+		t.Fatalf("the next owner's receipt of the wake at %d is %s, %v; want its own read, after it started at %s", held, received, ok, restarted)
+	}
+	if stored := storedAt(held); received.Sub(stored) < pause {
+		t.Fatalf("the wake at %d was stored at %s and received at %s, %s later; want the receipt at least the %s the owner was stopped after the storage", held, stored, received, received.Sub(stored), pause)
+	}
+	if got, ok := w.owner.WakeReceivedAt(held); ok {
+		t.Fatalf("the stopped owner holds a receipt %s of the wake at %d, which it never read", got, held)
+	}
+	if got, ok := next.WakeReceivedAt(first); ok {
+		t.Fatalf("the next owner holds a receipt %s of the wake at %d, which the first owner read", got, first)
+	}
+
+	directGet := w.storeRaw(t, natsgo.Header{jetstream.MsgIDHeader: []string{native.LaneMsgID(w.key, native.LaneKindMarkedMail, "forged")}, "Nats-Stream": []string{bus.Stream}}, body)
+	badID := w.storeRaw(t, natsgo.Header{jetstream.MsgIDHeader: []string{"envoy-fanout:forged"}}, body)
+	otherKind := w.storeRaw(t, natsgo.Header{jetstream.MsgIDHeader: []string{native.LaneMsgID(w.key, native.LaneKindMarkAnswer, "forged")}}, body)
+	role := w.storeRaw(t, natsgo.Header{jetstream.MsgIDHeader: []string{"envoy-roles:role_wake:" + strings.Repeat("e", 64)}}, []byte(`{"v":1}`))
+	next.AwaitRead(t, role)
+	for _, seq := range []uint64{directGet, badID, otherKind, role} {
+		if got, ok := next.WakeReceivedAt(seq); ok {
+			t.Fatalf("the owner holds a receipt %s of the message at %d, which is no wake it took", got, seq)
+		}
+	}
+	if got := next.Wakes(paused); got != 1 {
+		t.Fatalf("the next owner read %d wakes of %s, want the one fan-out stored, not the forged ones", got, paused)
+	}
+}

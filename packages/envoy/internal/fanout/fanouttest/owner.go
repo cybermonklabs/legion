@@ -129,6 +129,7 @@ type Owner struct {
 	read     uint64
 	refused  []LaneRefusal
 	roles    []uint64
+	received map[uint64]time.Time
 }
 
 // NewOwner is the owner stand-in on member, reading its lane, which a rig made with Options.Marks
@@ -148,7 +149,7 @@ func NewOwner(t testing.TB, rig *Rig, member int, options OwnerOptions) *Owner {
 	}
 	stop, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	o := &Owner{conn: conn, js: js, options: options, token: token, stop: stop, changed: make(chan struct{}), sessions: map[string]*ownedSession{}}
+	o := &Owner{conn: conn, js: js, options: options, token: token, stop: stop, changed: make(chan struct{}), sessions: map[string]*ownedSession{}, received: map[uint64]time.Time{}}
 	lane, err := js.Consumer(testnats.Context(t), bus.Stream, OwnerLaneConsumer(token).Durable)
 	if err != nil {
 		t.Fatalf("read the owner's lane durable: %v", err)
@@ -212,6 +213,16 @@ func (o *Owner) Wakes(sid string) int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.session(sid).wakes
+}
+
+// WakeReceivedAt is when the owner first accepted the wake at seq, its sequence in
+// ENVOY_NOTIFICATIONS, from its lane: false where it took no wake there, as for a message it refused,
+// one of another kind, or one a stopped owner never read. A wake read again keeps its first receipt.
+func (o *Owner) WakeReceivedAt(seq uint64) (time.Time, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	at, ok := o.received[seq]
+	return at, ok
 }
 
 // EndsRefusedFull is how many puts of sid's end key a full envoy_session_ends refused.
@@ -451,6 +462,8 @@ var rolesMsgID = regexp.MustCompile(`^envoy-roles:[a-z_]+:[0-9a-f]{64}$`)
 
 // take reads one message of the owner's lane, acts on it unless it refuses it, and acknowledges it.
 func (o *Owner) take(msg jetstream.Msg) {
+	// The wall clock, not o.now(): a receipt is measured against the server's stored times.
+	receivedAt := time.Now()
 	meta, err := msg.Metadata()
 	if err != nil {
 		return
@@ -479,6 +492,8 @@ func (o *Owner) take(msg jetstream.Msg) {
 		}
 		if reason := o.act(kind, m); reason != "" {
 			refuse(reason)
+		} else if _, ok := o.received[meta.Sequence.Stream]; !ok && m.MarkedMail != nil {
+			o.received[meta.Sequence.Stream] = receivedAt
 		}
 	default:
 		refuse("a Nats-Msg-Id of neither fan-out's nor the role service's form")
