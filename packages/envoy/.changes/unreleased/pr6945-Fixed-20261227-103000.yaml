@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The comment-anchor release fill locks each source row again when it copies the row, so a comment
+  deleted and republished during the batch cannot leave its earlier owner or document in the index.
+  The kept-list recovery test runs the documented rebuild statements, including resets of
+  completed and interrupted fills.
+time: 2026-12-27T10:30:00Z
+custom:
+  Issue: pr6945

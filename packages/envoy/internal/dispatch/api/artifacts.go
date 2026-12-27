@@ -1509,14 +1509,14 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			const answerType = "text/markdown; charset=utf-8"
 			if requestAPIVersion(r) == apiV2 {
 				tag := versionETag(markdown, filename, answerType)
-				if versionNotModified(w, r, tag, downloadCacheControl) {
+				if versionNotModified(w, r, tag) {
 					return
 				}
 				w.Header().Set("ETag", tag)
 			}
 			w.Header().Set("Content-Type", answerType)
 			w.Header().Set("Content-Disposition", attachmentDisposition(filename))
-			w.Header().Set("Cache-Control", downloadCacheControl)
+			w.Header().Set("Cache-Control", taggedAnswerCacheControl)
 			w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = io.WriteString(w, markdown)

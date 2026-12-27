@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -61,6 +62,7 @@ type callerCredential struct {
 	name    string
 	present func(t *testing.T, request *http.Request)
 	me      map[string]any
+	expiry  string
 }
 
 type callerRig struct {
@@ -203,6 +205,7 @@ func (rig *callerRig) withMe(t *testing.T, credential callerCredential) callerCr
 	if err := json.Unmarshal(response.Body.Bytes(), &credential.me); err != nil || credential.me == nil {
 		t.Fatalf("GET /api/v2/me with %s answered %s, which is no JSON object (%v)", credential.name, response.Body.String(), err)
 	}
+	credential.expiry = response.Header().Get("Dispatch-Token-Expires")
 	return credential
 }
 
@@ -476,6 +479,21 @@ func (walk *callerWalk) judge(t *testing.T, pattern string, row callerRow, probe
 		}
 		if slices.Contains(row.takes, name) {
 			walk.fail(at, "the row takes %s and this request never resolved it (caller_kind=%s): send the row a request that reaches its caller's resolution", name, kind)
+		}
+	}
+	if pattern == "GET /ws/doc/{room}" && credential != nil && credential.name == credentialPersonal {
+		if answer.status != http.StatusSwitchingProtocols {
+			walk.fail(at, "the personal token's document socket did not upgrade")
+		}
+		hostname, err := os.Hostname()
+		if err != nil {
+			t.Fatalf("read the document service's process name: %v", err)
+		}
+		if process := answer.header.Values(docs.ProcessHeader); len(process) != 1 || process[0] != hostname {
+			walk.fail(at, "the upgrade's %s is %q, want one %q", docs.ProcessHeader, process, hostname)
+		}
+		if expiry := answer.header.Values("Dispatch-Token-Expires"); credential.expiry == "" || len(expiry) != 1 || expiry[0] != credential.expiry {
+			walk.fail(at, "the upgrade's Dispatch-Token-Expires is %q, want one %q from the same token's /api/v2/me answer", expiry, credential.expiry)
 		}
 	}
 	if written := accessLineField(line, "bytes"); answer.counted && written != strconv.Itoa(len(answer.body)) {

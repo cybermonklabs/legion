@@ -117,7 +117,7 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 	}
 }
 
-func TestAFileVersionIsCachedForeverAndADocumentVersionIsNot(t *testing.T) {
+func TestAFileVersionAndADocumentVersionArePrivateAndRevalidated(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := fileIssue(t, handler)

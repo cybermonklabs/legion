@@ -55,6 +55,7 @@ begin
   select c.id, c.issue_key, c.anchor->>'artifact_id', c.created_at
     from public.comments c
    where c.id = any(batch) and c.issue_key is not null and c.anchor->>'artifact_id' is not null
+     for share of c nowait
   on conflict (comment_id) do update
     set issue_key = excluded.issue_key, artifact_id = excluded.artifact_id, created_at = excluded.created_at
     where (kept.issue_key, kept.artifact_id, kept.created_at)

@@ -862,12 +862,9 @@ type raisedItem struct {
 // message replies alone, and no message list answers under this watermark, so a message marks
 // nothing.
 //
-// The mark holds each list's watermark row until the transaction commits, and a writer of a
-// comment marks under the same row at its own commit, while it may hold a row this batch takes
-// later: the state row of the next item the batch indexes, an item of another owner where no one
-// owner lock covers the batch, as at the boot's restoration, which holds the copy locks alone. So
-// the batch marks every reply once, in one statement sent after every other statement of the
-// batch (store.WriteBatch.QueueLast), in the order of the replies' lists.
+// The mark records debt; deferred settlement takes the watermark rows in the common kept-value
+// lock order. QueueLast groups the batch's reply invalidations after its block writes, so
+// settlement discovers their final owners and dependencies rather than an intermediate index.
 func queueReplyListsRaise(b *store.WriteBatch, kind ItemKind, itemID string) {
 	if kind != ItemComment && kind != ItemAsk {
 		return

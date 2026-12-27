@@ -511,8 +511,8 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 		renamed                    string
 	}{
 		{"the file inline", fileVersion, taggedAnswerCacheControl, image, renameFile, "renamed-inline.png"},
-		{"the file with download=true", fileVersion + "?download=true", downloadCacheControl, image, renameFile, "renamed-download.png"},
-		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", downloadCacheControl, []byte(markdown),
+		{"the file with download=true", fileVersion + "?download=true", taggedAnswerCacheControl, image, renameFile, "renamed-download.png"},
+		{"the document with download=true", "/api/v2/artifacts/" + document.ID + "/versions/1?download=true", taggedAnswerCacheControl, []byte(markdown),
 			renameDocument, "renamed-notes.md"},
 	} {
 		t.Run(read.name, func(t *testing.T) {

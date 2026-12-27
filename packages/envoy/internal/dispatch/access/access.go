@@ -302,6 +302,16 @@ func RosterSessions(ids, viewerParam string) string {
 	return strings.NewReplacer("$1::text[]", ids, "$2::jsonb", viewerParam+"::jsonb").Replace(rosterSessionsSQL)
 }
 
+// RosterSessionCandidates is the ids argument that applies RosterSessions to agent_roster. It spares
+// the statement a read of the whole roster while rosterSessionsSQL can pass only the viewer's own
+// session. If rosterSessionsSQL admits another session in that state, name it here too: otherwise
+// the answer and its total leave it out with no error.
+func RosterSessionCandidates(viewerParam string) string {
+	return `case when ` + ViewerFlag(viewerParam, "private") +
+		` and not exists (select from session_projects_filled) then array[` + viewerParam + `::jsonb->>'session']` +
+		` else array(select session_id from agent_roster) end`
+}
+
 const rosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id from unnest($1::text[]) as roster(id)

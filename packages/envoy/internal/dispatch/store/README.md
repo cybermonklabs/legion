@@ -580,12 +580,16 @@ The release passes fill source rows written before their triggers were installed
 A fill's persisted keyset cursor advances only with the complete committed batch; a later attempt resumes that cursor.
 The activity and unread fills also visit already-kept keys, and the anchor fill visits already-kept comment IDs, so a rebuild removes rows whose source disappeared.
 
+`agent_roster_keep` uses `work_mem = '64MB'` because the default spills to disk at 22,890 sessions: the measured store took 115 ms with the default and 70 ms with 64 MB.
+`comment_anchor_artifacts` is a table because PostgreSQL 18 cannot use an index-only scan of an index expression, while adding a stored column would lock `comments`.
+
 All deferred kept-value settlement uses one lock order: priority membership, unread-identity guards, comment-dependency guards, sorted activity and unread rows, then comment hydration facts and sorted list marks.
 Each advisory namespace has 256 stripes; a collision adds serialization, not another lock or a global exclusive lock.
 Discovery runs again from a fresh `READ COMMITTED` snapshot after the ordered guards are held.
 If its required stripes or modes grow, a subtransaction releases that attempt's guards and takes the complete larger set again.
 The guards take no source-row locks.
 Writes that owe any kept value refuse higher isolation with SQLSTATE `55000`, since a fixed snapshot cannot see a writer that committed during the wait.
+A session event takes its activity row before its title row: `agent_activity_event_written_settled` sorts before `events_session_title`, so deferred triggers preserve that order.
 
 An unresolved reply-read UUID is still a synchronization identity.
 Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
@@ -616,6 +620,7 @@ The release retries that same batch after a cancellable bounded pause under its 
 Activity, unread, anchor and roster triggers are ordinary triggers, so `session_replication_role = replica` skips them during a bulk load.
 Comment-hydration collectors fire in that mode too.
 After a load that skipped triggers, an explicit `ALTER TABLE ... DISABLE TRIGGER`, or a manual migration rollback, restore the required schema and triggers before rebuilding.
+Restore comment-hydration collectors with `ALTER TABLE ... ENABLE ALWAYS TRIGGER`; plain `ENABLE TRIGGER` does not restore their replica-role behavior.
 The data must not be served by a process that reads these derived tables until rebuilding finishes.
 
 Run the following statements at `READ COMMITTED`, in this order.

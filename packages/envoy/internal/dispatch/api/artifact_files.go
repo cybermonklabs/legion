@@ -115,8 +115,6 @@ func fleetServesFilesFromRows(ctx context.Context, db store.Queryer) (bool, erro
 	return len(bucketless) > 0, nil
 }
 
-const downloadCacheControl = "private, no-cache"
-
 func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifactID, filename string, number int, content []byte, contentType, sha *string, size *int64) {
 	answerType := versionAnswerType(deref(contentType))
 	etag, tagged := deref(sha), sha != nil
@@ -126,7 +124,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			stored = files.SHA256(content)
 		}
 		etag, tagged = versionETag(stored, filename, answerType), true
-		if versionNotModified(w, r, etag, taggedAnswerCacheControl) {
+		if versionNotModified(w, r, etag) {
 			return
 		}
 	}
@@ -215,12 +213,12 @@ func versionETag(stored, filename, contentType string) string {
 	return quotedTag(hash.Sum(sum[:0]))
 }
 
-func versionNotModified(w http.ResponseWriter, r *http.Request, tag, cacheControl string) bool {
+func versionNotModified(w http.ResponseWriter, r *http.Request, tag string) bool {
 	if !ifNoneMatchMatches(r.Header.Values("If-None-Match"), tag) {
 		return false
 	}
 	w.Header().Set("ETag", tag)
-	w.Header().Set("Cache-Control", cacheControl)
+	w.Header().Set("Cache-Control", taggedAnswerCacheControl)
 	w.WriteHeader(http.StatusNotModified)
 	return true
 }

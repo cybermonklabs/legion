@@ -83,7 +83,7 @@ func rosterSizes() listseed.Sizes {
 func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	t.Helper()
 	if name, _, _ := strings.Cut(t.Name(), "/"); s == listPagesTemplate && !slices.Contains(listPagesTests, name) {
-		t.Fatalf("%s opens %s, which TestMain makes before the tests in api_access_cases_test, whose -test.run names LIST_PAGES (BUILD.bazel): add %s to listPagesTests and LIST_PAGES", name, s.key, name)
+		t.Fatalf("%s opens %s, which TestMain makes before the access cases: add %s to listPagesTests and a membership file under api/test_membership/access_cases/", name, s.key, name)
 	}
 	database := storetest.OpenFrom(t, s.key, s.build)
 	t.Logf("%s: listseed.Seed took %v and its %d vacuums (analyze) %v in the template this database is a clone of",

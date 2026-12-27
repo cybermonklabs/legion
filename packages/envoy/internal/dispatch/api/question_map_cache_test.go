@@ -7,7 +7,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
+func TestASourcesQuestionMapIsRevalidatedOnEachUse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "QMC", "A spec with a question", "# Spec\n\nA passage.")

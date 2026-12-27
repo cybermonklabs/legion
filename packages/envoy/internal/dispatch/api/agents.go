@@ -409,16 +409,10 @@ type agentsSeen struct {
 	person    string
 }
 
-// Checking session_projects_filled first avoids reading the whole roster when a private project
-// exists without that marker, because access.RosterSessions then admits only the viewer's own
-// session.
 func agentsSeenIDs(first int) string {
 	viewer := fmt.Sprintf("$%d", first)
-	candidates := `case when ` + access.ViewerFlag(viewer, "private") +
-		` and not exists (select from session_projects_filled) then array[` + viewer + `::jsonb->>'session']` +
-		` else array(select session_id from agent_roster) end`
 	return `select visible.id from (` +
-		access.RosterSessions(candidates, viewer) +
+		access.RosterSessions(access.RosterSessionCandidates(viewer), viewer) +
 		`) visible union ` +
 		ownedPodSessionsSelect(fmt.Sprintf("$%d", first+1), fmt.Sprintf("$%d", first+2), fmt.Sprintf("$%d", first+3))
 }

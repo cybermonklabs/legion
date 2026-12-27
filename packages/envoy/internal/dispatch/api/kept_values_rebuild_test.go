@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -32,33 +34,42 @@ func fillRebuildKeptValues(t *testing.T, database *store.Store) {
 
 func prepareKeptValuesRebuild(t *testing.T, runner frozenRunner) {
 	t.Helper()
-	execAll(t, runner, "prepare the kept-value rebuild",
-		`delete from public.comment_scope_dependencies d
-where not exists (select 1 from public.comments c where c.id = d.comment_id);`,
-		`delete from public.comment_scope_facts f
-where not exists (select 1 from public.comments c where c.id = f.comment_id);`,
-		`delete from public.agent_roster;`,
-		`delete from public.agent_roster_state;`,
-		`insert into public.agent_activity_fill default values
-on conflict (singleton) do update set session_id = '';`,
-		`insert into public.user_agent_unread_fill default values
-on conflict (singleton) do update set login = '', session_id = '';`,
-		`insert into public.comment_anchor_artifacts_fill default values
-on conflict (singleton) do update set id = null;`,
-		`insert into public.comment_scope_facts_fill default values
-on conflict (singleton) do update set id = null;`)
+	const readme, heading = "../store/README.md", "### Rebuild after writes that skipped triggers"
+	text, err := os.ReadFile(readme)
+	if err != nil {
+		t.Fatalf("read the store's rebuild statements: %v", err)
+	}
+	_, section, found := strings.Cut(string(text), "\n"+heading+"\n")
+	if !found {
+		t.Fatalf("%s has no section %q", readme, heading)
+	}
+	section, _, _ = strings.Cut(section, "\n#")
+	_, block, opened := strings.Cut(section, "\n```sql\n")
+	statements, _, closed := strings.Cut(block, "\n```\n")
+	if !opened || !closed {
+		t.Fatalf("%s's section %q has no closed sql block", readme, heading)
+	}
+	if strings.TrimSpace(statements) == "" {
+		t.Fatalf("%s's section %q has an empty sql block", readme, heading)
+	}
+	for statement := range strings.SplitSeq(statements, ";") {
+		if strings.TrimSpace(statement) != "" {
+			execAll(t, runner, "prepare the kept-value rebuild", statement)
+		}
+	}
 }
 
 func TestTheReleaseFillsRebuildKeptValuesAfterSkippedTriggers(t *testing.T) {
 	t.Parallel()
 	const goneLogin = "rebuild-gone"
 	for _, tc := range []struct {
-		name        string
-		replica     bool
-		emptyRoster bool
+		name            string
+		replica         bool
+		emptyRoster     bool
+		advancedCursors bool
 	}{
 		{name: "disabled-triggers/stored-roster"},
-		{name: "disabled-triggers/empty-roster", emptyRoster: true},
+		{name: "disabled-triggers/empty-roster", emptyRoster: true, advancedCursors: true},
 		{name: "replica-writes/stored-roster", replica: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,6 +182,13 @@ func TestTheReleaseFillsRebuildKeptValuesAfterSkippedTriggers(t *testing.T) {
 				}
 			}
 
+			if tc.advancedCursors {
+				execAll(t, database.Pool, "leave each fill's cursor at its last kept key",
+					`insert into public.agent_activity_fill (session_id) select session_id from public.agent_activity order by session_id desc limit 1`,
+					`insert into public.user_agent_unread_fill (login, session_id) select login, session_id from public.user_agent_unread order by login desc, session_id desc limit 1`,
+					`insert into public.comment_anchor_artifacts_fill (id) select comment_id from public.comment_anchor_artifacts order by comment_id desc limit 1`,
+					`insert into public.comment_scope_facts_fill (id) select comment_id from public.comment_scope_facts order by comment_id desc limit 1`)
+			}
 			if tc.replica {
 				prepareKeptValuesRebuild(t, database.Pool)
 			} else {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -155,6 +156,206 @@ func TestTheReleaseAnchorFillRetriesAWholeRefusedBatchAfterTheSourceCommits(t *t
 	}
 }
 
+func TestTheReleaseAnchorFillRefusesAReinsertedSourceMovedAfterItsSourceLock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := anchorFillStore(t)
+	const documentA = "00000000-0000-4000-8000-000000000002"
+	const documentB = "00000000-0000-4000-8000-000000000003"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('FILL-2', 'FILL', 2, 'The moved fill', '{"kind":"user","id":"alice"}', 'b');
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
+		('`+documentA+`', 'FILL-1', 'FILL', 'a', 'A', 'doc', '{"kind":"user","id":"alice"}'),
+		('`+documentB+`', 'FILL-2', 'FILL', 'b', 'B', 'doc', '{"kind":"user","id":"alice"}');
+	`); err != nil {
+		t.Fatalf("create distinct issue and document owners: %v", err)
+	}
+	var definition string
+	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.comment_anchor_artifacts_fill_batch(integer)'::regprocedure)`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	for _, gate := range []struct {
+		marker string
+		key    int
+	}{
+		{"  perform 1 from public.comments c where c.id = any(batch) order by c.id for share nowait;", 729301},
+		{"  delete from public.comment_anchor_artifacts kept\n   where kept.comment_id = any(batch)", 729302},
+	} {
+		if strings.Count(definition, gate.marker) != 1 {
+			t.Fatalf("anchor fill pause marker missing or repeated: %q", gate.marker)
+		}
+		pause := fmt.Sprintf("  perform pg_advisory_xact_lock(hashtext(current_database()), %d);\n", gate.key)
+		definition = strings.Replace(definition, gate.marker, pause+gate.marker, 1)
+	}
+	if _, err := db.Pool.Exec(ctx, definition); err != nil {
+		t.Fatalf("install the two pauses in the isolated database: %v", err)
+	}
+	filling, pid := singleConnection(t, db)
+	fake := FakeClockForTest(filling)
+	fillCtx, cancel := context.WithCancel(ctx)
+	var gates [2]pgx.Tx
+	var writer pgx.Tx
+	var workers sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		for _, gate := range gates {
+			if gate != nil {
+				_ = gate.Rollback(context.Background())
+			}
+		}
+		if writer != nil {
+			_ = writer.Rollback(context.Background())
+		}
+		workers.Wait()
+	})
+	var gatePIDs [2]uint32
+	for index := range gates {
+		var err error
+		gates[index], err = db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gates[index].Exec(ctx, `select pg_advisory_xact_lock(hashtext(current_database()), $1)`, 729301+index); err != nil {
+			t.Fatal(err)
+		}
+		if err := gates[index].QueryRow(ctx, `select pg_backend_pid()`).Scan(&gatePIDs[index]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batchDone := make(chan anchorFillResult, 1)
+	workers.Go(func() {
+		var taken int64
+		err := filling.Pool.QueryRow(fillCtx, `select public.comment_anchor_artifacts_fill_batch($1)`, CommentAnchorArtifactFillBatch).Scan(&taken)
+		batchDone <- anchorFillResult{taken, err}
+	})
+	if result, early := awaitBlockedBy(t, db, gatePIDs[0], pid, batchDone); early {
+		t.Fatalf("batch returned before the pause between selection and source locking: (%d, %v)", result.rows, result.err)
+	}
+	if tag, err := db.Pool.Exec(ctx, `delete from comments where id = $1`, anchorFillLast); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("delete and commit the selected comment before its source lock: (%s, %v)", tag, err)
+	}
+	if err := gates[0].Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if result, early := awaitBlockedBy(t, db, gatePIDs[1], pid, batchDone); early {
+		t.Fatalf("batch returned before the pause between source locking and deletion: (%d, %v)", result.rows, result.err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'FILL-1', '{"kind":"user","id":"alice"}', 'Reinserted.', jsonb_build_object('artifact_id', $2::text))`, anchorFillLast, documentA); err != nil {
+		t.Fatalf("reinsert and commit the unlocked comment in issue and document A: %v", err)
+	}
+	const owners = `select c.issue_key, c.anchor->>'artifact_id', kept.issue_key, kept.artifact_id,
+		c.created_at = kept.created_at
+		from comments c join comment_anchor_artifacts kept on kept.comment_id = c.id where c.id = $1`
+	requireOwner := func(row pgx.Row, issue, document string) {
+		t.Helper()
+		var sourceIssue, sourceDocument, keptIssue, keptDocument string
+		var sameCreated bool
+		if err := row.Scan(&sourceIssue, &sourceDocument, &keptIssue, &keptDocument, &sameCreated); err != nil {
+			t.Fatal(err)
+		}
+		if sourceIssue != issue || sourceDocument != document || keptIssue != issue || keptDocument != document || !sameCreated {
+			t.Fatalf("source=(%s, %s), kept=(%s, %s), same created_at=%t; want both (%s, %s) with equal created_at",
+				sourceIssue, sourceDocument, keptIssue, keptDocument, sameCreated, issue, document)
+		}
+	}
+	requireOwner(db.Pool.QueryRow(ctx, owners, anchorFillLast), "FILL-1", documentA)
+	const projection = `select coalesce(jsonb_agg(to_jsonb(kept) order by comment_id), '[]'::jsonb)::text from comment_anchor_artifacts kept`
+	var before string
+	if err := db.Pool.QueryRow(ctx, projection).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	var err error
+	writer, err = db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writerPID uint32
+	if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := writer.Exec(ctx, `update comments set issue_key = 'FILL-2', anchor = jsonb_build_object('artifact_id', $2::text)
+		where id = $1`, anchorFillLast, documentB); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the reinserted comment and its kept row in issue and document B: (%s, %v)", tag, err)
+	}
+	requireOwner(writer.QueryRow(ctx, owners, anchorFillLast), "FILL-2", documentB)
+	if err := gates[1].Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var refused anchorFillResult
+	testwait.Until(t, "the insert's source lock to refuse the moved comment with SQLSTATE 55P03", func() ([]int32, bool) {
+		select {
+		case refused = <-batchDone:
+			return nil, true
+		default:
+		}
+		var blockers []int32
+		if err := db.Pool.QueryRow(ctx, `select pg_blocking_pids($1)`, int32(pid)).Scan(&blockers); err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(blockers, int32(writerPID)) {
+			t.Fatal("anchor fill queued behind the reinserted comment's writer instead of returning SQLSTATE 55P03")
+		}
+		return blockers, false
+	})
+	if refused.rows != 0 || !ReadSQLState(refused.err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("batch over the reinserted source = (%d, %v), want (0, SQLSTATE %s)", refused.rows, refused.err, pgerrcode.LockNotAvailable)
+	}
+	requireRefusedBatch := func() {
+		t.Helper()
+		var cursor *string
+		var cursors int
+		if err := db.Pool.QueryRow(ctx, `select (select id::text from comment_anchor_artifacts_fill),
+			(select count(*) from comment_anchor_artifacts_fill)`).Scan(&cursor, &cursors); err != nil {
+			t.Fatal(err)
+		}
+		var after string
+		if err := db.Pool.QueryRow(ctx, projection).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if cursor != nil || cursors != 1 || after != before {
+			t.Fatalf("refused batch left cursor=%v, cursor rows=%d, projection=%s; want NULL, 1, %s", cursor, cursors, after, before)
+		}
+		probe, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = probe.Rollback(context.Background()) }()
+		if _, err := probe.Exec(ctx, `select 1 from comments where id = $1 for update nowait`, anchorFillFirst); err != nil {
+			t.Fatalf("refused batch retained its earlier source-row lock: %v", err)
+		}
+	}
+	requireRefusedBatch()
+	done := make(chan anchorFillResult, 1)
+	workers.Go(func() {
+		rows, err := filling.FillCommentAnchorArtifacts(fillCtx)
+		done <- anchorFillResult{rows, err}
+	})
+	awaitAnchorFillPause(t, writer, pid, fake, done)
+	requireRefusedBatch()
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !anchorFillPause(fake, true) {
+		t.Fatal("the retry pause disappeared before the moved source committed")
+	}
+	result := testwait.Receive(t, "the release fill to retry the committed source in issue and document B", done)
+	if result.rows != 2 || result.err != nil {
+		t.Fatalf("release fill = (%d, %v), want (2, nil)", result.rows, result.err)
+	}
+	requireOwner(db.Pool.QueryRow(ctx, owners, anchorFillFirst), "FILL-1", documentA)
+	requireOwner(db.Pool.QueryRow(ctx, owners, anchorFillLast), "FILL-2", documentB)
+	var facts, cursors int
+	if err := db.Pool.QueryRow(ctx, `select (select count(*) from comment_anchor_artifacts),
+		(select count(*) from comment_anchor_artifacts_fill)`).Scan(&facts, &cursors); err != nil {
+		t.Fatal(err)
+	}
+	if facts != 2 || cursors != 0 {
+		t.Fatalf("completed retry left %d facts and %d cursor rows, want 2 and 0", facts, cursors)
+	}
+}
+
 func TestTheReleaseAnchorFillStopsWhileASourceLockRemainsHeld(t *testing.T) {
 	t.Parallel()
 	for _, deadline := range []bool{false, true} {
@@ -302,6 +503,13 @@ func TestTheReleaseAnchorFillUsesTheCursorIndexAcrossGenericPlanBatches(t *testi
 		}
 		if taken != batchSize {
 			t.Fatalf("batch %d took %d comments, want %d", batch, taken, batchSize)
+		}
+		var cursor string
+		if err := conn.QueryRow(ctx, `select id::text from public.comment_anchor_artifacts_fill`).Scan(&cursor); err != nil {
+			t.Fatalf("read the committed cursor after batch %d: %v", batch, err)
+		}
+		if want := uuidOf(lateOffset + batch*batchSize); cursor != want {
+			t.Fatalf("batch %d left cursor %s, want %s", batch, cursor, want)
 		}
 		commentsRead, anchorsRead := after[0]-before[0], after[1]-before[1]
 		t.Logf("batch %d (generic=%t): comments=%d comment_anchor_artifacts=%d", batch, batch == 8, commentsRead, anchorsRead)

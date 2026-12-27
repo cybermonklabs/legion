@@ -1188,7 +1188,7 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	requireUnreadKept(t, rig.database, "a transaction that rolled a settled move and an owed reply back to their savepoints")
 }
 
-func TestASettlementOwingSeedsRefusesAnIsolationAboveReadCommitted(t *testing.T) {
+func TestAWriteOwingKeptValuesRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
 		name      string
