@@ -2039,7 +2039,7 @@ removal), so a record nothing
 moves costs four writes an hour however many listeners sweep it, and never ages out while a pass
 needs it. A role message is one whose topic is the role's, or whose `role` field names it. A pass,
 the relay, the kept lane's walk and an edge listener's frame rule tell it by one read
-(`readRoleFrame`): past a leading UTF-8 byte order mark, the message's top-level fields are split
+(`roleframe.Read`): past a leading UTF-8 byte order mark, the message's top-level fields are split
 by their brackets and strings, at any depth,
 as the plugins' `JSON.parse` splits them, and only its `topic` and `role` fields are read, each by
 its exact key, the last of a repeated key winning. The plugins read `topic` the same way; they
