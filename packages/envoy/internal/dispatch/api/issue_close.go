@@ -415,7 +415,12 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 
 func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, reasons []string) {
 	if !workflow.Plan.TaskForm() {
-		return workflow.UndeliveredPositionalMerges(), nil
+		missing = workflow.UndeliveredPositionalMerges()
+		if len(missing) > 0 {
+			reasons = append(reasons, fmt.Sprintf("Its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
+				strings.Join(missing, ", ")))
+		}
+		return missing, reasons
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
