@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -374,7 +374,7 @@
+ 	}
+ 	var position versions.TaskRunStartsCursor
+ 	if state.plans.ArtifactID == artifactID {
+-		position = state.plans
++		position = versions.TaskRunStartsCursor{}
+ 	}
+ 	for f.fits() {
+ 		next, documents, err := f.search(ctx, position, artifactID)

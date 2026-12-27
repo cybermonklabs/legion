@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -24,7 +24,7 @@
+ const taskRunStartsOwedVersions = `
+ 	from artifact_versions v
+ 	left join public.artifact_version_forms f on f.version_id = v.id
+-	where f.task_run_starts is null
++	where (f.task_run_starts is null or f.task_run_starts = '{}')
+ 	  and coalesce(octet_length(v.markdown), f.text_length, 0) > 0
+ 	  and not exists (select from public.task_run_starts_fill_unreadable u where u.version_id = v.id)`
+ 

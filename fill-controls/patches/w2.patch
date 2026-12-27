@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -218,7 +218,7 @@
+ 			return err
+ 		}
+ 		if artifactID != "" {
+-			plan := len(documents) != 0 && documents[0].Plan
++			plan := false
+ 			documents = nil
+ 			if plan || next.ArtifactID == "" {
+ 				next = versions.TaskRunStartsCursor{}

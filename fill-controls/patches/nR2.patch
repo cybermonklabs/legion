@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -345,7 +345,7 @@
+ 			return true, nil
+ 		}
+ 		after := versions.TaskRunStartsCursor{ArtifactID: owing.artifactID}
+-		if state.cursor.ArtifactID == owing.artifactID && state.cursor.Number < owing.first {
++		if state.cursor.ArtifactID == owing.artifactID {
+ 			after = state.cursor
+ 		}
+ 		for after.ArtifactID != "" {

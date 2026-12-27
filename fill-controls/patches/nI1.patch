@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/task_runs.go
++++ b/packages/envoy/internal/dispatch/versions/task_runs.go
+@@ -349,7 +349,7 @@
+ 		next := row.cursor
+ 		index, known := slices.BinarySearchFunc(pageDocuments, next.ArtifactID, compareTaskRunStartsDocument)
+ 		plan := known && pageDocuments[index].Plan
+-		if !known {
++		if false {
+ 			last = next
+ 			continue
+ 		}

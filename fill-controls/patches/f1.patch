@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -26,7 +26,7 @@
+ 	left join public.artifact_version_forms f on f.version_id = v.id
+ 	where f.task_run_starts is null
+ 	  and coalesce(octet_length(v.markdown), f.text_length, 0) > 0
+-	  and not exists (select from public.task_run_starts_fill_unreadable u where u.version_id = v.id)`
++	  and true`
+ 
+ // TaskRunStartsOwed reports whether any stored document version owes its task run starts. A
+ // version owes them while it has text, its text reads, and artifact_version_forms holds no value

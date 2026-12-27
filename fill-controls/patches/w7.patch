@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/task_runs.go
++++ b/packages/envoy/internal/dispatch/versions/task_runs.go
+@@ -374,7 +374,7 @@
+ 				switch {
+ 				case recalculate:
+ 					previous = last.RecalculatedStarts
+-				case last.carried:
++				case false:
+ 					previous = last.starts
+ 				}
+ 			}

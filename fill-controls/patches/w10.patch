@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/boot_repairs.go
++++ b/packages/envoy/cmd/dispatch/boot_repairs.go
+@@ -109,7 +109,7 @@
+ 			outcome := try(job)
+ 			finished[i] = outcome.finished
+ 			allDone = allDone && outcome.finished
+-			resumed = resumed || !outcome.finished && outcome.progressed
++			resumed = false
+ 		}
+ 		if resumed {
+ 			backoff.Reset()

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -88,7 +88,7 @@
+ 		f.readSize = state.readSize
+ 		var more bool
+ 		switch {
+-		case state.swept:
++		case state.swept && f.fill.Batches > 0:
+ 			more, err = f.refill(ctx, state)
+ 		case state.plans.ArtifactID == "" && !state.plansDone:
+ 			more, err = f.begin(ctx)

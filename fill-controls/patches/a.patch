@@ -1,0 +1,47 @@
+--- a/packages/envoy/cmd/dispatch/release_passes.go
++++ b/packages/envoy/cmd/dispatch/release_passes.go
+@@ -87,6 +87,44 @@
+ 	versionCountsReleasePass: {
+ 		Name: readiness.PassVersionCountsFill,
+ 		Run: func(ctx context.Context, env releasePassEnv) error {
++			tx, err := env.Database.Pool.Begin(ctx)
++			if err != nil {
++				return err
++			}
++			var documents []dispatchversions.TaskRunStartsDocument
++			for position := (dispatchversions.TaskRunStartsCursor{}); ; {
++				found, last, err := dispatchversions.FindTaskRunPlanPage(ctx, tx, position, "", 512)
++				if err != nil {
++					return err
++				}
++				for _, document := range found {
++					if end := len(documents) - 1; end >= 0 && documents[end].ArtifactID == document.ArtifactID {
++						documents[end].Plan = documents[end].Plan || document.Plan
++					} else {
++						documents = append(documents, document)
++					}
++				}
++				if last.ArtifactID == "" {
++					break
++				}
++				position = last
++			}
++			for after := (dispatchversions.TaskRunStartsCursor{}); ; {
++				next, values, err := dispatchversions.ComputeTaskRunStarts(ctx, tx, after, "", documents, 128, func(dispatchversions.TaskRunStartsCursor, string) {})
++				if err != nil {
++					return err
++				}
++				if _, err := dispatchversions.WriteTaskRunStarts(ctx, tx, values); err != nil {
++					return err
++				}
++				if next.ArtifactID == "" {
++					break
++				}
++				after = next
++			}
++			if err := tx.Commit(ctx); err != nil {
++				return err
++			}
+ 			filled, err := store.FillVersionCounts(ctx, env.Database.Pool)
+ 			if err != nil {
+ 				return err

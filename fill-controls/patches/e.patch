@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -502,7 +502,7 @@
+ }
+ 
+ func recordUnreadableTaskRunStarts(ctx context.Context, tx pgx.Tx, found []unreadableTaskRunStarts) ([]unreadableTaskRunStarts, error) {
+-	if len(found) == 0 {
++	if true {
+ 		return nil, nil
+ 	}
+ 	artifacts, numbers, classes := make([]string, len(found)), make([]int, len(found)), make([]string, len(found))

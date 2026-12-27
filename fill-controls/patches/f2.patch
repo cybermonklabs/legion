@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -89,7 +89,7 @@
+ 		var more bool
+ 		switch {
+ 		case state.swept:
+-			more, err = f.refill(ctx, state)
++			f.fill.Ended = true
+ 		case state.plans.ArtifactID == "" && !state.plansDone:
+ 			more, err = f.begin(ctx)
+ 		case !state.plansDone:

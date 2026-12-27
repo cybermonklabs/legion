@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -485,7 +485,10 @@
+ 			return taskRunStartsBatch{}, fmt.Errorf("fill task run starts after version %d of document %q: %w", cursor.Number, cursor.ArtifactID, err)
+ 		}
+ 		slowest = max(slowest, took)
+-		values, cursor = append(values, computed...), next
++		values, cursor = nil, next
++		if _, err := versions.WriteTaskRunStarts(ctx, tx, computed); err != nil {
++			return taskRunStartsBatch{}, err
++		}
+ 		if next.ArtifactID == "" {
+ 			break
+ 		}

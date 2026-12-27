@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -426,7 +426,7 @@
+ 				recalculated = batch.cursor.RecalculatedStarts
+ 			}
+ 		}
+-		if _, err := tx.Exec(ctx, `
++		if _, err := f.pool.Exec(ctx, `
+ 			update public.task_run_starts_fill
+ 			set artifact_id = $1::uuid, number = $2::integer, recalculated_starts = $3::jsonb,
+ 			    swept = swept or $1::uuid is null, read_size = $4`,

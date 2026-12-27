@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/dispatch/boot_repairs.go
++++ b/packages/envoy/cmd/dispatch/boot_repairs.go
+@@ -122,7 +122,7 @@
+ 
+ func tryBootRepair(ctx context.Context, leases duty.Leases, job bootRepairJob, deps *bootRepairDeps) bootRepairOutcome {
+ 	var outcome bootRepairOutcome
+-	duty.Exclusive(ctx, nil, leases, job.name, time.Time{}, 0, func(ctx context.Context) {
++	func(pass func(context.Context)) { pass(ctx) }(func(ctx context.Context) {
+ 		outcome = runBootRepairPass(ctx, clock.Real(), job, deps)
+ 	})
+ 	return outcome

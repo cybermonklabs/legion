@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -318,7 +318,7 @@
+ 		return false, err
+ 	}
+ 	if f.fill.Ended = !owed; !owed {
+-		if state.cursor.ArtifactID == "" && state.plans.ArtifactID == "" {
++		if true {
+ 			return false, nil
+ 		}
+ 		if _, err := f.pool.Exec(ctx, `

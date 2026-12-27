@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -96,6 +96,9 @@
+ 			_, _, err = f.search(ctx, state.plans, "")
+ 			more = err == nil
+ 		default:
++			if f.fill.Batches == 0 {
++				state.cursor = versions.TaskRunStartsCursor{}
++			}
+ 			_, err = f.fillBatch(ctx, state.cursor, nil)
+ 			more = err == nil
+ 		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/task_runs.go
++++ b/packages/envoy/internal/dispatch/versions/task_runs.go
+@@ -108,7 +108,7 @@
+ const extendTaskRunsMaxPage = 128
+ 
+ func extendTaskRuns(ctx context.Context, tx pgx.Tx, artifactID string, selected int, starts map[string]int) error {
+-	for highest, page := selected-1, 8; highest >= 1; highest, page = highest-page, min(page*2, extendTaskRunsMaxPage) {
++	for highest, page := selected-1, 8; highest >= 1; highest, page = highest-page, page*2 {
+ 		lowest := max(highest-page+1, 1)
+ 		reached, err := extendTaskRunsPage(ctx, tx, artifactID, lowest, highest, starts)
+ 		if err != nil || reached != lowest {

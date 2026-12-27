@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/task_runs.go
++++ b/packages/envoy/internal/dispatch/versions/task_runs.go
+@@ -120,7 +120,7 @@
+ 
+ func extendTaskRunsPage(ctx context.Context, tx pgx.Tx, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
+ 	rows, err := readTaskRunStartsBatch(ctx, tx, func(q pgx.Tx, textSQL string) ([]taskRunStartsRow, error) {
+-		return selectExtendTaskRunsPage(ctx, q, artifactID, lowest, highest, textSQL)
++		return selectExtendTaskRunsPage(ctx, tx, artifactID, lowest, highest, TextOf("v"))
+ 	})
+ 	if err != nil {
+ 		return 0, err

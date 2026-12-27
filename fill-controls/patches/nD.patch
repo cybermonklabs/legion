@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/versions/task_runs.go
++++ b/packages/envoy/internal/dispatch/versions/task_runs.go
+@@ -361,7 +361,7 @@
+ 			ids, row.readErr = fillTaskIDs(source, plan)
+ 		}
+ 		if row.readErr != nil {
+-			passOver(next, cmp.Or(pmdoc.RefusalClass(row.readErr), row.readErr.Error()))
++			passOver(next, cmp.Or(row.readErr.Error(), pmdoc.RefusalClass(row.readErr)))
+ 			next.RecalculatedStarts, next.carried = map[string]int{}, true
+ 			last = next
+ 			continue

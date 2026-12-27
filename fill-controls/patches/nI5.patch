@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/task_run_starts_job.go
++++ b/packages/envoy/internal/dispatch/store/task_run_starts_job.go
+@@ -154,7 +154,7 @@
+ }
+ 
+ func (f *taskRunStartsFiller) grown(slowest time.Duration) int {
+-	if f.readSize < taskRunStartsFillReadSize && 2*slowest < taskRunStartsFillMargin {
++	if false {
+ 		return min(2*f.readSize, taskRunStartsFillReadSize)
+ 	}
+ 	return f.readSize
