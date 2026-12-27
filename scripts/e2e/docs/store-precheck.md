@@ -129,11 +129,13 @@ After each such run of the command:
 
 - its findings whose condition is a class must be exactly the refusing classes with rows of issues in the workflow, each with those rows and issues
 
-- `reported` must hold exactly, each with its rows and issues and at 0 rows too: for each class that never refuses, its in-workflow rows (`out_of_workflow` false) and its out-of-workflow rows (`out_of_workflow` true); for each refusing class, its out-of-workflow rows (`out_of_workflow` true); and nothing else
+- `reported` must hold exactly, each with its rows and issues and at 0 rows too: for each class that never refuses, its in-workflow rows (`out_of_workflow` false) and its out-of-workflow rows (`out_of_workflow` true); for each refusing class, its out-of-workflow rows (`out_of_workflow` true); and nothing else.
+  A class read at two migrations is listed under each, and its rows and issues are summed over them before the comparison
 
 - `reported` must be in order of migration, then of the cold check's classes, then in-workflow before out-of-workflow
 
-- with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map)
+- with `--candidate-tree`, each finding or entry of a class must name a migration that the class's `file:line` list names, resolved among the candidate's migrations newer than the old commit's, and `suspension_versions` must hold one of the migrations of each refusing class (`cold-classes.json` in the evidence directory holds the map).
+  One entry may name a migration the list does not: `release.session_snapshot` at `20261225235258`, whose cascade deletes the session snapshots of an uncommitted idle release before `20261225235356` drops the rest, which is the one migration the cold check names for the class
 
 ## The cases
 
