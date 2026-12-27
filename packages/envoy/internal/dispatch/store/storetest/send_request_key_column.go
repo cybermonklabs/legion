@@ -99,7 +99,7 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 }
 
 // releaseOneMigration is whether name is a file of a migration of release 1, one numbered above
-// MovedPostsBaseMigration. Its mirror and its copy of message_send_request_keys need the table the
+// MovedPostsBaseMigration. Its bridge, which reads message_send_request_keys, needs the table the
 // carry of 20261206082611 makes, which the template leaves out, so the template leaves them out
 // too, and the test's Migrate applies them after the carry, in order, as a boot over that release
 // does.

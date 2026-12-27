@@ -14,8 +14,8 @@
 -- The column is added with no default, so every stored row stays null and none is rewritten; the
 -- default comes in a statement of its own and holds for later inserts alone. The release before this
 -- one names its columns in every insert and writes comments of an issue or of a document, so its
--- rows take the default. The copy and the mirror name `message` on a comment they make from a
--- message, and comments_moved_mark on a reply in a moved thread. No write changes a form that is set.
+-- rows take the default. The bridge names `message` on a comment it makes from a message
+-- (message_comments_make, 20261227170104). No write changes a form that is set.
 --
 -- comments_send_key_form_check admits the two values and null, and refuses `comment` on a comment
 -- with no issue and no document, so a writer of a direct post that names no form fails at its

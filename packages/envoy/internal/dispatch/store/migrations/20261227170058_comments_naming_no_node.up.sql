@@ -4,8 +4,8 @@
 -- The index behind the graph census's comment pass, which the block-index tick's object pass runs
 -- (graphcensus.WriteOwedObjectNodes), and behind the backfill's comment pass: each walks the
 -- comments naming no node in batches, by id past the last batch's (graphcensus.CommentRowsStatement):
--- `node_kind is null`, `id > $1`, in id order, 200 at a time. The copy and the mirror write the
--- comment of every message with no node, so a deploy leaves one such comment for every message.
+-- `node_kind is null`, `id > $1`, in id order, 200 at a time. The bridge makes the comment of
+-- every message with no node, so a deploy leaves one such comment for every message.
 -- comments_node_address (20261111043200) serves `node_kind is null` but not the order, and
 -- comments_pkey serves the order but reads every comment that names its node too, so a walk over
 -- either read every comment naming no node, or every comment, for each batch, on every tick that

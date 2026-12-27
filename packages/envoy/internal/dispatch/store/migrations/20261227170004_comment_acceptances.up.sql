@@ -3,10 +3,9 @@
 -- The comments a session took, one row each: a comment is taken at most once, whichever of its
 -- attempts carried it, as message_deliveries_one_acceptance (0054) holds a message to one take. The
 -- take of a direct post inserts the comment's row in the transaction that writes accepted_at
--- (20261227170003) on the attempt, so the primary key refuses a second take. The copy of
--- message_deliveries (store.CopyMovedPosts) and the mirror of an attempt (20261227170020) insert
--- the row for each accepted attempt they carry, so the table holds exactly the comments with an
--- accepted attempt.
+-- (20261227170003) on the attempt, so the primary key refuses a second take. The bridge
+-- (20261227170104) inserts the row for each accepted attempt of a message, also one that the release
+-- before accepts later, so the table holds exactly the comments with an accepted attempt.
 --
 -- A table and not a unique index over comment_deliveries: the table is empty when it is made, so
 -- its key is built at once in this migration's transaction, where an index over the stored attempts,

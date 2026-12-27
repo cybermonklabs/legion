@@ -18,9 +18,8 @@ import (
 )
 
 // The block index of a message that a base build writes and release 1 no longer does: release 1
-// indexes, windows and deletes a moved post as its comment, and the mirror carries what it writes
-// to the message side. A test of the moved posts that needs the base's own write of a message's
-// index - the one the mirror carries the other way - writes it by SQL here, as the base's message
+// indexes and windows a moved post as its comment alone. A test of the moved posts that needs the
+// base's own write of a message's index writes it by SQL here, as the base's message
 // arm of refs wrote it: its block state, its blocks and their links, its windows, and what its
 // delete clears. Each write answers its error rather than failing the test, since it runs in the
 // caller's transaction, which a test that stopped here would leave holding its connection.

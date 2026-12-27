@@ -1,5 +1,5 @@
 -- The schema the release after release 1 of the comment-backed posts leaves, applied over a
--- database at this tree's schema: the mirror's triggers and every function that serves only the
+-- database at this tree's schema: the bridge's triggers and every function that serves only the
 -- message side are dropped, every shared function and view that reads a message table gets a body
 -- that reads comments alone, and then the message tables and the columns that name a message are
 -- dropped. cmd/dispatch's TestTheHeadServesOnTheDroppedSchema boots this tree's server on it, and
@@ -10,34 +10,13 @@
 -- The view graph_edges is rebuilt from its own definition with each top-level arm that names a
 -- message table left out, so a later arm added to it is kept as it is.
 
--- The mirror's triggers on the tables that stay. Those on the message tables go with the tables.
-drop trigger if exists ask_rewrites_mirror on ask_rewrites;
-drop trigger if exists block_grammar_owed_mirror on block_grammar_owed;
-drop trigger if exists comment_block_refs_mirror on comment_block_refs;
-drop trigger if exists comment_block_state_mirror on comment_block_state;
-drop trigger if exists comment_blocks_mirror on comment_blocks;
-drop trigger if exists comment_deliveries_mirror on comment_deliveries;
-drop trigger if exists comment_mentions_mirror on comment_mentions;
-drop trigger if exists comment_send_request_keys_mirror on comment_send_request_keys;
-drop trigger if exists comments_mirror on comments;
-drop trigger if exists going_request_posts_mirror on going_request_posts;
-drop trigger if exists item_person_mentions_mirror on item_person_mentions;
-drop trigger if exists kept_delivery_expiries_mirror on kept_delivery_expiries;
-drop trigger if exists outbox_role_undelivered_notes_mirror on outbox_role_undelivered_notes;
-drop trigger if exists post_body_history_mirror on post_body_history;
-drop trigger if exists refs_decisions_forms_owed_mirror on refs_decisions_forms_owed;
-drop trigger if exists refs_decisions_forms_seed_owed_mirror on refs_decisions_forms_seed_owed;
-drop trigger if exists refs_forms_owed_mirror on refs_forms_owed;
-drop trigger if exists refs_grammar_owed_mirror on refs_grammar_owed;
-drop trigger if exists refs_mirror on refs;
-drop trigger if exists refs_one_source_owed_mirror on refs_one_source_owed;
-drop trigger if exists refs_one_source_seed_owed_mirror on refs_one_source_seed_owed;
-drop trigger if exists refs_result_forms_owed_mirror on refs_result_forms_owed;
-drop trigger if exists refs_store_forms_owed_mirror on refs_store_forms_owed;
-drop trigger if exists request_keys_mirror on request_keys;
-drop trigger if exists user_agent_comment_thread_dismissed_mirror on user_agent_comment_thread_dismissed;
-drop trigger if exists user_issue_state_mirror on user_issue_state;
-drop trigger if exists word_questions_mirror on word_questions;
+-- The bridge's triggers on the tables that stay. Those on the message tables go with the tables.
+drop trigger write_comment_history_of_message on post_body_history;
+drop trigger write_comment_person_of_message on item_person_mentions;
+drop trigger write_comment_source_of_message on going_request_posts;
+drop trigger name_question_comment_of_message on ask_rewrites;
+drop trigger write_message_attempt_of_comment on comment_deliveries;
+drop trigger delete_message_of_comment on comments;
 
 -- graph_edges, its arms over messages, message_blocks and message_block_refs left out.
 do $$
@@ -210,9 +189,6 @@ create or replace function item_blocks_owe()
  language plpgsql
 as $function$
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   if tg_argv[0] = 'comment' then
     insert into comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, now(), now())
     on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
@@ -277,9 +253,6 @@ create or replace function refs_decisions_forms_relay()
  language plpgsql
 as $function$
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   insert into refs_decisions_forms_owed (kind, id)
   select gone.kind, gone.id from gone
   where exists (
@@ -299,9 +272,6 @@ create or replace function refs_result_forms_relay()
  language plpgsql
 as $function$
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   insert into refs_result_forms_owed (kind, id)
   select gone.kind, gone.id from gone
   where exists (
@@ -321,9 +291,6 @@ create or replace function refs_store_forms_relay()
  language plpgsql
 as $function$
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
-    return null;
-  end if;
   insert into refs_store_forms_owed (kind, id)
   select gone.kind, gone.id from gone
   where exists (
@@ -343,14 +310,6 @@ create or replace function refs_one_source_relay()
  language plpgsql
 as $function$
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
-    insert into refs_one_source_owed (kind, id)
-    select gone.kind, gone.id from gone
-    where gone.kind = 'comment'
-      and exists (select 1 from comments c where c.id = gone.id and c.issue_key is null and c.artifact_id is null)
-    on conflict (kind, id) do nothing;
-    return null;
-  end if;
   insert into refs_one_source_owed (kind, id)
   select gone.kind, gone.id from gone
   where exists (
@@ -396,82 +355,17 @@ alter table ask_rewrites drop column question_message;
 alter table outbox_role_undelivered_notes drop column message_id;
 alter table item_person_mentions drop column message_id;
 
--- The mirror's functions, and every function that served only the message side.
-drop function if exists ask_rewrites_mirror();
-drop function if exists comment_block_refs_mirror();
-drop function if exists comment_block_state_mirror();
-drop function if exists comment_blocks_mirror();
-drop function if exists comment_deliveries_mirror();
-drop function if exists comment_mentions_mirror();
-drop function if exists comment_send_request_keys_mirror();
-drop function if exists comments_mirror();
-drop function if exists going_request_posts_mirror();
-drop function if exists item_person_mentions_mirror();
-drop function if exists kept_delivery_expiries_mirror();
-drop function if exists message_block_refs_mirror();
-drop function if exists message_block_state_mirror();
-drop function if exists message_blocks_mirror();
-drop function if exists message_deliveries_mirror();
-drop function if exists message_send_request_keys_mirror();
-drop function if exists messages_mirror();
-drop function if exists outbox_role_undelivered_notes_mirror();
-drop function if exists post_body_history_mirror();
-drop function if exists refs_mirror();
-drop function if exists request_keys_mirror();
-drop function if exists user_agent_comment_thread_dismissed_mirror();
-drop function if exists user_agent_thread_dismissed_mirror();
-drop function if exists user_issue_state_mirror();
-drop function if exists word_questions_mirror();
-drop function if exists mirror_owed_queue();
-drop function if exists mirror_armed();
-drop function if exists mirror_ask_rewrite(uuid, text);
-drop function if exists mirror_carried_inserted(uuid);
-drop function if exists mirror_carried_revision(uuid, boolean);
-drop function if exists mirror_carry_comment(uuid);
-drop function if exists mirror_carry_message(uuid);
-drop function if exists mirror_comment_block_ref_to_message(uuid, text, text, text, text);
-drop function if exists mirror_comment_block_state_to_message(uuid);
-drop function if exists mirror_comment_block_to_message(uuid, text);
-drop function if exists mirror_comment_delivery_to_message(uuid, text, integer);
-drop function if exists mirror_comment_dismissal_to_message(uuid, text);
-drop function if exists mirror_comment_history_to_message(uuid, timestamptz, jsonb);
-drop function if exists mirror_comment_mentions_to_message(uuid);
-drop function if exists mirror_comment_ref_to_message(uuid, text, text);
-drop function if exists mirror_comment_send_key_to_message(uuid);
-drop function if exists mirror_comment_target(uuid);
-drop function if exists mirror_comment_to_message(uuid);
-drop function if exists mirror_enter();
-drop function if exists mirror_going_post(uuid, uuid, text);
-drop function if exists mirror_issue_pins(text, text, jsonb, jsonb);
-drop function if exists mirror_kept_expiry(text, text, text, uuid);
-drop function if exists mirror_leave(text);
-drop function if exists mirror_message_block_ref_to_comment(uuid, text, text, text, text);
-drop function if exists mirror_message_block_state_to_comment(uuid);
-drop function if exists mirror_message_block_to_comment(uuid, text);
-drop function if exists mirror_message_carried_role(uuid);
-drop function if exists mirror_message_delivery_to_comment(uuid, integer);
-drop function if exists mirror_message_dismissal_to_comment(uuid, text);
-drop function if exists mirror_message_history_to_comment(uuid, timestamptz, jsonb);
-drop function if exists mirror_message_mention(uuid);
-drop function if exists mirror_message_owner(uuid);
-drop function if exists mirror_message_ref_to_comment(uuid, text, text);
-drop function if exists mirror_message_send_key_to_comment(uuid);
-drop function if exists mirror_message_to_comment(uuid);
-drop function if exists mirror_move_owner(uuid, text);
-drop function if exists mirror_note_block_text(uuid, integer, text, text);
-drop function if exists mirror_note_revision_body(uuid, integer, text);
-drop function if exists mirror_owed(text, text, uuid);
-drop function if exists mirror_person_mention(uuid, text, text);
-drop function if exists mirror_request_key(text, text);
-drop function if exists mirror_role_note(bigint, text, text);
-drop function if exists mirror_thread_head(uuid);
-drop function if exists mirror_word_question(text, text);
+-- The bridge's functions, and every function that served only the message side.
+drop function write_comment_of_message(), write_comment_history_of_message(), write_comment_person_of_message(),
+  write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
+  write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),
+  name_question_comment_of_message(), comment_message_delete(uuid, timestamptz, jsonb),
+  message_comment_delete(uuid, timestamptz, jsonb), message_thread_takes_session(uuid), message_comments_make(uuid[]),
+  message_thread_role(uuid), message_thread_session(uuid), message_thread_head(uuid), message_bridge_enter();
 drop function if exists backlink_mark_message_block_refs();
 drop function if exists backlink_mark_message_blocks();
 drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();
 drop function if exists refs_forms_owe_deleted_message_block_refs();
 drop function if exists user_agent_thread_dismissed_clear();
-drop function if exists import_post_attempt(uuid, integer);
-drop function if exists validate_message_attempt_pair();
 drop function if exists messages_scope_marks();
 drop function if exists user_threads_message();

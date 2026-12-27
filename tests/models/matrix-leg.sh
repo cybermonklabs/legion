@@ -1,34 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] [--property <name>]... | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <agentsession/part>...'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh part <models> <model>/<leg> | matrix-leg.sh validate <models> <tool rows> <agentsession/part>...'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
 
 case $mode in
   run)
-    [[ $# -ge 1 ]] || {
+    [[ $# -ge 1 && $# -le 2 && ${2:-ci} =~ ^(ci|deep)$ ]] || {
       echo "matrix-leg.sh: $usage" >&2
       exit 2
     }
     id=$1
-    shift
-    depth=ci
-    if [[ ${1:-} =~ ^(ci|deep)$ ]]; then
-      depth=$1
-      shift
-    fi
-    properties=()
-    while [[ $# -gt 0 ]]; do
-      [[ $# -ge 2 && $1 == --property && -n ${2:-} && ${2:-} != -* ]] || {
-        echo "matrix-leg.sh: $usage" >&2
-        exit 2
-      }
-      properties+=(--property "$2")
-      shift 2
-    done
-    legs=$("$models" select --depth "$depth" "--model=${id%%/*}" "${properties[@]}")
+    depth=${2:-ci}
+    legs=$("$models" select --depth "$depth" "--model=${id%%/*}")
     leg=$(jq -c --arg id "$id" '[.[] | select(.id == $id)] | if length == 1 then .[0] else empty end' <<<"$legs")
     if [[ -z $leg ]]; then
       echo "matrix-leg.sh: models select --depth $depth --model=${id%%/*} gives no single leg $id: $legs" >&2
@@ -48,7 +34,7 @@ case $mode in
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT
     fi
-    command+=("${properties[@]}" --jobs "$jobs")
+    command+=(--jobs "$jobs")
     ;;
   part)
     [[ $# -eq 1 ]] || {

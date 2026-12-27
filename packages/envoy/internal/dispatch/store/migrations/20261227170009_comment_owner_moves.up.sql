@@ -1,7 +1,7 @@
 -- 20261227170009_comment_owner_moves.up.sql
 --
 -- One row per comment whose owner a trigger set for an earlier build's write: when that build's
--- relay sends a carried post to a role and names the session that took it, the mirror sets the
+-- relay sends a message to a role and names the session that took it, the bridge sets the
 -- comment's direct_session_id in the same transaction and records the move here, since a trigger
 -- writes no graph node. The comment pass of the graph census reads these rows each tick, restates
 -- each such comment's node with its conversation's parties, and deletes the row in the same

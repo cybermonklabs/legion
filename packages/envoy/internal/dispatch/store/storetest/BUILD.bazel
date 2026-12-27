@@ -6,7 +6,6 @@ workspace_sources(name = "tree")
 go_library(
     name = "storetest",
     srcs = [
-        "attempt_history.go",
         "base_message_index.go",
         "causes.go",
         "check_rows.go",
@@ -105,14 +104,4 @@ go_test(
 exports_files(
     ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["moved_posts.go"],
-    visibility = [
-        "//packages/envoy/internal/dispatch/store/postmirror:__pkg__",
-        "//tests/models:__pkg__",
-        "//tools/models/internal/runner:__pkg__",
-    ],
 )

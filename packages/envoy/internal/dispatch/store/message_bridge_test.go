@@ -1,0 +1,404 @@
+package store_test
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// messageBridge writes to both records of a post as the two builds do, by the statements each one
+// runs, on a database at this tree's schema: the release before writes messages, this one comments.
+// Each function that a migration of this release makes runs with an empty search_path there, as a
+// data-only restore runs the triggers of the rows it writes, so a name one leaves without its schema
+// fails the write that reaches it.
+type messageBridge struct {
+	*testing.T
+	database *store.Store
+}
+
+const bridgeIssue = "BRIDGE-1"
+
+func newMessageBridge(t *testing.T) *messageBridge {
+	t.Helper()
+	b := &messageBridge{T: t, database: storetest.Open(t)}
+	b.exec(queryOne[string](t, context.Background(), b.database, "the search_path of each function", `
+		select string_agg(format('alter routine %s set search_path = %s', p.oid::regprocedure,
+			case when p.proname = any($1) then '""' else 'public' end), ';')
+		from pg_proc p join pg_language l on l.oid = p.prolang
+		where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('plpgsql', 'sql')
+		  and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`,
+		functionsOfThisRelease(t)))
+	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
+	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
+	return b
+}
+
+var madeFunction = regexp.MustCompile(`(?m)^create (?:or replace )?function (\w+)\(`)
+
+func functionsOfThisRelease(t *testing.T) []string {
+	t.Helper()
+	files, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, file := range files {
+		digits, _, _ := strings.Cut(strings.TrimPrefix(file, "migrations/"), "_")
+		if version, err := strconv.Atoi(digits); err != nil || version <= storetest.MovedPostsBaseMigration {
+			continue
+		}
+		text, err := fs.ReadFile(store.Migrations(), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, made := range madeFunction.FindAllStringSubmatch(string(text), -1) {
+			names = append(names, made[1])
+		}
+	}
+	if !slices.Contains(names, "message_comments_make") {
+		t.Fatalf("the functions this release's migrations make are %q, want the bridge's among them", names)
+	}
+	return names
+}
+
+func (b *messageBridge) exec(statement string, args ...any) {
+	b.Helper()
+	if _, err := b.database.Pool.Exec(context.Background(), statement, args...); err != nil {
+		b.Fatalf("%s: %v", statement, err)
+	}
+}
+
+// message writes a message of the release before and answers its id: a person's to target on issue,
+// or a session's answer where to is set.
+func (b *messageBridge) message(issue, target any, body, to string) string {
+	b.Helper()
+	id := uuid.NewString()
+	author, parent := `{"kind":"user","id":"alice"}`, any(nil)
+	if to != "" {
+		author, parent = `{"kind":"session","id":"s1"}`, to
+	}
+	b.exec(`insert into messages (id, issue_key, author, body, target, in_reply_to) values ($1, $2, $3, $4, $5, $6)`,
+		id, issue, author, body, target, parent)
+	return id
+}
+
+func (b *messageBridge) attempt(message string, attempt int, session, state string) {
+	b.Helper()
+	b.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, $2, 'steer', $3, $4)`,
+		message, attempt, session, state)
+}
+
+func (b *messageBridge) want(what, want, sql string, args ...any) {
+	b.Helper()
+	if got := queryOne[string](b.T, context.Background(), b.database, what, `select coalesce((`+sql+`)::text, 'null')`, args...); got != want {
+		b.Errorf("%s: %q, want %q", what, got, want)
+	}
+}
+
+const (
+	commentBody     = `select body from comments where id = $1`
+	messageBody     = `select body from messages where id = $1`
+	commentAttempts = `select string_agg(target || ' ' || attempt || ' ' || state || coalesce(' ' || accepted_as, '') || case when withdrawn_at is null then '' else ' withdrawn' end, ', ' order by target, attempt)
+		from comment_deliveries where comment_id = $1`
+	messageAttempts = `select string_agg(attempt || ' ' || state || coalesce(' ' || accepted_as, '') || case when withdrawn_at is null then '' else ' withdrawn' end, ', ' order by attempt)
+		from message_deliveries where message_id = $1`
+)
+
+// If this test fails because it is brittle, delete it.
+func TestAMessageOfTheReleaseBeforeIsACommentAtOnce(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	root := b.message(bridgeIssue, "session:s1", "A question.", "")
+	b.attempt(root, 1, "s1", "sent")
+	reply := b.message(bridgeIssue, nil, "An answer.", root)
+	b.want("the comment", "A question.", commentBody, root)
+	b.want("its mention", "session:s1 steer", `select target || ' ' || delivery from comment_mentions where comment_id = $1`, root)
+	b.want("its attempt", "session:s1 1 sent", commentAttempts, root)
+	b.want("the answer's thread", root, `select reply_to from comments where id = $1 and answers = reply_to`, reply)
+	b.want("the index the comment owes", "true", `select owed_at is not null and windows_owed_at is not null from comment_block_state where comment_id = $1`, root)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnEditOfTheReleaseBeforeKeepsTheTextItReplaces(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(bridgeIssue, "session:s1", "First.", "")
+	b.exec(`update comments set body = 'Edited in this release.', edited_at = now() where id = $1`, id)
+	b.want("the message after this release's edit", "First.", messageBody, id)
+	b.exec(`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_at)
+		values ($1::uuid, 'b1', 'message/' || $1::text || '#b1', 0, 'paragraph', 'x', 'First.', now(), now(), now())`, id)
+	b.want("the blocks the older index put on the comment", "0", `select count(*) from comment_blocks where comment_id = $1`, id)
+	b.exec(`insert into post_body_history (message_id, body, edited_by) values ($1, 'First.', '{"kind":"user","id":"alice"}')`, id)
+	b.exec(`update messages set body = 'Edited in the release before.', edited_at = now() where id = $1`, id)
+	b.want("the comment", "Edited in the release before.", commentBody, id)
+	b.want("the comment's history", "Edited in this release.", `select string_agg(body, ', ' order by id) from post_body_history where comment_id = $1`, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASecondAnswerBecomesAReply(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(bridgeIssue, "session:s1", "A question.", "")
+	b.attempt(id, 1, "s1", "sent")
+	first := uuid.NewString()
+	b.exec(`insert into comments (id, issue_key, author, body, answers, reply_to) values ($1, 'BRIDGE-1', '{"kind":"session","id":"s1"}', 'The first.', $2, $2)`, first, id)
+	b.exec(`update comment_deliveries set reply_id = $2, command_outcome = 'done' where comment_id = $1`, id, first)
+	b.want("the answer the message's attempt names", "null", `select reply_id from message_deliveries where message_id = $1`, id)
+	second := b.message(bridgeIssue, nil, "The second.", id)
+	b.exec(`update message_deliveries set reply_id = $2, command_outcome = 'failed' where message_id = $1`, id, second)
+	b.want("the answer the comment's attempt names", first+" done", `select reply_id || ' ' || command_outcome from comment_deliveries where comment_id = $1`, id)
+	b.want("the second answer", "The second.", `select body from comments where id = $1 and answers = $2::uuid`, second, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADeleteCrossesBothWaysAndLeavesNoText(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	const secret = "A sentence that somebody deletes."
+	leftOnTheComment := `select count(*) from (
+		select body as held from comments where id = $1 union all select excerpt from comment_blocks where comment_id = $1
+		union all select text from comment_block_texts where comment_id = $1
+		union all select text_snapshot from embeddings where id like 'comment/' || $1::text || '#%'
+		union all select excerpt_text from refs where from_kind = 'comment' and from_id = $1::text) stored where held like '%somebody deletes%'`
+	seed := func() string {
+		id := b.message(bridgeIssue, "session:s1", secret, "")
+		b.exec(`insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), 1, now())`, id, secret)
+		b.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, 'b1', 1, $2)`, id, secret)
+		b.exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/' || $1::text || '#b1', $2, 'x')`, id, secret)
+		b.exec(`insert into refs (from_kind, from_id, to_kind, to_id, excerpt_text) values ('comment', $1::text, 'issue', 'BRIDGE-1', $2)`, id, secret)
+		return id
+	}
+	older := seed()
+	b.want("the places that hold the text", "5", leftOnTheComment, older)
+	b.exec(`update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, older)
+	b.want("the places that hold the text after the older build's delete", "0", leftOnTheComment, older)
+	b.want("the comment's delete mark", "true", `select deleted_at is not null and deleted_by is not null from comments where id = $1`, older)
+
+	newer := seed()
+	b.exec(`insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, created_at, made_at, changed_at)
+		values ($1::uuid, 'b1', 'message/' || $1::text || '#b1', 0, 'paragraph', 'x', $2, now(), now(), now())`, newer, secret)
+	b.exec(`insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', 'message/' || $1::text || '#b1', $2, 'x')`, newer, secret)
+	b.exec(`update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, newer)
+	b.want("the places of the message that hold the text", "0", `select count(*) from (
+		select body as held from messages where id = $1 union all select excerpt from message_blocks where message_id = $1
+		union all select text_snapshot from embeddings where id like 'message/' || $1::text || '#%') stored where held like '%somebody deletes%'`, newer)
+	b.want("the message's delete mark", "true", `select deleted_at is not null and deleted_by is not null from messages where id = $1`, newer)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnAttemptAtTheMessagesTargetHasOneNumberInBothBuilds(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(bridgeIssue, "session:s1", "A question.", "")
+	b.attempt(id, 1, "s1", "pending")
+	b.exec(`update message_deliveries set state = 'sent', envelope_id = 'e1' where message_id = $1`, id)
+	b.exec(`update comment_deliveries set accepted_at = now(), accepted_as = 'user_turn' where comment_id = $1`, id)
+	b.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'session:s1', 2, 'btw', 'pending')`, id)
+	b.exec(`update comment_deliveries set withdrawn_at = now(), state = 'failed' where comment_id = $1 and attempt = 2`, id)
+	b.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, 'session:s2', 'steer')`, id)
+	b.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'session:s2', 1, 'steer', 'sent')`, id)
+	b.want("the comment's attempts", "session:s1 1 sent user_turn, session:s1 2 failed withdrawn, session:s2 1 sent", commentAttempts, id)
+	b.want("the message's attempts", "1 sent user_turn, 2 failed withdrawn", messageAttempts, id)
+	b.attempt(id, 3, "s1", "pending")
+	b.want("the comment's attempts after the older build's third", "session:s1 1 sent user_turn, session:s1 2 failed withdrawn, session:s1 3 pending, session:s2 1 sent", commentAttempts, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAPostIsTakenOnceWhicheverBuildTakesIt(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	taken := `select count(*) from comment_acceptances where comment_id = $1`
+	older := b.message(nil, "session:s1", "Taken in the release before.", "")
+	b.attempt(older, 1, "s1", "sent")
+	b.want("the takes before one", "0", taken, older)
+	b.exec(`update message_deliveries set accepted_at = now(), accepted_as = 'user_turn' where message_id = $1`, older)
+	b.want("the takes after the release before's", "1", taken, older)
+	b.want("the comment's attempt", "session:s1 1 sent user_turn", commentAttempts, older)
+
+	newer := b.message(nil, "session:s1", "Taken in this release.", "")
+	b.attempt(newer, 1, "s1", "sent")
+	b.exec(`with take as (insert into comment_acceptances (comment_id) values ($1))
+		update comment_deliveries set accepted_at = now(), accepted_as = 'user_turn' where comment_id = $1`, newer)
+	b.want("the message's attempt", "1 sent user_turn", messageAttempts, newer)
+	b.attempt(newer, 2, "s1", "sent")
+	if _, err := b.database.Pool.Exec(context.Background(), `update message_deliveries set accepted_at = now(), accepted_as = 'user_turn'
+		where message_id = $1 and attempt = 2`, newer); !store.ReadSQLState(err).Is("23505") {
+		t.Errorf("the release before's take of a post this release took ended with %v, want a unique violation", err)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARowThatNamesAMessageNamesItsComment(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(bridgeIssue, nil, "Named by others.", "")
+	b.exec(`insert into message_send_request_keys (message_id, send_request_key) values ($1, 'send-1')`, id)
+	b.want("the key of the send", "send-1", `select send_request_key from comment_send_request_keys where comment_id = $1`, id)
+	b.exec(`insert into item_person_mentions (message_id, login, writer) values ($1, 'alice', '{"kind":"session","id":"s1"}')`, id)
+	b.want("the person it names", "alice", `select login from item_person_mentions where comment_id = $1`, id)
+	b.exec(`with request as (insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}', 'BRIDGE', 'words', now() + interval '1 day') returning id)
+		insert into going_request_posts (request_id, message_id) select id, $1 from request`, id)
+	b.want("the source of a side question", "true",
+		`select c.request_id = m.request_id from going_request_posts c, going_request_posts m where c.comment_id = $1 and m.message_id = $1`, id)
+	b.exec(`with ask as (insert into asks (issue_key, author, question) values ('BRIDGE-1', '{"kind":"session","id":"s1"}', 'Ship it?') returning id)
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_message)
+		select id, gen_random_uuid(), 'rewriting', '{"kind":"session","id":"s1"}', '{}', $1 from ask`, id)
+	b.want("the question of a rewrite", id, `select question_comment from ask_rewrites where question_message = $1`, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTwoBuildsCannotOpenOneAttempt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	b := newMessageBridge(t)
+	id := b.message(nil, "session:s1", "A question.", "")
+	b.attempt(id, 1, "s1", "sent")
+	older, err := b.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the older build's Retry: %v", err)
+	}
+	defer func() { _ = older.Rollback(ctx) }()
+	if _, err := older.Exec(ctx, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'steer', 's1', 'pending')`, id); err != nil {
+		t.Fatalf("the older build's Retry: %v", err)
+	}
+	refused := make(chan error, 1)
+	go func() {
+		_, err := b.database.Pool.Exec(ctx, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'session:s1', 2, 'btw', 'pending')`, id)
+		refused <- err
+	}()
+	awaitLockWaits(t, ctx, b.database, 1)
+	if err := older.Commit(ctx); err != nil {
+		t.Fatalf("commit the older build's Retry: %v", err)
+	}
+	if err := testwait.Receive(t, "the end of this release's Retry", refused); !store.ReadSQLState(err).Is("23505") {
+		t.Errorf("this release's Retry under the same number ended with %v, want a unique violation", err)
+	}
+	b.want("the attempts", "1 sent, 2 pending", messageAttempts, id)
+	b.want("the mode of the second", "steer", `select delivery from comment_deliveries where comment_id = $1 and attempt = 2`, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASessionsAnswerBringsBackADismissedConversation(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(nil, "session:s1", "Hello.", "")
+	b.exec(`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, id)
+	b.message(nil, "session:s1", "Hello back.", id)
+	dismissed := `select count(*) from user_agent_comment_thread_dismissed where comment_id = $1`
+	b.want("the dismissals after the answer", "0", dismissed, id)
+	b.exec(`insert into user_agent_thread_dismissed (message_id, login, dismissed_at) values ($1, 'alice', now())`, id)
+	b.want("the dismissals after the older build's", "1", dismissed, id)
+	b.exec(`delete from user_agent_thread_dismissed where message_id = $1`, id)
+	b.want("the dismissals after it took its own back", "0", dismissed, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARolesThreadTakesTheFirstSessionItReaches(t *testing.T) {
+	t.Parallel()
+	b := newMessageBridge(t)
+	id := b.message(nil, "role:reviewer", "To the reviewer.", "")
+	b.attempt(id, 1, "", "pending")
+	session := `select direct_session_id from comments where id = $1`
+	b.want("the session before the role is reached", "null", session, id)
+	b.exec(`update message_deliveries set session_id = 's9', state = 'sent' where message_id = $1`, id)
+	b.want("the session the role's attempt reached", "s9", session, id)
+	b.attempt(id, 2, "s10", "sent")
+	b.want("the session after another holder's attempt", "s9", session, id)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAWriteThatMeetsAnOpenCopyBatchReachesTheComment(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	b := newMessageBridge(t)
+	copied := `select count(*) from comments where moved`
+	// The release before wrote these before the triggers stood.
+	b.exec(`alter table messages disable trigger write_comment_of_message`)
+	b.exec(`alter table message_deliveries disable trigger write_comment_attempt_of_message`)
+	b.exec(`alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message`)
+	ids := make([]string, 6)
+	for index := range ids {
+		ids[index] = b.message(nil, "session:s1", fmt.Sprintf("Message %d.", index), "")
+		b.attempt(ids[index], 1, "s1", "pending")
+	}
+	b.exec(`insert into user_agent_thread_dismissed (message_id, login, dismissed_at) values ($1, 'alice', now())`, ids[4])
+	b.exec(`alter table messages enable trigger write_comment_of_message`)
+	b.exec(`alter table message_deliveries enable trigger write_comment_attempt_of_message`)
+	b.exec(`alter table user_agent_thread_dismissed enable trigger write_comment_dismissal_of_message`)
+	b.want("the comments before the copy", "0", copied)
+
+	batch, err := b.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy batch: %v", err)
+	}
+	defer func() { _ = batch.Rollback(ctx) }()
+	if _, err := batch.Exec(ctx, `select message_comments_make(array(select id from messages))`); err != nil {
+		t.Fatalf("the copy batch: %v", err)
+	}
+	writes := []struct {
+		sql  string
+		args []any
+	}{
+		{`with replaced as (insert into post_body_history (message_id, body, edited_by) values ($1, 'Message 0.', '{}'))
+			update messages set body = 'Edited.', edited_at = now() where id = $1`, []any{ids[0]}},
+		{`update message_deliveries set state = 'sent' where message_id = $1`, []any{ids[1]}},
+		{`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', 's1', 'pending')`, []any{ids[2]}},
+		{`update messages set body = '', deleted_at = now(), deleted_by = '{}' where id = $1`, []any{ids[3]}},
+		{`delete from user_agent_thread_dismissed where message_id = $1`, []any{ids[4]}},
+		{`insert into messages (author, body, target, in_reply_to) values ('{"kind":"session","id":"s1"}', 'An answer.', 'session:s1', $1)`, []any{ids[5]}},
+	}
+	ended := make(chan error, len(writes))
+	for _, write := range writes {
+		connection, err := pgx.ConnectConfig(ctx, b.database.Pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("connect the older build: %v", err)
+		}
+		go func() {
+			defer connection.Close(ctx)
+			_, err := connection.Exec(ctx, write.sql, write.args...)
+			ended <- err
+		}()
+	}
+	awaitLockWaits(t, ctx, b.database, len(writes))
+	if err := batch.Commit(ctx); err != nil {
+		t.Fatalf("commit the copy batch: %v", err)
+	}
+	for range writes {
+		if err := testwait.Receive(t, "a write of the older build", ended); err != nil {
+			t.Errorf("a write of the older build: %v", err)
+		}
+	}
+	b.want("the edited comment", "Edited.", commentBody, ids[0])
+	b.want("its history", "Message 0.", `select string_agg(body, ', ') from post_body_history where comment_id = $1`, ids[0])
+	b.want("the settled attempt", "session:s1 1 sent", commentAttempts, ids[1])
+	b.want("the second attempt", "session:s1 1 pending, session:s1 2 pending", commentAttempts, ids[2])
+	b.want("the deleted comment", "", commentBody, ids[3])
+	b.want("the dismissal taken back", "0", `select count(*) from user_agent_comment_thread_dismissed where comment_id = $1`, ids[4])
+	b.want("the answer", "An answer.", `select body from comments where answers = $1::uuid`, ids[5])
+	b.want("the comments after the copy", "7", copied)
+}
+
+// awaitLockWaits waits until count sessions of the test's database wait for a lock.
+func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, count int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d writes to wait for a lock", count), func() (int, bool) {
+		waiting := queryOne[int](t, ctx, database, "the sessions that wait for a lock",
+			`select count(*)::int from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)
+		return waiting, waiting >= count
+	})
+}

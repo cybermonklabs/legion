@@ -1,5 +1,3 @@
--- The rollback an operator runs by hand: no comment is then marked a moved post, and every reader
--- of the mark reads none.
-drop trigger comments_moved_mark on comments;
-drop function comments_moved_mark();
+-- The rollback an operator runs by hand: no comment is then marked as the comment of a message, and
+-- every reader of the mark reads none.
 alter table comments drop column moved;

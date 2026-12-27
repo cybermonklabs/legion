@@ -11,9 +11,9 @@
 --                        its foreign key to broadcasts.
 --   broadcast_position   the copy's place among the broadcast's recipients, as
 --                        messages.broadcast_position (0052).
---   carried_role         `role:<name>` on a message to a role that the copy or the mirror carried
---                        to the comment side, and nothing on any other row. Only they write it,
---                        and it stays once the post has its owner.
+--   carried_role         `role:<name>` on the comment the bridge makes of a message to a role with
+--                        no issue, and nothing on any other row. Only the bridge writes it, and it
+--                        stays once the post has its owner.
 --
 -- comments_one_owner_or_session admits exactly one of issue_key, artifact_id and
 -- direct_session_id, or none of them on a row that carried_role marks: a message to a role that no

@@ -1,0 +1,19 @@
+-- The rollback an operator runs by hand, once no build that writes messages serves beside this
+-- release: a message and its comment are then two records that no write keeps together.
+drop trigger write_comment_of_message on messages;
+drop trigger write_comment_history_of_message on post_body_history;
+drop trigger write_comment_person_of_message on item_person_mentions;
+drop trigger write_comment_attempt_of_message on message_deliveries;
+drop trigger write_message_attempt_of_comment on comment_deliveries;
+drop trigger delete_message_of_comment on comments;
+drop trigger write_comment_dismissal_of_message on user_agent_thread_dismissed;
+drop trigger write_comment_send_key_of_message on message_send_request_keys;
+drop trigger write_comment_source_of_message on going_request_posts;
+drop trigger name_question_comment_of_message on ask_rewrites;
+drop function write_comment_of_message(), write_comment_history_of_message(), write_comment_person_of_message(),
+  write_comment_attempt_of_message(), write_message_attempt_of_comment(), delete_message_of_comment(),
+  write_comment_dismissal_of_message(), write_comment_send_key_of_message(), write_comment_source_of_message(),
+  name_question_comment_of_message(), comment_message_delete(uuid, timestamptz, jsonb),
+  message_comment_delete(uuid, timestamptz, jsonb), message_thread_takes_session(uuid), message_comments_make(uuid[]),
+  message_thread_role(uuid), message_thread_session(uuid), message_thread_head(uuid), message_bridge_enter();
+drop table comment_block_texts_owed;

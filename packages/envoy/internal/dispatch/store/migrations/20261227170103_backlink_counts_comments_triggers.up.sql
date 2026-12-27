@@ -14,11 +14,10 @@
 -- nothing, since the count reads its edges as before; each trigger's WHEN tests that before the
 -- function runs.
 --
--- No test of the mirroring guard (dispatch.mirroring, 20261227170020): the guard keeps a trigger
--- from owing a record its twin's trigger owes, and no twin marks here, since messages is no
--- relation the count reads. So the mirror's insert of a comment from the release before this one's
--- direct message, and the copy's insert of one, each record the comment's row as a write of it
--- does: one pending row for each comment of no issue and no document.
+-- No test of the mirroring guard (dispatch.mirroring): the guard keeps a trigger from owing a
+-- record the bridge copies from the message, and it copies no mark here, since messages is no
+-- relation the count reads. So the comment the bridge makes of a direct message records its row as
+-- a write of it does: one pending row for each comment of no issue and no document.
 --
 -- The release before this one reads no comment in its count, and its worker takes a pending row of
 -- a kind its expansion has no rule for as reaching no ask and deletes it (refs' expand and

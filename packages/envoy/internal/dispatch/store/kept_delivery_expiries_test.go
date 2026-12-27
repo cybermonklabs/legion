@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // keptRecord is one kept_delivery_expiries row as these tests read it: its key and its
@@ -85,11 +84,9 @@ func TestReleaseOnesPruneKeepsAQueuedAttemptsKeptRecord(t *testing.T) {
 		{2, "env-settled", "failed"},
 		{3, "env-recent", "failed"},
 	} {
-		if _, err := storetest.ExecAttempts(ctx, database.Pool, `
+		keptExec(t, database, "write attempt "+attempt.envelope, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
-			values ($1, $2, $3, 'aside', $4, $5)`, comment, "role:"+role, attempt.number, attempt.envelope, attempt.state); err != nil {
-			t.Fatalf("write attempt %s: %v", attempt.envelope, err)
-		}
+			values ($1, $2, $3, 'aside', $4, $5)`, comment, "role:"+role, attempt.number, attempt.envelope, attempt.state)
 	}
 	queued := keptRecord{envelope: "env-queued", role: role, kind: "comment", post: comment}
 	recent := keptRecord{envelope: "env-recent", role: role, kind: "comment", post: comment}
@@ -119,48 +116,5 @@ func TestReleaseOnesPruneKeepsAQueuedAttemptsKeptRecord(t *testing.T) {
 	if want := []keptRecord{queued, recent}; !slices.Equal(keptRecords(t, database), want) || pruned != 2 {
 		t.Errorf("the prune deleted %d records and left %+v, want the message-kind and the settled comment-kind record deleted and %+v left",
 			pruned, keptRecords(t, database), want)
-	}
-}
-
-// TestTheKeptExpiryMirrorCarriesNoDelete: the kept_delivery_expiries pair's mirror carries a
-// record to its twin kind and no delete, so the base's prune of a message-kind record at its 73
-// hours leaves the comment-kind record release 1 reads until the attempt settles, and a delete of
-// a comment-kind record leaves its message-kind twin, which the base prunes itself. A mirror that
-// deletes the twin loses the comment-kind record, and the attempt it names stays queued for good.
-func TestTheKeptExpiryMirrorCarriesNoDelete(t *testing.T) {
-	t.Parallel()
-	database := store.OpenLatestMigratedTestStore(t)
-	keptIssue(t, database)
-	const role = "kept-mirror"
-	for _, row := range []struct {
-		name, written, twin string
-	}{
-		{"a delete of a message-kind record", "message", "comment"},
-		{"a delete of a comment-kind record", "comment", "message"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			post := uuid.NewString()
-			keptExec(t, database, "write the base's message, which the mirror carries",
-				`insert into messages (id, issue_key, author, body, target) values ($1, 'KEPT-1', '{"kind":"user","id":"alice"}', 'For the role.', $2)`,
-				post, "role:"+role)
-			keptExec(t, database, "record the end of the copy", `
-				insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, recorded_at)
-				values ('env-mirror', $1, $2, $3, true, now() - interval '74 hours')`, role, row.written, post)
-			written := keptRecord{envelope: "env-mirror", role: role, kind: row.written, post: post, forward: true}
-			twin := written
-			twin.kind = row.twin
-			of := func(records []keptRecord) []keptRecord {
-				return slices.DeleteFunc(records, func(record keptRecord) bool { return record.post != post })
-			}
-			if records := of(keptRecords(t, database)); !slices.Contains(records, written) || !slices.Contains(records, twin) {
-				t.Fatalf("the mirror left %+v, want the record and its %s-kind twin", records, row.twin)
-			}
-
-			keptExec(t, database, "delete the record", `delete from kept_delivery_expiries where post_kind = $1 and post_id = $2`, row.written, post)
-
-			if records := of(keptRecords(t, database)); !slices.Equal(records, []keptRecord{twin}) {
-				t.Errorf("the delete of the %s-kind record left %+v, want its twin %+v", row.written, records, twin)
-			}
-		})
 	}
 }
