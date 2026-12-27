@@ -529,6 +529,15 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 	r.positionOf(r.ctx, "initial own page handled", func(p native.NativePosition) bool { return p.MailboxSeq == seq2 })
 	r.awaitView(s, "initial read settled", func(v nativeclient.ContextView) bool { return v.Activated && !v.Reading && v.MailboxSeq == seq2 })
 	beforeCopies := len(host.copies.all())
+	fromZero := func() int {
+		n := 0
+		for _, req := range tap.requestsSent(t, serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)) {
+			if req.ReadSeq != nil && *req.ReadSeq == 0 {
+				n++
+			}
+		}
+		return n
+	}
 
 	sibling := contextOf(t, "DOCS", "INFRA")
 	older := accessIssueMail(t, 3)
@@ -566,6 +575,12 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 	afterSeq := r.copyIn(r.ctx, afterCopy, "")
 
 	r.awaitView(s, "restarted view delivered older copy, passed finished page and delivered mail behind it", func(v nativeclient.ContextView) bool {
+		if v.RegistrationSeq == newReg && v.ReadSeq >= olderSeq && !slices.ContainsFunc(host.copies.all(), func(c nativeclient.Copy) bool { return c.MailboxSeq == olderSeq }) {
+			t.Fatalf("the restarted view passed the older copy %d at read_seq %d with no Handle call", olderSeq, v.ReadSeq)
+		}
+		if n := fromZero(); n > 1 {
+			t.Fatalf("merged reads from 0 = %d, want 1 (must not loop on first page of finished own items)", n)
+		}
 		return v.Activated && v.RegistrationSeq == newReg && v.MailboxSeq >= afterSeq && !v.Reading
 	})
 	r.positionOf(r.ctx, "afterCopy durable", func(p native.NativePosition) bool {
@@ -596,14 +611,7 @@ func TestGoVAmendedMarkersCase4ViewRestartQueuedMarkerAndFinishedPage(t *testing
 		t.Fatalf("activation (%d, %t), want pair marker %d", point, known, pairMarkerSeq)
 	}
 	durable.shownOnce(t, p1, p2, older, afterCopy)
-	readSubj := serviceSubject(t, listenerwire.CatchupVerbCatchup, r.ctx)
-	var fromZero int
-	for _, req := range tap.requestsSent(t, readSubj) {
-		if req.ReadSeq != nil && *req.ReadSeq == 0 {
-			fromZero++
-		}
-	}
-	if fromZero != 1 {
-		t.Fatalf("merged reads from 0 = %d, want 1 (must not loop on first page of finished own items)", fromZero)
+	if n := fromZero(); n != 1 {
+		t.Fatalf("merged reads from 0 = %d, want 1 (must not loop on first page of finished own items)", n)
 	}
 }

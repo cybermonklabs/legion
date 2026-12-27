@@ -369,7 +369,7 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 			tap := newWireTap()
 			periods := sessionPeriods
 			if tc.waitFirst {
-				periods.Retry = 30 * time.Second
+				periods.Retry = periods.Heartbeat + 30*time.Minute
 			}
 			s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), func(cfg *nativeclient.SessionConfig) {
 				tap.on(cfg)
@@ -377,6 +377,7 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 				cfg.Periods = periods
 			})
 
+			tails := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 			if tc.waitFirst {
 				for i, kind := range kinds {
 					r.until(fmt.Sprintf("predecessor marker %s waited", kind), func() bool {
@@ -387,10 +388,16 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 							return g.Kind == kind && g.MailboxSeq == markerSeqs[i]
 						})
 					})
+					r.awaitView(s, "the host's wait for "+kind, func(v nativeclient.ContextView) bool { return v.HostWaiting })
+					checked := len(sentOn(tap.carried.all(), tails))
+					r.clock.Advance(periods.Heartbeat)
+					r.until("a tail check while the host waits", func() bool { return len(sentOn(tap.carried.all(), tails)) > checked })
+					inheritedReportedPast(t, tap, r.ctx, inheritedP, markerSeqs[i])
 					if prog := inheritedProgress(t, r, inheritedP).Progress; prog >= markerSeqs[i] {
 						t.Fatalf("predecessor progress %d passed waited marker %s at %d", prog, kind, markerSeqs[i])
 					}
-					r.clock.Advance(periods.Retry)
+					r.settled()
+					r.clock.Advance(periods.Retry - periods.Heartbeat)
 				}
 			}
 
@@ -433,8 +440,8 @@ func TestGoVAmendedMarkersCase8EndedSessionMarkers(t *testing.T) {
 					return c.MailboxSubject == r.mailbox && c.MailboxSeq == ownSeq
 				})
 			})
-			if tails := sentOn(tap.carried.all(), serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)); len(tails) > 2 {
-				t.Fatalf("ended session context_unknown sent %d tail checks, want at most connect + heartbeat (2)", len(tails))
+			if n := len(sentOn(tap.carried.all(), tails)); !tc.waitFirst && n > 2 {
+				t.Fatalf("ended session context_unknown sent %d tail checks, want at most connect + heartbeat (2)", n)
 			}
 		})
 	}

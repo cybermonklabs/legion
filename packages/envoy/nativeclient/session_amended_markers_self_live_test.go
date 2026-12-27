@@ -49,7 +49,7 @@ func TestGoVAmendedMarkersCase5SelfContextUnknownBarrier(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			seedStoredMarker(t, r, oldCtx, native.GapKindContextUnknown, r.ctx, lossHex, 0)
+			markerSeq := seedStoredMarker(t, r, oldCtx, native.GapKindContextUnknown, r.ctx, lossHex, 0)
 			c2 := mailOf("INFRA", 20)
 			c2Seq := r.copyIn(oldCtx, c2, "")
 
@@ -76,7 +76,13 @@ func TestGoVAmendedMarkersCase5SelfContextUnknownBarrier(t *testing.T) {
 			tailSubj := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 			heldTail := proxy.Withhold(tailSubj, "")
 			close(markerRelease)
-			testwait.Receive(t, "immediate tail check sent after self-context marker report", heldTail.Held())
+			r.awaitView(s, "the self-context marker passed", func(v nativeclient.ContextView) bool { return v.ReadSeq >= markerSeq })
+			r.flushed(s)
+			select {
+			case <-heldTail.Held():
+			default:
+				t.Fatalf("the context passed its own context_unknown marker %d with no tail check", markerSeq)
+			}
 
 			svc.push(roleCopy(11, 10))
 			r.flushed(s)

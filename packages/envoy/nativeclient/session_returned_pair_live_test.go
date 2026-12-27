@@ -551,6 +551,12 @@ func TestLibsVMergedViewRestartR3AnActivationEndsWithItsPair(t *testing.T) {
 	x.inForce(t, x.b)
 	x.views++
 	x.s.registered(t, registration, registration.register(t).Change, x.force.pair, x.force.accountedSeq, x.force.accountedAt)
+	x.awaitAnswered(t, x.n, x.force, "the host's wait for the sibling's old copy", func(v nativeclient.ContextView) bool {
+		if v.Activated && v.RegistrationSeq == x.b.seq {
+			t.Fatalf("N is activated under its new pair at %+v, before a marker of that pair is stored", v)
+		}
+		return v.HostWaiting
+	})
 	if p := x.stopsAt(t, siblingMessage); p.RegistrationSeq != x.b.seq || p.ReadSeq != 1 || p.MailboxSeq != kept || p.Activated {
 		t.Fatalf("N stopped before the sibling's old copy at %+v, want it past its own copy 1 under its new pair, with mailbox_seq %d and no activated", p, kept)
 	}
