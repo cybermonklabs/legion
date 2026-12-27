@@ -272,6 +272,9 @@ func TestRepositoryCommentConsumers(t *testing.T) {
 		"package session\n\n// Repair on the next\n// registration.\nfunc sample() {\n}\n")
 	checkRewrite(t, "scripts/daemon-contract.sh", "#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\n# Delete.\ntrue\n",
 		"#!/usr/bin/env bash\n# Help printed by the command.\nset -eu\ntrue\n")
+	checkRewrite(t, "packages/envoy/natsholdwire/read.go",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n\t// Delete.\n}\n",
+		"package natsholdwire\n\ntype Row struct {\n\t// The signed generation.\n\tGen int64 `json:\"gen\"`\n}\n\nfunc private() {\n}\n")
 }
 
 func TestPreservesShellLineNumbersAndStarlarkLineEndings(t *testing.T) {
