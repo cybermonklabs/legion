@@ -343,6 +343,7 @@ A history row stands for one event that the shadow reads: the event's `id` (`eve
 No history table has a foreign key.
 An entity's history migrations end in its place in the list above, `01` for `issues` to `12` for `artifacts`:
 `202612141000<nn>` creates the table and its indexes, and `202612141001<nn>` creates the capture function `<table>_history_capture` and a trigger of that name on `events`.
+Each trigger's migration sets a `lock_timeout` of 500 ms and a `statement_timeout` of 1 s for itself: its `CREATE TRIGGER` holds back every insert of an event while it waits for the writers before it, and the runner tries the migration again after a lock timeout, never after a statement timeout.
 `20261218191510` to `20261218191521`, in the same order, create the progress rows of the fills that write the rows of the events stored before each trigger (below).
 The trigger fires `AFTER INSERT … FOR EACH ROW` and is not deferred, so the function writes the row in the transaction that appends the event, from the event as it is inserted, and the row commits or rolls back with the event.
 So the release before, which writes no history itself, has its events recorded too while the release rolls.

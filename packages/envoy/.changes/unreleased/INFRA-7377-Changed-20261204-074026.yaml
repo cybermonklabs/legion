@@ -11,7 +11,9 @@ body: |-
   shadows of issues, their links, external links and components, projects, asks and their
   followers, comments, messages, their delivery attempts and documents gain a typed history of
   their entity (`issues_history` and eleven more tables), which a trigger on the event log writes
-  in each event's own transaction. A background fill, which the server starts at boot and waits
+  in each event's own transaction. The migration that creates each of those triggers holds back new
+  events for at most 500 ms while it waits for its lock, and is then tried again. A background
+  fill, which the server starts at boot and waits
   for none of, with `DISPATCH_MIGRATE_STEP` on as with it off, and which neither
   `envoy-dispatch migrate` nor `/readyz` waits for, writes the rows of the events before the
   trigger, one range of event ids at a time across the fleet, recorded in a progress row of its
