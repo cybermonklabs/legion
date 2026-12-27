@@ -49,6 +49,7 @@ import {
   controlPlantMark,
   parseShellFile,
   parseShellText,
+  parseShellTexts,
   type ShellNode,
   type SourceScan,
   scanSources,
@@ -330,15 +331,15 @@ const nodes = (node: ShellNode | undefined, key: string): ShellNode[] =>
 const child = (node: ShellNode | undefined, key: string): ShellNode | undefined =>
   node?.[key] as ShellNode | undefined;
 const value = (node: ShellNode | undefined): string => (node?.Value as string | undefined) ?? "";
-/** What `read` answers for a syntax node, kept with the node: no reader changes a tree, and
- *  readWrites asks for the same readings of every word again in each of its rounds. */
-function once<T>(read: (node: ShellNode) => T): (node: ShellNode) => T {
-  const known = new WeakMap<ShellNode, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node or a unit, kept with it: no reader changes a tree, and the
+ *  guard asks for the same readings of every word and every unit many times. */
+function once<T, K extends object = ShellNode>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -837,6 +838,13 @@ function commandsOf(
   unit: Unit,
   visit: (node: ShellNode, scope: string, input: readonly Input[]) => void
 ): void {
+  for (const { node, scope, input } of visitsOf(unit)) visit(node, scope, input);
+}
+
+type Visit = { node: ShellNode; scope: string; input: readonly Input[] };
+
+const visitsOf = once((unit: Unit): readonly Visit[] => {
+  const visits: Visit[] = [];
   const walk = (node: unknown, scope: string, input: readonly Input[]): void => {
     if (Array.isArray(node)) {
       for (const each of node) walk(each, scope, input);
@@ -845,11 +853,11 @@ function commandsOf(
     if (typeof node !== "object" || node === null) return;
     const shell = node as ShellNode;
     if (shell.Type === "FuncDecl") {
-      visit(shell, scope, input);
+      visits.push({ node: shell, scope, input });
       walk(child(shell, "Body"), `function ${value(child(shell, "Name"))}`, []);
       return;
     }
-    if ("Pos" in shell) visit(shell, scope, input);
+    if ("Pos" in shell) visits.push({ node: shell, scope, input });
     if (shell.Type === "BinaryCmd" && (shell.Op === "|" || shell.Op === "|&")) {
       walk(child(shell, "X"), scope, input);
       walk(child(shell, "Y"), scope, [...input, { pipe: child(shell, "X") as ShellNode }]);
@@ -859,10 +867,11 @@ function commandsOf(
       "Cmd" in shell && nodes(shell, "Redirs").length > 0
         ? [...input, { redirects: shell }]
         : input;
-    for (const each of Object.values(shell)) if (typeof each === "object") walk(each, scope, inner);
+    for (const key in shell) if (typeof shell[key] === "object") walk(shell[key], scope, inner);
   };
   walk(unit.tree, unit.scope, []);
-}
+  return visits;
+});
 
 /** What the reader knows of every variable, array and argument list of a scan, read over all
  *  its files together, as one namespace: bash has one, and a library's function writes its
@@ -1247,7 +1256,7 @@ function wordsOf(node: ShellNode): ShellNode[] {
     else if (typeof each === "object" && each !== null) {
       const shell = each as ShellNode;
       if (shell.Parts !== undefined && shell.Type === undefined) found.push(shell);
-      for (const inner of Object.values(shell)) if (typeof inner === "object") walk(inner);
+      for (const key in shell) if (typeof shell[key] === "object") walk(shell[key]);
     }
   };
   walk(nodes(node, "Stmts"));
@@ -1854,23 +1863,30 @@ function unitsOf(files: readonly { file: string; text: string; tree: ShellNode }
     scope: `script ${file}`,
     followed: true,
   }));
-  for (let index = 0; index < units.length; index++) {
-    const unit = units[index] as Unit;
-    commandsOf(unit, (node, scope) => {
-      for (const string of stringsOf(node)) {
-        const tree = parsedString(unit, string.text);
-        if (typeof tree === "string") continue;
-        const line = unit.line + lineOf(string.text) - 1;
-        units.push({
-          file: unit.file,
-          text: Buffer.from(literalWord(string.text) ?? ""),
-          tree,
-          line,
-          scope: string.own ? `string ${unit.file}:${line}` : scope,
-          followed: unit.followed && string.command === "trap",
-        });
-      }
+  for (let from = 0; from < units.length; ) {
+    const strings = units.slice(from).flatMap((unit) => {
+      const found: { unit: Unit; scope: string; string: ReturnType<typeof stringsOf>[number] }[] =
+        [];
+      commandsOf(unit, (node, scope) => {
+        for (const string of stringsOf(node)) found.push({ unit, scope, string });
+      });
+      return found;
     });
+    parseShellTexts(strings.flatMap(({ string }) => literalWord(string.text) ?? []));
+    from = units.length;
+    for (const { unit, scope, string } of strings) {
+      const tree = parsedString(unit, string.text);
+      if (typeof tree === "string") continue;
+      const line = unit.line + lineOf(string.text) - 1;
+      units.push({
+        file: unit.file,
+        text: Buffer.from(literalWord(string.text) ?? ""),
+        tree,
+        line,
+        scope: string.own ? `string ${unit.file}:${line}` : scope,
+        followed: unit.followed && string.command === "trap",
+      });
+    }
   }
   return units;
 }
@@ -1912,7 +1928,9 @@ function readWrites(units: readonly Unit[]): Reading {
             if (!oneWord(word)) placed = false;
             return literal !== undefined && /^[A-Za-z_]\w*$/.test(literal) ? literal : undefined;
           });
-          reading.calls.set(command, [...(reading.calls.get(command) ?? []), named]);
+          const calls = reading.calls.get(command);
+          if (calls === undefined) reading.calls.set(command, [named]);
+          else calls.push(named);
         }
         const first = commandAt(literals);
         const runs = first === undefined ? undefined : literals[first];
