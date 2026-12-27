@@ -1167,6 +1167,42 @@ func TestAnIncludePathThatSelectsAnotherHeaderOfTheModuleIsSeenByAStoredRun(t *t
 	}
 }
 
+// Two lists of headers that a join would read as one, and two files that trade the headers they
+// read, each give two keys.
+func TestTwoListsOfHeadersAreNeverOneName(t *testing.T) {
+	t.Parallel()
+	pkg := &golist.Package{Root: "/mod", Module: "example.com/third@v1.0.0 h1:sum", ID: "example.com/third"}
+	for name, c := range map[string]struct{ one, other []string }{
+		"a name that holds the word between two names": {
+			one:   []string{"/mod/a/x.h", "/mod/b/x.h"},
+			other: []string{"/mod/a/x.h module b/x.h"},
+		},
+		"a header of the module and one outside it": {
+			one:   []string{"/mod/value.h"},
+			other: []string{"/outside/value.h"},
+		},
+		"the same headers in the other order": {
+			one:   []string{"/mod/a.h", "/mod/b.h"},
+			other: []string{"/mod/b.h", "/mod/a.h"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if first, other := compiledKey(pkg, "/mod/third.go", c.one), compiledKey(pkg, "/mod/third.go", c.other); first == other {
+				t.Errorf("%v and %v have the one key %s", c.one, c.other, first)
+			}
+		})
+	}
+	if compiledKey(pkg, "/mod/one.c", []string{"/mod/value.h"}) == compiledKey(pkg, "/mod/two.c", []string{"/mod/value.h"}) {
+		t.Error("two files that read one header have the same key, so a trade between them would not show")
+	}
+	// The bytes of a header outside the module are in the key already. Which file reads which of
+	// them is not, unless each file names the ones it reads.
+	if compiledKey(pkg, "/mod/one.c", []string{"/outside/a.h"}) == compiledKey(pkg, "/mod/one.c", []string{"/outside/b.h"}) {
+		t.Error("a file that reads another header outside the module has the same key")
+	}
+}
+
 func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 	t.Parallel()
 	const reason = "m/own can list the binary's types, and so reach code that nothing mentions"
