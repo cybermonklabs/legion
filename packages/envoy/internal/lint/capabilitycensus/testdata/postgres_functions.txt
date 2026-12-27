@@ -1,12 +1,12 @@
 # The name of each function and aggregate that Postgres defines in pg_catalog at each major the
-# majors line names (pg_proc.dat, system_functions.sql and snowball_func.sql.in of REL_16_STABLE
-# e26408d2724199ffdf2b94b454dd07428900c252, REL_17_STABLE 3777cd1a47a08a17d8548fa7d6bb55bf880f5d97
-# and REL_18_STABLE aafb084b93aa5ac3b866ad75082be60bff79e40e), and that each extension the
+# majors line names (pg_proc.dat, system_functions.sql and snowball_func.sql.in of REL_17_STABLE
+# 3777cd1a47a08a17d8548fa7d6bb55bf880f5d97 and REL_18_STABLE
+# aafb084b93aa5ac3b866ad75082be60bff79e40e), and that each extension the
 # extensions line names defines at its version (pgvector's sql/vector.sql at v0.8.7, btree_gin--1.0.sql
 # to btree_gin--1.2--1.3.sql, pg_textsearch--1.5.1.sql at fa142d049d08eac45a263f5abc250c8877ae076e),
 # one to a line, sorted. A call of a function the migrations create by its name alone could
 # resolve to one of these, so the census proves no function of such a name (readMigrations).
-majors 16 17 18
+majors 17 18
 extensions btree_gin 1.3 pg_textsearch 1.5.1 vector 0.8.7
 RI_FKey_cascade_del
 RI_FKey_cascade_upd
@@ -1281,8 +1281,6 @@ inter_sl
 internal_in
 internal_out
 interval
-interval_accum
-interval_accum_inv
 interval_avg
 interval_avg_accum
 interval_avg_accum_inv
@@ -1290,7 +1288,6 @@ interval_avg_combine
 interval_avg_deserialize
 interval_avg_serialize
 interval_cmp
-interval_combine
 interval_div
 interval_eq
 interval_ge
@@ -2040,7 +2037,6 @@ pg_prepared_xact
 pg_promote
 pg_read_binary_file
 pg_read_file
-pg_read_file_old
 pg_relation_filenode
 pg_relation_filepath
 pg_relation_is_publishable
@@ -2062,7 +2058,6 @@ pg_replication_slot_advance
 pg_restore_attribute_stats
 pg_restore_relation_stats
 pg_rotate_logfile
-pg_rotate_logfile_old
 pg_safe_snapshot_blocking_pids
 pg_sequence_last_value
 pg_sequence_parameters
@@ -2106,19 +2101,12 @@ pg_stat_get_backend_wait_event
 pg_stat_get_backend_wait_event_type
 pg_stat_get_backend_wal
 pg_stat_get_backend_xact_start
-pg_stat_get_bgwriter_buf_written_checkpoints
 pg_stat_get_bgwriter_buf_written_clean
 pg_stat_get_bgwriter_maxwritten_clean
-pg_stat_get_bgwriter_requested_checkpoints
 pg_stat_get_bgwriter_stat_reset_time
-pg_stat_get_bgwriter_timed_checkpoints
 pg_stat_get_blocks_fetched
 pg_stat_get_blocks_hit
 pg_stat_get_buf_alloc
-pg_stat_get_buf_fsync_backend
-pg_stat_get_buf_written_backend
-pg_stat_get_checkpoint_sync_time
-pg_stat_get_checkpoint_write_time
 pg_stat_get_checkpointer_buffers_written
 pg_stat_get_checkpointer_num_performed
 pg_stat_get_checkpointer_num_requested

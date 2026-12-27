@@ -258,7 +258,7 @@ func resolutionTable(write ResolutionWrite) string {
 	return write.Table
 }
 
-var postgresMajors = []string{"16", "17", "18"}
+var postgresMajors = []string{"17", "18"}
 
 var readOnlyBuiltins = map[string]string{
 	"array_agg":                 "an aggregate: its rows' values gathered into one array",

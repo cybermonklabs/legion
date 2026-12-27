@@ -401,7 +401,7 @@ and the upgrade cannot be reversed in place. Cloud SQL makes a pre-upgrade backu
 before it starts, and the way back to the earlier version is restoring that backup to a new
 instance running it ([Upgrade the database major version
 in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
-Dispatch needs `POSTGRES_17` or `POSTGRES_18`:
+The component accepts only `POSTGRES_17` and `POSTGRES_18`:
 Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
 so an instance on it cannot take the flag the component declares
 ([A cluster and a database instance the component does not make](gcp-dispatch.md#a-cluster-and-a-database-instance-the-component-does-not-make)).

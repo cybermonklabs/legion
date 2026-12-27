@@ -109,7 +109,7 @@ func TestEachTextABuiltStatementsCodeGivesIsReadWhole(t *testing.T) {
 var migrationExtensions = map[string]extensionRead{
 	"btree_gin": {version: "1.3", reason: "GIN operator classes over built-in types, whose support functions, each named gin_..., " +
 		"run only in a GIN index's build and scans and compute from their arguments (btree_gin--1.0.sql to btree_gin--1.2--1.3.sql, " +
-		"PostgreSQL 16's, 17's and 18's contrib). It creates no cast and no operator"},
+		"PostgreSQL 17's and 18's contrib). It creates no cast and no operator"},
 	"pg_textsearch": {version: "1.5.1", reason: "the access method bm25; the types bm25vector and bm25query with their input and output " +
 		"functions; to_bm25query; = on bm25vector and on bm25query; <@>, scoring text or text[] against a bm25query or a text from its " +
 		"arguments and the index it reads; and maintenance and test functions named bm25_..., which write the index and which a " +
@@ -129,9 +129,13 @@ type extensionRead struct {
 
 const extensionPins = "../../bazel/postgres/extensions.bzl"
 
+var nonDispatchPostgresMajors = map[string]string{
+	"16": "extensions.bzl keeps postgresql16 for ompsessions and the AWS bootstrap refusal test; Dispatch requires 17+",
+}
+
 var extensionPin = map[string]*regexp.Regexp{
 	"btree_gin":     regexp.MustCompile(`_POSTGRESQL\.format\(version = "([0-9]+)\.`),
-	"pg_textsearch": regexp.MustCompile(`/postgresql-[0-9]+-pg-textsearch_([0-9.]+)-`),
+	"pg_textsearch": regexp.MustCompile(`/postgresql-(?:[0-9]+|\{major\})-pg-textsearch_([0-9.]+)-`),
 	"vector":        regexp.MustCompile(`/postgresql-(?:[0-9]+|\{major\})-pgvector_([0-9.]+)-`),
 }
 
@@ -146,10 +150,12 @@ func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 	}
 	for name, pattern := range extensionPin {
 		matches := pattern.FindAllSubmatch(pins, -1)
-		if len(matches) == 0 {
-			t.Errorf("%s pins no version of %s that %s reads", extensionPins, name, pattern)
-		}
+		checked := 0
 		for _, match := range matches {
+			if name == "btree_gin" && nonDispatchPostgresMajors[string(match[1])] != "" {
+				continue
+			}
+			checked++
 			switch {
 			case name == "btree_gin" && !slices.Contains(postgresMajors, string(match[1])):
 				t.Errorf("the test Postgres runs PostgreSQL %s, whose btree_gin was not read: read it, and add the major to postgresMajors", match[1])
@@ -157,6 +163,9 @@ func TestEachExtensionIsReadAtItsPinnedVersion(t *testing.T) {
 				t.Errorf("migrationExtensions read %s at %s, and the test Postgres installs %s: read its install script at that version, and set the entry to it",
 					name, migrationExtensions[name].version, match[1])
 			}
+		}
+		if checked == 0 {
+			t.Errorf("%s pins no version of %s that %s reads", extensionPins, name, pattern)
 		}
 	}
 }
