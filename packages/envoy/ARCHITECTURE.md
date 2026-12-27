@@ -272,6 +272,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
+- A role dead letter is built only by `internal/rolenotice`, which imports `internal/contracts` alone, so it links no NATS.
+  Every producer of a role dead letter imports it and renders no letter of its own.
+  It cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
+
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 

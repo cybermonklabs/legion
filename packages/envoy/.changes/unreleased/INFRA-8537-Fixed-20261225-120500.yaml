@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A listener's walk of a kept role lane no longer waits out its whole 60 s window on one read of
+  the lane's cursor that gets no answer, after a cursor write whose answer was lost: each read
+  ends after 5 s and is sent again while the walk lasts, and a read that got no answer is never
+  taken as no cursor.
+time: 2026-12-25T12:05:00Z
+custom:
+    Issue: pr9239

@@ -405,6 +405,24 @@ func scratchProject(t *testing.T, baseURL, project, repository string) {
 		map[string]any{"repo": repository}, nil)
 }
 
+func (r *personHandoverRig) awaitStored(subjects ...string) {
+	r.t.Helper()
+	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
+	if err != nil {
+		r.t.Fatalf("open JetStream: %v", err)
+	}
+	testwait.Eventually(r.t, "the stream to hold a message on each of "+strings.Join(subjects, " and "), func() bool {
+		stream, err := js.Stream(r.t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			return false
+		}
+		return !slices.ContainsFunc(subjects, func(subject string) bool {
+			_, err := stream.GetLastMsgForSubject(r.t.Context(), subject)
+			return err != nil
+		})
+	})
+}
+
 func (r *personHandoverRig) boot() {
 	r.t.Helper()
 	r.bootFor(r.t)
@@ -1345,7 +1363,9 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
-	t.Logf("the person labelled %s at Dispatch's sequence %d before the daemon's first boot", booted.Key, labelled.LastSeq)
+	r.awaitStored("notifications.dispatch.issue."+booted.Key+".issue.updated",
+		"notifications.dispatch.issue."+r.cfg.Project+"."+booted.Key+".issue.updated")
+	t.Logf("the person labelled %s at Dispatch's sequence %d, and the stream holds its event under both names, before the daemon's first boot", booted.Key, labelled.LastSeq)
 
 	r.boot()
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {

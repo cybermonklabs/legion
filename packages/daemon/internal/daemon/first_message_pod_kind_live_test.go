@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -99,7 +100,6 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 
 	seedFirstMessagePod(t, r, issue)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
@@ -224,8 +224,31 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
+	seedFirstMessagePlan(t, r, issue, token)
+	var delivery supervise.Delivery
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		run, found, err := r.records.RunOfClaim(ctx, tx, issue, 1, token)
+		if err != nil {
+			return err
+		}
+		at, phased := run.Phase()
+		if !found || run.Mark != record.RunOpen || run.Ref.Generation() != 1 || run.Role != claim.RoleImplementer || !phased || at != phase.Implementing {
+			return fmt.Errorf("no current implementing run of %s for %s", issue, token)
+		}
+		launches, err := r.records.AgentLaunchNow(ctx, tx, token)
+		if err != nil {
+			return err
+		}
+		if err := r.records.KeepStartTotals(ctx, tx, run.Ref, launches.StartTotals(nil)); err != nil {
+			return err
+		}
+		delivery = supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: run.Ref.Generation(),
+			PlanTask: run.Ref.Task().String(), Entry: run.Entry.Entry, Role: run.Role, Phase: at, QueuedAt: time.Now()}
+		return nil
+	}); err != nil {
+		t.Fatalf("bind the initial pod task to its run: %v", err)
+	}
+	if err := r.st.PutDelivery(ctx, token, delivery); err != nil {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)

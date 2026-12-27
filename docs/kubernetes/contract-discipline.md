@@ -119,6 +119,16 @@ A role reporting which plugin build it runs reports what that call answers, neve
 
 An unfiltered `legion claims list` shows live claims and the over claims of open or lingering trees: a claim is over once it is queued and its issue has left the workflow for good (`done`, `triage` or `icebox`).
 The token- and issue-keyed operator reads also answer over claims whose trees have ended.
+Operator claim answers use only the `Legion-Plugin-Contract` request header, never a pod's recorded contract.
+This applies to claim lists and the claim returned by spawn, delivery, stop, retry and close.
+A missing or invalid header, or a contract below `claim-words` (entry `20261225163408`), receives each claim's stored state and no `inTurn`.
+A caller at or above that entry receives the public claim word and mandatory `inTurn`, including `false`.
+Entry `20261226074928` defines this operator-only default so older strict clients can read the answers.
+The current `legion` states its own contract on every operator request.
+A CLI that already uses the claim words but sends no contract header must be upgraded before this daemon: otherwise `claims retry --failed` receives stored `failed` and selects no claim.
+Until that CLI is upgraded, retry a claim explicitly with `legion claims retry --claim <token>`.
+Clients from before the claim words continue to receive their original representation.
+The generic state fallback, API floor and full current schemas do not change.
 
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
