@@ -40,7 +40,6 @@ func withholdHandoverFacts(t *testing.T, r *personHandoverRig) *factsWithheld {
 	direct := proxy.Director
 	proxy.Director = func(request *http.Request) {
 		direct(request)
-		request.Host = target.Host
 		request.Header.Del("Accept-Encoding")
 	}
 	proxy.ModifyResponse = func(response *http.Response) error {
@@ -72,6 +71,9 @@ func withholdHandoverFacts(t *testing.T, r *personHandoverRig) *factsWithheld {
 	}
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
+	// The daemon's broker token proves each call for the origin it calls, the proxy's, which
+	// Dispatch accepts only once DISPATCH_PROOF_ORIGINS names it.
+	r.scratch.acceptProofsAt(server.URL)
 	r.cfg.DispatchURL = server.URL
 	return withheld
 }

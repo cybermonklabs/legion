@@ -111,8 +111,10 @@ func TestPrepareIssueDecidesTheLabelOfAnUnrecordedTriageRootFromItsRowAndReadsNo
 			row: row("triage", true, 1, 2, "user")},
 		{name: "a labelled triage child", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.Parent = "LEGION-700"; return i },
 			row: row("triage", true, 1, 2, "user")},
+		// An admission event is read again before it applies (the observe read, as at 9e64fc67); the
+		// row shows the root in todo, which answers the label.
 		{name: "a labelled todo root", event: func(i intake.DispatchIssue) intake.DispatchIssue { i.Status = "todo"; return i },
-			row: row("triage", true, 1, 2, "user")},
+			row: row("todo", true, 3, 2, "user"), reads: 1, want: dispatch.LabelAnswered},
 		{name: "a recorded root a person moved back to triage", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i }, recorded: true,
 			row: row("triage", true, 1, 2, "user")},
 		{name: "a failed read of the row", event: func(i intake.DispatchIssue) intake.DispatchIssue { return i },
