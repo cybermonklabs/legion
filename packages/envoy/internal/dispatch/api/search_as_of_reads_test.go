@@ -790,54 +790,71 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
-	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
-	if err != nil {
-		t.Fatalf("run the message the %s is explained in: %v", what, err)
-	}
-	if len(results) != len(message) {
-		t.Fatalf("the message the %s is explained in answered %d of its %d statements", what, len(results), len(message))
-	}
-	var catalogReads []int64
-	if fenced {
-		if unlocked := results[checkAt].Rows; len(unlocked) > 0 {
-			names := make([]string, len(unlocked))
-			for at, row := range unlocked {
-				names[at] = string(row[0])
-			}
-			t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table, so a reset of the backend's caches could land in a counted run",
-				what, strings.Join(names, ", "))
-		}
-		for run := range countedRuns {
-			catalogReads = append(catalogReads, explainCatalogBlocks(t, results[reads[run+1]], what)-explainCatalogBlocks(t, results[reads[run]], what))
-		}
-	}
+	const mostSends = 3
+	sql := strings.Join(message, ";\n")
 	var chosen json.RawMessage
+	var catalogReads []int64
 	var work []explaintest.Node
-	fewest := math.Inf(1)
-	for _, answer := range explained {
-		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
-		if countedRuns == 1 {
-			chosen = plan
-			continue
+	undisturbed := false
+	for try := 1; !undisturbed && try <= mostSends; try++ {
+		sent := fmt.Sprintf("%s (send %d of at most %d)", what, try, mostSends)
+		results, err := tx.Conn().PgConn().Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatalf("run the message the %s is explained in: %v", sent, err)
 		}
-		nodes := explaintest.Nodes(t, plan)
-		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
-		for at := range nodes {
-			nodes[at].SharedHitBlocks = 0
-			nodes[at].SharedReadBlocks = 0
-			nodes[at].HeapFetches = 0
+		if len(results) != len(message) {
+			t.Fatalf("the message the %s is explained in answered %d of its %d statements", sent, len(results), len(message))
 		}
-		if work == nil {
-			work = nodes
-		} else if !reflect.DeepEqual(work, nodes) {
-			t.Fatalf("two counts of the %s answer different plan or row work:\n%s", what, planWorkDifferences(work, nodes))
+		var sentReads []int64
+		if fenced {
+			if unlocked := results[checkAt].Rows; len(unlocked) > 0 {
+				names := make([]string, len(unlocked))
+				for at, row := range unlocked {
+					names[at] = string(row[0])
+				}
+				t.Fatalf("the transaction the %s is explained in holds no AccessShareLock on %s after it read every TOAST table, so a reset of the backend's caches could land in a counted run",
+					sent, strings.Join(names, ", "))
+			}
+			for run := range countedRuns {
+				sentReads = append(sentReads, explainCatalogBlocks(t, results[reads[run+1]], sent)-explainCatalogBlocks(t, results[reads[run]], sent))
+			}
+			t.Logf("the counted runs of the %s read %v blocks of the catalogs in send %d of at most %d", what, sentReads, try, mostSends)
 		}
-		if blocks < fewest {
-			chosen, fewest = plan, blocks
+		undisturbed = !fenced || slices.Contains(sentReads, 0)
+		var lowest json.RawMessage
+		fewest := math.Inf(1)
+		for run, answer := range explained {
+			plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], sent))
+			if countedRuns == 1 {
+				lowest = plan
+				continue
+			}
+			nodes := explaintest.Nodes(t, plan)
+			blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
+			for at := range nodes {
+				nodes[at].SharedHitBlocks = 0
+				nodes[at].SharedReadBlocks = 0
+				nodes[at].HeapFetches = 0
+			}
+			if work == nil {
+				work = nodes
+			} else if !reflect.DeepEqual(work, nodes) {
+				t.Fatalf("two counts of the %s answer different plan or row work, the first count of send 1 and count %d of send %d of at most %d:\n%s",
+					what, run+1, try, mostSends, planWorkDifferences(work, nodes))
+			}
+			if fenced && undisturbed && sentReads[run] != 0 {
+				continue
+			}
+			if blocks < fewest {
+				lowest, fewest = plan, blocks
+			}
+		}
+		if undisturbed || try == 1 {
+			chosen, catalogReads = lowest, sentReads
 		}
 	}
-	if fenced {
-		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
+	if !undisturbed {
+		t.Logf("every counted run of the %s read blocks of the catalogs in each of its %d sends, so the lowest count of send 1 stands", what, mostSends)
 	}
 	return chosen, catalogReads
 }
