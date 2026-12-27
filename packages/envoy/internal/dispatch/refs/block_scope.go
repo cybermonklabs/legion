@@ -159,14 +159,16 @@ func documentBlockAddress(kindExpr, idExpr string) string {
 
 func shownBlockAddress(block, seen string, viewer func() string) string {
 	return `(case when ` + blockStoreAddress(block) + ` = ` + block + `.node_id then ` + block + `.node_id
-			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from document_blocks holder
-				where ` + blockHeldAt("holder", block+`.node_id`) + `), true) then ` + block + `.node_id
+			when coalesce((select bool_or(` + documentBlockReadable("holder", seen, viewer) + `) from ` + blocksHeldAt("holder", block+`.node_id`) + `), true) then ` + block + `.node_id
 			else ` + blockStoreAddress(block) + ` end)`
 }
 
-func blockHeldAt(block, address string) string {
-	return `(` + block + `.node_kind = '` + BlockNodeKind + `' and ` + block + `.node_address = ` + address + `
-					or ` + block + `.node_address is null and ` + block + `.node_id = ` + address + `)`
+func blocksHeldAt(block, address string) string {
+	return `(select ` + block + `.* from document_blocks ` + block + `
+					where ` + block + `.node_kind = '` + BlockNodeKind + `' and ` + block + `.node_address = ` + address + `
+				union all
+				select ` + block + `.* from document_blocks ` + block + `
+					where ` + block + `.node_address is null and ` + block + `.node_id = ` + address + `) ` + block
 }
 
 func loaderAdmits(block, document, address, alone, documents string) string {
