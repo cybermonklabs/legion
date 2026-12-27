@@ -1077,6 +1077,105 @@ func TestARecordedSHA256HeadThatIsAnOriginTipIsNoWorkThroughAnOlderShim(t *testi
 	}
 }
 
+func TestAnOlderPodsFallbackReadsRetryWithoutTheSHA256Heads(t *testing.T) {
+	t.Parallel()
+	sha1Head, sha1Commit := strings.Repeat("e", 40), strings.Repeat("f", 40)
+	sha256Side, sha256Head := strings.Repeat("cd", 32), strings.Repeat("ef", 32)
+	sideRefusal := fmt.Sprintf("jj answered %q for a side head, not a commit id", sha256Side)
+	olderLauncher := olderReaderCase{}.launcher(shimwire.WorkspaceWorkResult{
+		OK: true, Head: sha1Head, Changed: true, Count: 1, Commits: []string{sha1Commit}, SideHeads: true,
+	})
+	for _, tc := range []struct {
+		name             string
+		shimErr          error
+		shimRefuse       func(kind string, heads []string) string
+		launcher         func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
+		wantHead         string
+		wantCommit       string
+		shimHeads        [][]string
+		launcherHeads    [][]string
+		launcherAllHeads []bool
+	}{
+		{
+			name:             "shim omits side heads",
+			shimErr:          runtime.ErrWorkspaceSideHeadsNotRead,
+			launcher:         olderLauncher,
+			wantHead:         sha1Head,
+			wantCommit:       sha1Commit,
+			shimHeads:        [][]string{mixedFormatHeads},
+			launcherHeads:    [][]string{mixedFormatHeads, sha1FormatHeads},
+			launcherAllHeads: []bool{false, false},
+		},
+		{
+			name:             "shim cannot read the workspace",
+			shimErr:          cannotRead{unknownCommand},
+			launcher:         olderLauncher,
+			wantHead:         sha1Head,
+			wantCommit:       sha1Commit,
+			shimHeads:        [][]string{mixedFormatHeads},
+			launcherHeads:    [][]string{mixedFormatHeads, sha1FormatHeads},
+			launcherAllHeads: []bool{false, false},
+		},
+		{
+			name:       "shim refuses merged head then 64-digit side head",
+			shimRefuse: olderReaderCase{again: sideRefusal}.refuse,
+			launcher: func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+				again := sideRefusal
+				if request.AllHeads {
+					again = ""
+				}
+				return olderReaderCase{again: again}.launcher(shimwire.WorkspaceWorkResult{
+					OK: true, Head: sha256Head, Changed: true, Count: 1, Commits: []string{sha256Side}, AllHeads: true,
+				})(request)
+			},
+			wantHead:         sha256Head,
+			wantCommit:       sha256Side,
+			shimHeads:        [][]string{mixedFormatHeads, sha1FormatHeads},
+			launcherHeads:    [][]string{mixedFormatHeads, sha1FormatHeads, sha1FormatHeads},
+			launcherAllHeads: []bool{false, false, true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withWorkspaceReading(tc.launcher))
+			loc := g.spawn(workerSpec(t))
+			recordClaims(t, g, loc)
+			base := fake.NewConn()
+			var conn runtime.Conn = base
+			if tc.shimRefuse != nil {
+				conn = &olderShim{Conn: base, refuse: tc.shimRefuse}
+			} else {
+				base.FailWorkspaceWork(tc.shimErr)
+			}
+			g.conns.Register(workerToken, conn)
+
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, mixedFormatHeads)
+			if err != nil {
+				t.Fatalf("the read through the older pod: %v", err)
+			}
+			if work.Head != tc.wantHead || !work.Changed || !slices.Equal(work.Commits, []string{tc.wantCommit}) ||
+				work.Count != 1 || work.PodUID != loc.Sandbox.PodUID || !work.SideHeadsRead || !slices.Equal(work.MergedHeads, sha1FormatHeads) {
+				t.Fatalf("the read = %+v, want the launcher's answer at %s with %s in pod %s, sent %q", work, tc.wantHead, tc.wantCommit, loc.Sandbox.PodUID, sha1FormatHeads)
+			}
+			var shimAsked [][]string
+			for _, read := range base.WorkspaceWorkReads() {
+				shimAsked = append(shimAsked, read.MergedHeads)
+			}
+			if !slices.EqualFunc(shimAsked, tc.shimHeads, slices.Equal) {
+				t.Fatalf("the shim was asked with the merged heads %q, want %q", shimAsked, tc.shimHeads)
+			}
+			sent := g.workspaceReadsSent()
+			gotAllHeads := make([]bool, len(sent))
+			for i, read := range sent {
+				gotAllHeads[i] = read.AllHeads
+			}
+			if heads, _ := launcherAsks(g); !slices.EqualFunc(heads, tc.launcherHeads, slices.Equal) || !slices.Equal(gotAllHeads, tc.launcherAllHeads) {
+				t.Fatalf("the launcher was sent %+v, want reads with the merged heads %q and AllHeads %v", sent, tc.launcherHeads, tc.launcherAllHeads)
+			}
+		})
+	}
+}
+
 func TestAStaleReviewerCannotHideIssueWorkspaceWork(t *testing.T) {
 	t.Parallel()
 	issueHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
