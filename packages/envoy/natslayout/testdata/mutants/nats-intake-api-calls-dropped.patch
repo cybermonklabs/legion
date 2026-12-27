@@ -1,0 +1,16 @@
+# nats-intake-api-calls-dropped: INTAKE imports none of the receiver's JetStream API calls on its delivery stream, its info and its route durables' infos.
+# package: ./natslayout/
+# must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
+# package: ./infra/core/
+# must fail: TestTheIntakeReceiverReachesItsStoresFromINTAKEAlone
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -300,7 +300,7 @@
+ 		case strings.HasPrefix(call, objSubjects+strings.TrimPrefix(bodies, objStream)+"."), slices.Contains(tokens, bodies):
+ 			b.service(holder(bodies), IntakeAccount, call, Response{})
+ 		case slices.Contains(tokens, deliveries):
+-			b.service(holder(deliveries), IntakeAccount, call, Response{})
++			continue
+ 		default:
+ 			b.fail(fmt.Errorf("natslayout: the intake receiver's grant allows %s, which names neither of its stores", call))
+ 		}
