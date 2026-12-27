@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -289,5 +290,41 @@ func TestApprovalRequestGoesThroughWhenTheCoverageReadFails(t *testing.T) {
 	again := requestSpecApproval(t, handler, issue.PrimaryArtifactID)
 	if again.CoverageUnread || !slices.Equal(again.Coverage, []string{"r1 has no check", "r2 has no check"}) {
 		t.Fatalf("answer after the read recovered = %+v, want both requirements' missing checks", again)
+	}
+}
+
+func TestMixedPlanCoversBothStorageKinds(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "MXD", "One plan", twoRequirements)
+	path := "/api/v1/issues/" + issue.Key
+	legacy := "dispatch://" + issue.Key + "/spec#b-r1"
+	uploadDocument(t, handler, path, "verification.md", checkServing("stored", legacy))
+	check := writeAuthoredCheck(t, handler, issue.Key, nil)
+	before := readCoverage(t, handler, issue.Key)
+	if len(before.Requirements) != 3 || !slices.Equal(before.Gaps, []string{"r2 has no check"}) {
+		t.Fatalf("coverage before the plan: %+v", before)
+	}
+	graph := before.Requirements[2]
+	if !strings.HasPrefix(graph.Ref, "dispatch://requirement/") || graph.Checks != 1 {
+		t.Fatalf("missing graph requirement served by %s: %+v", check, graph)
+	}
+	uploadDocument(t, handler, path, "plan.md", planTaskServing("shared", legacy+" "+graph.Ref))
+	first := readCoverage(t, handler, issue.Key)
+	for _, id := range []string{"r1", graph.BlockID} {
+		if got := requirementOf(t, first, id); got.Checks != 1 || got.PlanTasks != 1 || len(got.Gaps) != 0 {
+			t.Fatalf("shared task lost a current target: %+v", got)
+		}
+	}
+	if !slices.Equal(first.Gaps, []string{"r2 has no check", "r2 has no plan task"}) {
+		t.Fatalf("wrong gaps in the mixed issue: %v", first.Gaps)
+	}
+	uploadDocument(t, handler, path, "plan.md", planTaskServing("shared", legacy))
+	second := readCoverage(t, handler, issue.Key)
+	if got := requirementOf(t, second, graph.BlockID); got.Checks != 1 || got.PlanTasks != 0 || !slices.Equal(got.Gaps, []string{noPlanTaskReason}) {
+		t.Fatalf("kept a removed graph link: %+v", got)
+	}
+	if got := requirementOf(t, second, "r1"); got.Checks != 1 || got.PlanTasks != 1 || len(got.Gaps) != 0 {
+		t.Fatalf("the edit removed a legacy link: %+v", got)
 	}
 }
