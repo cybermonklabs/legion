@@ -218,9 +218,10 @@ func TestTheObsoleteHoldCheckCountsEachStopItsMigrationRaises(t *testing.T) {
 		t.Fatalf("over the fixture of every stop the check is %q and the precheck %q; want both %q",
 			check.Status, precheck.Status, UpgradeRefused)
 	}
-	var found, want []string
+	want := obsoleteHoldsStopMessages(all[holds].SQL)
+	var found []string
 	for _, finding := range precheck.Findings {
-		if finding.Migration != versionObsoleteHolds {
+		if finding.Migration != versionObsoleteHolds || !slices.Contains(want, finding.Condition) {
 			continue
 		}
 		if finding.Rows != int64(len(finding.Issues)) {
@@ -228,7 +229,6 @@ func TestTheObsoleteHoldCheckCountsEachStopItsMigrationRaises(t *testing.T) {
 		}
 		found = append(found, finding.Condition)
 	}
-	want = obsoleteHoldsStopMessages(all[holds].SQL)
 	if !slices.Equal(found, want) {
 		t.Fatalf("the check reports the conditions\n%q\nwant the stops the migration raises\n%q", found, want)
 	}

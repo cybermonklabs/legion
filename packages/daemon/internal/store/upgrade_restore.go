@@ -11,12 +11,8 @@ import (
 )
 
 const (
-	versionTaskPreparationRemoved int64 = 20261224031758
 	versionPauseStopsController   int64 = 20261225235302
-	versionStopRuleMarksRemoved   int64 = 20261225235303
-	versionClaimsOver             int64 = 20261225235304
 	versionProviderNoticesDropped int64 = 20261225235355
-	versionUnownedReleaseRemoved  int64 = 20261225235356
 )
 
 const (

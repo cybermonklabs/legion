@@ -50,6 +50,7 @@ type UpgradePrecheck struct {
 	Findings           []UpgradeFinding    `json:"findings"`
 	Error              *string             `json:"error"`
 	SuspensionVersions []SuspensionVersion `json:"suspension_versions"`
+	Reported           []UpgradeNote       `json:"reported"`
 }
 
 // UpgradeCheck is one check's outcome. Its code, which is never printed, is the error code of an
@@ -74,6 +75,17 @@ type UpgradeFinding struct {
 	Projects  []string `json:"projects,omitempty"`
 }
 
+// UpgradeNote is a class of rows the upgrade rewrites or deletes without losing stored work, or
+// the out-of-workflow rows of a class that does. It never refuses; it shows what the boot will
+// restart or drop.
+type UpgradeNote struct {
+	Migration     int64    `json:"migration"`
+	Condition     string   `json:"condition"`
+	Rows          int64    `json:"rows"`
+	Issues        []string `json:"issues"`
+	OutOfWorkflow bool     `json:"out_of_workflow"`
+}
+
 // SuspensionVersion is one lossy suspension migration: whether the store records it, and the
 // history of what it rewrote.
 type SuspensionVersion struct {
@@ -83,7 +95,7 @@ type SuspensionVersion struct {
 }
 
 // UpgradePrecheckFailure is the precheck of a store that could not be read at all: every check
-// unknown with code, no finding and no suspension version.
+// unknown with code, no finding, no suspension version and no note.
 func UpgradePrecheckFailure(code string) UpgradePrecheck {
 	checks := make([]UpgradeCheck, 0, 4)
 	for _, name := range []string{CheckWriterCensus, CheckLegacyAgentWaits, CheckObsoleteHolds, CheckSuspensionPreservation} {
@@ -95,6 +107,7 @@ func UpgradePrecheckFailure(code string) UpgradePrecheck {
 		Findings:           []UpgradeFinding{},
 		Error:              &code,
 		SuspensionVersions: []SuspensionVersion{},
+		Reported:           []UpgradeNote{},
 	}
 }
 

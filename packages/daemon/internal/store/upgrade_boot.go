@@ -116,12 +116,12 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 			pending = append(pending, int64(migration.Version))
 		}
 	}
-	converting, unrecognised, err := s.convertsAtBoot(ctx, recorded, all)
+	decision, err := s.conversionAtBoot(ctx, recorded, all)
 	if err != nil {
 		return 0, err
 	}
 	guarded := UpgradeGuardedVersions()
-	if !converting && !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
+	if !decision.attempts() && !slices.ContainsFunc(pending, func(version int64) bool { return slices.Contains(guarded, version) }) {
 		return s.pool.pg.Migrate(ctx, all)
 	}
 	var result UpgradePrecheck
@@ -132,8 +132,8 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 		}); err != nil {
 		return 0, err
 	}
-	if converting {
-		if refused := conversionRefusal(result, pending, unrecognised); refused != nil {
+	if decision.attempts() {
+		if refused := conversionRefusal(result, pending, decision.unrecognised); refused != nil {
 			return 0, refused
 		}
 		return s.convertForBoot(ctx, project, all, steps)
@@ -158,23 +158,39 @@ func (s *Store) migrateForBoot(ctx context.Context, project string, steps conver
 	return applied, err
 }
 
-func (s *Store) convertsAtBoot(ctx context.Context, recorded map[int]bool, all []migrations.Migration) (bool, []int, error) {
+// upgradeConversionDecision is what this build does with a store's version set: whether a
+// migration the conversion carries is pending, whether a cutover row already settles the store,
+// and which recorded versions this build does not embed. The boot and the precheck read the same
+// decision, so the check the precheck lifts is lifted exactly for the stores the boot converts.
+type upgradeConversionDecision struct {
+	unrecognised []int
+	survival     bool
+	settled      bool
+}
+
+func conversionDecisionOf(recorded map[int]bool, all []migrations.Migration, standing string) upgradeConversionDecision {
 	pending, unrecognised := conversionRecognises(recorded, all)
-	if !survivalPending(pending) {
-		return false, nil, nil
+	return upgradeConversionDecision{
+		unrecognised: unrecognised,
+		survival:     survivalPending(pending),
+		settled:      standing == cutoverConverted || standing == cutoverNative,
 	}
+}
+
+func (d upgradeConversionDecision) attempts() bool { return d.survival && !d.settled }
+
+func (d upgradeConversionDecision) converts() bool { return d.attempts() && len(d.unrecognised) == 0 }
+
+func (s *Store) conversionAtBoot(ctx context.Context, recorded map[int]bool, all []migrations.Migration) (upgradeConversionDecision, error) {
 	var standing string
 	if err := pg.TransactRaw(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		standing, err = readStandingCutover(ctx, tx)
 		return err
 	}); err != nil {
-		return false, nil, err
+		return upgradeConversionDecision{}, err
 	}
-	if standing == cutoverConverted || standing == cutoverNative {
-		return false, nil, nil
-	}
-	return true, unrecognised, nil
+	return conversionDecisionOf(recorded, all, standing), nil
 }
 
 func upgradeStopsTheBoot(result UpgradePrecheck, pending []int64) bool {
