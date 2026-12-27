@@ -1,7 +1,7 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_tagged_inner", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 
@@ -125,34 +125,40 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    go_test_part(
+    plugin_pack_caps = go_case_cap(
+        "daemon_plugin_pack_test",
+        {},
+        ["//bazel/go:wrapper.sh"],
+        "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
+    )
+    with_tools_test(
         name = "daemon_plugin_pack_test",
-        case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
         size = "medium",
-        of = "daemon_test",
         args = [
+            "$(rootpath :rig_binary)",
+            "-test.paniconexit0",
             "-test.run",
             anchored(_PLUGIN_PACK),
         ],
-        data = native.glob(["testdata/**"]) + [":daemon_plugin_releases"],
+        data = plugin_pack_caps.data + native.glob(["testdata/**"]) + [
+            ":daemon_plugin_releases",
+            ":rig_binary",
+            ":test_files",
+        ],
         deadline = 120,
-        env = {"LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)"},
-        env_inherit = [],
+        env = {
+            "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_TEST_PLUGIN_RELEASES": "$(rlocationpath :daemon_plugin_releases)",
+        } | plugin_pack_caps.env,
         services = [],
-        tags = ["x86_64"],
+        tags = ["go-case-cap", "x86_64"],
+        test = "//bazel/go:wrapper.sh",
         tools = [
             "jj",
             "jq",
             "omp",
             "tar",
         ],
-    )
-
-    go_tagged_inner(
-        name = "daemon_step_models_chain_test_inner",
-        of = "daemon_plugin_pack_test",
-        data = [],
-        tag = "e2e",
     )
 
     plugin_pack(name = "daemon_plugin_releases")
@@ -190,14 +196,14 @@ def daemon_test_parts(daemon_test_env):
         name = "daemon_step_models_chain_test",
         size = "medium",
         args = [
-            "$(rootpath :daemon_step_models_chain_test_inner)",
+            "$(rootpath :rig_binary)",
             "-test.run",
             anchored(_STEP_MODELS_CHAIN),
             "-test.v",
         ],
         data = caps.data + native.glob(["testdata/**"]) + PLUGIN_SOURCES + [
-            ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
+            ":rig_binary",
             ":test_files",
             "//:go_work",
             "//packages/daemon/cmd/legion",
