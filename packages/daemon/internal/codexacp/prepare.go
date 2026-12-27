@@ -43,8 +43,9 @@ type Config struct {
 // Prepared is a Codex home that is ready for the ACP adapter: its plugin is installed and trusted, and its thread
 // exists on disk. The adapter resumes ThreadID and never opens a session of its own.
 type Prepared struct {
-	ThreadID string
-	lock     *os.File
+	ThreadID   string
+	Transcript string
+	lock       *os.File
 }
 
 // Lock is the claim's launch lock, for the adapter to inherit. It is nil for a launch outside a claim.
@@ -110,36 +111,36 @@ func Prepare(ctx context.Context, cfg Config) (prepared *Prepared, err error) {
 	if err := errors.Join(err, native.stop()); err != nil {
 		return nil, errors.Join(context.Cause(ctx), err)
 	}
-	return &Prepared{ThreadID: thread, lock: lock}, nil
+	return &Prepared{ThreadID: thread.ThreadID, Transcript: thread.TranscriptPath, lock: lock}, nil
 }
 
-func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath string, kept threadMarker) (string, error) {
+func (n *nativeServer) prepare(cfg Config, root *os.Root, home, markerPath string, kept threadMarker) (threadMarker, error) {
 	if _, err := n.call("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "legion", "version": "1"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}); err != nil {
-		return "", err
+		return threadMarker{}, err
 	}
 	if err := n.send("initialized", 0, nil); err != nil {
-		return "", err
+		return threadMarker{}, err
 	}
 	marker := kept
 	if marker.ThreadID == "" {
 		opened, err := n.openThread(cfg, root, home)
 		if err != nil {
-			return "", err
+			return threadMarker{}, err
 		}
 		marker = opened
 	}
 	if err := bindThread(cfg, root, home, markerPath, marker); err != nil {
-		return "", err
+		return threadMarker{}, err
 	}
 	if cfg.Marketplace != "" {
 		if err := n.installEnvoy(root, home, cfg.Marketplace, cfg.Dir); err != nil {
-			return "", err
+			return threadMarker{}, err
 		}
 	}
-	return marker.ThreadID, nil
+	return marker, nil
 }
 
 type nativeServer struct {

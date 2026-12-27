@@ -25,7 +25,8 @@ type Reopener interface {
 
 // Move continues the conversation of session in dir. A Codex session has one directory, and a resume of an open
 // session answers well and keeps the old one, so the session closes first. The close ends the session's background
-// commands and children: move only while no turn runs and Wakes.Running is empty.
+// commands and children: move only while no turn runs and Wakes.Running is empty. A session beside an error is one
+// that Codex holds open, as Resume answers it.
 func Move(ctx context.Context, agent Reopener, session OpenSession, home, dir string) (*acpclient.Session, error) {
 	if err := enterCheckout(home, dir); err != nil {
 		return nil, err
@@ -35,7 +36,7 @@ func Move(ctx context.Context, agent Reopener, session OpenSession, home, dir st
 	}
 	moved, err := agent.Resume(ctx, session.ID(), acpclient.ReopenRequest{Cwd: dir})
 	if err != nil {
-		return nil, fmt.Errorf("reopen the Codex session in its new directory: %w", err)
+		return moved, fmt.Errorf("reopen the Codex session in its new directory: %w", err)
 	}
 	return moved, nil
 }

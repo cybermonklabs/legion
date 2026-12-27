@@ -84,6 +84,11 @@ func TestMoveReportsWhichStepFailed(t *testing.T) {
 	if moved, err := Move(t.Context(), reopening, reopening, reopening.home, dir); !errors.Is(err, refused) || moved != nil {
 		t.Errorf("a refused resume answered %v, %v", moved, err)
 	}
+	unsettled := newMovingCodex(t)
+	unsettled.resumeErr = context.Canceled
+	if moved, err := Move(t.Context(), unsettled, unsettled, unsettled.home, dir); !errors.Is(err, context.Canceled) || moved != unsettled.next {
+		t.Errorf("a session that Codex reopened beside an error answered %v, %v: Codex holds it open", moved, err)
+	}
 	relative := newMovingCodex(t)
 	if _, err := Move(t.Context(), relative, relative, relative.home, "widgets-7"); err == nil || len(relative.calls) != 0 {
 		t.Errorf("a relative directory answered %v after %q", err, relative.calls)

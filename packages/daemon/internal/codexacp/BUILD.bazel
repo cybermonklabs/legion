@@ -8,6 +8,7 @@ go_library(
         "errors.go",
         "given.go",
         "launch.go",
+        "open.go",
         "plugin.go",
         "prepare.go",
         "session.go",
@@ -17,6 +18,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/codexacp",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/envoy/acpclient",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
@@ -34,6 +36,7 @@ go_test(
         "given_test.go",
         "launch_test.go",
         "native_test.go",
+        "open_test.go",
         "pin_test.go",
         "prepare_test.go",
         "recovery_test.go",
