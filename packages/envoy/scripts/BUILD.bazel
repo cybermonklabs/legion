@@ -557,7 +557,7 @@ go_srcs(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "callout_check_stack_test",
     size = "small",
     src = "callout-check.sh",
@@ -580,6 +580,7 @@ harness_test(
     },
     services = ["postgres"],
     tags = ["resources:memory:2000"],
+    tools = ["loopback_libpq"],
 )
 
 # keep
