@@ -16,40 +16,88 @@ func (e *RefusedError) Error() string {
 	return fmt.Sprintf("asof: a read at a cut does not run %q: %s", e.Statement, e.Reason)
 }
 
+// Schema names the columns beyond this build's own that the database of a read at a cut holds.
+// The zero value is a database that holds none of them.
+type Schema struct {
+	// PostMapping reports that release 1's mapping of a post's two sides is there:
+	// message_deliveries.comment_target and comment_attempt, and comment_deliveries.post_attempt,
+	// which one migration adds together.
+	PostMapping bool
+}
+
+// Statement is a statement that Parse admits to a read at a cut.
+type Statement struct {
+	sql   string
+	at    int
+	with  bool
+	named [len(shadows)]bool
+}
+
+// Bind is the binding of sql to cut on a database that holds only this build's columns.
 func Bind(sql string, cut Cut) (string, error) {
+	statement, err := Parse(sql)
+	if err != nil {
+		return "", err
+	}
+	return statement.Bind(cut, Schema{}), nil
+}
+
+// Parse reads the head of sql and the shadowed tables it names, and refuses a statement that is
+// not one read (RefusedError).
+func Parse(sql string) (Statement, error) {
 	scan := scanner{sql: sql}
 	first := scan.next()
 	if first.kind == tokenEnd {
-		return sql, nil
+		return Statement{sql: sql}, nil
 	}
 	head := scan.head(first)
 	if reason := scan.single(); reason != "" {
-		return "", refuse(sql, first, reason)
+		return Statement{}, refuse(sql, first, reason)
 	}
 	if scan.unicodeIdentifier {
-		return "", refuse(sql, first, `it holds a U&"..." identifier, whose escapes can spell the name of any table`)
+		return Statement{}, refuse(sql, first, `it holds a U&"..." identifier, whose escapes can spell the name of any table`)
 	}
 	if !head.with && head.main.kind == tokenWord && passes(sql[head.main.start:head.main.end]) {
 		rest := scanner{sql: sql, pos: head.main.end}
 		if reason := rest.leavesReadOnly(head.main); reason != "" {
-			return "", refuse(sql, first, reason)
+			return Statement{}, refuse(sql, first, reason)
 		}
-		return sql, nil
+		return Statement{sql: sql}, nil
 	}
 	if head.write != "" {
-		return "", refuse(sql, first, "its WITH list holds a data-modifying "+head.write)
+		return Statement{}, refuse(sql, first, "its WITH list holds a data-modifying "+head.write)
 	}
 	if !head.reads(sql) {
-		return "", refuse(sql, first, head.notARead(sql))
+		return Statement{}, refuse(sql, first, head.notARead(sql))
 	}
-	if scan.named == ([len(shadows)]bool{}) {
-		return sql, nil
-	}
-	list := shadowList(cut, &scan.named)
+	statement := Statement{sql: sql, at: first.start, with: head.with, named: scan.named}
 	if head.with {
-		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
+		statement.at = head.headerEnd
 	}
-	return sql[:first.start] + "with " + list + "\n" + sql[first.start:], nil
+	return statement, nil
+}
+
+// ReadsPosts reports whether the statement names a table whose shadow Schema.PostMapping changes:
+// comments, messages, comment_deliveries or message_deliveries.
+func (s Statement) ReadsPosts() bool {
+	for index := range shadows {
+		if s.named[index] && shadows[index].Posts != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Bind is the statement with the shadow of each table it names, at cut on a database of schema.
+func (s Statement) Bind(cut Cut, schema Schema) string {
+	if s.named == ([len(shadows)]bool{}) {
+		return s.sql
+	}
+	list := shadowList(cut, schema, &s.named)
+	if s.with {
+		return s.sql[:s.at] + " " + list + "," + s.sql[s.at:]
+	}
+	return s.sql[:s.at] + "with " + list + "\n" + s.sql[s.at:]
 }
 
 func passes(word string) bool {

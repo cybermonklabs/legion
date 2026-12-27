@@ -7,6 +7,7 @@
 ["TestADecisionsDocumentUsesItsLatestRetirementAtTheCut"]	300
 ["TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut"]	300
 ["TestAReadOfOneItemsEventsGoesThroughItsOwnIndex"]	300
+["TestAReadOfATwoSidedPostGoesThroughBothStateIndexes"]	300
 ["TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut"]	300
 ["TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut"]	300
 ["TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase"]	300

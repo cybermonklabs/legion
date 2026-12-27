@@ -28,6 +28,7 @@ go_test(
     name = "asof_test",
     srcs = [
         "absent_fields_test.go",
+        "base_history_test.go",
         "bind_test.go",
         "cut_test.go",
         "events_shadow_test.go",
