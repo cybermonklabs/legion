@@ -657,6 +657,16 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
+func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	if client.Connection() != nil {
+		if err := client.connForRequest(ctx); err != nil {
+			var zero T
+			return zero, closedIfStopped(err)
+		}
+	}
+	return RequestOnConnectionWithoutWait(ctx, client, request)
+}
+
 // RequestOnConnectionWithoutWait makes one watched request without waiting for admission.
 // A caller holding a lock sends nothing when the connection is down. A slow read keeps
 // waiting within ctx while the connection's status record still reports it up.
@@ -756,14 +766,14 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		value, err := call()
-		return value, Reconnecting(err)
+		return value, reconnectingOn(conn, err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, Reconnecting(onHandle(err, conn))
+	return value, reconnectingOn(conn, onHandle(err, conn))
 }
 
 func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {

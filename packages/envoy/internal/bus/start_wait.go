@@ -188,6 +188,20 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
+		if LockHeld(ctx) && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)) {
+			return answer, err
+		}
+		var refused reconnectingSend
+		if errors.As(err, &refused) {
+			sends--
+			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
+				slog.String("request", request), slog.Int("sent", sends))
+			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
+			if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+				return last, unansweredUntil(sends, lastErr, ended)
+			}
+			continue
+		}
 		if !unanswered(err) {
 			return answer, err
 		}
@@ -202,12 +216,18 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 }
 
 func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
-	if !errors.Is(err, ErrRequestLostWithConnection) {
+	var refused reconnectingSend
+	lost := errors.Is(err, ErrRequestLostWithConnection)
+	if !lost && (!errors.As(err, &refused) || refused.conn == nil) {
 		return
 	}
 	waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	Reconnected(waitCtx, err)
+	if lost {
+		Reconnected(waitCtx, err)
+		return
+	}
+	_ = awaitConnected(waitCtx, refused.conn)
 }
 
 func unansweredUntil(sends int, last, ended error) error {
