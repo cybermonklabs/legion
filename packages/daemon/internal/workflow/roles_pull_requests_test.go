@@ -58,6 +58,41 @@ func namesBoth(t *testing.T, who, text string) {
 	}
 }
 
+func TestMergerBriefDistinguishesIssueAndTaskDelivery(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, scope string
+		selected    bool
+	}{
+		{name: "an issue-wide merger with no saved plan", scope: "issue-wide"},
+		{name: "the sole merger of a saved plan", scope: "task-owned", selected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), textEngine()
+			root := stepRoot(t, pool, phase.Merging)
+			if tc.selected {
+				seedTasks(t, pool, root.Key, root.Generation, planTask{
+					id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}, merges: true,
+				})
+				seedTaskBranch(t, pool, root.Key, "a", claim.IssueBranch(root.Key))
+			} else {
+				seedAt(t, pool, root, phase.Merging)
+			}
+			brief := resumeOf(t, pool, engine, root.Key)
+			if !strings.Contains(brief, ownPR) {
+				t.Fatalf("the merger's brief did not keep %s: %q", ownPR, brief)
+			}
+			const label = "Merge scope: "
+			_, scope, found := strings.Cut(brief, label)
+			if scope, _, _ := strings.Cut(scope, "."); !found || scope != tc.scope {
+				t.Fatalf("the merger of %s needs %s scope, got %q in %q", root.Key, tc.scope, scope, brief)
+			}
+		})
+	}
+}
+
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
