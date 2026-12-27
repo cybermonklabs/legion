@@ -146,7 +146,7 @@ func (r *outbox) Run(ctx context.Context) {
 		r.lanes = map[record.LaneKey]*outboxLane{}
 	}
 	r.mu.Unlock()
-	r.endReleaseHolds(ctx)
+	r.expediteReleaseHeldStarts(ctx)
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
 	for {
@@ -463,11 +463,16 @@ func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
 	}
 }
 
-func (r *outbox) endReleaseHolds(ctx context.Context) {
+func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
+	if !r.runsLane(record.LaneOf(record.OutboxKindSupervise)) {
+		return
+	}
+	write, cancel := context.WithTimeout(ctx, outboxSettleTimeout)
+	defer cancel()
 	var due int64
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(write, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		due, err = r.records.DueReleaseHeldStarts(ctx, tx, r.dispatchProject, errProjectReleased.Error(), r.now().UTC())
+		due, err = r.records.ExpediteReleaseHeldStarts(ctx, tx, r.dispatchProject, errProjectReleased.Error(), r.now().UTC())
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {

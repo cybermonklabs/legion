@@ -770,6 +770,46 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 	}
 }
 
+func TestTheBootMakesDueTheStartsTheProjectReleaseHeldAndNoOtherHeldRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	starting := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+	messaged := starting
+	messaged.Key, messaged.Tree, messaged.Rank = "LEGION-209", "LEGION-209", "V"
+	putOutboxIssue(t, pool, records, starting)
+	putOutboxIssue(t, pool, records, messaged)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	runner := func(release *projectRelease) *outbox {
+		return &outbox{pool: pool, dispatchProject: "LEGION", records: records, project: "legion", release: release,
+			log: slog.New(slog.DiscardHandler), now: func() time.Time { return at }}
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, starting.Key, record.SuperviseRequest{Op: "start", Tree: starting.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Implementing}, at))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, messaged.Key, record.RoleMessage{Role: string(mustClaimToken(t, messaged.Key, claim.RoleImplementer)),
+		Body: "CI settled at head"}, at))
+	if ran := runDue(t, runner(releasedMark(t)), at); ran != 2 {
+		t.Fatalf("rows due under the release = %d, want the start and the role message", ran)
+	}
+	held := at.Add(releaseHoldSpacing)
+	for _, key := range []string{starting.Key, messaged.Key} {
+		if row, present := readHeldRow(t, pool, key); !present || row.attempts != 0 || !row.nextAt.Equal(held) ||
+			!strings.Contains(row.lastError, api.ProjectReleaseHeldSentence) {
+			t.Fatalf("under the release the row of %s is present=%t with %s; want it held with no attempt until %s",
+				key, present, row, held.Format(time.RFC3339Nano))
+		}
+	}
+	runner(nil).expediteReleaseHeldStarts(ctx)
+	if row, _ := readHeldRow(t, pool, starting.Key); !row.nextAt.Equal(at) {
+		t.Errorf("after the boot the start the release held is %s; want it due at %s", row, at.Format(time.RFC3339Nano))
+	}
+	if row, _ := readHeldRow(t, pool, messaged.Key); !row.nextAt.Equal(held) {
+		t.Errorf("after the boot the role message the release held is %s; want it to keep its due time %s", row, held.Format(time.RFC3339Nano))
+	}
+}
+
 func TestSuperviseStartKeyedClaimStartsItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
