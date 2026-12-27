@@ -180,8 +180,10 @@ It schedules renewal from the earliest feasible user end, rounded down to JWT wh
 A token that can end before the latest feasible user end requires a later token in the file, even past the nominal user-renewal boundary.
 The credential selected by that check is the one presented to CONNECT.
 Lame-duck renewal does not wait for a later file token.
-The first lame-duck notice does not wait for an earlier idle retry deadline.
-An already-open token read, connection attempt or replacement serves the notice and keeps its retry cadence.
+While a connection lives, the reader starts its attempts to replace it at least 5 seconds apart.
+The first attempt after that connection's server announces its shutdown (a lame-duck notice) does not wait for those 5 seconds.
+An attempt that is already open, from its token read to the handover, answers the notice; if it fails, the 5 seconds count from its start.
+If a replacement's own server has announced its shutdown, the reader starts to replace it as soon as it is the current connection.
 
 The reader reads the token file apart from its events, and makes one read at a time.
 While a read does not answer, the current connection still reads events, closes minutes and answers `/readyz`.
