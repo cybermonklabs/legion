@@ -347,6 +347,63 @@ func TestAClearThatLandsAfterANewerSaveRemovesNothing(t *testing.T) {
 	}
 }
 
+func TestALateSaveNeverTakesTheNewestSavesPlace(t *testing.T) {
+	t.Parallel()
+	t.Run("a save that is not sent yet", func(t *testing.T) {
+		t.Parallel()
+		r := newClearRig(t, "ses_clear_late_save")
+		r.restart(t)
+		due := r.clock.Now().Add(SavedStartClearAfter)
+		state := streamStateOf(t, r.listener)
+		newest := r.listener.starts.sessions[r.s.id].save
+		r.listener.starts.saveMeanwhile(r.s.id, newest-1, savedStart{Start: 1, StreamID: state.id, LastSeq: state.lastSeq})
+		r.requireClearDue(t, due)
+	})
+	t.Run("a save whose answer comes after the newer one's", func(t *testing.T) {
+		t.Parallel()
+		r := newClearRig(t, "ses_clear_late_answer")
+		hold := testnats.StartReplyHold(t, r.uri)
+		r.listener = savingListener(t, []string{hold.URL()}, WithClock(r.clock))
+		startStoreKV(t, r.owner, r.listener)
+		save := savedStartKeys(r.s.id) + thisListener
+		for range 2 {
+			held := hold.Hold(save)
+			ended := startRestart(testwait.Context(t), r.listener, r.s)
+			testwait.Receive(t, "the store's answer to the save", held.Withheld())
+			r.clock.Advance(savedStartAnswerWait)
+			if err := testwait.Receive(t, "the end of the restart whose save got no answer", ended); !errors.Is(err, ErrStartStoreUnknown) {
+				t.Fatalf("control: the restart whose save got no answer = %v, want ErrStartStoreUnknown", err)
+			}
+		}
+		older := hold.Hold(save)
+		r.restart(t)
+		testwait.Receive(t, "the store's answer to the older save", older.Withheld())
+		hold.Release()
+
+		pull := pullSession(t, r.listener, r.s.id)
+		if err := requireNext(t, pull, r.s.unseen, "the message the relay held back").Ack(); err != nil {
+			t.Fatalf("ack %d: %v", r.s.unseen, err)
+		}
+		r.s.unseen++
+		requireNext(t, pull, r.s.unseen, "the next message")
+		pull.Stop()
+		waitForOwedAndNoRequest(t, r.owner, r.listener, r.s.id, 1)
+		if start := r.restart(t); start.StartSeq != r.s.unseen {
+			t.Fatalf("control: the newer restart = %+v, want a start at %d", start, r.s.unseen)
+		}
+		due := r.clock.Now().Add(SavedStartClearAfter)
+		waitUntil(t, "the store's answer to the newer save", func() (bool, string) {
+			r.listener.starts.mu.Lock()
+			defer r.listener.starts.mu.Unlock()
+			session := r.listener.starts.sessions[r.s.id]
+			return session.confirmed, fmt.Sprintf("%+v", session)
+		})
+		older.Forward(t)
+		r.listener.starts.calls.Wait()
+		r.requireClearDue(t, due)
+	})
+}
+
 func TestAListenersClearLeavesTheStartOfAnotherThatEnded(t *testing.T) {
 	t.Parallel()
 	const session = "ses_clear_pair"

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,7 +129,7 @@ func waitForOwedAgain(t *testing.T, owner *Client, consumers *SessionConsumers, 
 
 func requireGoesOnLine(t *testing.T, logs *capturedLogs) {
 	t.Helper()
-	const line = "a relay restart goes on without a saved start: the store of saved starts gave no usable answer again"
+	const line = "a relay restart goes on without waiting for its saved start: the store of saved starts gave no usable answer before"
 	if got := logs.recordsWithMsg(t, line); len(got) != 1 {
 		t.Errorf("the listener logged %q %d times, want once:\n%s", line, len(got), logs.String())
 	}
@@ -142,7 +143,8 @@ func TestTheThirdRestartGoesOnWithoutASilentStore(t *testing.T) {
 	silent := noAnswerWithin(savedStartAnswerWait, r.writes)
 	requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the first restart")
 	requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the second restart")
-	requireRestartServes(t, silent, r.listener, s, "the third restart")
+	r.writes.Arm(1)
+	requireRestartServes(t, inTime, r.listener, s, "the third restart, which waits for no answer")
 	requireGoesOnLine(t, r.logs)
 }
 
@@ -399,6 +401,55 @@ func TestAnErrorOfTheStoreIsNoRefusal(t *testing.T) {
 	requireUnknownSaveKeepsTheConsumer(t, inTime, consumers, s, "a restart whose save the store answers with an error")
 }
 
+func answerWithoutALeader(t *testing.T, owner *Client) string {
+	t.Helper()
+	const subject = "envoy.test.leaderless"
+	answers, err := owner.Conn.Subscribe(subject, func(request *natsgo.Msg) {
+		_ = request.Respond([]byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`))
+	})
+	if err != nil {
+		t.Fatalf("answer as a store without a leader: %v", err)
+	}
+	t.Cleanup(func() { _ = answers.Unsubscribe() })
+	if err := owner.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	return subject
+}
+
+func TestTheErrorOfAStoreWithoutALeaderIsNoMissingStore(t *testing.T) {
+	t.Parallel()
+	t.Run("after a save that nobody took", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_leaderless_error_save"
+		uri := testnats.URL(t)
+		writes := testnats.StartUnansweredRelayOn(t, uri, savedStartKeys(session)+thisListener)
+		lookups := testnats.StartUnansweredRelayOn(t, writes.URL(), jsAPI("STREAM.INFO", savedStartStream))
+		owner, _ := restartClients(t, []string{uri}, []string{uri})
+		listener := savingListener(t, []string{lookups.URL()})
+		startStoreKV(t, owner, listener)
+		s := leaveUnseenMessage(t, owner, listener, session, true)
+		writes.Misdirect(0, 1, "envoy.test.nobody")
+		lookups.Misdirect(0, 1, answerWithoutALeader(t, owner))
+		requireUnknownSaveKeepsTheConsumer(t, inTime, listener, s, "the restart")
+		if sent := lookups.Sent(); sent != 1 {
+			t.Errorf("control: the listener asked %d times whether the store stands, want once", sent)
+		}
+	})
+	t.Run("after a read", func(t *testing.T) {
+		t.Parallel()
+		const session = "ses_unknown_read"
+		r := newSilentStore(t, session)
+		s := leaveUnseenMessage(t, r.owner, r.listener, session, true)
+		leaveNoConsumer(t, r)
+		r.reads.Misdirect(0, 1, answerWithoutALeader(t, r.owner))
+		if err := inTime(t, r.listener, "the registration", func(ctx context.Context) error { return registerCutSession(ctx, r.listener, s) }); !errors.Is(err, ErrStartStoreUnknown) {
+			t.Fatalf("the registration = %v, want ErrStartStoreUnknown", err)
+		}
+		requireNoConsumer(t, r.listener, session)
+	})
+}
+
 func TestUnknownAnswersAreCountedInARowForEachSession(t *testing.T) {
 	t.Parallel()
 	const session, other = "ses_counted", "ses_counted_other"
@@ -415,6 +466,12 @@ func TestUnknownAnswersAreCountedInARowForEachSession(t *testing.T) {
 	if start, err := restartWithin(t, inTime, listener, s, "the restart whose save the store answers"); err != nil || start.StartSeq != s.unseen {
 		t.Fatalf("the restart whose save the store answers = %+v, %v; want a start at %d", start, err, s.unseen)
 	}
+	waitUntil(t, "the answer to the save that the restart did not wait for", func() (bool, string) {
+		listener.starts.mu.Lock()
+		defer listener.starts.mu.Unlock()
+		held := listener.starts.sessions[session]
+		return held != nil && held.confirmed && held.unknown == 0, fmt.Sprintf("%+v", held)
+	})
 	pull := pullSession(t, listener, session)
 	requireNext(t, pull, s.unseen, "the message the relay holds back again")
 	pull.Stop()
@@ -472,6 +529,17 @@ func TestACreateWithAStartInMemoryAndAnUnknownStore(t *testing.T) {
 			requireNoConsumer(t, r.listener, session)
 		}
 		requireRestartServes(t, silent, r.listener, s, "the third try")
+	})
+	t.Run("a saved start still counts as saved after an unknown save", func(t *testing.T) {
+		t.Parallel()
+		r := newSilentStore(t, session)
+		s := leaveUnseenMessage(t, r.owner, r.listener, session, true)
+		r.listener.SetDeleteSendFault(failCall)
+		requireCut(t, startRestart(testwait.Context(t), r.listener, s))
+		r.listener.SetDeleteSendFault(nil)
+		requireUnknownSaveKeepsTheConsumer(t, noAnswerWithin(savedStartAnswerWait, r.writes), r.listener, s, "the restart whose save got no answer")
+		leaveNoConsumer(t, r)
+		requireUnknown(t, r, noAnswerWithin(savedStartAnswerWait, r.reads), s, "the try after another listener's delete")
 	})
 	t.Run("a saved start goes on at the first unknown read after two unknown saves", func(t *testing.T) {
 		t.Parallel()
@@ -538,7 +606,8 @@ func TestACreateWithAStartInMemoryAndAnUnknownStore(t *testing.T) {
 		requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the first restart")
 		requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the second restart")
 		r.listener.SetCreateFault(failCall)
-		if _, err := restartWithin(t, silent, r.listener, s, "the third restart"); !errors.Is(err, errCut) {
+		r.writes.Arm(1)
+		if _, err := restartWithin(t, inTime, r.listener, s, "the third restart"); !errors.Is(err, errCut) {
 			t.Fatalf("control: the third restart ended with %v, want it cut at its create", err)
 		}
 		requireNoConsumer(t, r.listener, session)
@@ -685,6 +754,87 @@ func listenerOnASlowHub(t *testing.T, uri, sessionID string, each time.Duration)
 	return savingListener(t, []string{uri}, WithClock(held))
 }
 
+func TestAHubThatTakesOverASecondLeavesTheCreateItsTime(t *testing.T) {
+	t.Parallel()
+	const session, each = "ses_hub_over_a_second", 1200 * time.Millisecond
+	for _, later := range []bool{false, true} {
+		name := "the third restart"
+		if later {
+			name = "a later try with a start in memory, beside three saved starts"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			consumer := fixedName(t, session)
+			held := movedAtTheGiveUp(t, clocktest.New(time.Now().Add(24*time.Hour)))
+			var slow atomic.Bool
+			var streamReads atomic.Int32
+			url := uri
+			for _, subject := range []string{consumerAPI("INFO", consumer), consumerAPI("DELETE", consumer), consumerAPI("CREATE", consumer), streamInfoSubject} {
+				url = testnats.StartPublishRewriteRelayOn(t, url, subject, func(data []byte) ([]byte, error) {
+					besideTheLookup := subject == streamInfoSubject && slow.Load() && streamReads.Add(1)%2 == 1
+					if slow.Load() && !besideTheLookup {
+						held.Advance(each)
+					}
+					return data, nil
+				}).URL()
+			}
+			writes := testnats.StartUnansweredRelayOn(t, url, savedStartKeys(session)+thisListener)
+			reads := testnats.StartUnansweredRelayOn(t, writes.URL(), jsAPI("STREAM.MSG.GET", savedStartStream))
+			records := testnats.StartUnansweredRelayOn(t, reads.URL(), storedMessageAPI)
+			owner, _ := restartClients(t, []string{uri}, []string{uri})
+			listener := savingListener(t, []string{records.URL()}, WithClock(held))
+			kv := startStoreKV(t, owner, listener)
+			s := leaveUnseenMessage(t, owner, listener, session, true)
+			silent := noAnswerWithin(savedStartAnswerWait, writes)
+			requireUnknownSaveKeepsTheConsumer(t, silent, listener, s, "the first restart")
+			requireUnknownSaveKeepsTheConsumer(t, silent, listener, s, "the second restart")
+
+			var made SessionConsumerStart
+			try := func() <-chan error {
+				limited, cancel := held.WithTimeout(testwait.Context(t), restartTimeLimit)
+				t.Cleanup(cancel)
+				ctx := shownLimit{limited, held.Now().Add(restartTimeLimit)}
+				slow.Store(true)
+				ended := make(chan error, 1)
+				go func() {
+					var err error
+					made, err = listener.RestartAtFloor(ctx, session, s.filters)
+					ended <- err
+				}()
+				return ended
+			}
+			writes.Arm(1)
+			if !later {
+				if err := testwait.Receive(t, "the end of the third restart", try()); err != nil || made.StartSeq != s.unseen {
+					t.Fatalf("the third restart on a hub that takes %s for each answer = %+v, %v; want a start at %d", each, made, err, s.unseen)
+				}
+				return
+			}
+			listener.SetCreateFault(failCall)
+			if err := testwait.Receive(t, "the end of the third restart", try()); !errors.Is(err, errCut) {
+				t.Fatalf("control: the third restart ended with %v, want it cut at its create", err)
+			}
+			listener.SetCreateFault(nil)
+			state := streamStateOf(t, listener)
+			streamReads.Store(0)
+			for _, other := range []string{"first", "second", "third"} {
+				putStart(t, kv, session, other, savedStart{Start: s.unseen, StreamID: state.id, LastSeq: state.lastSeq})
+			}
+			records.Arm(1)
+			reads.Arm(1)
+			ended := try()
+			testnats.AwaitSent(t, records, 1, "the later try", ended)
+			held.Advance(savedStartAnswerWait)
+			testnats.AwaitSent(t, reads, 1, "the later try", ended)
+			held.Advance((restartTimeLimit-2*each)/2 - savedStartAnswerWait)
+			if err := testwait.Receive(t, "the end of the later try", ended); err != nil || made.StartSeq != s.unseen {
+				t.Fatalf("the later try on a hub that takes %s for each answer = %+v, %v; want a start at %d", each, made, err, s.unseen)
+			}
+		})
+	}
+}
+
 func TestAHubThatAnswersEachCallLateIsServed(t *testing.T) {
 	t.Parallel()
 	const session, each = "ses_slow_hub", 400 * time.Millisecond
@@ -753,7 +903,8 @@ func TestADeregistrationNeverWaitsForTheStore(t *testing.T) {
 			requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the first restart")
 			requireUnknownSaveKeepsTheConsumer(t, silent, r.listener, s, "the second restart")
 			r.listener.SetCreateFault(failCall)
-			if _, err := restartWithin(t, silent, r.listener, s, "the third restart"); !errors.Is(err, errCut) {
+			r.writes.Arm(1)
+			if _, err := restartWithin(t, inTime, r.listener, s, "the third restart"); !errors.Is(err, errCut) {
 				t.Fatalf("control: the third restart ended with %v, want it cut at its create", err)
 			}
 			want := s.unseen

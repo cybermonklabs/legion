@@ -1348,7 +1348,13 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
-	record, recorded, err := s.resumeRecordFor(ctx, sessionID, state.id, start)
+	reads := ctx
+	if start.held != nil && !start.held.saved {
+		var end context.CancelFunc
+		reads, end = s.halfOfTheTimeLeft(ctx)
+		defer end()
+	}
+	record, recorded, err := s.resumeRecordFor(ctx, reads, sessionID, state.id, start)
 	if err != nil {
 		return nil, err
 	}
@@ -1381,7 +1387,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	if start.atMost > 0 {
 		startSeq = min(startSeq, start.atMost)
 	}
-	saved, err := s.lowestSavedStart(ctx, sessionID, state.id, start, record)
+	saved, err := s.lowestSavedStart(ctx, reads, sessionID, state.id, start, record)
 	if err != nil {
 		return nil, err
 	}
@@ -1404,14 +1410,22 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	return planned, nil
 }
 
-func (s *SessionConsumers) resumeRecordFor(ctx context.Context, sessionID, streamID string, start consumerStart) (storedResumeRecord, bool, error) {
+func (s *SessionConsumers) halfOfTheTimeLeft(ctx context.Context) (context.Context, context.CancelFunc) {
+	clk := s.client.ownClock()
+	if deadline, ok := ctx.Deadline(); ok {
+		return clk.WithTimeout(ctx, deadline.Sub(clk.Now())/2)
+	}
+	return context.WithCancel(ctx)
+}
+
+func (s *SessionConsumers) resumeRecordFor(ctx, reads context.Context, sessionID, streamID string, start consumerStart) (storedResumeRecord, bool, error) {
 	if start.held == nil {
 		if start.seq > 0 && !start.caller {
 			return storedResumeRecord{}, false, nil
 		}
 		return s.resumeRecord(ctx, sessionID, streamID)
 	}
-	record, recorded, err := s.resumeRecordAtOnce(ctx, sessionID, streamID)
+	record, recorded, err := s.resumeRecordAtOnce(reads, sessionID, streamID)
 	if err == nil {
 		return record, recorded, nil
 	}
@@ -1423,11 +1437,11 @@ func (s *SessionConsumers) resumeRecordFor(ctx context.Context, sessionID, strea
 	return storedResumeRecord{}, false, nil
 }
 
-func (s *SessionConsumers) lowestSavedStart(ctx context.Context, sessionID, streamID string, start consumerStart, record storedResumeRecord) (uint64, error) {
+func (s *SessionConsumers) lowestSavedStart(ctx, reads context.Context, sessionID, streamID string, start consumerStart, record storedResumeRecord) (uint64, error) {
 	if start.deleted {
 		return 0, nil
 	}
-	starts, unknown, err := s.starts.read(ctx, sessionID, streamID, start.accepted || start.held != nil)
+	starts, unknown, err := s.starts.read(reads, sessionID, streamID, start.accepted || start.held != nil)
 	if err != nil {
 		if ctx.Err() != nil || !start.goesOnWithoutStore(unknown) {
 			return 0, err

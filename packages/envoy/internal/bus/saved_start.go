@@ -418,9 +418,17 @@ func (st *startStore) save(ctx context.Context, sessionID string, created time.T
 		start.Start = min(start.Start, session.own.Start)
 	}
 	stood := same && session.confirmed && session.own.Start <= start.Start
+	unknown := session.unknown
 	st.mu.Unlock()
+	if unknown >= savedStartGivesWayAt-1 {
+		st.stored(sessionID, save, created, start, 0, stood)
+		st.logger.Warn("a relay restart goes on without waiting for its saved start: the store of saved starts gave no usable answer before",
+			slog.String("session_id", sessionID), slog.Uint64("start", start.Start), slog.Int("unknown_answers", unknown))
+		st.call(func() { st.saveMeanwhile(sessionID, save, start) })
+		return start.Start, stood, nil
+	}
 
-	revision, err := st.write(ctx, sessionID, start)
+	revision, err := st.write(ctx, sessionID, save, start)
 	if !st.usable() {
 		return start.Start, false, nil
 	}
@@ -428,20 +436,29 @@ func (st *startStore) save(ctx context.Context, sessionID string, created time.T
 		st.stored(sessionID, save, created, start, 0, stood)
 		return start.Start, stood, ctx.Err()
 	}
-	switch unknown := st.countAnswer(ctx, sessionID, err); {
+	st.countAnswer(ctx, sessionID, err)
+	switch {
 	case err == nil:
 		st.stored(sessionID, save, created, start, revision, true)
 		return start.Start, true, nil
 	case errors.Is(err, errNoStartStore):
 		return start.Start, stood, nil
-	case unknown < savedStartGivesWayAt:
-		st.stored(sessionID, save, created, start, 0, stood)
-		return start.Start, stood, fmt.Errorf("bus: save the restart's start %d of session %q: %w", start.Start, sessionID, err)
 	default:
 		st.stored(sessionID, save, created, start, 0, stood)
-		st.logger.Warn("a relay restart goes on without a saved start: the store of saved starts gave no usable answer again",
-			slog.String("session_id", sessionID), slog.Uint64("start", start.Start), slog.Int("unknown_answers", unknown), slog.String("error", err.Error()))
-		return start.Start, stood, nil
+		return start.Start, stood, fmt.Errorf("bus: save the restart's start %d of session %q: %w", start.Start, sessionID, err)
+	}
+}
+
+func (st *startStore) saveMeanwhile(sessionID string, save uint64, start savedStart) {
+	revision, err := st.write(st.ctx, sessionID, save, start)
+	if !st.newest(sessionID, save) || !st.usable() {
+		return
+	}
+	st.countAnswer(st.ctx, sessionID, err)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if session := st.sessions[sessionID]; err == nil && session != nil && session.save == save {
+		session.confirmed, session.revision = true, revision
 	}
 }
 
@@ -453,7 +470,7 @@ func (st *startStore) stored(sessionID string, save uint64, created time.Time, s
 	session.own, session.created, session.revision = start, created, revision
 }
 
-func (st *startStore) write(ctx context.Context, sessionID string, start savedStart) (uint64, error) {
+func (st *startStore) write(ctx context.Context, sessionID string, save uint64, start savedStart) (uint64, error) {
 	data, err := json.Marshal(start)
 	if err != nil {
 		return 0, err
@@ -463,7 +480,7 @@ func (st *startStore) write(ctx context.Context, sessionID string, start savedSt
 	if err := st.find(ctx, true); err != nil {
 		return 0, err
 	}
-	if !st.usable() {
+	if !st.usable() || !st.newest(sessionID, save) {
 		return 0, nil
 	}
 	revision, err := st.put(ctx, st.ownKey(sessionID), nil, data)
@@ -487,6 +504,13 @@ func (st *startStore) answer(err error) error {
 		st.leaveMissing("its bucket is gone")
 	}
 	return err
+}
+
+func (st *startStore) newest(sessionID string, save uint64) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	session := st.sessions[sessionID]
+	return session != nil && session.save == save
 }
 
 func (st *startStore) put(ctx context.Context, subject string, header nats.Header, data []byte) (uint64, error) {

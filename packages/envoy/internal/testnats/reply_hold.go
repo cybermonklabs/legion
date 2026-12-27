@@ -104,16 +104,22 @@ func (h *ReplyHold) Release() {
 func (h *ReplyHold) Forward(t testing.TB) {
 	t.Helper()
 	h.mu.Lock()
-	var kept []keptReply
-	if h.held != nil {
-		kept = h.held.kept
-	}
+	held := h.held
 	h.releaseLocked()
 	h.mu.Unlock()
-	if len(kept) == 0 {
+	if held == nil {
+		t.Fatal("control: the hold withholds nothing to forward")
+	}
+	held.Forward(t)
+}
+
+// Forward sends on the replies that r withheld. A later Hold, or a Release, must have ended r first.
+func (r *HeldReplies) Forward(t testing.TB) {
+	t.Helper()
+	if len(r.kept) == 0 {
 		t.Fatal("control: the hold withheld no reply to forward")
 	}
-	for _, reply := range kept {
+	for _, reply := range r.kept {
 		if _, err := reply.client.Write(reply.message); err != nil {
 			t.Fatalf("forward a withheld reply: %v", err)
 		}

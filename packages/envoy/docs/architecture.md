@@ -1045,9 +1045,11 @@ Each listener process writes and clears only its own record.
   The restart then keeps its start in memory alone.
   Every other answer is unknown, silence and an error of the server included.
   An unknown save ends the restart with nothing deleted, and an unknown read ends a create, with nothing created.
-  The third unknown answer in a row for a session lets a restart, or a create that has its start in memory, go on without the store.
+  After two unknown answers in a row for a session, a restart sends its save and deletes without waiting for the answer, which still counts when it comes.
+  The third one lets a create that has its start in memory go on without the store.
   A start in memory that was never saved, or that an accepted registration was answered, goes on at the first one, and a create with no start in memory never does.
   A save waits one second for its answer, and so does each read of a create that may go on without the store; any other create gives its reads all the time that its caller has left.
+  For a start in memory that was never saved, the reads of the resume record and the saved starts end at half of the time that the try has left, so that the create keeps the other half.
 
 - **A stop of the relay.**
   Once the delete is sent, the relay's stop cancels neither the delete nor the create, and the restart's own time limit still ends them.
