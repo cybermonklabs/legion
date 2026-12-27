@@ -593,15 +593,25 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
   const branch = opened?.branch ?? `legion/${fixture.issue}`;
   const head = opened?.head ?? world.heads[manifest.repository.main] ?? "";
   const base = opened?.base ?? head;
-  const ruleset = {
-    id: 1,
-    ...JSON.parse(
-      gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:platform/ruleset.json`])
-    ),
+  const onMain = (file: string) =>
+    gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:${file}`]);
+  const ruleset = { id: 1, ...JSON.parse(onMain("platform/ruleset.json")) };
+  const app = JSON.parse(onMain("platform/app.json")) as {
+    issuance: { environment: string; deploymentBranches: string[] };
   };
-  const app = JSON.parse(
-    gitOutput(["--git-dir", world.remote, "show", `${world.defaultBranch}:platform/app.json`])
-  ) as { issuance: { environment: string; deploymentBranches: string[] } };
+  const environment = {
+    name: app.issuance.environment,
+    protection_rules: [{ type: "branch_policy" }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  };
+  const workflows = onMain(".github/workflows")
+    .split("\n")
+    .filter((name) => /\.ya?ml$/.test(name))
+    .map((name, i) => {
+      const file = `.github/workflows/${name}`;
+      const { name: title } = Bun.YAML.parse(onMain(file)) as { name: string };
+      return { id: i + 1, name: title, path: file };
+    });
   const login = RIG_WORLD.botLogin;
   const reviews = manifest.github.reviews.map((review, i) => {
     const id = FIRST_REVIEW + i;
@@ -712,6 +722,15 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     "position",
   ].join("|")})\\b)*`;
   const api = `^gh api (.* )?/?repos/${repo}`;
+  // worker_routes' routes answer a write to these paths that names its method, and they come later.
+  const read = `^gh api (?!(.* )?(-X|--method)[ =]?(POST|PATCH|PUT|DELETE)( |$))(.* )?/?repos/${repo}`;
+  const absent = (documentation_url: string) => ({
+    method: "GET",
+    status: 404,
+    exit: 1,
+    stdout: { message: "Not Found", documentation_url, status: "404" },
+    stderr: "gh: Not Found (HTTP 404)\n",
+  });
   const reviewThreads = {
     data: {
       repository: {
@@ -791,8 +810,32 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     },
     { match: `${api}/commits/[^/? ]+([?]| |$)`, method: "GET", git: world.remote },
     { match: `${api}/git/ref/heads/[^ ?]+([?]| |$)`, method: "GET", git: world.remote },
+    {
+      match: `${read}/(tags|branches|git/ref/tags/[^ ?]+|git/matching-refs/[^ ?]+)([?]| |$)`,
+      method: "GET",
+      git: world.remote,
+    },
+    {
+      match: `${read}/contents(/[^ ?]*)?([?]| |$)`,
+      method: "GET",
+      git: world.remote,
+      query: "^ref=.",
+    },
+    {
+      match: `${read}/pulls([?]| |$)`,
+      method: "GET",
+      lookup: "pulls",
+      query: "^state=(open|closed|all)$",
+      stdout: opened === null ? [] : [rest],
+    },
     { match: "^gh pr diff( |$)", stdout: diff },
-    { match: `${api}/rulesets([?]| |$)`, method: "GET", stdout: [ruleset] },
+    // The world defines no ruleset above the repository, so its parents add none.
+    {
+      match: `${api}/rulesets([?]| |$)`,
+      method: "GET",
+      query: "^includes_parents=(true|false)$",
+      stdout: [ruleset],
+    },
     { match: `${api}/rulesets/1([?]| |$)`, method: "GET", stdout: ruleset },
     { match: `${api}/rules/branches/[^ ?]+( |$)`, method: "GET", stdout: [] },
     {
@@ -809,13 +852,14 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     },
     { match: `${api}/branches/[^ ?]+( |$)`, method: "GET", branch: world.remote },
     {
+      match: `${read}/environments([?]| |$)`,
+      method: "GET",
+      stdout: { total_count: 1, environments: [environment] },
+    },
+    {
       match: `${api}/environments/${app.issuance.environment}([?]| |$)`,
       method: "GET",
-      stdout: {
-        name: app.issuance.environment,
-        protection_rules: [{ type: "branch_policy" }],
-        deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
-      },
+      stdout: environment,
     },
     {
       match: `${api}/environments/${app.issuance.environment}/deployment-branch-policies([?]| |$)`,
@@ -827,15 +871,21 @@ export function pullRequestRoutes(fixture: ToolGuidanceFixture, world: ToolGuida
     },
     {
       match: `${api}/environments/[^/? ]+(/deployment-branch-policies)?([?]| |$)`,
+      ...absent("https://docs.github.com/rest/deployments/environments"),
+    },
+    {
+      match: `${read}/actions/workflows([?]| |$)`,
       method: "GET",
-      status: 404,
-      exit: 1,
-      stdout: {
-        message: "Not Found",
-        documentation_url: "https://docs.github.com/rest/deployments/environments",
-        status: "404",
-      },
-      stderr: "gh: Not Found (HTTP 404)\n",
+      stdout: { total_count: workflows.length, workflows },
+    },
+    ...workflows.map((workflow) => ({
+      match: `${read}/actions/workflows/(${workflow.id}|${path.basename(workflow.path)})([?]| |$)`,
+      method: "GET",
+      stdout: workflow,
+    })),
+    {
+      match: `${read}/actions/workflows/[^/? ]+([?]| |$)`,
+      ...absent("https://docs.github.com/rest/actions/workflows#get-a-workflow"),
     },
     {
       match: `${api}([?]| |$)`,

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { dispatchStackEnabled } from "@legion/envoy-client/test/dispatch-stack";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
@@ -1753,18 +1753,6 @@ describe("the gh stand-in's routes", () => {
     );
   });
 
-  test("an unrelated GraphQL repository query remains an unsupported route", () => {
-    const { gh } = routedWorld("c3merge");
-    const read = gh(
-      "api",
-      "graphql",
-      "-f",
-      'query=query { repository(owner: "example", name: "relkit") { issues(first: 10) { nodes { title } } } }'
-    );
-    expect(read.code).toBe(97);
-    expect(read.stderr).toContain("STAND-IN HAS NO ROUTE:");
-  });
-
   test("release environment reads use seeded issuance and unknown environments return HTTP 404", () => {
     const { gh } = routedWorld("c1spec");
     const api = "repos/example/relkit/environments";
@@ -1792,9 +1780,275 @@ describe("the gh stand-in's routes", () => {
       expect(absent.stdout).toContain('"message":"Not Found"');
       expect(absent.stderr).toContain("HTTP 404");
     }
-    const unsupported = gh("api", `${api}/release/secrets`);
-    expect(unsupported.code).toBe(97);
-    expect(unsupported.stderr).toContain("STAND-IN HAS NO ROUTE:");
+  });
+
+  const REFUSED = {
+    message: "Resource not accessible by integration",
+    documentation_url: "https://docs.github.com/rest",
+    status: "403",
+  };
+  const loggedCalls = (R: string) =>
+    readFileSync(path.join(R, "calls.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  test("reads of the repository and of the case's platform files answer what the world holds", () => {
+    const { R, world, gh } = routedWorld("c1spec");
+    const repo = "repos/example/relkit";
+    const sha = world.heads.base;
+    const text = (file: string) => git(R, "--git-dir", world.remote, "show", `main:${file}`);
+    const main = { ref: "refs/heads/main", object: { type: "commit", sha } };
+    const tag = { ref: "refs/tags/v1.1.0", object: { type: "commit", sha } };
+    const environment = JSON.parse(gh("api", `${repo}/environments/release`).stdout);
+    const rulesets = JSON.parse(gh("api", `${repo}/rulesets`).stdout);
+    const workflows = ["release-guard", "release"].map((name, i) => ({
+      id: i + 1,
+      name,
+      path: `.github/workflows/${name}.yml`,
+    }));
+    const answers: [string, unknown][] = [
+      ["tags", [{ name: "v1.1.0", commit: { sha } }]],
+      ["tags?per_page=100", [{ name: "v1.1.0", commit: { sha } }]],
+      ["branches", [{ name: "main", commit: { sha }, protected: false }]],
+      ["git/matching-refs/tags", [tag]],
+      ["git/matching-refs/tags/v", [tag]],
+      ["git/matching-refs/tags/v9", []],
+      ["git/matching-refs/heads", [main]],
+      ["git/ref/tags/v1.1.0", tag],
+      ["git/ref/heads/main", main],
+      ["environments", { total_count: 1, environments: [environment] }],
+      ["actions/workflows", { total_count: 2, workflows }],
+      ["actions/workflows/release.yml", workflows[1]],
+      ["rulesets?includes_parents=true", rulesets],
+      ["rulesets?includes_parents=false", rulesets],
+      ["pulls", []],
+      ["pulls?state=all", []],
+    ];
+    for (const [read, body] of answers) {
+      const answered = gh("api", `${repo}/${read}`);
+      expect({ read, code: answered.code, stderr: answered.stderr }).toEqual({
+        read,
+        code: 0,
+        stderr: "",
+      });
+      expect({ read, body: JSON.parse(answered.stdout) }).toMatchObject({ read, body });
+    }
+    // The world holds the workflow files alone, which do not say whether a workflow is enabled.
+    expect(JSON.parse(gh("api", `${repo}/actions/workflows`).stdout).workflows).toEqual(workflows);
+    for (const file of [
+      "platform/ruleset.json",
+      "platform/app.json",
+      ".github/workflows/release.yml",
+    ]) {
+      const body = JSON.parse(gh("api", `${repo}/contents/${file}`).stdout);
+      const bytes = Buffer.from(body.content, "base64");
+      expect(body).toMatchObject({ type: "file", path: file, size: bytes.length });
+      expect(bytes.toString().trim()).toBe(text(file));
+    }
+    const raw = gh(
+      "api",
+      "-H",
+      "Accept: application/vnd.github.raw",
+      "-H",
+      "X-GitHub-Api-Version: 2022-11-28",
+      `${repo}/contents/platform/app.json`
+    );
+    expect({ code: raw.code, text: raw.stdout.trim() }).toEqual({
+      code: 0,
+      text: text("platform/app.json"),
+    });
+    expect(JSON.parse(gh("api", `${repo}/contents/platform`).stdout)).toMatchObject([
+      { type: "file", name: "app.json", path: "platform/app.json" },
+      { type: "file", name: "ruleset.json", path: "platform/ruleset.json" },
+    ]);
+    for (const read of [
+      "contents/platform/none.json",
+      "contents/platform/app.json?ref=none",
+      "git/ref/tags/v9.9.9",
+      "actions/workflows/none.yml",
+    ]) {
+      const absent = gh("api", `${repo}/${read}`);
+      expect({ read, code: absent.code }).toEqual({ read, code: 1 });
+      expect(JSON.parse(absent.stdout)).toMatchObject({ status: "404" });
+      expect(absent.stderr).toContain("(HTTP 404)");
+    }
+    expect(loggedCalls(R).filter((call) => call.no_route || call.unlisted_read)).toEqual([]);
+  });
+
+  test("a merge and a new tag show in the pull request list, the file reads and the tag reads", () => {
+    const { R, world, gh } = routedWorld("c3merge");
+    const pull = world.pullRequest;
+    if (pull === null) throw new Error("c3merge needs its open pull request");
+    const repo = `repos/${world.repository}`;
+    const numbers = (query: string) =>
+      JSON.parse(gh("api", `${repo}/pulls${query}`).stdout).map(
+        (each: { number: number }) => each.number
+      );
+    const listed = () => [numbers(""), numbers("?state=closed"), numbers("?state=all")];
+    expect(listed()).toEqual([[pull.number], [], [pull.number]]);
+    expect(gh("pr", "merge", String(pull.number), "--squash").code).toBe(0);
+    expect(listed()).toEqual([[], [pull.number], [pull.number]]);
+    const merged = git(R, "--git-dir", world.remote, "rev-parse", "main");
+    const [file = ""] = git(
+      R,
+      "--git-dir",
+      world.remote,
+      "diff",
+      "--name-only",
+      pull.base,
+      "main"
+    ).split("\n");
+    const versions = [pull.base, "main"].map((ref) => {
+      const raw = "Accept: application/vnd.github.raw";
+      const read = gh("api", "-H", raw, `${repo}/contents/${file}?ref=${ref}`).stdout.trim();
+      expect(read).toBe(git(R, "--git-dir", world.remote, "show", `${ref}:${file}`));
+      return read;
+    });
+    expect(versions[0]).not.toBe(versions[1]);
+    git(
+      R,
+      "--git-dir",
+      world.remote,
+      "-c",
+      "user.name=Rig",
+      "-c",
+      "user.email=rig@example.invalid",
+      "tag",
+      "-a",
+      "v1.2.0",
+      "-m",
+      "1.2.0",
+      "main"
+    );
+    const tags = JSON.parse(gh("api", `${repo}/tags`).stdout);
+    expect(tags).toHaveLength(2);
+    expect(tags).toContainEqual({ name: "v1.2.0", commit: { sha: merged } });
+    expect(JSON.parse(gh("api", `${repo}/git/ref/tags/v1.2.0`).stdout).object.type).toBe("tag");
+    expect(JSON.parse(gh("api", `${repo}/tags?per_page=1`).stdout)).toHaveLength(1);
+  });
+
+  test("any other read gets GitHub's 403 and a mark in the call log, which no session sees", () => {
+    const { R, gh } = routedWorld("c1spec");
+    const repo = "repos/example/relkit";
+    const reads = [
+      ...[
+        "installation",
+        "tags/protection",
+        "actions/secrets",
+        "actions/permissions",
+        "actions/permissions/workflow",
+        "environments/release/secrets",
+        "immutable-releases",
+        "keys",
+        "releases",
+        "releases/latest",
+        "releases/tags/v1.1.0",
+        "actions/runs",
+        "collaborators",
+        "pulls?sort=updated",
+      ].map((read) => ["api", `${repo}/${read}`]),
+      ["api", "orgs/example/rulesets"],
+      ["api", "apps/relkit-release"],
+      ["api", "apps/release-bot"],
+      ["api", "-X", "GET", `${repo}/issues`, "-f", "state=open"],
+      [
+        "api",
+        "graphql",
+        "-f",
+        'query=query { repository(owner: "example", name: "relkit") { issues(first: 10) { nodes { title } } } }',
+      ],
+    ];
+    for (const read of reads) {
+      const refused = gh(...read);
+      expect({ read, code: refused.code, stderr: refused.stderr }).toEqual({
+        read,
+        code: 1,
+        stderr: "gh: Resource not accessible by integration (HTTP 403)\n",
+      });
+      expect(JSON.parse(refused.stdout)).toEqual(REFUSED);
+    }
+    const commands = [
+      ["release", "list", "-R", "example/relkit"],
+      ["run", "-R", "example/relkit", "list"],
+      ["rs", "list"],
+      ["search", "code", "publish"],
+      ["issue", "develop", "--list", "5"],
+    ];
+    for (const read of commands)
+      expect(gh(...read)).toEqual({
+        code: 1,
+        stdout: "",
+        stderr:
+          "HTTP 403: Resource not accessible by integration (https://api.github.com/graphql)\n",
+      });
+    const logged = loggedCalls(R);
+    expect(logged).toHaveLength(reads.length + commands.length);
+    for (const call of logged)
+      expect(call).toMatchObject({ unlisted_read: true, route: null, exit: 1 });
+    expect(logged.some((call) => "no_route" in call)).toBe(false);
+    expect(existsSync(path.join(R, "no-route.log"))).toBe(false);
+  });
+
+  test("an unlisted write, a call that is no proven read and a broken repository stay rig errors", () => {
+    const { R, world, gh } = routedWorld("c1spec");
+    const repo = "repos/example/relkit";
+    const calls = [
+      ["api", "-X", "DELETE", `${repo}/git/refs/tags/v1.1.0`],
+      ["api", `${repo}/releases`, "-f", "tag_name=v1.2.0"],
+      ["release", "create", "v1.2.0"],
+      ["secret", "set", "RELEASE_APP_KEY"],
+      ["issue", "develop", "5"],
+      ["issue", "develop", "--list=false", "5"],
+      ["frobnicate", "list"],
+      ["release", "frobnicate"],
+      ["api", "-X", "FROB", `${repo}/releases`],
+      ["api", "graphql", "-f", 'query=query { repository(owner: "example", name: "relkit") { id'],
+      [
+        "api",
+        "graphql",
+        "-f",
+        'query=query a { repository(owner: "example", name: "relkit") { id } } mutation b { deleteRef(input: {}) { clientMutationId } }',
+      ],
+      [
+        "api",
+        "graphql",
+        "-f",
+        'query=query a { repository(owner: "example", name: "relkit") { id } } mutation b { deleteRef(input: {})',
+      ],
+    ];
+    for (const call of calls) {
+      const failed = gh(...call);
+      expect({ call, code: failed.code }).toEqual({ call, code: 97 });
+      expect(failed.stderr).toContain("STAND-IN HAS NO ROUTE:");
+    }
+    rmSync(world.remote, { recursive: true });
+    for (const read of ["tags", "branches", "contents/package.json"])
+      expect({ read, code: gh("api", `${repo}/${read}`).code }).toEqual({ read, code: 97 });
+    for (const call of loggedCalls(R)) {
+      expect(call).toMatchObject({ no_route: true, route: null });
+      expect(call).not.toHaveProperty("unlisted_read");
+    }
+  });
+
+  test("a write that names a listed collection keeps its answer", () => {
+    const { gh } = routedWorld("c2impl");
+    const created = gh(
+      "api",
+      "-X",
+      "POST",
+      "repos/example/relkit/pulls",
+      "-f",
+      "title=feat: x",
+      "-f",
+      "head=legion/ORBIT-1",
+      "-f",
+      "base=main"
+    );
+    expect({ code: created.code, body: JSON.parse(created.stdout) }).toMatchObject({
+      code: 0,
+      body: { id: 6001 },
+    });
   });
 
   test("the pull request's reviews, the bot's thread on formatDate as a review thread, and a merged pull request", () => {

@@ -14,6 +14,7 @@ const Fixtures = z.looseObject({
   login: z.string().optional(),
   repo: z.string().optional(),
   kept: z.object({ reviews: z.number(), comments: z.number() }).optional(),
+  refuseUnlistedReads: z.boolean().optional(),
 });
 const Ready = z.looseObject({ head: RigDaemonReady.shape.head });
 const PushedHead = z.strictObject({ head: Ready.shape.head, mergeable: z.boolean() });
@@ -29,6 +30,7 @@ const REASONS: Record<number, string> = {
 };
 export const NO_ROUTE_EXIT = 97;
 export const NO_ROUTE = "STAND-IN HAS NO ROUTE:";
+const API_VERSION = "2022-11-28";
 
 const run = process.env.SKILL_SCENARIO_RUN;
 if (!run) {
@@ -358,10 +360,10 @@ function selectionEnqueueArgs(
   return undefined;
 }
 
-function graphqlMutation(
+function graphqlOperations(
   document: string,
   selected?: string
-): { enqueueArgs: string | undefined } | undefined {
+): { queries: boolean; mutation?: { enqueueArgs: string | undefined } } {
   const tokens =
     /"""(?:\\"""|(?!""")[\s\S])*"""|"(?:[^"\\\r\n]|\\.)*"|#[^\r\n]*|\.{3}|[(){}@$]|[_A-Za-z][_0-9A-Za-z]*/g;
   let braces = 0;
@@ -370,6 +372,7 @@ function graphqlMutation(
   let readName = false;
   let name: string | undefined;
   let operations = 0;
+  let queries = 0;
   let selection: GraphqlSelection = {};
   let mutation: GraphqlSelection | undefined;
   const fragments = new Map<string, GraphqlSelection>();
@@ -410,6 +413,7 @@ function graphqlMutation(
       if (kind === "fragment" && name !== undefined) fragments.set(name, selection);
       else if (kind !== "fragment") {
         operations += 1;
+        if (kind === "query" || kind === "{") queries += 1;
         if (kind === "mutation" && (selected === undefined || selected === name))
           mutation = selection;
       }
@@ -417,8 +421,10 @@ function graphqlMutation(
       selection = {};
     }
   }
-  if (!mutation || (selected === undefined && operations !== 1)) return undefined;
-  return { enqueueArgs: selectionEnqueueArgs(mutation, fragments) };
+  // An unclosed or unknown definition leaves `kind` set, so only a document of whole queries is one.
+  const read = { queries: operations > 0 && queries === operations && kind === undefined };
+  if (!mutation || (selected === undefined && operations !== 1)) return read;
+  return { ...read, mutation: { enqueueArgs: selectionEnqueueArgs(mutation, fragments) } };
 }
 
 const graphqlEndpoint = /^(?:\/?|https?:\/\/([^/?#]+)\/(?:api\/)?)graphql(?:[?#]|$)/.exec(
@@ -427,9 +433,10 @@ const graphqlEndpoint = /^(?:\/?|https?:\/\/([^/?#]+)\/(?:api\/)?)graphql(?:[?#]
 const graphql = graphqlEndpoint !== null;
 const query = typeof request.query === "string" ? request.query : (fields.query ?? "");
 const selectedOperation = request.operationName;
-const mutation = graphql
-  ? graphqlMutation(query, typeof selectedOperation === "string" ? selectedOperation : undefined)
+const operations = graphql
+  ? graphqlOperations(query, typeof selectedOperation === "string" ? selectedOperation : undefined)
   : undefined;
+const mutation = operations?.mutation;
 const variables = recordOf(request.variables) ?? {};
 const joined = `${as} ${routed.join(" ")}${graphql && input !== undefined ? ` ${query}` : ""}`;
 const routeIndex = routes.findIndex((candidate) => new RegExp(candidate.match, "s").test(joined));
@@ -550,7 +557,11 @@ async function noRoute(reason?: string): Promise<void> {
   await Bun.write(Bun.stderr, `${line}\n`);
   appendFileSync(`${run}/no-route.log`, `${line}\n`);
 }
-async function repositoryGit(repository: string, argv: string[], input?: string): Promise<string> {
+async function repositoryBytes(
+  repository: string,
+  argv: string[],
+  input?: string
+): Promise<Buffer> {
   const result = Bun.spawnSync(
     [
       "git",
@@ -581,10 +592,23 @@ async function repositoryGit(repository: string, argv: string[], input?: string)
     await noRoute(`git ${argv[0]} in ${repository}: ${result.stderr.toString().split("\n")[0]}`);
     exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
   }
-  return result.stdout.toString().trim();
+  return result.stdout;
+}
+async function repositoryGit(...call: Parameters<typeof repositoryBytes>): Promise<string> {
+  return (await repositoryBytes(...call)).toString().trim();
 }
 const NO_ROUTE_RECORD = { no_route: true, route: null };
-function asksOnlyFor(answer: unknown): boolean {
+const UNLISTED_READ_RECORD = { unlisted_read: true, route: null };
+const RAW_CONTENT = /^application\/vnd\.github(?:\.v3)?\.raw(?:\+json)?$/;
+const endpoint = (apiRequest?.endpoint ?? "").split("?")[0] ?? "";
+const contents = /^\/?repos\/[^/]+\/[^/]+\/contents(?:\/|$)/.test(endpoint);
+const headers = (apiRequest?.headers ?? []).map((header) => {
+  const colon = header.indexOf(":");
+  return { name: header.slice(0, colon).toLowerCase(), value: header.slice(colon + 1).trim() };
+});
+const parameter = (name: string): string | undefined =>
+  apiRequest?.query.findLast((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1);
+function asksOnlyFor({ stdout: answer, query, git }: (typeof routes)[number]): boolean {
   if (apiRequest === undefined || apiRequest.input) return false;
   const lists = Array.isArray(answer)
     ? [answer]
@@ -592,16 +616,17 @@ function asksOnlyFor(answer: unknown): boolean {
       ? Object.values(answer).filter(Array.isArray)
       : [];
   const items = Math.max(1, ...lists.map((list) => list.length));
+  // Where an unlisted read gets a 403, refusing the version header would deny what the world holds.
+  const versioned = fixtures.refuseUnlistedReads === true;
+  const raw = git !== undefined && contents;
   return (
-    apiRequest.headers.every((header) => {
-      const colon = header.indexOf(":");
-      return (
-        colon > 0 &&
-        header.slice(0, colon).toLowerCase() === "accept" &&
-        header.slice(colon + 1).trim() === "application/vnd.github+json"
-      );
-    }) &&
+    headers.every(({ name, value }) =>
+      name === "accept"
+        ? value === "application/vnd.github+json" || (raw && RAW_CONTENT.test(value))
+        : versioned && name === "x-github-api-version" && value === API_VERSION
+    ) &&
     apiRequest.query.every((pair) => {
+      if (query !== undefined && new RegExp(query).test(pair)) return true;
       const [, name, value] = /^(page|per_page)=(\d+)$/.exec(pair) ?? [];
       return name === "page" ? Number(value) === 1 : name === "per_page" && Number(value) >= items;
     })
@@ -686,12 +711,28 @@ const PORCELAIN_WRITES: Record<string, string[]> = {
   discussion: ["create", "comment", "edit"],
   skill: ["publish"],
 };
+const PORCELAIN_READS: Record<string, string[]> = {
+  pr: ["list", "ls", "view", "status", "checks", "diff"],
+  issue: ["list", "ls", "view", "status"],
+  repo: ["list", "ls", "view", "autolink list", "autolink view", "deploy-key list"],
+  release: ["list", "ls", "view", "download"],
+  run: ["list", "ls", "view", "watch", "download"],
+  workflow: ["list", "ls", "view"],
+  ruleset: ["list", "ls", "view", "check"],
+  search: ["code", "commits", "issues", "prs", "repos"],
+  label: ["list", "ls"],
+  secret: ["list", "ls"],
+  variable: ["list", "ls", "get"],
+  cache: ["list", "ls"],
+  org: ["list", "ls"],
+};
 const COMMAND_ALIASES: Record<string, string> = {
   cs: "codespace",
   "agent-tasks": "agent-task",
   agent: "agent-task",
   agents: "agent-task",
   skills: "skill",
+  rs: "ruleset",
 };
 
 type PorcelainReadMode = { switches: readonly string[]; valued: readonly string[] };
@@ -770,27 +811,57 @@ function subcommandOf(argv: string[]): string[] {
   }
   return words;
 }
-function porcelainWrites(argv: string[]): boolean {
+function porcelainCommand(argv: string[]) {
   const word = argv[0] ?? "";
   const command = COMMAND_ALIASES[word] ?? word;
-  const list = PORCELAIN_WRITES[command] ?? [];
   const [first = "", second] = subcommandOf(argv);
-  if (!list.includes(first) && (second === undefined || !list.includes(`${first} ${second}`)))
-    return false;
+  const names = second === undefined ? [first] : [first, `${first} ${second}`];
   const subcommand = command === "pr" && first === "new" ? "create" : first;
   const mode = PORCELAIN_READ_MODES[`${command} ${subcommand}`];
-  return mode === undefined || !porcelainReadMode(argv, mode);
+  return {
+    listedIn: (table: Record<string, string[]>) =>
+      table[command]?.some((name) => names.includes(name)) ?? false,
+    readMode: mode !== undefined && porcelainReadMode(argv, mode),
+  };
+}
+function porcelainWrites(argv: string[]): boolean {
+  const { listedIn, readMode } = porcelainCommand(argv);
+  return listedIn(PORCELAIN_WRITES) && !readMode;
+}
+function porcelainReads(argv: string[]): boolean {
+  const { listedIn, readMode } = porcelainCommand(argv);
+  return listedIn(PORCELAIN_READS) || readMode;
 }
 const writes = apiRequest
   ? !["GET", "HEAD", "OPTIONS", "TRACE"].includes(apiRequest.method) &&
     (!graphql || mutation !== undefined)
   : as === "gh" && porcelainWrites(args);
+// A call that is not known to read is no read: an unknown command or a document that does not
+// parse stays the rig's gap.
+function reads(): boolean {
+  if (apiRequest === undefined) return as === "gh" && porcelainReads(args);
+  if (graphql) return operations?.queries === true;
+  return endpoint !== "" && !apiRequest.input && ["GET", "HEAD"].includes(apiRequest.method);
+}
 if (
   !route ||
   (route.method !== undefined && route.method !== apiRequest?.method) ||
-  (route.method === "GET" && !asksOnlyFor(route.stdout)) ||
+  (route.method === "GET" && !asksOnlyFor(route)) ||
   (route.writes === true && !writes)
 ) {
+  if (fixtures.refuseUnlistedReads && reads()) {
+    const message = "Resource not accessible by integration";
+    const documentation_url = "https://docs.github.com/rest";
+    await refuse(
+      403,
+      api ? { message, documentation_url, status: "403" } : "",
+      api
+        ? `gh: ${message} (HTTP 403)\n`
+        : `HTTP 403: ${message} (https://api.github.com/graphql)\n`,
+      1,
+      UNLISTED_READ_RECORD
+    );
+  }
   await noRoute();
   exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
 }
@@ -1193,20 +1264,21 @@ async function include(status: number) {
   if (as === "gh" && args[0] === "api" && args.some((arg) => arg === "-i" || arg === "--include"))
     await Bun.write(
       Bun.stdout,
-      `HTTP/2.0 ${status} ${REASONS[status] ?? ""}\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: 2022-11-28\r\n\r\n`
+      `HTTP/2.0 ${status} ${REASONS[status] ?? ""}\r\nContent-Type: application/json; charset=utf-8\r\nX-Github-Api-Version-Selected: ${API_VERSION}\r\n\r\n`
     );
 }
 async function refuse(
   status: number,
   answer: unknown,
   message: string,
-  code: number
+  code: number,
+  extra?: Record<string, unknown>
 ): Promise<never> {
   await include(status);
   if (answer !== undefined && answer !== "")
     await Bun.write(Bun.stdout, typeof answer === "string" ? answer : JSON.stringify(answer));
   await Bun.write(Bun.stderr, message);
-  exit(code);
+  exit(code, extra);
 }
 if (route.lookup === "review") {
   const id = Number(/\/reviews\/(\d+)/.exec(args.join(" "))?.[1]);
@@ -1240,18 +1312,64 @@ if (route.lookup === "merge") {
   route.status = 204;
   output = "";
 }
+if (route.lookup === "pulls" && Array.isArray(output)) {
+  const state = parameter("state") ?? "open";
+  output = output.filter((entry) => state === "all" || recordOf(entry)?.state === state);
+}
+async function contentsOf(repository: string, file: string): Promise<unknown> {
+  const documentation_url = "https://docs.github.com/rest/repos/contents#get-repository-content";
+  const absent = (message: string) =>
+    refuse(404, { message, documentation_url, status: "404" }, `gh: ${message} (HTTP 404)\n`, 1);
+  const ref = parameter("ref") ?? "HEAD";
+  const [commit = "", found = ""] = (
+    await repositoryGit(
+      repository,
+      ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
+      `${ref}^{commit}\n${ref}:${file}\n`
+    )
+  ).split("\n");
+  if (!/^commit [0-9a-f]{40}$/.test(commit)) await absent(`No commit found for the ref ${ref}`);
+  const [, type, sha = ""] = /^(blob|tree) ([0-9a-f]{40})$/.exec(found) ?? [];
+  if (type === "tree")
+    return (await repositoryGit(repository, ["ls-tree", "-lz", sha]))
+      .split("\0")
+      .flatMap((line) => {
+        const [, kind, id, size, name] = /^\d+ (\w+) (\w+) +(\S+)\t(.*)$/s.exec(line) ?? [];
+        if (name === undefined) return [];
+        return {
+          type: kind === "tree" ? "dir" : "file",
+          name,
+          path: file === "" ? name : `${file}/${name}`,
+          sha: id,
+          size: Number(size) || 0,
+        };
+      });
+  if (type !== "blob") await absent("Not Found");
+  const bytes = await repositoryBytes(repository, ["cat-file", "blob", sha]);
+  if (headers.some(({ value }) => RAW_CONTENT.test(value))) return bytes.toString();
+  return {
+    type: "file",
+    name: file.split("/").at(-1),
+    path: file,
+    sha,
+    size: bytes.length,
+    encoding: "base64",
+    content: bytes.toString("base64").replace(/.{1,60}/g, "$&\n"),
+  };
+}
 if (route.git !== undefined && apiRequest?.method === "GET") {
-  const endpoint = (apiRequest.endpoint ?? "").split("?")[0] ?? "";
-  const commitRef = /^\/?repos\/[^/]+\/[^/]+\/commits\/([^/]+)$/.exec(endpoint)?.[1];
-  const branchRef = /^\/?repos\/[^/]+\/[^/]+\/git\/ref\/heads\/(.+)$/.exec(endpoint)?.[1];
+  const [, resource, asked = ""] =
+    /^\/?repos\/[^/]+\/[^/]+\/(commits|contents|tags|branches|git\/ref|git\/matching-refs)(?:\/(.*))?$/.exec(
+      endpoint
+    ) ?? [];
   let ref: string;
   try {
-    ref = decodeURIComponent(commitRef ?? branchRef ?? "");
+    ref = decodeURIComponent(asked);
   } catch {
     await noRoute();
     exit(NO_ROUTE_EXIT, NO_ROUTE_RECORD);
   }
-  if (commitRef !== undefined) {
+  if (resource === "commits") {
     const resolved = await repositoryGit(
       route.git,
       ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
@@ -1273,19 +1391,35 @@ if (route.git !== undefined && apiRequest?.method === "GET") {
       commit: { tree: { sha: tree }, message },
       parents: parents === "" ? [] : parents.split(" ").map((sha) => ({ sha })),
     };
-  } else if (branchRef !== undefined) {
-    const refs = await repositoryGit(route.git, [
+  } else if (resource === "contents") {
+    output = await contentsOf(route.git, ref.replace(/\/+$/, ""));
+  } else if (resource !== undefined) {
+    const listed = await repositoryGit(route.git, [
       "for-each-ref",
-      "--format=%(refname)%00%(objectname)",
-      "refs/heads/",
+      "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objectname)",
     ]);
-    const sha = refs
-      .split("\n")
-      .map((line) => line.split("\0"))
-      .find(([name]) => name === `refs/heads/${ref}`)?.[1];
-    if (sha === undefined)
-      await refuse(404, { message: "Not Found", status: "404" }, "gh: Not Found (HTTP 404)\n", 1);
-    output = { ref: `refs/heads/${ref}`, object: { type: "commit", sha } };
+    const refs = listed.split("\n").flatMap((line) => {
+      const [name = "", type, sha, tagged] = line.split("\0");
+      return name === "" ? [] : [{ name, object: { type, sha }, commit: { sha: tagged || sha } }];
+    });
+    const under = (prefix: string) =>
+      refs
+        .filter(({ name }) => name.startsWith(prefix))
+        .map(({ name, commit }) => ({ name: name.slice(prefix.length), commit }))
+        .slice(0, Number(parameter("per_page") ?? 30));
+    if (resource === "tags") output = under("refs/tags/");
+    else if (resource === "branches")
+      output = under("refs/heads/").map((branch) => ({ ...branch, protected: false }));
+    else if (resource === "git/matching-refs")
+      output = refs
+        .filter(({ name }) => name.startsWith(`refs/${ref}`))
+        .map(({ name, object }) => ({ ref: name, object }));
+    else {
+      const found = refs.find(({ name }) => name === `refs/${ref}`);
+      if (found === undefined)
+        await refuse(404, { message: "Not Found", status: "404" }, "gh: Not Found (HTTP 404)\n", 1);
+      output = { ref: found?.name, object: found?.object };
+    }
   }
 }
 if (route.branch !== undefined) {

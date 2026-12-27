@@ -1098,8 +1098,16 @@ A word the run cannot fill refuses the run by name.
 
 - Its GitHub ruleset routes read the effective tag ruleset from `platform/ruleset.json` on the world's default branch; the world has no branch rules or branch protection.
   Environment reads use `platform/app.json`'s seeded issuance configuration and report HTTP absence for an unconfigured environment.
+  The workflow list reads the default branch's workflow files, and the pull request list the case's pull request, by its state.
   A successful merge creates a commit in the world's bare repository and advances its default branch; its PR, commit and ref readers agree with Git fetch without replacing the PR's head identity.
+  Reads of tags, branches, refs and files ask the bare repository at the time of the call, so they show what the session pushed.
   Commit statuses and check runs remain separate resources.
+  The read of the token's own login gets `null`, since `worker_routes`' GraphQL route matches it first.
+
+- A read that no route answers gets GitHub's `403 Resource not accessible by integration`, and its line in `calls.jsonl` carries `unlisted_read: true`.
+  Only this family's `fixtures.json` asks for that (`refuseUnlistedReads`), and the session sees nothing of the mark.
+  An unlisted write, a call the stand-in cannot tell to be a read, and a failure of the stand-in keep the no-route answer, a rig error.
+  Before anyone reads a run's score, list its marked calls: where the world holds the fact a call asked for, the run met a gap of the rig, and where it does not, the run stands.
 
 - `tool-guidance.ts world-request` writes the label's `TestRigWorld` request (`WorldRequest`: `reviewedAt` on a later reviewer round, `request` on `review-merge`), and `standin-issues` the stand-in's issues.
 

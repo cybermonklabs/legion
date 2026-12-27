@@ -23,7 +23,7 @@ export const GhRoute = z.looseObject({
   status: z.number().optional(),
   keep: z.enum(["review", "comment"]).optional(),
   list: z.enum(["reviews", "comments"]).optional(),
-  lookup: z.enum(["review", "merge"]).optional(),
+  lookup: z.enum(["review", "merge", "pulls"]).optional(),
   branch: absolutePath.optional(),
   git: absolutePath.optional(),
   method: z
@@ -31,6 +31,8 @@ export const GhRoute = z.looseObject({
     .regex(/^[A-Z]+$/)
     .optional(),
   pull: z.number().optional(),
+  // A pattern of the query pairs the route answers beside paging. Any other leaves the call unlisted.
+  query: z.string().optional(),
   writes: z.literal(true).optional(),
 });
 

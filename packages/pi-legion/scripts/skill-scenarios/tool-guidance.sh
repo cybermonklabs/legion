@@ -72,7 +72,7 @@ tool_guidance_routes() {
   local made
   made=$(bun "$here/tool-guidance.ts" pull-request "$R/fixture.json") || fail "tool-guidance.ts pull-request failed"
   worker_routes "$(jq -c .pr <<<"$made")" |
-    jq --argjson made "$made" '.routes = $made.routes + .routes | .kept = $made.kept' >"$R/fixtures.json" ||
+    jq --argjson made "$made" '.routes = $made.routes + .routes | .kept = $made.kept | .refuseUnlistedReads = true' >"$R/fixtures.json" ||
     fail "the gh stand-in's routes of the run could not be written"
 }
 

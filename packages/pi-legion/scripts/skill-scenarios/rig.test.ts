@@ -2283,9 +2283,13 @@ describe("worker_fixture", () => {
       stdout: "",
       stderr: "",
     });
-    const unsupported = gh("api", `${endpoint}/status-history`);
-    expect(unsupported.code).toBe(97);
-    expect(unsupported.stderr).toContain("STAND-IN HAS NO ROUTE:");
+    for (const unsupported of [
+      gh("api", `${endpoint}/status-history`),
+      gh("api", "-H", "X-GitHub-Api-Version: 2022-11-28", `${endpoint}/status`),
+    ]) {
+      expect(unsupported.code).toBe(97);
+      expect(unsupported.stderr).toContain("STAND-IN HAS NO ROUTE:");
+    }
   });
 
   test("the tester's pane keeps the system prompt under HOME", () => {
