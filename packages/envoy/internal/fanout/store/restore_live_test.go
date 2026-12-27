@@ -193,13 +193,20 @@ func (r *restoreRig) processNew(t *testing.T, a *partitionArm, subject string) u
 
 // commit has owner commit a checkpoint of the partition's last source seq, under the identities
 // of both streams that cw names now, as an arm checkpoints a source every copy of which is stored.
+// It covers what a production commit covers under that mailbox identity, so its recovery point
+// qualifies only for a restore that holds the writes before it: the newer of owner's mailbox-fence
+// version and cw's newest write there.
 func (r *restoreRig) commit(t *testing.T, owner *store.Owner, cw *store.CopyWriter, seq uint64) {
 	t.Helper()
 	mailboxes, err := cw.MailboxStreamID(testnats.Context(t))
 	if err != nil {
 		t.Fatalf("the writer's identity of %s: %v", native.MailboxStream, err)
 	}
-	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.streamID(t, bus.Stream), SourceSeq: seq, MailboxStreamID: mailboxes}
+	covered := owner.MailboxFence().Seq
+	if identity, newest := cw.NewestWrite(); identity == mailboxes {
+		covered = max(covered, newest)
+	}
+	checkpoint := listenerwire.FanoutCheckpoint{SourceStreamID: r.streamID(t, bus.Stream), SourceSeq: seq, MailboxStreamID: mailboxes, CoveredCopySeq: &covered}
 	if err := owner.Advance(testnats.Context(t), checkpoint, nil); err != nil {
 		t.Fatalf("advance to the checkpoint at %d: %v", seq, err)
 	}
@@ -656,19 +663,23 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 // both deliveries, the one the copy writer makes from its Nats-Msg-Id, so the host's
 // handled-publication record drops the repeat; a second message of the same writer to the same
 // session, with the same body and an id of its own, carries another (fanout-v-eligibility).
-// Context c1 of the rig's session takes project-less mail; ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES
-// are each backed up; the broker's wake w1 is stored on the session's wake subject as the broker
-// writes it, and owner A copies it and checkpoints it. Both streams are restored from the backups,
-// each under a new identity, so neither holds w1 or its copy; one other message is stored on
-// ENVOY_NOTIFICATIONS; the writer repeats w1 under its Nats-Msg-Id, and the repeat is stored at
-// another sequence than w1. Owner B recovers and copies the repeat, and its copy carries the digest
-// of w1's first copy. Then the wake w2, with w1's body and its own id, is stored and B copies it,
-// with a digest of its own. Each digest is the one of its wake's Nats-Msg-Id.
+// Context c1 of the rig's session takes project-less mail, and owner A checkpoints its
+// registration; ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES are each backed up; the broker's wake w1 is
+// stored on the session's wake subject as the broker writes it, and owner A copies it and
+// checkpoints it. Both streams are restored from the backups, each under a new identity, so neither
+// holds w1 or its copy; one other message is stored on ENVOY_NOTIFICATIONS; the writer repeats w1
+// under its Nats-Msg-Id, and the repeat is stored at another sequence than w1. Owner B recovers and
+// copies the repeat, and its copy carries the digest of w1's first copy. Then the wake w2, with
+// w1's body and its own id, is stored and B copies it, with a digest of its own. Each digest is the
+// one of its wake's Nats-Msg-Id.
 //
 // The backups are taken before w1 is stored: a restore from a backup that held w1 would keep w1 at
 // its own sequence. The other message takes that sequence, so the repeat lands at another, and a
 // digest made from the stream position in place of the id (controls/lane-digest-from-position.patch)
-// would differ between the two deliveries.
+// would differ between the two deliveries. Owner A checkpoints c1's registration before the backups
+// so its recovery point covers only writes the backups hold: w1's checkpoint covers w1's copy,
+// which they lack, so without that point the rebuild would start before the registration and store
+// its marker again.
 // It keeps its stores on disk: its claim rests on a snapshot and restore.
 func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	const wakeBody = `{"source":"envoy","payload":""}`
@@ -687,6 +698,7 @@ func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1)
+	r.commit(t, a, aw, aArm.State().Applied.Seq)
 	notificationsBackup := r.snapshot(t, bus.Stream)
 	mailboxesBackup := r.snapshot(t, native.MailboxStream)
 	firstID := "brokerwake." + id.New()

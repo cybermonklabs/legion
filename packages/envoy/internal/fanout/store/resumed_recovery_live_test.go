@@ -5,7 +5,10 @@ package store_test
 import (
 	"errors"
 	"log/slog"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -258,4 +262,97 @@ func TestATakeoverKeepsARegistrationTheRebuildInPlaceDecidedAboveItsKeptCheckpoi
 			}
 		})
 	}
+}
+
+// A live owner that recovers in place after its rebuild in place has ended, while its checkpoint
+// still names the mailbox identity before the earlier restore, keeps the coverage that checkpoint
+// records under that identity: its kept checkpoint and the recovery points it stores from it carry
+// that coverage, not 0.
+// Partition 1's routed owner A, on a storage connection that reconnects and a clock the test moves,
+// registers context c; ENVOY_MAILBOXES is snapshotted (withoutS1) before any copy of s1; A copies
+// s1, commits it and stores a recovery point at s1 in the next minute; ENVOY_MAILBOXES is
+// snapshotted again (withS1), holding s1's copy, and A copies s2. The stream is restored from
+// withS1 under a new identity (restore 1); A recovers in place and rebuilds to the end with no
+// commit after it, so its checkpoint still names the identity before restore 1. The stream is
+// snapshotted and restored from that snapshot under another identity (restore 2), and A recovers in
+// place again: its kept checkpoint names the identity before restore 1 and covers s2's copy there,
+// the newest write under that identity, and the recovery point A stores from it in the next minute
+// carries that coverage. A rebuilds to the end with no commit after it, the stream is restored from
+// withoutS1 (restore 3), and A recovers in place and rebuilds: c's mailbox holds s1's copy, which
+// withoutS1 lacks, once.
+// It keeps its stores on disk: its claim rests on a snapshot and restore.
+func TestARestoreBeforeTheCommitAfterARebuildInPlaceKeepsTheCheckpointsCoverage(t *testing.T) {
+	r := startRestoreRig(t)
+	fake := fixturePointClock(t)
+	o := confirmingOwnerOf(t, r.world, func(cfg scan.Config) scan.Config {
+		cfg.Clock = fake
+		return cfg
+	}, reconnecting()...)
+	ctx := testnats.Context(t)
+	o.decideThrough(t, o.c.Register(restoreTopic))
+	mailbox := mailboxOf(t, o.c.SID, o.c.Ctx)
+	withoutS1 := r.snapshot(t, native.MailboxStream)
+	s1 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s1)
+	if err := o.owner.CommitStep(ctx); err != nil {
+		t.Fatalf("setup: commit through s1: %v", err)
+	}
+	notifications := r.streamID(t, bus.Stream)
+	awaitFixturePoint(t, r, fake, s1, r.copyIn(t, mailbox, notifications, s1).Sequence)
+	withS1 := r.snapshot(t, native.MailboxStream)
+	s2 := r.publish(t, restoreTopic, bus.Stream)
+	o.decide(t, s2)
+	s2Copy := r.copyIn(t, mailbox, notifications, s2).Sequence
+	before, ok := r.checkpoint(t, 1)
+	if !ok {
+		t.Fatal("setup: partition 1 holds no checkpoint before the restores")
+	}
+	recoverInPlace := func(name string, snap testnats.StreamSnapshot) {
+		t.Helper()
+		r.restore(t, native.MailboxStream, snap, "mailboxes-restored-"+name, "restore-mailboxes-"+name)
+		r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
+		if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
+			t.Fatalf("setup: the owner's recovery in place after restore %s: began %t, %v; want a rebuild", name, began, err)
+		}
+	}
+	requireUncommitted := func(rebuild string) {
+		t.Helper()
+		if got, ok := r.checkpoint(t, 1); !ok || got.MailboxStreamID != before.MailboxStreamID {
+			t.Fatalf("setup: after rebuild %s ended with no commit after it, partition 1's checkpoint is %+v (present %t); want one still naming %s, the identity before restore 1", rebuild, got, ok, before.MailboxStreamID)
+		}
+	}
+
+	recoverInPlace("1", withS1)
+	finishEndRebuild(t, o.owner)
+	requireUncommitted("1")
+	recoverInPlace("2", r.snapshot(t, native.MailboxStream))
+	kept, ok := r.checkpoint(t, 1)
+	var keptCovered uint64
+	if kept.CoveredCopySeq != nil {
+		keptCovered = *kept.CoveredCopySeq
+	}
+	if !ok || kept.MailboxStreamID != before.MailboxStreamID || kept.CoveredCopySeq == nil || keptCovered != s2Copy {
+		t.Errorf("after restore 2, partition 1's kept checkpoint (present %t) names %s and covers %d (covered copy sequence set %t); want it under %s covering s2's copy there, at %d", ok, kept.MailboxStreamID, keptCovered, kept.CoveredCopySeq != nil, before.MailboxStreamID, s2Copy)
+	}
+
+	at := fake.Now().Truncate(time.Minute).Add(time.Minute + time.Second)
+	fake.Set(at)
+	uncovered := strings.Split(pointKeyOf(1, before.MailboxStreamID, notifications, 0, at), ".")
+	point := testwait.Until(t, "A's recovery point under the identity before restore 1 in the minute after restore 2", func() ([]string, bool) {
+		for key := range r.points(t, 1) {
+			if parts := strings.Split(key, "."); len(parts) == len(uncovered) && parts[2] == uncovered[2] && parts[5] == uncovered[5] {
+				return parts, true
+			}
+		}
+		return nil, false
+	})
+	if point[4] != strconv.FormatUint(s2Copy, 10) {
+		t.Errorf("A's recovery point %s under %s in the minute after restore 2 covers %s; want s2's copy there, at %d, which its checkpoint committed", strings.Join(point, "."), before.MailboxStreamID, point[4], s2Copy)
+	}
+
+	finishEndRebuild(t, o.owner)
+	requireUncommitted("2")
+	recoverInPlace("3", withoutS1)
+	finishEndRebuild(t, o.owner)
+	r.copyIn(t, mailbox, notifications, s1)
 }
