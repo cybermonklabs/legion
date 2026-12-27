@@ -16,6 +16,9 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster.
+A build Job runs it as the script step `script:scripts/e2e/child-adoption.sh` ([`daemon-go-job.sh`](./daemon-go-job.md#script-steps)), where the step's `DATABASE_URL` stands for `LEGION_TEST_PG_DSN`; the step needs these tools and judges the run by these checks:
+Tools: `go`, `git`, `jj`, `awk`, `python3`.
+Cases: `prerequisites`, `broker`, `driver`, `proof`.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none, so CI's service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback address.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.

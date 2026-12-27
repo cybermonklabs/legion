@@ -67,9 +67,12 @@ check_started=''
 
 begin() { check=$1; check_started=$SECONDS; echo "== $check"; }
 note() { echo "   $*"; }
-pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
+# A build Job's script step judges the run by the checks it names in LEGION_E2E_CASE_RECEIPTS
+# (docs/daemon-go-job.md, "Script steps"), so each check that ends in ok or FAIL is written there.
+report_check() { [ -z "${LEGION_E2E_CASE_RECEIPTS:-}" ] || printf '%s\n' "$check" >>"$LEGION_E2E_CASE_RECEIPTS"; }
+pass() { echo "ok $check ($((SECONDS - check_started))s)"; report_check; }
 refuse() { echo "FAIL $check: $*" >&2; exit 2; }
-fail() { echo "FAIL $check: $*" >&2; exit 1; }
+fail() { echo "FAIL $check: $*" >&2; report_check; exit 1; }
 
 build_daemon_driver() {
   local ldflags=() race=()
@@ -80,8 +83,9 @@ build_daemon_driver() {
 
 require_test_pg_dsn() {
   local db_host tool
+  [ -n "${LEGION_TEST_PG_DSN:+set}" ] || [ -z "${DATABASE_URL:+set}" ] || export LEGION_TEST_PG_DSN=$DATABASE_URL
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
-    refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
+    refuse "LEGION_TEST_PG_DSN is required, or DATABASE_URL where it is unset: it names the PostgreSQL the daemon migrates and runs on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
   for tool in "$@"; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
