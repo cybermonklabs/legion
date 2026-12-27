@@ -72,7 +72,6 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
    Until then, a revision expression that names the other remote branch or tag can have no match.
 
-
    The init container takes no lock and waits on no other issue pod.
    A kubelet retry finds a clone already in place and fetches its GitHub delta, after removing the
    stale locks a killed provision left.
