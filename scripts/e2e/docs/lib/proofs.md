@@ -33,11 +33,12 @@ The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and
 The copy that `harness.sh` makes holds the driver and every server the run starts, about 400 MB with Dispatch, and on a busy machine that copy alone can take most of a minute.
 
 A proof that runs this checkout's `dispatch` CLI takes it as `//packages/envoy-client:dispatch_cli_bundle`, in `LEGION_E2E_DISPATCH_CLI` (`built_cli = True`).
+Three of these targets use no `dispatch` CLI: `//scripts:failure_on_main_stands_test`, `//scripts:plan_guidance_control_test` and `//scripts:plan_guidance_guided_test`.
 `//scripts:daemon_proof_programs` bundles the programs of `scripts/e2e` that call the plugin's code, `completion-head.ts` and `issue-branch-after-merge.ts`, and `LEGION_E2E_PROOF_PROGRAMS` names it.
 Both variables are paths from the checkout's root.
 A bundle needs no Bun install, where `cli = True` gives a run the CLI's source and a copy of the whole install.
 
-Two of these scripts have one target for each part, since a whole run does not fit in 60 seconds:
+Two of these scripts have one target for each part, since a whole run does not reliably fit in 60 seconds:
 
 - [`tasks.sh`](../tasks.md#taskssh): `//scripts:tasks_four_issues_test`, and for the joined case one target for each of its four restarts: `//scripts:tasks_joined_while_running_test`, `//scripts:tasks_joined_after_failure_test`, `//scripts:tasks_joined_after_test_pass_test` and `//scripts:tasks_joined_after_approval_test`.
   Its controls, some of which edit source files, run by hand alone.

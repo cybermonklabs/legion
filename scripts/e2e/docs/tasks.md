@@ -108,7 +108,7 @@ The joined issue's plan has three tasks:
 
 - `c` is `tester reviewer`, and needs `a` and `b`.
 
-The driver stops the daemon and boots it again on the same store four times during the walk.
+The driver stops the daemon and boots it again on the same store four times during the walk, or once where the argument names one restart.
 Beside the joined issue, an issue of one task from the release before walks to done.
 
 | check | what it holds |

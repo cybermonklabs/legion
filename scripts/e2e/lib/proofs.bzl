@@ -187,6 +187,7 @@ IN_PLACE_PROOFS = {
         },
         "envoy": ["LEGION_TEST_BUILD_DISPATCH"],
         "parts": ["--control", "--guided"],
+        "tags": ["x86_64"],
         "tools": ["omp"],
     },
     "plan-ratings.sh": _CLI | {
@@ -255,7 +256,7 @@ def live_proofs():
             tools = ["gh", "git", "tmux"],
         )
     for script, proof in IN_PLACE_PROOFS.items():
-        inputs = {key: value for key, value in proof.items() if key not in ("parts", "tools")}
+        inputs = {key: value for key, value in proof.items() if key not in ("parts", "tags", "tools")}
         for part in proof.get("parts", [None]):
             daemon_proof_test(
                 script = script,
@@ -263,7 +264,7 @@ def live_proofs():
                 deadline = _DEADLINES["small"],
                 in_place = True,
                 part = part,
-                tags = ["cpu:2"],
+                tags = ["cpu:2"] + proof.get("tags", []),
                 tools = ["gh", "git", "tmux"] + proof.get("tools", []),
                 **inputs
             )

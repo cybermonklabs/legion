@@ -97,7 +97,7 @@ func (r *reviewRangeLive) namesNoCommit(what, task string) {
 	r.t.Helper()
 	want := reviewround.RoundSentence("")
 	if !strings.HasSuffix(task, want) || strings.Count(task, reviewround.CommitLabel+": ") != 1 {
-		r.t.Fatalf("%s = %q, want it to end with %q and to name %q once: its record holds no reviewed commit", what, task, want, reviewround.CommitLabel)
+		r.t.Fatalf("%s = %q, want it to end with %q, and that sentence once: its record holds no reviewed commit", what, task, want)
 	}
 }
 
