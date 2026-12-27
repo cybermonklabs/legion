@@ -63,6 +63,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A stored marker that says the context's own registration was lost holds every lane until the tail check that follows it.
   A start holds every lane's messages until the host has taken the saved source place, which a start with no saved position learns from its first position write.
   A change of scope waits at most two heartbeats for a write, a dead letter or a receipt that an earlier context owes, since each names a finished message that is safe to meet again; an open host call and a report that the host has not saved have no limit, because both wait for the host alone.
+  The contexts of a session share a role mailbox by what each wants to do there: a host call waits only for another open call of that mailbox, a read or a new message waits until every other context has finished its work there, and a receipt waits for no other context.
+  Their order decides nothing, because a return to an earlier scope can make one context both the first and the last.
   A message that the host still holds back does not delay the change: the new context gets it again, from the stream or from the earlier context's held copies where the new access admits it.
   One run of a context writes its position record at a time, so a return to an earlier scope starts a new run only once the earlier run writes no more.
   A gap marker from another mailbox of the session, or from an ended session it succeeds, is told to the host and then passed; it never starts a rebuild, a registration or a new view.

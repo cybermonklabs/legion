@@ -135,7 +135,13 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 }
 
 func (c *contextState) awaitsSource(i int) bool {
-	return !c.source.told && i >= 0 && c.buf[i].copy != nil
+	return i >= 0 && c.holdsForSource(c.buf[i])
+}
+
+// holdsForSource says e is a copy, which goes to the host only once it has taken the start's saved
+// source place. A gap does not wait for it.
+func (c *contextState) holdsForSource(e *entry) bool {
+	return !c.source.told && e.copy != nil
 }
 
 func (m *Machine) keep(c *contextState, e *entry) {
@@ -445,14 +451,6 @@ func (m *Machine) redeliver(c *contextState) {
 			it.ticket, c.hostWaiting = t, false
 		})
 	}
-	if c.markerCheck {
-		return
-	}
-	for _, r := range c.roles {
-		for _, mb := range r.mailboxes {
-			m.redeliverRole(c, mb)
-		}
-	}
 }
 
 func (c *contextState) reloadableIssueState() []IssueState {
@@ -545,7 +543,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	}
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
-		m.releaseAnswered(c, mb, now)
+		m.roleCallReturned(c, mb, now)
 		return
 	}
 	it := c.item

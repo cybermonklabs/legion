@@ -18,10 +18,11 @@
 // by the largest whole milliseconds a time.Duration holds. A disconnect keeps a known unavailable
 // wait, including its current deadline and remaining arms, until it elapses or a new pair or stream
 // identity ends that traversal.
-// It moves the session from one context to another in the scope change's order. The new context works
-// a role mailbox that both hold once the old one owes no receipt for it: each has its answer, a newer
-// claim ended it, or two Periods.Heartbeat passed since the change. It retires every context when the
-// session itself ends.
+// It moves the session from one context to another in the scope change's order. The new context reads
+// a role mailbox that both hold, and takes its messages, once the old one owes no receipt for it: each
+// has its answer, a newer claim ended it, or two Periods.Heartbeat passed since the change. The
+// session has one host call of a role mailbox open at a time, in whichever context, and a receipt
+// waits for no other context. It retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries

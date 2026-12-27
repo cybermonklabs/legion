@@ -700,13 +700,6 @@ func TestAReturnLeftBeforeItWasToldRepeatsARolesLossReport(t *testing.T) {
 	r := newRoleRig(t, 10)
 	r.connect()
 	r.holdReads = true
-	untold := func(in nativeclient.Input) []nativeclient.Effect {
-		t.Helper()
-		before := r.inv.snapshot()
-		effects := r.m.Step(in)
-		r.inv.observe(in, effects, before)
-		return effects
-	}
 	_, id := r.reconnect()
 	r.stream = streamB
 	var report nativeclient.ReportGap
@@ -719,14 +712,14 @@ func TestAReturnLeftBeforeItWasToldRepeatsARolesLossReport(t *testing.T) {
 	}
 	at := r.armedAt(r.host(report.Ticket, nativeclient.HostWait), nativeclient.TimerHost)
 	accessChange(r.rig, r.ctx, accessPerson(r.sibling))
-	one[nativeclient.ResumeContext](t, untold(nativeclient.ChangeScope{Now: r.now, From: r.sibling, To: accessPerson(r.ctx)}))
+	one[nativeclient.ResumeContext](t, r.untold(nativeclient.ChangeScope{Now: r.now, From: r.sibling, To: accessPerson(r.ctx)}))
 	position := activatedPosition(r.ctx, 3)
 	position.MailboxStreamID = streamB
-	one[nativeclient.TellSavedSource](t, untold(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: position}))
-	untold(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: accessPerson(contextID(t, "scope-third"))})
-	untold(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	one[nativeclient.TellSavedSource](t, r.untold(nativeclient.ContextResumed{Now: r.now, Context: r.ctx, Position: position}))
+	r.untold(nativeclient.ChangeScope{Now: r.now, From: r.ctx, To: accessPerson(contextID(t, "scope-third"))})
+	r.untold(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
 	r.now = at
-	again := one[nativeclient.ReportGap](t, untold(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject}}))
+	again := one[nativeclient.ReportGap](t, r.untold(nativeclient.TimerFired{Now: at, Timer: nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx, Mailbox: r.subject}}))
 	if again.Gap.Kind != native.GapKindStreamReplaced || again.Gap.MailboxSubject != r.subject {
 		t.Fatalf("report %+v, want the role mailbox's replaced stream again", again.Gap)
 	}

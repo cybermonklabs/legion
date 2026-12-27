@@ -73,7 +73,7 @@ func (c *contextState) inheritedFirst() bool {
 // beside a read of its own, so the host takes one read's copies at a time.
 func (m *Machine) sendInherited(c *contextState, now time.Time) {
 	i := &c.inherited
-	if !i.wanted || i.hold || i.attempt != nil || c.attempt != nil || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
+	if i.attempt != nil || !c.inheritedFirst() || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.earlierOwes() {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {

@@ -209,7 +209,8 @@ body: |-
   saved, and for at most two heartbeats a position write or a dead letter. A
   role mailbox is handed over apart from session mail, once no copy of it is
   with the host and its pending receipt is answered or two heartbeats have
-  passed. A return to an earlier scope starts a new run of its context after the
+  passed. The host still gets one call of a role mailbox at a time where two
+  contexts of the session share it. A return to an earlier scope starts a new run of its context after the
   earlier run's writes have ended, and after the final answer of a retirement
   that was already sent. The session's end
   still retires both at once. The end and a suspension start no other work,

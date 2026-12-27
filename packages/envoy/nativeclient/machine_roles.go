@@ -359,9 +359,9 @@ func (mb *roleMailbox) hostBusy() bool {
 // handingOver says role mailbox subject is still worked by a context other than c, keyed by the
 // mailbox across the session: one that a scope change stops has not handed it over, or a host call
 // of it, which a claim no longer names, is still out (released). c takes nothing of it and sends
-// it no read and no receipt until then.
+// it no read until then.
 func (m *Machine) handingOver(c *contextState, subject string) bool {
-	if slices.ContainsFunc(c.released, func(mb *roleMailbox) bool { return mb.subject == subject }) {
+	if c.releasedCall(subject) {
 		return true
 	}
 	for _, o := range m.contexts {
@@ -374,7 +374,12 @@ func (m *Machine) handingOver(c *contextState, subject string) bool {
 
 func (c *contextState) works(subject string) bool {
 	mb := c.roleMailbox(subject)
-	return mb != nil && !mb.quiet() || slices.ContainsFunc(c.released, func(mb *roleMailbox) bool { return mb.subject == subject })
+	return mb != nil && !mb.quiet() || c.releasedCall(subject)
+}
+
+// releasedCall says a host call of role mailbox subject, which a claim no longer names, is still out.
+func (c *contextState) releasedCall(subject string) bool {
+	return slices.ContainsFunc(c.released, func(mb *roleMailbox) bool { return mb.subject == subject })
 }
 
 // handedOver says context o, which a scope change stops, has handed over each role mailbox that
@@ -662,35 +667,32 @@ func (m *Machine) chainRole(c *contextState, mb *roleMailbox, e *entry) bool {
 	return true
 }
 
-// pumpRoles moves each role mailbox as far as its state allows, then sends the read and the
-// receipt it waits for. A mailbox that a leaving context still works waits for its handover. A role
-// that a scope change stopped takes nothing new and reads nothing: each of its mailboxes reports
-// the stream_replaced gap it owes and sends the receipts it owes in stored order.
+// pumpRoles moves each role mailbox as far as its state allows. What waits for the other contexts of
+// the session that work the mailbox differs by what it does:
+//   - a host call waits for an open one, in any context (roleCallOpen): a copy or gap the host put
+//     off, and the stream_replaced gap the mailbox owes;
+//   - a new item and a read wait for the handover (handingOver);
+//   - a receipt waits for none, since its own pair and its handover deadline bound it.
+//
+// A role that a scope change stopped takes nothing new and reads nothing.
 func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 	for _, r := range c.roles {
 		for _, mb := range r.mailboxes {
-			if r.left {
-				m.finishRole(c, mb, now)
-				continue
+			m.redeliverRole(c, mb)
+			m.reportReplaced(c, mb)
+			if mb.expired {
+				m.abandonRole(c, mb)
 			}
-			if m.handingOver(c, mb.subject) {
-				continue
-			}
-			for !c.formatWaiting && !c.markerCheck {
-				m.routeRole(c, mb, now)
-				if !c.source.told || !m.nextRole(c, mb) {
-					break
-				}
-			}
-			if !c.formatWaiting && !c.markerCheck {
-				m.sendRoleRead(c, mb, now)
+			if !r.left && !m.handingOver(c, mb.subject) {
+				m.workRole(c, mb, now)
 			}
 			m.sendNextReceipt(c, mb, now)
 		}
 	}
 	if !c.leaving() {
 		c.roles = slices.DeleteFunc(c.roles, func(r *roleState) bool {
-			if !r.left || slices.ContainsFunc(r.mailboxes, func(mb *roleMailbox) bool { return !mb.quiet() }) {
+			// A hold at the same pair goes on waiting out an interval an unavailable answer named.
+			if !r.left || slices.ContainsFunc(r.mailboxes, func(mb *roleMailbox) bool { return !mb.quiet() || mb.unavailable }) {
 				return false
 			}
 			for _, mb := range r.mailboxes {
@@ -702,37 +704,61 @@ func (m *Machine) pumpRoles(c *contextState, now time.Time) {
 	}
 }
 
-func (m *Machine) finishRole(c *contextState, mb *roleMailbox, now time.Time) {
-	if mb.replacing != "" && !mb.role.ended && !mb.hostHeld() && !c.earlierWorks(mb.subject) {
-		m.nextRole(c, mb)
+// workRole takes the mailbox's work until the host has an item of it, then sends the read it owes.
+func (m *Machine) workRole(c *contextState, mb *roleMailbox, now time.Time) {
+	for !c.formatWaiting && !c.markerCheck {
+		m.routeRole(c, mb, now)
+		if !m.nextRole(c, mb) {
+			break
+		}
 	}
-	if mb.expired {
-		m.abandonRole(c, mb)
+	if !c.formatWaiting && !c.markerCheck {
+		m.sendRoleRead(c, mb, now)
 	}
-	m.sendNextReceipt(c, mb, now)
 }
 
-func (c *contextState) earlierWorks(subject string) bool {
-	for o := c.predecessor; o != nil; o = o.predecessor {
-		if o.works(subject) {
+// reportReplaced gives the host the stream_replaced gap the mailbox owes.
+func (m *Machine) reportReplaced(c *contextState, mb *roleMailbox) {
+	if mb.replacing == "" || mb.role.ended || mb.hostHeld() || m.roleCallOpen(mb.subject) || c.markerCheck || c.formatWaiting && !mb.role.left {
+		return
+	}
+	m.callRole(c, mb, &roleItem{run: mb.run, entry: &entry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}}})
+}
+
+// roleCallOpen says the session has a host call of role mailbox subject outstanding, in any
+// context, one that a claim no longer names included (released): Host takes one at a time for each
+// role mailbox.
+func (m *Machine) roleCallOpen(subject string) bool {
+	for _, o := range m.contexts {
+		if mb := o.roleMailbox(subject); mb != nil && mb.hostBusy() || o.releasedCall(subject) {
 			return true
 		}
 	}
 	return false
 }
 
-// nextRole takes one step of the mailbox's work, and says whether it took one: the stream_replaced
-// gap it owes; the items of the page whose answer placed its gap evidence among them; the live
-// frames, once a page of the read in progress was answered; and the end of a read that is not owed
-// (owed), on which no live frame waits and whose stored order is passed through every frame it
-// discarded or set aside.
+// callRole gives the host the item's copy or gap under a new ticket, only when the end's gate lets
+// the call go.
+func (m *Machine) callRole(c *contextState, mb *roleMailbox, it *roleItem) {
+	e := it.entry
+	m.hostCall(func(t uint64) Effect {
+		if e.copy != nil {
+			return Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
+		}
+		return ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
+	}, func(t uint64) {
+		it.ticket = t
+		mb.item, mb.hostWaiting = it, false
+	})
+}
+
+// nextRole takes one step of the mailbox's work, and says whether it took one: the items of the page
+// whose answer placed its gap evidence among them; the live frames, once a page of the read in
+// progress was answered; and the end of a read that is not owed (owed), on which no live frame waits
+// and whose stored order is passed through every frame it discarded or set aside.
 func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
-	if mb.role.ended || mb.hostHeld() {
+	if mb.role.ended || mb.hostHeld() || mb.replacing != "" {
 		return false
-	}
-	if mb.replacing != "" {
-		m.giveRole(c, mb, &entry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}})
-		return true
 	}
 	if a := mb.read; a != nil {
 		switch {
@@ -762,6 +788,9 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox) bool {
 			mb.remove(i)
 			m.count(c, CountDuplicate, "")
 		case !mb.waits(e, reach):
+			if c.holdsForSource(e) {
+				return false
+			}
 			mb.remove(i)
 			m.giveRole(c, mb, e)
 		case !mb.reading:
@@ -802,6 +831,8 @@ func (m *Machine) nextOfPage(c *contextState, mb *roleMailbox) bool {
 	case mb.waits(e, reach):
 		m.setAsidePage(mb)
 		mb.read = nil
+	case c.holdsForSource(e):
+		return false
 	default:
 		mb.remove(i)
 		m.giveRole(c, mb, e)
@@ -865,35 +896,17 @@ func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 		mb.owe(receipt{seq: e.frame.Sequence, storedAt: e.frame.StoredAt(), refusal: &native.RoleReceiptRefusal{Reason: d.reason, Detail: d.detail}})
 		return
 	}
-	m.hostCall(func(t uint64) Effect {
-		if e.copy != nil {
-			return Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
-		}
-		return ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
-	}, func(t uint64) {
-		mb.item = &roleItem{ticket: t, run: mb.run, entry: e}
-	})
+	m.callRole(c, mb, &roleItem{run: mb.run, entry: e})
 }
 
-// redeliverRole gives the host again the copy or gap it answered wait or error for, under a new
-// ticket, only when the end's gate lets the call go.
+// redeliverRole gives the host again the copy or gap it answered wait or error for, once its retry
+// time has come and no other context's call is open.
 func (m *Machine) redeliverRole(c *contextState, mb *roleMailbox) {
 	it := mb.item
-	if _, armed := m.armed[mb.timer(c, TimerHost)]; c.markerCheck || it == nil || !mb.hostWaiting || armed {
+	if _, armed := m.armed[mb.timer(c, TimerHost)]; c.markerCheck || it == nil || !mb.hostWaiting || armed || c.holdsForSource(it.entry) || m.roleCallOpen(mb.subject) {
 		return
 	}
-	e := it.entry
-	if e.copy != nil && !c.source.told {
-		return
-	}
-	m.hostCall(func(t uint64) Effect {
-		if e.copy != nil {
-			return Deliver{Context: c.id, Ticket: t, Copy: *e.copy}
-		}
-		return ReportGap{Context: c.id, Ticket: t, Gap: *e.gap}
-	}, func(t uint64) {
-		it.ticket, mb.hostWaiting = t, false
-	})
+	m.callRole(c, mb, it)
 }
 
 // roleHostAnswer takes the host's answer for the mailbox's item. applied or already_applied passes
@@ -959,16 +972,20 @@ func (m *Machine) releaseWaitingRole(c *contextState, mb *roleMailbox) bool {
 	return true
 }
 
-// releaseAnswered takes mb, a mailbox a claim no longer names, out of the context's released ones
-// once its host call has returned, and lets each other context that holds the mailbox now work it.
-func (m *Machine) releaseAnswered(c *contextState, mb *roleMailbox, now time.Time) {
-	if mb.hostBusy() || !slices.Contains(c.released, mb) {
+// roleCallReturned gives each other context that has role mailbox mb its turn once the host call of
+// it in context c has returned, before c's own next call. The turns go round by context id, so an
+// item the host keeps putting off holds back no other context's call. A mailbox that a claim no
+// longer names leaves c with its last call.
+func (m *Machine) roleCallReturned(c *contextState, mb *roleMailbox, now time.Time) {
+	c.released = slices.DeleteFunc(c.released, func(r *roleMailbox) bool { return r == mb })
+	if m.ending {
 		return
 	}
-	c.released = slices.DeleteFunc(c.released, func(r *roleMailbox) bool { return r == mb })
-	for _, o := range m.contexts {
-		if o != c && !o.leaving() && o.roleMailbox(mb.subject) != nil {
-			m.pump(o, now)
+	ids := slices.Sorted(maps.Keys(m.contexts))
+	at := slices.Index(ids, c.id)
+	for _, id := range slices.Concat(ids[at+1:], ids[:at]) {
+		if o := m.contexts[id]; o.roleMailbox(mb.subject) != nil {
+			m.pumpRoles(o, now)
 		}
 	}
 }
@@ -1608,10 +1625,13 @@ func (m *Machine) abandonRole(c *contextState, mb *roleMailbox) {
 }
 
 // restartRole reads the mailbox again from its committed position, since the receipts it gave up at
-// the handover deadline committed nothing.
+// the handover deadline committed nothing. The pair is the same, so an interval an unavailable answer
+// named goes on.
 func (m *Machine) restartRole(c *contextState, mb *roleMailbox) {
-	m.dropRoleWork(c, mb, CountStaleFrame, "handover")
-	mb.head = mb.committed
+	m.dropRoleFrames(c, mb, CountStaleFrame, "handover")
+	m.haltRoleRead(c, mb)
+	m.dropRun(c, mb)
+	mb.head, mb.through = mb.committed, 0
 	mb.reading, mb.owed = true, true
 }
 
@@ -1633,9 +1653,10 @@ func (m *Machine) holdAgain(c *contextState, mb, n *roleMailbox, same bool) {
 		m.dropRoleWork(c, mb, CountWrongPair, "epoch")
 	case mb.expired:
 		m.restartRole(c, mb)
+	default:
+		m.dropRoleFrames(c, mb, CountStaleFrame, "handover")
+		m.haltRoleRead(c, mb)
 	}
-	m.dropRoleFrames(c, mb, CountStaleFrame, "handover")
-	m.haltRoleRead(c, mb)
 	if same {
 		n.committed, n.floor = max(mb.committed, n.committed), max(mb.floor, n.floor)
 		n.head = max(mb.head, n.committed)

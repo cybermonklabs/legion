@@ -107,10 +107,11 @@ func TestARoleHeldAgainGivesARefusedCopyOnce(t *testing.T) {
 func TestARoleHeldAgainReadsPastARecordedGap(t *testing.T) {
 	t.Parallel()
 	r, _, effects := busyRole(t)
-	effects = r.run(r.answerRead(one[nativeclient.SendRoleCatchup](t, effects), 0, 20, []native.FrameGap{rangeGap(10, 20)}))
-	r.wantShown("gap retention (10,20]")
-	r.answerRead(one[nativeclient.SendRoleCatchup](t, effects), 0, 20, nil)
+	r.items, r.readGaps = []stored{roleCopy(25, 20)}, []native.FrameGap{rangeGap(10, 20)}
+	gap := one[nativeclient.ReportGap](t, r.serve(one[nativeclient.SendRoleCatchup](t, effects)))
+	d := one[nativeclient.Deliver](t, r.host(gap.Ticket, nativeclient.HostApplied))
 	r.comeBack()
+	r.host(d.Ticket, nativeclient.HostWait)
 	if read := one[nativeclient.SendRoleCatchup](t, r.claim(1, 7, 10)); read.Request.Position != 20 {
 		t.Fatalf("role read %+v, want the mailbox past the gap the host recorded", read.Request)
 	}
@@ -118,13 +119,25 @@ func TestARoleHeldAgainReadsPastARecordedGap(t *testing.T) {
 
 func TestARoleHeldAgainWaitsOutAnUnavailableAnswer(t *testing.T) {
 	t.Parallel()
-	for _, same := range []bool{true, false} {
-		t.Run(map[bool]string{true: "the same pair", false: "a newer pair"}[same], func(t *testing.T) {
+	const newer, lost, returned = "a newer pair", "the same pair after a lost connection", "the same pair once the return is done"
+	for _, how := range []string{"the same pair", newer, lost, returned} {
+		t.Run(how, func(t *testing.T) {
 			t.Parallel()
-			r, _, effects := busyRole(t)
+			r, busy, effects := busyRole(t)
 			at := r.armedAt(r.unavailable(one[nativeclient.SendRoleCatchup](t, effects), 3500), nativeclient.TimerRoleRead)
-			r.comeBack()
-			if !same {
+			switch how {
+			case lost:
+				accessChange(r.rig, r.ctx, accessPerson(r.sibling))
+				_, id := r.reconnect()
+				r.tailOK(id, streamA, 12)
+				none[nativeclient.ResumeContext](t, accessChange(r.rig, r.sibling, accessPerson(r.ctx)))
+			case returned:
+				r.comeBack()
+				accessResume(r.rig, r.startAgain(busy), 30)
+			default:
+				r.comeBack()
+			}
+			if how == newer {
 				one[nativeclient.SendRoleCatchup](t, r.claim(2, 1, 10))
 				return
 			}
