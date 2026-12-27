@@ -164,14 +164,18 @@ func (w *taggingWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
-func (w *taggingWriter) Flush() {
+func (w *taggingWriter) FlushError() error {
 	if !w.decided {
 		w.decide(http.StatusOK)
 	}
 	if w.holding {
-		return
+		return nil
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *taggingWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *taggingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

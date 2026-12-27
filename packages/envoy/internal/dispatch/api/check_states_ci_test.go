@@ -3746,6 +3746,7 @@ func rig4g(t *testing.T) *ciSettlementRig {
 	rig.runWatchOnly(t, rig.listener.uri)
 	rig.settleAttach(t)
 	rig.record(70, settledH6, checkStatesJob, 961, "completed", "success")
+	rig.awaitRecordProcessed(t, 70, settledH6)
 	rig.awaitDueMark(t, rig.issue)
 	wantCISuccess(t, "the success after the start", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", settledH6), settledH6)
 	return rig
