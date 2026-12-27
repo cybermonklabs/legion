@@ -1015,3 +1015,21 @@ fn a_record_is_not_stated_anew_where_the_answer_of_its_asker_does_not_say_what_c
         assert_eq!(asked_for_an_asker(&plugin), asked, "the two answers belong together only where both say it");
     }
 }
+
+#[test]
+fn an_older_record_whose_questions_no_newer_one_has_is_found_for_an_asker() {
+    let scratch = Scratch::new();
+    let way = Cell::new("left");
+    let answer = |asker: Option<&str>, question: &Question| match (question, asker) {
+        (Question::Own(..), None) => by_asker(),
+        (Question::Own(_, of), Some(_)) => found(if of == "way" { way.get() } else { "x" }),
+        _ => yes(question),
+    };
+    let run = |name: &str| done(name, vec![got(own("q", "way"), way.get()), got(own("q", way.get()), "x")]);
+    let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
+    scratch.drive(&mut plugin);
+    way.set("right");
+    assert!(ran_for(&scratch.drive(&mut plugin)["u"], &own("q", "way")));
+    way.set("left");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "only the older record asks what is on the left");
+}
