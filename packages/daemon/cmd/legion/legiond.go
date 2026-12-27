@@ -19,6 +19,7 @@ var forwarded = []struct {
 	{[]string{"start"}, "run the Legion daemon from legion.yaml in the foreground"},
 	{[]string{"config", "check"}, "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"},
 	{[]string{"controller", "start"}, clicmd.ControllerStartShort},
+	{[]string{"controller", "prompt"}, clicmd.ControllerPromptShort},
 	{[]string{"probe-boot"}, clicmd.ProbeBootShort},
 	{[]string{"merge-history-report"}, clicmd.MergeHistoryReportShort},
 }

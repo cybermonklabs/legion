@@ -308,6 +308,10 @@ A fact passes through one pipeline:
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
+  A daemon-launched controller's ready confirms its launch without starting a turn.
+  `legion controller start` passes `/legion-controller-start` to claim the session after startup.
+  The supervisor logs a session replacement instead of adding a preface to the next task.
+  Pending operator tasks still reach the controller.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
@@ -327,6 +331,12 @@ A fact passes through one pipeline:
   A 404 saying GitHub knows no such commit is not evidence that the role file is absent (`commitUnknown` and `roleFileMissing` in `internal/daemon/repository_role.go`).
   The daemon trusts a held commit for at most an hour from when it learned it (`knownHead`), so a push it never hears steers role-file reads to an older commit at most until an hour after the daemon learned the commit it holds; other events, such as a heard push, can end that trust sooner.
   The boot gate checks that Oh My Pi resolves every task agent and skill that Legion's role prompts and pi-legion's shipped skills and agents name (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+
+- `legion controller prompt` prints the role prompt without starting a session.
+  It prints the daemon-launched variant unless the operator passes `--terminal`.
+  `--repository-role <file>` uses the same `overlay` and `replace` modes as a launch: `overlay` keeps the full role prompt, and `replace` keeps the title and `Working with Legion` section before the repository guidance.
+  The command applies the local file without reading the deployed repository.
+  It does not add project addressing or deployment instructions.
 
 ## Build and deploy
 

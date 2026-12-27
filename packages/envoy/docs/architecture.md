@@ -2045,6 +2045,9 @@ the other copy a message to and fro once. A message that names no event id is gi
 first copy, drawn from the frame it was first read from (`handedOverEventID`), and every later
 copy keeps it. A direct message has no hour: it is copied however long before the claim it was
 stored, from the replaced session's floor on.
+The listener keeps direct sends from the verified broker wake account on the addressed session's subject only.
+It stores that scope with the message so a later handover pass leaves the message in place.
+Messages without the stored scope remain eligible for handover, including messages from older listeners.
 
 Fourth, with no floor known, a pass starts at the first message the stream holds on the replaced
 session's subject, not three hours (`maxRoleKeepWindow`) before the claim as a takeover record's does, so a direct message
@@ -2054,7 +2057,7 @@ stream's retention.
 Fifth, a handover record lives the stream's retention, 72 hours (`handoverRecordLife`), not the
 one-hour keep window: nothing fences a direct send to a session as the role lane's fence fences a
 forward, and a sender can write to the replaced session long after the claim (a person who answers
-a Dispatch ask the session made, a peer that knows its id). Each message sent to the replaced
+a Dispatch ask the session made, a peer that knows its id). Each eligible message sent to the replaced
 session within that time is handed over; one sent after the record finished stays on the replaced
 session's own subject for the stream's retention, as every message to a session that is not live
 did before handovers. While it lives, each sweep's pass of the record on each listener that runs

@@ -8,15 +8,9 @@ import {
   followUp,
   interrupted,
   oneCard,
-  twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
-import {
-  STARTUP_CARD_CAP_MS,
-  STARTUP_TURN_CAP_MS,
-  STARTUP_TURN_POLL_MS,
-  unreadCards,
-} from "./card-wake";
+import { STARTUP_CARD_CAP_MS, unreadCards } from "./card-wake";
 
 describe("the delivery a card gets", () => {
   test("a card that finds a turn running is an aside that starts a turn", () => {
@@ -327,10 +321,11 @@ describe("in the startup phase", () => {
   }
 
   // If this test fails because it is brittle, delete it.
-  test("wakes once after the card's message_end with the host idle, and ends the phase", async () => {
-    const host = cardWakeHarness();
+  test("starts one turn for a Dispatch card after the RPC startup drain", async () => {
+    const host = cardWakeHarness({ mode: "rpc" });
     host.setIdle(true);
-    const card = host.card("startup-wake");
+    const card = host.card("Dispatch: an operator commented");
+    expect(card.delivery).toMatchObject(followUp);
     host.end();
     await host.fire();
     expect(host.sent).toEqual([]);
@@ -378,6 +373,15 @@ describe("in the startup phase", () => {
     expect(host.card("after-busy-read").delivery).toMatchObject(aside);
   });
 
+  test("drops a folded startup card if the host leaves before the drain check", async () => {
+    const host = cardWakeHarness();
+    host.setIdle(true);
+    host.message(host.card("startup-then-cancelled").message);
+    host.wake.cancel();
+    await host.fire();
+    expect(host.sent).toEqual([]);
+  });
+
   test("wakes at the run's end for startup cards a busy check kept and no run read", async () => {
     const host = cardWakeHarness();
     host.setIdle(true);
@@ -412,290 +416,6 @@ describe("in the startup phase", () => {
     expect(contentOf(host.sent[0])).toContain("1 Envoy message ");
     expect(host.card("after-cap").delivery).toMatchObject(aside);
   });
-});
-
-describe("while the start-turn mark names the session", () => {
-  // If this test fails because it is brittle, delete it.
-  test("sends a terminal's idle card as a follow-up that starts no turn while the start is unsent, and wakes for none while the mark holds, reading the mark again at each poll", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    const card = host.card("terminal-startup");
-    expect(card.delivery).toEqual({
-      ...followUp,
-      details: { envoyCard: expect.any(String), handOver: "startup", wake: "startup" },
-    });
-
-    host.message(card.message);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
-    host.advance(STARTUP_TURN_POLL_MS);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
-    expect(host.card("terminal-startup-two").delivery).toMatchObject(followUp);
-  });
-
-  test("wakes at the next poll once a refused claim clears the unsent mark, with no host event", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("refused-start").message);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-
-    host.clearMark();
-    host.advance(STARTUP_TURN_POLL_MS);
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-    expect(host.delays).toEqual([0, STARTUP_TURN_POLL_MS]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("wakes once after the start turn's agent_end for every startup card, though the start turn's reply follows them", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    const cards = [host.card("owed-one"), host.card("owed-two", true)];
-    for (const card of cards) host.message(card.message);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-
-    host.markSent(host.clock());
-    host.startTurn();
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(twoCards)]);
-    expect(host.card("after-start-turn").delivery).toMatchObject(aside);
-  });
-
-  test("still owes the wake to a startup card when only the start turn's replies follow it, its tool calls included", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("owed-tool-steps").message);
-    await host.fire();
-
-    host.markSent(host.clock());
-    host.setIdle(false);
-    host.run();
-    host.clearMark();
-    host.message({ role: "user", content: "start" });
-    host.message(host.reply({ stopReason: "toolUse" }));
-    host.message({ role: "toolResult", content: "ok" });
-    host.message(host.reply());
-    host.setIdle(true);
-    host.end();
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  test("sends no wake for a startup card that a reply after the start turn's end read, in the start turn's run", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("owed-read-in-run").message);
-    await host.fire();
-
-    host.markSent(host.clock());
-    host.setIdle(false);
-    host.run();
-    host.clearMark();
-    host.message({ role: "user", content: "start" });
-    host.message(host.reply());
-    const during = host.card("during-start");
-    expect(during.delivery).toMatchObject(aside);
-    host.message(during.message);
-    host.message(host.reply());
-    host.setIdle(true);
-    host.end();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-  });
-
-  test("sends no wake for a startup card that a later run read", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("owed-read-later").message);
-    await host.fire();
-
-    host.markSent(host.clock());
-    host.startTurn();
-    host.setIdle(false);
-    host.run();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-
-    host.message({ role: "user", content: "typed" });
-    host.message(host.reply());
-    host.setIdle(true);
-    host.end();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-  });
-
-  test("sends no wake until a run's agent_start clears the unsent mark, then wakes at that run's agent_end", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("unsent-then-run").message);
-    await host.fire();
-    host.advance(STARTUP_TURN_POLL_MS);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-
-    host.setIdle(false);
-    host.run();
-    host.clearMark();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    host.message({ role: "user", content: "typed first" });
-    host.message(host.reply());
-    host.setIdle(true);
-    host.end();
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  test("owes the wake to a startup card seen while the mark held, when the start turn starts before any check", async () => {
-    const host = cardWakeHarness();
-    host.markSent(host.clock());
-    host.setIdle(true);
-    host.message(host.card("rpc-owed").message);
-    host.setIdle(false);
-    host.run();
-    host.clearMark();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-
-    host.message({ role: "user", content: "start" });
-    host.message(host.reply());
-    host.setIdle(true);
-    host.end();
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("holds the wake until the cap once the start was sent, then wakes: a start the host failed", async () => {
-    const host = cardWakeHarness();
-    host.markSent(host.clock() - 10_500);
-    host.setIdle(true);
-    host.message(host.card("sent-mark").message);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
-    for (let polls = 1; polls <= 19; polls += 1) {
-      host.advance(STARTUP_TURN_POLL_MS);
-      await host.fire();
-      expect(host.sent).toEqual([]);
-    }
-    expect(host.delays.at(-1)).toBe(500);
-
-    host.advance(500);
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("caps a start sent while the wake checked an unsent mark at the send's own time", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("sent-later").message);
-    await host.fire();
-    host.advance(5_000);
-    host.markSent(host.clock());
-    host.advance(STARTUP_TURN_CAP_MS - 5_000);
-    await host.fire();
-    expect(host.sent).toEqual([]);
-    for (let polls = 1; polls < 5; polls += 1) {
-      expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
-      host.advance(STARTUP_TURN_POLL_MS);
-      await host.fire();
-      expect(host.sent).toEqual([]);
-    }
-    expect(host.delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
-
-    host.advance(STARTUP_TURN_POLL_MS);
-    await host.fire();
-    expect(host.sent).toEqual([wakeMessage(oneCard)]);
-  });
-
-  test("ignores a mark whose start was sent the cap ago or more", async () => {
-    const rpc = cardWakeHarness();
-    rpc.markSent(rpc.clock() - STARTUP_TURN_CAP_MS);
-    rpc.setIdle(true);
-    rpc.message(rpc.card("stale-mark").message);
-    await rpc.fire();
-    expect(rpc.sent).toEqual([wakeMessage(oneCard)]);
-
-    const terminal = cardWakeHarness({ mode: "tui" });
-    terminal.markSent(terminal.clock() - STARTUP_TURN_CAP_MS);
-    terminal.setIdle(true);
-    expect(terminal.card("stale-mark-terminal").delivery).toMatchObject(aside);
-  });
-
-  test("ignores a mark that names another session, unsent or sent", async () => {
-    const rpcUnsent = cardWakeHarness();
-    rpcUnsent.markUnsent("ses_task_subagent");
-    rpcUnsent.setIdle(true);
-    rpcUnsent.message(rpcUnsent.card("other-session-unsent").message);
-    await rpcUnsent.fire();
-    expect(rpcUnsent.sent).toEqual([wakeMessage(oneCard)]);
-
-    const rpcSent = cardWakeHarness();
-    rpcSent.markSent(rpcSent.clock(), "ses_task_subagent");
-    rpcSent.setIdle(true);
-    rpcSent.message(rpcSent.card("other-session-sent").message);
-    await rpcSent.fire();
-    expect(rpcSent.sent).toEqual([wakeMessage(oneCard)]);
-
-    const terminal = cardWakeHarness({ mode: "tui" });
-    terminal.markUnsent("ses_task_subagent");
-    terminal.setIdle(true);
-    expect(terminal.card("other-session-terminal").delivery).toMatchObject(aside);
-  });
-
-  test("drops the cards it owes when the session goes", async () => {
-    const host = cardWakeHarness({ mode: "tui" });
-    host.markUnsent();
-    host.setIdle(true);
-    host.message(host.card("owed-then-cancelled").message);
-    await host.fire();
-
-    host.wake.cancel();
-    host.markSent(host.clock());
-    host.startTurn();
-    await host.fire();
-    expect(host.sent).toEqual([]);
-  });
-
-  for (const mode of ["tui", "rpc"] as const) {
-    test(`wakes for an owed startup card when an interrupt ends the start turn (${mode})`, async () => {
-      const host = cardWakeHarness({ mode });
-      if (mode === "tui") host.markUnsent();
-      else host.markSent(host.clock());
-      host.setIdle(true);
-      const card = host.card(`owed-${mode}`);
-      expect(card.delivery).toMatchObject(followUp);
-      host.message(card.message);
-      await host.fire();
-      expect(host.sent).toEqual([]);
-
-      if (mode === "tui") host.markSent(host.clock());
-      host.setIdle(false);
-      host.run();
-      host.clearMark();
-      host.message({ role: "user", content: "start" });
-      host.message(host.reply(interrupted));
-      host.setIdle(true);
-      host.end();
-      await host.fire();
-      expect(host.sent).toEqual([wakeMessage(oneCard)]);
-    });
-  }
 });
 
 describe("a card sent while the host sets up a prompt", () => {
@@ -833,25 +553,5 @@ describe("unreadCards", () => {
     unreadCards([cardEntry("folded")], cards);
 
     expect([...cards]).toEqual(["folded"]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("counts an owed card read only by an assistant message after the first one after it that ends a model turn", () => {
-    const reply = (stopReason: string) => ({
-      type: "message",
-      message: { role: "assistant", stopReason },
-    });
-    const user = { type: "message", message: { role: "user" } };
-    const toolResult = { type: "message", message: { role: "toolResult" } };
-    const owed = new Set(["owed"]);
-    const count = (...after: unknown[]) =>
-      unreadCards([cardEntry("owed"), user, ...after], owed, owed);
-
-    expect(count(reply("stop"))).toBe(1);
-    expect(count(reply("toolUse"), toolResult, reply("stop"))).toBe(1);
-    expect(count(reply("error"), reply("stop"))).toBe(1);
-    expect(count(reply("stop"), cardEntry("later"), reply("stop"))).toBe(0);
-    expect(count(reply("stop"), user, reply("toolUse"))).toBe(0);
-    expect(unreadCards([cardEntry("owed"), user, reply("stop")], owed)).toBe(0);
   });
 });

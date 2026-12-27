@@ -30,10 +30,10 @@ restoreEnvironment([
   "LEGION_BOOT_TOKEN_FILE",
   "LEGION_PROJECT",
   "LEGION_DAEMON_URL",
-  "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_CONTROLLER_SECRET_FILE",
   "LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS",
+  "LEGION_CONTROLLER_START_MESSAGE",
 ]);
 afterEach(() => {
   jest.useRealTimers();
@@ -76,7 +76,6 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   process.env.LEGION_CONTROLLER = "1";
   delete process.env.LEGION_TREE;
   delete process.env.LEGION_BOOT_TOKEN_FILE;
-  delete process.env.LEGION_CONTROLLER_START_MESSAGE;
   process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
   process.env.LEGION_PROJECT = "legion";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
@@ -120,22 +119,29 @@ function daemonLaunchedController(answers: DaemonAnswers) {
   const exits: number[] = [];
   const exited = Promise.withResolvers<void>();
   const told: Told[] = [];
-  const controller = createControllerSession({
+  const userTurns: unknown[] = [];
+  const deps = {
     daemon: () => daemon,
     persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
     pi: {
       sendMessage: (message: Told["message"], options: unknown) => {
         told.push({ message, options });
       },
+      sendUserMessage: (message: unknown) => userTurns.push(message),
+      sendUserInput: (message: unknown) => {
+        userTurns.push(message);
+        return Promise.resolve({ handled: "prompt" });
+      },
     } as unknown as PiApi,
-    exitProcess: (code) => {
+    exitProcess: (code: number) => {
       exits.push(code);
       answers.steps?.push(`exit ${code}`);
       exited.resolve();
       return undefined as never;
     },
     hostStop: answers.hostStop ?? (() => undefined),
-  });
+  };
+  const controller = createControllerSession(deps);
   const context = {
     sessionManager: { getSessionId: () => CONTROLLER_SESSION },
     ui: { notify: () => undefined, setWidget: () => undefined },
@@ -157,6 +163,7 @@ function daemonLaunchedController(answers: DaemonAnswers) {
     lines,
     posted,
     told,
+    userTurns,
     stopSink,
   };
 }
@@ -234,25 +241,6 @@ test("a daemon-launched controller whose session stops while its claim waits aft
     ]);
   } finally {
     jest.useRealTimers();
-    run.stopSink();
-  }
-});
-
-test("a daemon-launched controller whose controller-topic subscription is refused naming the stop exits nothing, writes no line and reports no ready", async () => {
-  const run = daemonLaunchedController({
-    subscribe: (topic) =>
-      topic === "notifications.legion.legion.controller" ? refusedForStop() : Promise.resolve(),
-  });
-  try {
-    await run.controller.handleSessionStart(run.context);
-    await turn();
-
-    expect(run.claims).toEqual(["legion-legion-controller"]);
-    expect(run.subscriptions).toEqual(["notifications.legion.legion.controller"]);
-    expect(run.exits).toEqual([]);
-    expect(run.lines).toEqual([]);
-    expect(run.posted).not.toContain("/legion/v1/claims/ready");
-  } finally {
     run.stopSink();
   }
 });
@@ -388,7 +376,6 @@ function operatorLaunchedController(answers: {
   delete process.env.LEGION_BOOT_TOKEN_FILE;
   delete process.env.LEGION_CONTROLLER_SECRET_FILE;
   process.env.LEGION_CONTROLLER_SECRET = fixtureSecret("ctl");
-  process.env.LEGION_CONTROLLER_START_MESSAGE = "Run the controller's start procedure.";
   process.env.LEGION_PROJECT = "legion";
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   const daemon = createLegionDaemonClient("http://daemon.test", {
@@ -404,18 +391,27 @@ function operatorLaunchedController(answers: {
       return new Response(null, { status: 204 });
     }) as typeof fetch,
   });
-  const controller = createControllerSession({
+  const userTurns: unknown[] = [];
+  const deps = {
     daemon: () => daemon,
     persistedTranscript: async () => ({ sessionFile: TRANSCRIPT, agentId: CONTROLLER_SESSION }),
-    pi: {} as PiApi,
+    pi: {
+      sendUserMessage: (message: unknown) => userTurns.push(message),
+      sendUserInput: (message: unknown) => {
+        userTurns.push(message);
+        return Promise.resolve({ handled: "prompt" });
+      },
+    } as unknown as PiApi,
     exitProcess: () => undefined as never,
     hostStop: () => undefined,
-  });
+  };
+  const controller = createControllerSession(deps);
   const shown: string[] = [];
+  let session = CONTROLLER_SESSION;
   const context = {
     sessionManager: {
-      getSessionId: () => CONTROLLER_SESSION,
-      getSessionFile: () => TRANSCRIPT,
+      getSessionId: () => session,
+      getSessionFile: () => `${session}.jsonl`,
     },
     ui: {
       notify: (message: string) => shown.push(message),
@@ -428,8 +424,56 @@ function operatorLaunchedController(answers: {
   const stopSink = logger.registerLogSink((entry) => {
     lines.push(entry.message);
   });
-  return { controller, context, shown, lines, stopSink };
+  return {
+    controller,
+    context,
+    shown,
+    lines,
+    stopSink,
+    userTurns,
+    changeSession: (id: string) => {
+      session = id;
+    },
+  };
 }
+
+test("terminal start claims without sending a turn, even with the start message older plug-ins need, and a session change claims the new session", async () => {
+  const run = operatorLaunchedController({
+    register: () =>
+      new Response(daemonFixture("register-controller.json"), {
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  process.env.LEGION_CONTROLLER_START_MESSAGE =
+    "Legion controller start: run the old start procedure.";
+  const claims: string[] = [];
+  const subscriptions: string[] = [];
+  legionRoleClaimBridge().instances.push({
+    claim: async (id) => {
+      claims.push(id);
+    },
+    subscribe: async (_id, topic) => {
+      subscriptions.push(topic);
+    },
+    sessionID: () => run.context.sessionManager.getSessionId(),
+  });
+  try {
+    await run.controller.handleSessionStart(run.context);
+    expect(claims).toEqual([]);
+    await run.controller.startCommand(run.context);
+    expect(claims).toEqual([CONTROLLER_SESSION]);
+    expect(run.userTurns).toEqual([]);
+    expect(subscriptions).toEqual([]);
+
+    run.changeSession("ses_replacement");
+    await run.controller.reclaimAfterSessionChange(run.context);
+    expect(claims).toEqual([CONTROLLER_SESSION, "ses_replacement"]);
+    expect(run.userTurns).toEqual([]);
+  } finally {
+    run.controller.stop();
+    run.stopSink();
+  }
+});
 
 for (const { name, run, failed } of [
   {
