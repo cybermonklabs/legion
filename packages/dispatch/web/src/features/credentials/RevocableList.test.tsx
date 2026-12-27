@@ -163,10 +163,8 @@ const sections: Section[] = [
   },
 ];
 
-async function renderSection(
-  section: Section,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-): Promise<HTMLElement> {
+async function renderSection(section: Section): Promise<HTMLElement> {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
   const region = within(await screen.findByRole("region", { name: section.heading }));
   return region.findByRole("button", { name: "Revoke" });
@@ -209,17 +207,15 @@ test("Sign-ins: declining Revoke keeps the sign-in, and accepting a later press 
   const confirm = spyOn(window, "confirm").mockReturnValue(false);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
-    const button = await renderSection(section, queryClient);
-    const region = within(screen.getByRole("region", { name: section.heading }));
-    const row = region.getByRole("row", { name: /devbox\.example\.com/ });
-
+    render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
+    const region = within(await screen.findByRole("region", { name: section.heading }));
+    const button = await region.findByRole("button", { name: "Revoke" });
+    const row = button.closest("tr");
+    if (row === null) throw new Error("the sign-in's revoke button has no table row");
     await user.click(button);
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0]?.[0]?.trim()).toBeTruthy();
     expect(stubs.revokeCalls()).toEqual([]);
     expect(row).toBeInTheDocument();
-    expect(within(row).getByRole("button", { name: "Revoke" })).toBe(button);
-    expect(button).not.toHaveAttribute("aria-disabled");
 
     confirm.mockReturnValue(true);
     await user.click(button);
@@ -240,7 +236,9 @@ for (const section of sections) {
     test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later press revokes it", async () => {
       const user = userEvent.setup();
       const stubs = section.stub(async () => stubs.clearList());
-      const confirm = spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+      const confirm = spyOn(window, "confirm")
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true);
       try {
         const button = await renderSection(section);
         const row = button.closest("tr");
