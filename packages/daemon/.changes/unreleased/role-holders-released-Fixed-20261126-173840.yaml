@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Dispatch's role-holder set follows the daemon's owner walk: a claim holds its role unless it
+    failed, retired or was suspended, and a claim launched again over the session it kept holds
+    its role through the launch.
+time: 2026-11-26T17:38:40Z
+custom:
+    Issue: role-holders-released

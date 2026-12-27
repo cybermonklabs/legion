@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` accepts `sessionMoveConsumers`, an optional list of service accounts allowed to consume and assign session moves. Set `oidcAudience` and bind each account to a named `oidcIssuer`, for example `system:serviceaccount:watch:agent-session-watch=watch-cluster`. The component renders the list as `DISPATCH_SESSION_MOVE_CONSUMERS`; an empty or unset list leaves the variable out.
+time: 2026-12-22T05:11:11Z
+custom:
+  Issue: INFRA-9402

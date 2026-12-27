@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The store keeps the outbox's kinds as the rows of a table, `outbox_kinds`, which a foreign key
+  from `outbox.kind` refers to, in place of the check `outbox_kind_check`. Store migration
+  `20261203030347_outbox_kinds` creates the table with the forty-one kinds the check admitted,
+  drops the check and adds the key, and keeps every pending row. This release's
+  `20261207062440_drop_outbox_kinds` then drops the key and the table again, so the kinds are the
+  constants of `record.OutboxKind` alone, and a new kind takes no migration and no row. The way
+  back of `20261203030347_outbox_kinds`, the last paragraph of its header, writes the check again
+  from the table's rows, and a rollback past an older migration whose way back writes the check
+  runs it first.
+time: 2026-12-02T15:55:00Z
+custom:
+    Issue: outbox-kinds

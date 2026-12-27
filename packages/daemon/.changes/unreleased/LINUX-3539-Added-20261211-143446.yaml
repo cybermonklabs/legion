@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    The daemon logs each notice it queues for an architect: one Info line `outbox notice queued`
+    with the outbox row (`row`), the notice's kind (`kind`) and its issue (`issue`), written once
+    the transaction that queued the row commits, and none for a transaction that rolls back. Every
+    path that inserts a notice row writes it: the record store's `Enqueue` and `EnqueueID`, and the
+    store's own insert of the notices of a kept or taken pod and of a pod no path can read. The
+    fields are those of the lines a notice writes when it ends (`outbox notice published` and the
+    rest), so one log query by issue and kind reads a notice from its queue to its end, a notice
+    still waiting included.
+time: 2026-12-11T14:34:46Z
+custom:
+    Issue: LINUX-3539

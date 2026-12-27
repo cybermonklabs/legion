@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `dispatch result` tool description says that the pull-request body line marks each run of
+  consecutive dropped words with one `…` in its place. The record keeps the whole reading. The
+  OpenAPI descriptions of the results routes and of `GET /api/v2/issues/{key}/checks` say that
+  the line marks each run too.
+time: 2026-12-09T16:59:50Z
+custom:
+  Issue: pr8476

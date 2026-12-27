@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  Worker images use Oh My Pi `v18.18.6-sami.20261215-002434` (`60c09c1f`) of cybermonklabs/oh-my-pi,
+  which `.omp-pin` names, in place of `v18.18.6-sami.20261214-190520`. It is `…190520` (the
+  rate-limit fix) plus four members:
+
+  - A reply the cooldown guard held after its call had sent is written to the session, once; an
+    empty `cyber_policy` refusal that the fallback walk drops is written too, and a dropped reply
+    with nothing after it no longer comes back as the last entry after a reload.
+  - The catalog reads the HTTPS check from the parsed base URL, gives Kimi at any Azure host the
+    empty tool-call turn, no longer reads an Azure host whose name holds `dashscope` as Qwen, and
+    no longer requires `reasoning_content` on every assistant turn for Kimi under the `deepseek`
+    provider id.
+  - An unrun streamed edit releases its native session.
+  - A built-in provider whose `baseUrl` points at a gateway offers the ids the gateway's model
+    list names, plus the models it declares; a catalog model the gateway does not list is offered
+    to no role, picker or fallback, and the gateway's description of a listed model overrides the
+    catalog's. A session asks for the list again every 30 minutes.
+
+  No `models.json` changed, so the catalogued model ids are the same, but a provider at a gateway
+  now offers the gateway's list rather than the catalog. The SQL session store is
+  unchanged from `v18.18.6-sami.20261214-190520`.
+time: 2026-12-15T00:57:47Z
+custom:
+  Issue: pr9558

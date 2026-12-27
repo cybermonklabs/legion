@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's check states settler stores the states at the head of a pull request in a SHA-256
+  repository, whose commit GitHub names in 64 hex digits: migration
+  `20261217175329_check_states_sha256_heads` widens the head check of `check_states` and
+  `check_state_sets` from 40 digits to 40 or 64, where it refused every settle of such an issue.
+  A row Postgres refuses for good (a `check_violation` or a data exception) no longer keeps the
+  settle's marks for every later pass to compute and be refused again: the settle deletes them
+  and logs the issue, the repository, the head, the check and the constraint at ERROR. A
+  `unique_violation` or an `exclusion_violation` still keeps them for the next pass.
+time: 2026-12-17T17:56:50Z
+custom:
+  Issue: pr10171

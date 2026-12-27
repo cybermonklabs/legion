@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  When the worker's CodeGraph plugin stops an `init`, `index` or `sync`, it can leave an
+  unflushed write-ahead log. The plugin checks for writers visible in its process namespace
+  and for a recent shared warm-up lease. It copies frames with a passive checkpoint, then
+  tries to truncate the log with a one-second busy timeout so a sibling writer is not held
+  for the CLI's five-second writer timeout. A live lease or a busy checkpoint can leave the
+  log in place. Checkpoint and skip results are recorded in
+  `$XDG_STATE_HOME/pi-codegraph/wal-flush.jsonl`.
+time: 2026-12-14T20:11:23Z
+custom:
+    Issue: pr9522

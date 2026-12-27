@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Keep Codex accept writes within their named deadline, report replies still running on Dispatch
+  under their keys, and post no replacement error over a side-question reply that may still finish.
+  The Codex plugin's `dispatch` tool now lets a command run for 13 min 20 s, rather than killing it
+  at 120 s, so a write Dispatch is still running can settle before the command ends.
+time: 2026-12-08T23:11:37Z
+custom:
+    Issue: pr8233

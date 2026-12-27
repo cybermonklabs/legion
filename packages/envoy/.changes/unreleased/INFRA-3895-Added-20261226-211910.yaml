@@ -1,0 +1,5 @@
+kind: Added
+body: Uploaded PDF files show their pages and selectable text on their file pages.
+time: 2026-12-26T21:19:10Z
+custom:
+    Issue: INFRA-3895

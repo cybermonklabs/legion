@@ -1,0 +1,371 @@
+package manifest
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fields = map[string]any
+
+const fixtureDir = "tests/models/fixture"
+const fixturePatch = fixtureDir + "/faults/guard.patch"
+const fixtureMain = fixtureDir + "/fixture.qnt"
+const fixtureSource = "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n}\n"
+
+type fixture struct {
+	t           *testing.T
+	root        string
+	model, data fields
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{t: t, root: t.TempDir(), model: fields{
+		"id": "fixture", "kind": "quint", "dir": fixtureDir, "code": []any{}, "protocol": "This fixture models a lock.", "owner": "DEMO-1",
+		"quint":      fields{"main": "fixture.qnt", "module": "fixture", "tests": []any{}},
+		"properties": []fields{{"name": "mutex", "kind": "hold"}, {"name": "bothEntered", "kind": "witness"}},
+		"faults":     []fields{{"name": "no-guard", "patch": fixturePatch, "violates": "mutex"}}, "inputs": []any{},
+		"depths": fields{
+			"ci":   fields{"limit": "1m", "simulate": fields{"seed": "0", "samples": 1, "steps": 1}, "exhaustive": fields{"workers": 1, "heap": "1G"}},
+			"deep": fields{"simulate": fields{"samples": 1, "steps": 1, "timeout": "1m"}, "exhaustive": fields{"workers": 1, "heap": "1G"}},
+		},
+	}}
+	f.data = fields{"schema": 1, "models": []fields{f.model}}
+	f.write(fixtureDir+"/README.md", "")
+	f.write(fixtureMain, fixtureSource)
+	f.write(fixturePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,3 +1,3 @@\n module fixture {\n-  invariant mutex = true\n+  invariant mutex = false\n   val bothEntered = false\n")
+	return f
+}
+
+func (f *fixture) write(path, data string) {
+	f.t.Helper()
+	full := filepath.Join(f.root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) save() {
+	f.t.Helper()
+	data, err := json.Marshal(f.data)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.write(Path, string(data))
+}
+
+func (f *fixture) load() Manifest {
+	f.t.Helper()
+	f.save()
+	m, err := Load(f.t.Context(), f.root)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return m
+}
+
+func (f *fixture) valid(count int) {
+	f.t.Helper()
+	if n := f.load().Len(); n != count {
+		f.t.Fatalf("model count = %d, want %d", n, count)
+	}
+}
+
+func (f *fixture) refused(field, reason string, model ...string) {
+	f.t.Helper()
+	f.save()
+	_, err := Load(f.t.Context(), f.root)
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		f.t.Fatalf("expected a manifest refusal, got %v", err)
+	}
+	name := "models[0] (fixture)"
+	if len(model) > 0 {
+		name = model[0]
+	}
+	prefix := "manifest: " + name + "." + field + ": "
+	if !strings.HasPrefix(err.Error(), prefix) || !strings.Contains(err.Error(), reason) || strings.Contains(err.Error(), "\n") {
+		f.t.Fatalf("got %q, want prefix %q and reason %q", err, prefix, reason)
+	}
+}
+
+func TestMissingDirectoryNamesDir(t *testing.T) {
+	f := newFixture(t)
+	f.model["dir"] = "tests/models/missing"
+	f.refused("dir", "does not exist")
+}
+
+func (f *fixture) add(m fields)             { f.data["models"] = append(f.data["models"].([]fields), m) }
+func depth(m fields, name string) fields    { return m["depths"].(fields)[name].(fields) }
+func (f *fixture) depth(name string) fields { return depth(f.model, name) }
+func (f *fixture) prop(i int) fields        { return f.model["properties"].([]fields)[i] }
+func (f *fixture) fault() fields            { return f.model["faults"].([]fields)[0] }
+
+func addProperty(m fields, p fields) { m["properties"] = append(m["properties"].([]fields), p) }
+func addComparison(m fields, name, test string) {
+	addProperty(m, fields{"name": name, "kind": "hold", "go_test": test})
+}
+
+func (f *fixture) addLean() fields {
+	f.write(fixtureDir+"/Proofs.lean", "theorem verified : True := by trivial\n")
+	lean := fields{"id": "lean", "kind": "lean", "dir": fixtureDir, "code": []any{}, "protocol": "This model proves a trivial theorem.", "owner": "DEMO-1",
+		"lean":       fields{"exe": "proof", "proofs": "Proofs.lean", "axioms_script": fixtureMain, "exe_env": "PROOF"},
+		"properties": []fields{{"name": "verified", "kind": "hold", "theorem": "Proofs.verified"}}, "faults": []fields{}, "inputs": []fields{},
+		"depths": fields{"ci": fields{"limit": "1m"}, "deep": fields{}}}
+	f.add(lean)
+	return lean
+}
+
+func (f *fixture) addGo(m fields, name string) fields {
+	f.write(fixtureDir+"/go.mod", "module example.com/fixture\n")
+	test := fields{"name": name, "module": fixtureDir, "package": ".", "run": "^TestReplay$"}
+	tests, _ := m["go_tests"].([]fields)
+	m["go_tests"] = append(tests, test)
+	return test
+}
+
+func (f *fixture) declareTemporal() {
+	f.write(fixtureMain, strings.TrimSuffix(fixtureSource, "}\n")+"  temporal live = always(mutex)\n}\n")
+	addProperty(f.model, fields{"name": "live", "kind": "hold", "temporal": true})
+}
+
+func TestSimulateTimeoutMustBeAPositiveDuration(t *testing.T) {
+	f := newFixture(t)
+	f.depth("deep")["simulate"].(fields)["timeout"] = "30m"
+	depths := f.load().Models()[0].Depths
+	if got := depths["deep"].Simulate.SimulateTimeout; got != 30*time.Minute {
+		t.Fatalf("deep simulate timeout = %s, want 30m", got)
+	}
+	if got := depths["ci"].Simulate.SimulateTimeout; got != 0 {
+		t.Fatalf("ci simulate timeout = %s, want none", got)
+	}
+	for _, value := range []any{"tomorrow", "0s", "-1m", "9223372036854775808ns", 1800, nil} {
+		f.depth("deep")["simulate"].(fields)["timeout"] = value
+		f.refused("depths.deep.simulate.timeout", "expected a positive Go duration")
+	}
+}
+
+// A view is a definition of the module TLC checks: the exhaustive stage's own module and main file.
+func TestViewMustBeDeclared(t *testing.T) {
+	f := newFixture(t)
+	bounds := f.depth("ci")["exhaustive"].(fields)
+	bounds["view"] = "SymView"
+	f.refused("depths.ci.exhaustive.view", "fixture declares no SymView")
+	f.write(fixtureDir+"/override.qnt", strings.TrimSuffix(fixtureSource, "}\n")+"  val SymView = 0\n}\n")
+	bounds["main"] = "override.qnt"
+	f.valid(1)
+	if got := f.load().Models()[0].Depths["ci"].Exhaustive.View; got != "SymView" {
+		t.Fatalf("view %q, want SymView", got)
+	}
+	delete(bounds, "main")
+	f.write(fixtureMain, strings.TrimSuffix(fixtureSource, "}\n")+"  temporal SymView = always(mutex)\n}\n")
+	f.refused("depths.ci.exhaustive.view", "SymView is temporal")
+	for _, value := range []any{"", "Sym View", 1, nil} {
+		bounds["view"] = value
+		f.refused("depths.ci.exhaustive.view", "expected a Quint definition name")
+	}
+}
+
+// A depth that checks a temporal property in TLC takes no view.
+func TestViewRefusedWithTemporal(t *testing.T) {
+	f := newFixture(t)
+	f.write(fixtureMain, strings.TrimSuffix(fixtureSource, "}\n")+"  val SymView = 0\n  temporal live = always(mutex)\n}\n")
+	addProperty(f.model, fields{"name": "live", "kind": "hold", "temporal": true, "depths": []string{"ci"}})
+	f.depth("deep")["exhaustive"].(fields)["view"] = "SymView"
+	f.valid(1)
+	f.prop(2)["depths"] = []string{"ci", "deep"}
+	f.refused("depths.deep.exhaustive.view", "properties[2] (live) is temporal")
+}
+
+func ciPartFixture(t *testing.T) (*fixture, []fields) {
+	f := inductiveFixture(t)
+	ci := f.depth("ci")
+	delete(ci, "exhaustive")
+	ci["inductive"].(fields)["faults"] = false
+	ci["simulate"].(fields)["samples"] = 10001
+	f.model["faults"] = f.model["faults"].([]fields)[1:]
+	legs := []fields{
+		{"name": "scripted", "part": "scripted"},
+		{"name": "hold-one", "part": "hold"},
+		{"name": "witness-one", "part": "witness", "members": []string{"bothEntered"}},
+		{"name": "hold-two", "part": "hold"},
+		{"name": "witness-two", "part": "witness"},
+		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
+		{"name": "proof", "part": "inductive"},
+	}
+	ci["legs"] = legs
+	return f, legs
+}
+
+func TestCIPartsRequireEachWitnessAndFaultOnce(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	ci := f.depth("ci")
+	f.valid(1)
+	delete(legs[2], "members")
+	f.refused("depths.ci.legs", "no witness part requires bothEntered")
+	legs[2]["members"] = []string{"bothEntered"}
+	legs[4]["members"] = []string{"bothEntered"}
+	f.refused("depths.ci.legs[4].members", "bothEntered is already assigned")
+	delete(legs[4], "members")
+	ci["legs"] = append(slices.Clone(legs[:5]), legs[6])
+	f.refused("depths.ci.legs", "no fault part checks proved-fault")
+	ci["legs"] = legs
+	ci["simulate"].(fields)["seed"] = "18446744073709551615"
+	f.refused("depths.ci.legs", "sample shard seed would overflow uint64")
+}
+
+func TestCIPartsDivideInterleavedSamples(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	legs := f.load().Models()[0].Depths["ci"].Legs
+	for i, want := range []struct {
+		part           Part
+		shard, samples uint64
+		seed           string
+	}{
+		{PartHold, 0, 5001, "0x0"},
+		{PartWitness, 0, 5001, "0x0"},
+		{PartHold, 1, 5000, "0x10000000000"},
+		{PartWitness, 1, 5000, "0x10000000000"},
+	} {
+		got := legs[i+1]
+		if got.Part != want.part || got.Shard != want.shard || got.Shards != 2 || got.Samples != want.samples || got.Seed != want.seed {
+			t.Errorf("leg %s=%+v, want %+v with two shards", got.Name, got, want)
+		}
+	}
+	var total uint64
+	for i, expected := range []uint64{4, 3, 3} {
+		seed, samples, ok := SampleShard(5, 10, uint64(i), 3)
+		if !ok || seed != 5+(uint64(i)<<40) || samples != expected {
+			t.Errorf("shard %d: seed %x, samples %d, ok %t", i, seed, samples, ok)
+		}
+		total += samples
+	}
+	if total != 10 {
+		t.Fatalf("shards covered %d samples, want 10", total)
+	}
+}
+
+func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
+	field := "depths.ci.legs"
+	for _, tc := range []struct {
+		name, suffix, reason string
+		edit                 func(*fixture, []fields)
+	}{
+		{"inductive faults", "", "parts require simulation without exhaustive, a fault module, or inductive fault checks", func(f *fixture, _ []fields) {
+			f.depth("ci")["inductive"].(fields)["faults"] = true
+		}},
+		{"Go property", "", "parts do not support Go or temporal properties", func(f *fixture, _ []fields) {
+			f.addGo(f.model, "replay")
+			addComparison(f.model, "agrees", "replay")
+		}},
+		{"violate property", "", "parts do not support property mutex", func(f *fixture, _ []fields) {
+			f.prop(0)["kind"] = "violate"
+		}},
+		{"unknown part", "[0].part", "no CI checks for part absent", func(_ *fixture, legs []fields) {
+			legs[0]["part"] = "absent"
+		}},
+		{"duplicated scripted", "[1].part", "scripted must run exactly once", func(_ *fixture, legs []fields) {
+			legs[1]["part"] = "scripted"
+		}},
+		{"members on hold", "[1].members", "only inductive, witness and faults parts name members", func(_ *fixture, legs []fields) {
+			legs[1]["members"] = []string{"mutex"}
+		}},
+		{"missing scripted", "", "no part runs scripted", func(f *fixture, legs []fields) {
+			f.depth("ci")["legs"] = legs[1:]
+		}},
+		{"more shards than samples", "", "more sample shards than samples", func(f *fixture, _ []fields) {
+			f.depth("ci")["simulate"].(fields)["samples"] = 1
+		}},
+		{"simulated hold fault", "", "parts search only faults of inductive holds: proved-fault", func(f *fixture, _ []fields) {
+			f.fault()["violates"] = "mutex"
+		}},
+		{"preservation needs a step", "[6].step", "only a preservation obligation requires a step name", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "preserve"
+		}},
+		{"initial obligation lists a member", "[6]", "the full proof, initiation and false-init control each run once without members", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["members"] = "init", []string{"proved"}
+		}},
+		{"preservation lists a member", "[6]", "a preservation obligation checks the invariant, not individual holds", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"], legs[6]["members"] = "preserve", "branch", []string{"proved"}
+		}},
+		{"two parts check the same step", "[7].step", "duplicate name", func(f *fixture, legs []fields) {
+			legs[6]["obligation"], legs[6]["step"] = "preserve", "branch"
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "copy", "part": "inductive", "obligation": "preserve", "step": "branch"})
+		}},
+		{"unknown obligation", "[6].obligation", "expected init, false-init, preserve or implies", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "unknown"
+		}},
+		{"obligation on a hold shard", "[1]", "only an inductive part can name a proof obligation", func(_ *fixture, legs []fields) {
+			legs[1]["obligation"] = "init"
+		}},
+		{"full and split proof mixed", "", "cannot combine full and separate inductive obligations", func(f *fixture, legs []fields) {
+			f.depth("ci")["legs"] = append(slices.Clone(legs), fields{"name": "initial", "part": "inductive", "obligation": "init"})
+		}},
+		{"incomplete partition", "", "inductive obligations require one initiation, one false-init control and at least one preservation part", func(_ *fixture, legs []fields) {
+			legs[6]["obligation"] = "init"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, legs := ciPartFixture(t)
+			tc.edit(f, legs)
+			f.refused(field+tc.suffix, tc.reason)
+		})
+	}
+}
+
+func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	m := f.load().Models()[0]
+	leg, ok := m.Depths["ci"].Leg("controls")
+	if !ok {
+		t.Fatal("fixture lost its fault part")
+	}
+	stages, props, err := selected(m, "ci", leg.Name)
+	if err != nil || !slices.Equal(stages, []string{"simulate"}) || len(props) != 1 || props[0].Name != "proved" {
+		t.Fatalf("fit selection got stages %v and properties %v: %v", stages, props, err)
+	}
+	leg.Stages = nil
+	got := leg.Select(m)
+	if len(got.Properties) != 1 || got.Properties[0].Name != "proved" || len(got.Faults) != 1 || got.Faults[0].Name != "proved-fault" {
+		t.Fatalf("fault part chose properties %v and faults %v without stage metadata", got.Properties, got.Faults)
+	}
+}
+
+func TestCIPartsPartitionInductiveHoldsExactlyOnce(t *testing.T) {
+	f, legs := ciPartFixture(t)
+	f.write(fixtureMain, strings.TrimSuffix(inductiveSource, "}\n")+"  val provedTwo = true\n}\n")
+	addProperty(f.model, fields{"name": "provedTwo", "kind": "hold", "stage": "inductive"})
+	legs[6]["obligation"], legs[6]["members"] = "implies", []string{"proved"}
+	second := fields{"name": "proof-two", "part": "inductive", "obligation": "implies", "members": []string{"provedTwo"}}
+	common := append(slices.Clone(legs),
+		fields{"name": "initial", "part": "inductive", "obligation": "init"},
+		fields{"name": "control", "part": "inductive", "obligation": "false-init"},
+		fields{"name": "preservation", "part": "inductive", "obligation": "preserve", "step": "step"},
+	)
+	f.depth("ci")["legs"] = append(slices.Clone(common), second)
+	m := f.load().Models()[0]
+	for _, tc := range []struct{ leg, property string }{{"proof", "proved"}, {"proof-two", "provedTwo"}} {
+		leg, _ := m.Depths["ci"].Leg(tc.leg)
+		got := leg.Select(m)
+		if len(got.Properties) != 1 || got.Properties[0].Name != tc.property || len(got.Faults) != 0 {
+			t.Errorf("leg %s owns %v and faults %v, want only %s", tc.leg, got.Properties, got.Faults, tc.property)
+		}
+	}
+	second["members"] = []string{"proved"}
+	f.refused("depths.ci.legs[10].members", "proved is already assigned")
+	second["members"] = []string{"mutex"}
+	f.refused("depths.ci.legs[10].members", "mutex is not a CI inductive check")
+	f.depth("ci")["legs"] = common
+	f.refused("depths.ci.legs", "no inductive part proves provedTwo")
+	delete(legs[6], "members")
+	f.refused("depths.ci.legs[6].members", "expected an array")
+}

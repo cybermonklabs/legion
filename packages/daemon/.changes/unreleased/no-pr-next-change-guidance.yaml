@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Direct an external-record-only next change after a retained merge to independent recorded
+  checks, not an empty pull request or completion claim. The `HANDOFF_NO_PULL_REQUEST` refusal
+  names the implementer's report and the checker its architect arranges, and the operator
+  documentation explains checker independence, authorized result retractions and the unchanged
+  close conditions.

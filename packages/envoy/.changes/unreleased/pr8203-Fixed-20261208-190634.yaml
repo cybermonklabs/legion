@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+    Remove avoidable wait, build, fixture and cold-template costs from leg-3 tests in startup, sessionanswers, architecture, dispatch-modules, processes and cmd/dispatch without weakening assertions.
+    A storetest Built copies template1 where its From is storetest.Template1, and storetest's own tests prove eager-Built templates, and Open/OpenFrom/OpenFilled cleanup under plain Main, in two child processes.
+    The two storetest tests that make and drop templates for the Template1 and eager-Built proofs run in go test's serial phase, so the package's parallel template tests do not wait on the checkpoints those creates and drops force.
+    excerpt-writes.sh checks registration in one psql session.
+    When its psql session fails, the registration check prints psql's error and exits 1.
+    Embedding startup logs queue launches synchronously when an embedder is configured.
+    The two-process regression keeps its registration-order, coverage and vector checks without a scheduling hold.
+    The connection-budget and two-process embedding tests reserve every process slot before their first start, so no later start changes the environment the build memo keys on and builds the binary again.
+    The connection-budget test makes its eight processes' projects and issues at once.
+    The embedding and connection-budget tests await ordinary log facts through the shared test-wait helper.
+    The new testwait.HoldsOnChange is testwait.Holds for a condition whose source signals its changes: it asks again at each change the source signals, at its poll otherwise, until its bound passes.
+    The Legion intake rig's waitFor and runUntil pass HoldsOnChange the rig's own changes (log lines, deferred and made calls, hand-backs, wakes and stored publishes), and still poll for NATS, Postgres and intake state the rig cannot signal.
+time: 2026-12-08T19:06:34Z
+custom:
+    Issue: pr8203

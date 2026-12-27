@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `DISPATCH_READ_ONLY_TOKEN` and `DISPATCH_APPROVE_ONLY_TOKEN` (`src/dispatch-api-constants.ts`)
+  say what a refused request records of the token's use: a broker token's spent DPoP proof and,
+  where the Dispatch process holds no memory of the tie, its session's tie to the token's person:
+  on the first request of its session in the process, when the token names another person than
+  the one last tied, or when the process's memory of 4096 sessions dropped the session.
+time: 2026-12-17T19:14:48Z
+custom:
+  Issue: session-ties

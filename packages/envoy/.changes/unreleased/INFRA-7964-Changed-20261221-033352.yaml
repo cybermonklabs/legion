@@ -1,0 +1,5 @@
+kind: Changed
+body: The `merge-bot-check required-set` command accepts one approving review with or without `Dispatch verification`, or zero approving reviews when ruleset 12331919 and the rules GitHub applies to `main` both require `Dispatch verification` from App 5341305. A required check under the old name is an extra check and fails.
+time: 2026-12-21T03:33:52.553872959Z
+custom:
+    Issue: INFRA-7964

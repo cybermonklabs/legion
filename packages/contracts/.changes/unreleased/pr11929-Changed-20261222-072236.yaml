@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `LegionBoardResponse` carries `telemetry` (`LegionBoardTelemetry`: the event store's numbers
+  of the board's issues and project, or "telemetry not configured") in place of `issues`, and its
+  header drops `facts_updated_at` and `facts_cursor_age_seconds`; `LegionBoardFacts` and
+  `LegionBoardGrowth` go, and a `legion` live view has no map: each field is sent whole. New
+  `ProjectDeliveryResponse` and `ProjectPipelineResponse` type the project routes
+  `GET /api/v2/projects/{key}/delivery` and `/pipeline`.
+time: 2026-12-22T07:22:36Z
+custom:
+    Issue: pr11929

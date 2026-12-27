@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    At startup the daemon gives the GitHub consumer up to 30 minutes to apply events already
+    waiting in the stream. It then decides which pull requests still need a read. The
+    `boot_read_summary` field `backlog_caught_up` reports whether the consumer finished in time.
+time: 2026-12-20T10:27:07Z
+custom:
+    Issue: INFRA-3663

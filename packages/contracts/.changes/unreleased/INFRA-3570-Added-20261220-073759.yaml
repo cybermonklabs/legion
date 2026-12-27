@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch's schemas add the attestation record, `PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}`
+  and `GET /issues/{key}/attestations` at `/api/v1` and `/api/v2`, a plan task's `attesters`,
+  each `{task, place}`, null where the plan's write named none, and the step write's `end_commit`.
+time: 2026-12-20T07:37:59Z
+custom:
+  Issue: INFRA-3570

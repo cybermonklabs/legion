@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An INSERT_DOES_NOT_FIT refusal on a document whose history is near the decode cap names the
+  anchor where the same batch fits, also when that retry's live state would pass the cap: the retry
+  is an edit, which rebuilds the history. Before, the refusal named no anchor there and said to
+  shorten the change or split the document. An anchor is still named only where the writer takes
+  the identical batch over a private copy of the document. The named anchor reserves no room: the
+  retry is still refused with 413 while a room of the document may be open, and names the next step.
+time: 2026-12-20T13:44:45Z
+custom:
+    Issue: INFRA-7638

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The daemon's `github_rate_reading` line carries the GraphQL points of its own calls, by caller
+  kind, as Dispatch's does: `graphql_points_own`, how far each answer raised GitHub's used count
+  over the largest the daemon's earlier answers in that hour named, and `graphql_points_bound`,
+  the whole used count of each answer with no such count before it, such as the first of an hour.
+  Each is an upper bound of the points of the answers it counts. Their sum is the largest used count
+  the daemon's answers named in the hour, so it bounds the points of every call of the daemon's that
+  GitHub charged up to that answer. An error line carries neither.
+time: 2026-12-16T08:46:27Z
+custom:
+    Issue: pr9842

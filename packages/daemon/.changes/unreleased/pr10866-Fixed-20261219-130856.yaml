@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  Each claim of an issue pod now enrolls at the secrets broker in a slot of its own. The slot was
+  `<role>-g<generation>`, so two claims of one role in one pod (`implementer` and `implementer-2`)
+  at the same claim generation asked for one slot, and the broker refused the second key there
+  `409 ALREADY_ENROLLED`: that claim's process got no grants, and a relaunch at the same generation
+  was refused again. The slot is now `<agent>-g<generation>`, the slot the claim's process runs in
+  (its token's agent name) and the claim's generation. The role's own claim runs in its role's
+  slot, so a pod of one claim per role enrolls in the slots it used before. A claim whose agent
+  now runs another role keeps its agent's slot. The broker reads a slot as an opaque name, so no
+  broker or shim changes with it.
+time: 2026-12-19T13:08:56Z
+custom:
+    Issue: pr10866

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The controller's `legion` tool can `stop` or `retry` an agent named by its `issue` and `role`,
+  alongside `compact` and `fresh_session`. Stop and retry answer the claim's state. While the
+  project is paused, `retry`, `fresh_session` and `compact` are refused with `PROJECT_PAUSED`,
+  whose sentence names the controller's project `resume` as what lifts the pause; `stop` still runs.
+time: 2026-11-20T16:00:00.000000000Z
+custom:
+    Issue: pr4065

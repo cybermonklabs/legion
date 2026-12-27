@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "markdown": {
+      "type": "string"
+    },
+    "new_document": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "markdown"
+  ],
+  "type": "object"
+}

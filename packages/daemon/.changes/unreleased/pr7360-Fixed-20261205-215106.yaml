@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    A reviewer's own clone now excludes CodeGraph's `.codegraph/` directory, as the issue's
+    workspace does, so the index the warm-up builds there no longer puts `.codegraph/.gitignore`
+    into the reviewer's working-copy change.
+time: 2026-12-05T21:51:06Z
+custom:
+    Issue: pr7360

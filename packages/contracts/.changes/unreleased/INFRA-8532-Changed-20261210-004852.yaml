@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch's OpenAPI documents describe `WriteAdvice.session_writes_since_human`: the calling
+  session's messages, comments and asks on the issue since the issue's newest event by a person,
+  counted up to 100, so 100 means 100 or more. The write is counted when it is itself a message, a
+  comment or an ask. `SESSION_WRITES_SINCE_HUMAN_MAX` (100) is that cap, generated into Go as
+  `contracts.SessionWritesSinceHumanMax`, so Dispatch's count and the `dispatch` command's "or
+  more" stop at one number.
+time: 2026-12-10T00:48:52Z
+custom:
+    Issue: INFRA-8532
