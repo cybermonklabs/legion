@@ -6,12 +6,12 @@ It must fail TestTheReconcileDecisionTable:
 
 --- a/packages/envoy/internal/fanout/marks/reconcile.go
 +++ b/packages/envoy/internal/fanout/marks/reconcile.go
-@@ -158,7 +158,7 @@
+@@ -206,7 +206,7 @@
+ }
  
- func recordAlone(rec native.MarkRecord, changed string, in ReconcileInput) ReconcileAction {
- 	switch changed {
--	case native.MarkHeldChangeMarks:
-+	case native.MarkHeldChangeMarks, native.MarkHeldChangeFanout:
+ func recordAlone(rec native.MarkRecord, changed string) ReconcileAction {
+-	if changed == native.MarkHeldChangeMarks {
++	if changed == native.MarkHeldChangeMarks || changed == native.MarkHeldChangeFanout {
  		// envoy_fanout is current and writes the copy first, so a repair brought back a deleted record.
  		return ReconcileAction{DeleteRecord: true}
- 	case native.MarkHeldChangeBoth:
+ 	}

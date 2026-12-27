@@ -1,6 +1,6 @@
-Control mm-vcopy-end-live of marks-v-copy (3): rule (1)'s end (c) counts a live context of the
-mark's binding as retired, so a reconcile after a change of both identities ends a restored record
-whose contexts still live.
+Control mm-vcopy-end-live of marks-v-copy (3): the end (c) check counts a live context of the mark's
+binding as retired, so after a change of both identities it ends a restored record whose contexts
+still live.
 It must fail TestDecisionFourEndsARecordWithNoLiveContext:
   go -C packages/envoy test -parallel 1 -count=1 -run '^TestDecisionFourEndsARecordWithNoLiveContext$' ./internal/fanout/marks/
 

@@ -1,6 +1,6 @@
-Control mm-vcopy-reconcile-any-cause of marks-v-copy (3): rule (1)'s end (c) counts a retirement
-of any cause, an end (b)'s requests or an absence retirement among them, so a reconcile after a
-change of both identities ends a restored record whose contexts an end (b) retired.
+Control mm-vcopy-reconcile-any-cause of marks-v-copy (3): the end (c) check counts a retirement of
+any cause, an end (b)'s requests or an absence retirement among them, so after a change of both
+identities it ends a restored record whose contexts an end (b) retired.
 It must fail TestDecisionFourEndsARecordWithNoLiveContext:
   go -C packages/envoy test -parallel 1 -count=1 -run '^TestDecisionFourEndsARecordWithNoLiveContext$' ./internal/fanout/marks/
 

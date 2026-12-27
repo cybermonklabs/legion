@@ -7,9 +7,9 @@ It must fail TestACrashBetweenCopyAndRecordReplaysTheMark:
 
 --- a/packages/envoy/internal/fanout/marks/reconcile.go
 +++ b/packages/envoy/internal/fanout/marks/reconcile.go
-@@ -98,7 +98,7 @@
+@@ -147,7 +147,7 @@
  	case c == nil:
- 		return recordAlone(*rec, changed, in)
+ 		return recordAlone(*rec, changed)
  	case rec == nil:
 -		return copyAlone(*c, changed, in)
 +		return ReconcileAction{}

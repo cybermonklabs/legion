@@ -956,14 +956,9 @@ func (l *marksLoop) settleLeft(ctx context.Context, s MarkStore, r *reconcileRun
 			l.settled(sid)
 			continue
 		}
-		in := marks.ReconcileInput{Record: read.rec, Copy: read.c, Changed: r.changed, Term: term, At: p.clock.Now()}
-		if r.changed == native.MarkHeldChangeBoth && read.rec != nil && read.rec.Ended == nil {
-			if in.Heads, in.Unattributed, err = l.reconcileHeads(ctx, sid); err != nil {
-				failing = true
-				continue
-			}
-		}
-		all = append(all, decided{sid: sid, read: read, act: marks.Reconcile(in)})
+		all = append(all, decided{sid: sid, read: read, act: marks.Reconcile(marks.ReconcileInput{
+			Record: read.rec, Copy: read.c, Changed: r.changed, Term: term, At: p.clock.Now(),
+		})})
 	}
 	var firstErr error
 	for _, phase := range []int{0, 1} {
@@ -996,18 +991,8 @@ func (l *marksLoop) settled(sid string) {
 	}
 }
 
-// reconcileHeads are session sid's stored heads, read at envoy_context_records' leader, as end
-// (c) weighs them (endCHeads).
-func (l *marksLoop) reconcileHeads(ctx context.Context, sid string) ([]marks.HeadState, bool, error) {
-	contexts, err := l.sessionContexts(ctx, sid)
-	if err != nil {
-		return nil, false, err
-	}
-	return l.endCHeads(ctx, contexts)
-}
-
 // settleAct makes act's writes for session sid over read, in the copy rules' order: the record's
-// delete, then its forward write or its end (c), then the copy; and settles the session's view.
+// delete, then its forward write, then the copy; and settles the session's view.
 func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun, sid string, read sessionRead, act marks.ReconcileAction) error {
 	p := l.p
 	rec := read.rec
@@ -1055,22 +1040,6 @@ func (l *marksLoop) settleAct(ctx context.Context, s MarkStore, r *reconcileRun,
 		l.postRestore(sid, restoreChange{setView: true, view: recordView(&fwd)})
 		if act.Landed != nil {
 			l.answerLanded(ctx, s, sid, *act.Landed)
-		}
-		return nil
-	}
-	if act.EndC {
-		standing := *rec
-		key, err := l.wakeKey(ctx, s)
-		if err != nil {
-			key = processKey()
-		}
-		term, err := l.term(ctx)
-		if err != nil {
-			return err
-		}
-		if out := l.applyEnd(ctx, s, key, term, sid, standing.Owner, marks.OwnRetirement{}, native.MarkPosition{}, marks.NotPending{}, false,
-			marks.UnkeyedEnd{Case: marks.UnkeyedC, BindingGeneration: standing.BindingGeneration}, nil); out != endDone {
-			return fmt.Errorf("the end (c) of %s's restored record did not apply", sid)
 		}
 		return nil
 	}
@@ -1310,13 +1279,8 @@ func (l *marksLoop) settleOneHeld(ctx context.Context, s MarkStore, sid string) 
 	if err != nil {
 		return err
 	}
-	in := marks.ReconcileInput{Record: read.rec, Copy: read.c, Changed: changed, FanoutRecord: held.FanoutRecord, Term: term, At: p.clock.Now()}
-	if changed == native.MarkHeldChangeBoth && read.rec != nil && read.rec.Ended == nil {
-		if in.Heads, in.Unattributed, err = l.reconcileHeads(ctx, sid); err != nil {
-			return err
-		}
-	}
-	if err := l.settleAct(ctx, s, run, sid, read, marks.Reconcile(in)); err != nil {
+	act := marks.Reconcile(marks.ReconcileInput{Record: read.rec, Copy: read.c, Changed: changed, FanoutRecord: held.FanoutRecord, Term: term, At: p.clock.Now()})
+	if err := l.settleAct(ctx, s, run, sid, read, act); err != nil {
 		return err
 	}
 	if err := l.deleteHeld(ctx, s, sid); err != nil {

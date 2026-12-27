@@ -20,22 +20,15 @@ type ReconcileInput struct {
 	Term native.MarkTerm
 	// At is the reconcile's time, the deleted_at of a tombstone it writes.
 	At time.Time
-	// Heads and Unattributed are the session's stored heads as EndCDue reads them.
-	Heads        []HeadState
-	Unattributed bool
 }
 
 // ReconcileAction is what a reconcile does for one session, in the copy rules' order: the record's
-// delete, then its forward write or its end (c), then the copy. A zero action settles the session
-// as it stands.
+// delete, then its forward write, then the copy. A zero action settles the session as it stands.
 type ReconcileAction struct {
 	// DeleteRecord deletes mark.<sid>.
 	DeleteRecord bool
 	// Forward writes this record into envoy_session_marks.
 	Forward *native.MarkRecord
-	// EndC ends the restored standing record by (c), as ApplyEnd applies the session's own
-	// retirement, copy first.
-	EndC bool
 	// Copy writes markcopy.<sid>.
 	Copy *native.MarkCopy
 	// Pending is the written-back mark the session's view is pending on, nil where it is not.
@@ -106,9 +99,9 @@ func sameEnd(a, b native.MarkRecord) bool {
 // which deletes the record; it is written forward after a new identity of envoy_session_marks; and
 // after one of envoy_fanout alone it is rebuilt from the record, forward writing only an end the
 // record lacks and deleting no record. A copy or a record standing alone is decided by which store
-// changed; after a change of both, a restored standing record with no copy whose end (c) is due
-// ends by (c), and nothing more. An end that a forward write lands where the record lacked it is
-// answered once it lands, as the partition's own write of that end answers it (Landed).
+// changed; after a change of both, a restored record with no copy gets a copy from itself, and only
+// an end that applies past the gate ends it. An end that a forward write lands where the record
+// lacked it is answered once it lands, as the partition's own write of that end answers it (Landed).
 func Reconcile(in ReconcileInput) ReconcileAction {
 	rec, c, changed := in.Record, in.Copy, in.Changed
 	keepRecord := false
@@ -152,7 +145,7 @@ func decide(rec *native.MarkRecord, c *native.MarkCopy, changed string, keepReco
 	case rec == nil && c == nil:
 		return ReconcileAction{}
 	case c == nil:
-		return recordAlone(*rec, changed, in)
+		return recordAlone(*rec, changed)
 	case rec == nil:
 		return copyAlone(*c, changed, in)
 	}
@@ -212,15 +205,10 @@ func deletedBy(rec native.MarkRecord, changed string, keepRecord bool) Reconcile
 	return ReconcileAction{DeleteRecord: true}
 }
 
-func recordAlone(rec native.MarkRecord, changed string, in ReconcileInput) ReconcileAction {
-	switch changed {
-	case native.MarkHeldChangeMarks:
+func recordAlone(rec native.MarkRecord, changed string) ReconcileAction {
+	if changed == native.MarkHeldChangeMarks {
 		// envoy_fanout is current and writes the copy first, so a repair brought back a deleted record.
 		return ReconcileAction{DeleteRecord: true}
-	case native.MarkHeldChangeBoth:
-		if rec.Ended == nil && EndCDue(rec.Owner, rec.BindingGeneration, in.Heads, in.Unattributed) {
-			return ReconcileAction{EndC: true}
-		}
 	}
 	return ReconcileAction{Copy: copyOfRecord(rec)}
 }

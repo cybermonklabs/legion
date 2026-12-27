@@ -19,11 +19,6 @@ func heldUnder(in marks.ReconcileInput, fanoutRecord string) marks.ReconcileInpu
 	return in
 }
 
-func withHeads(in marks.ReconcileInput, heads ...marks.HeadState) marks.ReconcileInput {
-	in.Heads = heads
-	return in
-}
-
 func copyOf(rec native.MarkRecord) *native.MarkCopy {
 	return &native.MarkCopy{Record: &rec}
 }
@@ -156,7 +151,7 @@ func TestTheReconcileDecisionTable(t *testing.T) {
 		{"CR19: envoy_session_marks alone: a record beside a key that holds only pending is settled by its N, not deleted", reconcileIn(marksAlone, &create, pendingOnly), marks.ReconcileAction{Copy: copyOf(create)}},
 		{"envoy_session_marks alone: a record of an earlier N beside a key that holds only pending is not deleted: its copy keeps pending", reconcileIn(marksAlone, &create, pendingAt3),
 			marks.ReconcileAction{Copy: &native.MarkCopy{Record: &create, Pending: pendingAt3.Pending}, Pending: pendingAt3.Pending}},
-		{"both: a record of an earlier N beside a key that holds only pending is not ended: its copy keeps pending", withHeads(reconcileIn(both, &create, pendingAt3), head("c1", owner, 2, 40, marks.RetiredOwn)),
+		{"both: a record of an earlier N beside a key that holds only pending keeps pending in its copy", reconcileIn(both, &create, pendingAt3),
 			marks.ReconcileAction{Copy: &native.MarkCopy{Record: &create, Pending: pendingAt3.Pending}, Pending: pendingAt3.Pending}},
 		{"CR41: a raise written back from its record, no newer than it, sets the view pending again", reconcileIn(plain, &std, &native.MarkCopy{Record: &std, Pending: new(markPending(raise))}), marks.ReconcileAction{Pending: new(markPending(raise))}},
 		{"a tombstone that holds pending beside a record of its N is settled", reconcileIn(plain, &overPrior, &native.MarkCopy{Tombstone: &priorTs, Pending: new(markPending(overPrior))}), marks.ReconcileAction{Copy: copyOf(overPrior)}},
@@ -211,9 +206,13 @@ func TestAForwardWriteAnswersTheEndItLands(t *testing.T) {
 	}
 }
 
+// Rule (1) of the spec's Decision 4: after a change of both stores a restored standing record with
+// no copy gets a copy from itself, and the ordinary end (c) check alone (EndCDue) ends it, from its
+// contexts' heads.
 func TestDecisionFourEndsARecordWithNoLiveContext(t *testing.T) {
 	t.Parallel()
 	std := standing(owner, 2, 5, 4)
+	same(t, "the reconcile of a restored standing record", marks.Reconcile(reconcileIn(native.MarkHeldChangeBoth, &std, nil)), marks.ReconcileAction{Copy: copyOf(std)})
 	for _, retired := range []struct {
 		name string
 		life marks.HeadLife
@@ -233,28 +232,18 @@ func TestDecisionFourEndsARecordWithNoLiveContext(t *testing.T) {
 			{"a record whose mark applied after its binding's contexts all retired by their own retirement ends by (c)", []marks.HeadState{head("c1", owner, 2, 3, own), head("c2", owner, 1, 90, marks.Live)}, true},
 			{"a record whose binding's contexts retired for absence before it applied stands", []marks.HeadState{head("c1", owner, 2, 3, other), head("c2", owner, 1, 90, marks.Live)}, false},
 		} {
-			in := reconcileIn(native.MarkHeldChangeBoth, &std, nil)
-			in.Heads = row.heads
-			want := marks.ReconcileAction{Copy: copyOf(std)}
-			if row.endC {
-				want = marks.ReconcileAction{EndC: true}
+			if got := marks.EndCDue(std.Owner, std.BindingGeneration, row.heads, false); got != row.endC {
+				t.Errorf("%s: %s: EndCDue of the restored record = %t, want %t", retired.name, row.name, got, row.endC)
 			}
-			same(t, retired.name+": "+row.name, marks.Reconcile(in), want)
 		}
 	}
-
-	in := reconcileIn(native.MarkHeldChangeBoth, &std, nil)
-	in.Heads = []marks.HeadState{head("c1", owner, 2, 40, marks.RetiredOwn)}
-	in.Unattributed = true
-	same(t, "a record whose session holds an unattributed head stands", marks.Reconcile(in), marks.ReconcileAction{Copy: copyOf(std)})
-	in.Unattributed = false
+	if marks.EndCDue(std.Owner, std.BindingGeneration, []marks.HeadState{head("c1", owner, 2, 40, marks.RetiredOwn)}, true) {
+		t.Error("a restored record whose session holds an unattributed head is due an end (c), want it to stand")
+	}
 	ended := endedBy(std, native.MarkEndCaseA, 5, endedTime)
-	in.Record = &ended
-	same(t, "an ended record is copied, not ended again", marks.Reconcile(in), marks.ReconcileAction{Copy: copyOf(ended)})
-	in.Record, in.Changed = &std, native.MarkHeldChangeFanout
-	same(t, "a change of envoy_fanout alone ends nothing", marks.Reconcile(in), marks.ReconcileAction{Copy: copyOf(std)})
+	same(t, "a restored ended record is copied as it ended", marks.Reconcile(reconcileIn(native.MarkHeldChangeBoth, &ended, nil)), marks.ReconcileAction{Copy: copyOf(ended)})
 
-	// The owner's re-put of the intent that rule (1) ended is answered ended.
+	// The owner's re-put of the intent that the end (c) ended is answered ended.
 	act, ok := marks.ApplyEnd(marks.Record{MarkRecord: std}, endIn(marks.OwnRetirement{})).(marks.EndAct)
 	if !ok || act.Write == nil {
 		t.Fatalf("the end (c) of the restored record = %#v, want a write", act)

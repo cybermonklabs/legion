@@ -631,10 +631,11 @@ func vcopyStands(t *testing.T, r *Rig, what, sid string, n uint64) {
 // stands but the end (b)'s, and the restored-record window passes. Then the last two marks run again
 // in normal running, with both stores current and no loss. The whole case runs again with the
 // retired contexts' stored heads keeping Lost, which fan-out reads raw at the leader while its core
-// holds them unknown. Pass: the reconcile ends by (c) the first and the last and leaves the other
-// four standing, and the restored-record count at the window's close names the end (b) record
-// alone; in normal running the mark over the session's own retirement ends by (c) at its first
-// check, answered ended on its owner's lane, and the one over absence retirements stands.
+// holds them unknown. Pass: once the gate opens the ordinary end (c) check ends the first and the
+// last and leaves the other four standing, and the restored-record count at the window's close names
+// the end (b) record alone; in normal running the mark over the session's own retirement ends by (c)
+// at its first check, answered ended on its owner's lane, and the one over absence retirements
+// stands.
 func TestMarksVCopy3(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -690,13 +691,13 @@ func TestMarksVCopy3(t *testing.T) {
 
 			f = r.StartFanout(t, 0, r.FanoutOptions("fanout-b"))
 			r.AwaitMarksOn(t, f)
-			// The reconcile settles every session before it puts marks-reconciled, and the end step's
-			// own end (c) waits for that put, so an end (c) written after it is not the reconcile's.
+			// The reconcile settles every session before it puts marks-reconciled, and the ends step's
+			// end (c) waits for that put, so an end (c) written before it is not the ordinary check's.
 			_, reconciledAt, _ := vcopyReconciled(t, r)
 			for _, sid := range []string{own, ownGen0} {
 				vcopyEndCAnswered(t, r, "after both identities changed", sid, 1)
-				if written := vcopyRecordMessage(t, r, sid).Time; written.After(reconciledAt) {
-					t.Errorf("after both identities changed %s's end (c) was written at %s, after the reconcile put marks-reconciled at %s; want the reconcile to apply it",
+				if written := vcopyRecordMessage(t, r, sid).Time; !written.After(reconciledAt) {
+					t.Errorf("after both identities changed %s's end (c) was written at %s, before the gate opened with marks-reconciled at %s; want the ordinary check to apply it once the gate opens",
 						sid, written.Format(time.RFC3339Nano), reconciledAt.Format(time.RFC3339Nano))
 				}
 			}
@@ -705,7 +706,7 @@ func TestMarksVCopy3(t *testing.T) {
 				for _, sid := range standing {
 					vcopyStands(t, r, when, sid, 1)
 				}
-				testwait.Span(t, vcopyQuiet, "an end (c) the reconcile wrote would land within this span")
+				testwait.Span(t, vcopyQuiet, "an end (c) of a record that should stand would land within this span")
 			}
 			for _, sid := range standing {
 				if got, ok := vcopyCopy(t, r, sid); !ok || got.Record == nil || got.Record.Ended != nil || got.Restored == "" {
