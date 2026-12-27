@@ -152,7 +152,7 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 }
 
 func (r *run) lookUp(ctx context.Context, fset *token.FileSet, st *pkgState) {
-	key := []string{fmt.Sprint("package/v", summary.Format), r.e.Analyser, r.variant, st.inputs}
+	key := []string{packageFormat, r.e.Analyser, r.variant, st.inputs}
 	parts := []string{"shape/v2", r.variant, st.pkg.ID, st.pkg.Path, st.pkg.Name, st.pkg.GoVersion, st.pkg.Module}
 	for _, d := range st.deps {
 		key, parts = append(key, d.shape), append(parts, d.shape)
@@ -211,14 +211,12 @@ func (r *run) plan(ctx context.Context) {
 	}
 }
 
-func (st *pkgState) exportsKey() string { return store.Key("exports/v1", st.key) }
+func (st *pkgState) exportsKey() string { return store.Key(exportsFormat, st.key) }
 
 func (r *run) storedExports(ctx context.Context, st *pkgState) *exportsRecord {
 	var rec exportsRecord
-	if !r.readRecord(ctx, st.exportsKey(), &rec) {
-		return nil
-	}
-	if rec.Format != recordFormat || rec.Path != st.pkg.Path || rec.Failed == "" && len(rec.Data) == 0 {
+	if !r.readRecord(ctx, st.exportsKey(), &rec) || rec.Format != exportsFormat ||
+		rec.Path != st.pkg.Path || rec.Failed == "" && len(rec.Data) == 0 {
 		return nil
 	}
 	return &rec
@@ -318,7 +316,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 		}
 	}
 	pkg, _ := conf.Check(p.Path, fset, asts, info)
-	st.exports = &exportsRecord{Format: recordFormat, Path: p.Path}
+	st.exports = &exportsRecord{Format: exportsFormat, Path: p.Path}
 	if data, err := exportData(fset, pkg); err != nil {
 		st.exports.Failed = err.Error()
 	} else {
@@ -334,7 +332,7 @@ func (r *run) typeCheck(ctx context.Context, fset *token.FileSet, st *pkgState) 
 	}
 	st.sum = summary.Analyze(&summary.Package{Path: p.Path, Name: p.Name, Language: p.GoVersion, Fset: fset, Files: files, Info: info,
 		Embeds: st.embeds, Own: func(path string) bool { return r.own[path] }, Unknown: unknown})
-	r.keepRecord(ctx, st.key, &record{Format: recordFormat, Shape: st.shape, Summary: st.sum})
+	r.keepRecord(ctx, st.key, &record{Format: packageFormat, Shape: st.shape, Summary: st.sum})
 }
 
 // exportData recovers because gcexportdata panics on a package it cannot write.

@@ -206,7 +206,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ks := &keysetRecord{Format: recordFormat, Tests: g.Keys(), Groups: g.Groups()}
+	ks := &keysetRecord{Format: keysetFormat, Tests: g.Keys(), Groups: g.Groups()}
 	r.keepRecord(ctx, binary, ks)
 	return r.result(binary, ks, g, sums, start), nil
 }
@@ -268,7 +268,7 @@ func settingsOf(bin *golist.Binary, extra []string) []string {
 }
 
 func (r *run) binaryKey(settings []string) string {
-	parts := append([]string{"binary/v4", r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
+	parts := append([]string{keysetFormat, r.e.Analyser, r.bin.Unknown, r.unfollowed, "settings"}, settings...)
 	parts = append(append(parts, "tests"), r.testPaths()...)
 	parts = append(parts, "packages")
 	for _, st := range r.states {
@@ -282,29 +282,8 @@ func (r *run) binaryKey(settings []string) string {
 
 func (r *run) storedKeys(ctx context.Context, key string) (*keysetRecord, bool) {
 	var ks keysetRecord
-	if !r.readRecord(ctx, key, &ks) || ks.Format != recordFormat {
+	if !r.readRecord(ctx, key, &ks) || ks.Format != keysetFormat {
 		return nil, false
 	}
 	return &ks, true
-}
-
-func (r *run) get(ctx context.Context, key string) ([]byte, bool) {
-	if r.e.Fresh {
-		return nil, false
-	}
-	b, ok, err := r.e.Store.Get(ctx, key)
-	if err != nil {
-		r.errs.Add(1)
-		return nil, false
-	}
-	return b, ok
-}
-
-func (r *run) put(ctx context.Context, key string, value []byte) {
-	if r.e.Fresh {
-		return
-	}
-	if err := r.e.Store.Put(ctx, key, value); err != nil {
-		r.errs.Add(1)
-	}
 }

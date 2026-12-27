@@ -18,17 +18,14 @@ type link struct {
 	Symbol  string `json:"symbol"`
 }
 
-// links is what the files of the dependencies name. An empty record holds no link, and no link
-// is what lets a test keep its key, so it is read through readRecord like every other record:
-// the key it answers is in it.
+const linksFormat = "links/v3"
+
 type links struct {
-	Format       int      `json:"format"`
+	Format       string   `json:"format"`
 	Links        []link   `json:"links"`
 	TypeListers  []string `json:"type_listers"`
 	ReadsOutside []string `json:"reads_outside"`
 }
-
-const linksFormat = 1
 
 var (
 	linkname     = regexp.MustCompile(`//go:linkname(?:std)?[ \t]+\S+[ \t]+(\S+)`)
@@ -118,7 +115,7 @@ func isUnread(name string) bool {
 }
 
 func (r *run) links(ctx context.Context) (links, error) {
-	parts := []string{"links/v3", r.e.Analyser}
+	parts := []string{linksFormat, r.e.Analyser}
 	var deps []*pkgState
 	for _, st := range r.states {
 		if !st.pkg.Own && !st.pkg.Std && st.pkg.Module != auditedTypeLister {

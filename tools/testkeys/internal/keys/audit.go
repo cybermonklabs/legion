@@ -54,26 +54,21 @@ var (
 	splice   = regexp.MustCompile(`\\[ \t\v\f]*\n`)
 )
 
-// audit is what a reading of one module's C and assembly found. Format and Module make the record
-// say what it is and whose it is: an empty or cut record names no reason and no file, which is
-// what lets every test of the binary keep its key, so a record believed as it stands is believed
-// in the direction that gives keys it should withhold.
+const auditFormat = "c-audit/v1"
+
 type audit struct {
-	Format int      `json:"format"`
-	Module string   `json:"module"`
+	Format string   `json:"format"`
 	Why    string   `json:"why,omitempty"`
 	Names  []string `json:"names,omitempty"`
 	Links  []link   `json:"links,omitempty"`
 }
-
-const auditFormat = 1
 
 func (r *run) audit(ctx context.Context, st *pkgState) (string, error) {
 	const built = "compiles C or assembly without a dependency list from its build's preprocessor, and "
 	if !slices.Contains(auditedC, st.pkg.Module) {
 		return built + st.pkg.Module + " is not a version testkeys has audited", nil
 	}
-	key := store.Key("c-audit/v1", r.e.Analyser, st.pkg.Module)
+	key := store.Key(auditFormat, r.e.Analyser, st.pkg.Module)
 	var a audit
 	if !r.readRecord(ctx, key, &a) || a.Format != auditFormat {
 		found, err := auditC(st.pkg.Root)

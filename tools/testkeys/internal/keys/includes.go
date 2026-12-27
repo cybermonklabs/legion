@@ -78,22 +78,19 @@ func preamble(src []byte) ([]byte, error) {
 	return bytes.Join(lines, []byte("\n")), nil
 }
 
-// preambleRecord is the text of one cgo file's comment. A shorter text holds fewer #include
-// lines, which takes headers out of the key, so the record is read through readRecord like every
-// other: the key it answers, which holds the hash of the file's bytes, is in it.
+const preambleFormat = "preamble/v2"
+
 type preambleRecord struct {
-	Format int    `json:"format"`
+	Format string `json:"format"`
 	Text   []byte `json:"text"`
 }
-
-const preambleFormat = 2
 
 // storedPreamble is preamble, made once for one file's bytes and kept under them. Nothing the C
 // compiler says is kept: the compiler is asked on every run, so a header that changes, appears or
 // shadows another reaches the key through a dependency list made now. What is kept is this, which
 // cannot go stale, since its key holds the only thing it is made from.
 func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, error) {
-	key := store.Key(fmt.Sprint("preamble/v", preambleFormat), r.e.Analyser, hashBytes(src))
+	key := store.Key(preambleFormat, r.e.Analyser, hashBytes(src))
 	var rec preambleRecord
 	if r.readRecord(ctx, key, &rec) && rec.Format == preambleFormat {
 		return rec.Text, nil
