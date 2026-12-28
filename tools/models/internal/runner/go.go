@@ -179,7 +179,7 @@ func (s *session) checkGo(ctx context.Context, m manifest.Model, test manifest.G
 			return row, nil
 		}
 		if prebuilt != nil {
-			return s.runDeclaredGoTest(ctx, m, test, depth, row, prebuilt, prebuilt.Binary)
+			return s.runDeclaredGoTest(ctx, m, test, exe, depth, row, prebuilt, prebuilt.Binary)
 		}
 	}
 	tree := *shared
@@ -232,7 +232,7 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 			return nil, err
 		}
 	}
-	if m.Kind != "quint" || len(test.Tags) != 0 || test.Fuzz != "" {
+	if m.Lean.Cgo || len(test.Tags) != 0 || test.Fuzz != "" {
 		return nil, nil
 	}
 	match := literalRun.FindStringSubmatch(test.Run)
@@ -289,8 +289,8 @@ func goFaultOf(m manifest.Model, name, module, pkg string) bool {
 	})
 }
 
-func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
-	env := s.goEnv(m, s.Root, "", depth)
+func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
+	env := s.goEnv(m, s.Root, exe, depth)
 	argv := []string{declared.Test2JSON, "-t", "-p", declared.ImportPath}
 	runner := env["LEGION_MODELS_GO_EXEC"]
 	delete(env, "LEGION_MODELS_GO_EXEC")
