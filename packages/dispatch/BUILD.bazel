@@ -1771,7 +1771,7 @@ e2e_import_closure(
         "package.json",
         "tsconfig.json",
         "web/src/api/paths.ts",
-    ] + E2E_READS["e2e/verified-identity.ts"],
+    ],
     stack = "runtime",
     visibility = ["//packages/pi-legion:__pkg__"],
 )

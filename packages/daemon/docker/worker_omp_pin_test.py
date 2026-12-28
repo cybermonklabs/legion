@@ -20,17 +20,15 @@ class WorkerOmpPinTest(unittest.TestCase):
         manifest_digest = rows[0].get('digest', '')
         self.assertRegex(manifest_digest, SHA256, f'{MANIFEST} omp digest must be 64 lowercase hex digits')
 
-        defaults = re.findall(
-            rf'^[ \t]*(?i:ARG)[ \t]+{re.escape(ARGUMENT)}[ \t]*=(.*)$',
+        # Every spelling that Docker takes counts, but the shell readers of this line (rig.sh and
+        # daemon-dispatch-skew.sh) take only this one.
+        assignments = re.findall(
+            rf'^[ \t]*(?i:ARG)[ \t]+{re.escape(ARGUMENT)}[ \t]*=.*$',
             (ROOT / DOCKERFILE).read_text(),
             re.MULTILINE,
         )
-        self.assertEqual(len(defaults), 1, f'{DOCKERFILE} must assign ARG {ARGUMENT} exactly once')
-        worker_digest = defaults[0].strip()
-        self.assertRegex(worker_digest, SHA256, f'{DOCKERFILE} ARG {ARGUMENT} must be 64 lowercase hex digits')
         self.assertEqual(
-            manifest_digest,
-            worker_digest,
-            f'Oh My Pi archive digest mismatch: {MANIFEST} pins {manifest_digest}; '
-            f'{DOCKERFILE} pins {worker_digest}',
+            assignments,
+            [f'ARG {ARGUMENT}={manifest_digest}'],
+            f'{DOCKERFILE} must assign ARG {ARGUMENT} once, as the omp digest of {MANIFEST}',
         )

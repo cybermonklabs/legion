@@ -65,7 +65,7 @@ def _e2e_import_closure_impl(ctx):
         progress_message = "Walking the imports of %{label}",
     )
     if runtime_only:
-        inputs = depset(ctx.files.srcs + ctx.files.specs)
+        inputs = depset(files.values())
         return [
             DefaultInfo(files = inputs, runfiles = ctx.runfiles(transitive_files = inputs)),
             OutputGroupInfo(_validation = depset([out])),
