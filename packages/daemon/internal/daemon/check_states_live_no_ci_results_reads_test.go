@@ -110,8 +110,16 @@ func (r *statesProof) retiredWorkflowLegacyRepair() {
 	const assertion = "legacy-ci-reconcile"
 	issue := r.issues[assertion][0]
 	head := issue.head("no-terminal-webhook")
-	pull := r.open(issue, head, time.Now())
 	started := time.Now()
+	pull := r.open(issue, head, started.Add(-time.Hour))
+	r.appWait("legacy-unread-head", func() (bool, string) {
+		var eventAt time.Time
+		err := r.dispatchDB.QueryRow(r.t.Context(), `select event_at from pull_request_heads
+			where lower(repo) = $1 and number = $2 and head_sha = $3 and state = 'open'`,
+			liveRepo, pull.number, head).Scan(&eventAt)
+		return err == nil && !eventAt.After(pull.updatedAt),
+			fmt.Sprintf("legacy head #%d at %.12s: event at %v, want at or before %v (%v)", pull.number, head, eventAt, pull.updatedAt, err)
+	})
 	run := statesRun{
 		id: int64(issue.number)*100 + 3, name: statesCIJob, status: "completed", conclusion: "success",
 		startedAt: started.Add(-time.Minute), completedAt: started,
