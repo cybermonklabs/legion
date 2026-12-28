@@ -98,8 +98,8 @@ Give the account the two Cloud SQL roles above and no other role.
 
 For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
-A role launched again into an issue pod whose update round is still open keeps that pod's flags.
-So until the round replaces the pod, the role signs in as those flags say.
+A role that signs in to the session store from an issue pod goes on doing so as that pod's flags say.
+A launch into an issue pod whose flags differ from the configured ones is refused: the role waits, its wait opens the pod's update round, and the role starts in the new pod.
 The controller's pod has no update round, so the next launch into it replaces it when its flags differ from the configured ones.
 
 A refused impersonation, such as a missing grant or a disabled API, fails the proof dial.
@@ -371,8 +371,9 @@ Read only the authorized session and order each launch by `sequence`.
 Do not combine different launches' prompts when a session resumed.
 If a write fails, the shim reports an evidence failure and stops the opted-in launch.
 It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
-A kept pod without an exchange identity waits without charging a launch failure until an operator releases or replaces it.
-Enabling evidence alone does not force a pod replacement or bypass the protection for unpushed work.
+A launch into a kept pod without an exchange identity waits, with no launch failure charged, until an update round or an operator replaces or releases the pod.
+Enabling evidence is no difference of a pod, so it opens no round by itself.
+A launch that it makes wait can open one, and a round over a difference that breaks the pod replaces the pod even where its workspace holds unpushed work ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The setting does not grant additional database access or modify the native session tables.
 Workers that hold the shared PostgreSQL login can read or change these records.
 The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.
