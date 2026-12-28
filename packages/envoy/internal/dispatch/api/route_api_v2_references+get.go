@@ -32,10 +32,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
 			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
-			"A direct message, whatever issue key its reference spells, is read only as GET /api/v1/messages/{id} " +
-			"reads its thread: a caller not acting for a person names its session in the conversation in session= " +
-			"(400 SESSION_REQUIRED without one, 403 THREAD_FORBIDDEN for a session not in it), for the message " +
-			"and for a block of it, and the refusal carries none of the message's node or text. " + referenceBlockIndexOwedDescription(),
+			"A direct message, a message on no issue, whatever issue key its reference spells, is a node the caller may " +
+			"read only as GET /api/v1/messages/{id} reads its thread: a caller that holds the person scope, or one that " +
+			"names in session= the session the thread was sent to, a session that wrote a reply in it, or a session the " +
+			"Envoy listener says replaced that recipient; a session the message reached reads it only once it has " +
+			"replied. To any other caller an edge to it is in no page and counts in no total, as above. Read as the " +
+			"node, by to or from naming it or a block of it, it is refused as that route refuses it, with none of its " +
+			"node or text: 400 SESSION_REQUIRED when no session is named, 403 THREAD_FORBIDDEN for a session outside " +
+			"the thread, and 503 ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to " +
+			"it is then left out). A short id names only messages the caller may read: a prefix that only such direct " +
+			"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
+			referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
@@ -43,6 +50,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			refPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal),
+			refPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, envoyUnreachableRefusal),
 	}
 })

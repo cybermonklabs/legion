@@ -18,11 +18,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block " +
 			"index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) " +
 			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +
-			"every other credential names its session in session= and reads only one whose root targets that session or " +
-			"that it replied in (400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN), a guard against reading another session's " +
-			"conversation by mistake, not an authorization boundary. An id written short - 8 characters or more of the " +
-			"hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two " +
-			"or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
+			"every other credential names its session in session= and reads only one whose root targets that session, " +
+			"that it replied in, or whose recipient the Envoy listener says it replaced (400 SESSION_REQUIRED, 403 " +
+			"THREAD_FORBIDDEN, and 503 ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient), a guard " +
+			"against reading another session's conversation by mistake, not an authorization boundary. An id written " +
+			"short - 8 characters or more of the hex digits and hyphens an id starts with - names the one message that " +
+			"carries it (409 ID_AMBIGUOUS where two or more do); a direct message the caller may not read carries no " +
+			"short id for it. 404 MESSAGE_NOT_FOUND for an id no message has.",
 		Handler:  s.getMessageV2,
 		Resource: "messages", Kind: kindItem, Key: "{id}",
 		Query: messageReadV2Query{},
@@ -30,6 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
 		IDs:   v2MessageIDs(),
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
+			envoyUnreachableRefusal,
 		},
 	}
 })

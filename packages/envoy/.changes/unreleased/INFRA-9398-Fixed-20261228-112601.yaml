@@ -1,11 +1,17 @@
 kind: Fixed
 body: |-
-  `GET /api/v1/references` and `GET /api/v2/references` read a direct message, a message on no
-  issue, only as `GET /api/v1/messages/{id}` reads its thread: to a caller acting for a person, or
-  naming a session in the conversation in `session`. Every other caller gets 400 SESSION_REQUIRED
-  or 403 THREAD_FORBIDDEN, for the message and for a block of it, with none of the message's node
-  or text. Before, they answered the message's node with status 200 to a caller outside the
-  conversation, through any issue key.
+  The reference graph reads a direct message, a message on no issue, only as
+  `GET /api/v1/messages/{id}` reads its thread: to a caller that holds the person scope, or to a
+  caller that names in `session` the session the thread was sent to, a session that replied in it,
+  or a session that replaced its recipient. To any other caller an item that cites the message lists
+  no edge to it, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` answer it gone,
+  and a short id does not name it: a 409 ID_AMBIGUOUS does not list it, and a prefix that only such
+  messages carry answers as one that nothing carries (404 on `GET /api/v1/messages/{id}` and
+  `GET /api/v2/messages/{id}`). `GET /api/v1/references` and `GET /api/v2/references` naming the
+  message or a block of it in `to` or `from` answer 400 SESSION_REQUIRED, 403 THREAD_FORBIDDEN or
+  503 ENVOY_UNAVAILABLE, with none of its node or text. `GET /api/v2/messages/{id}` and its
+  `corrections` now declare the 503 ENVOY_UNAVAILABLE they already answered. Before, these reads gave
+  a direct message's node, its text and its author to a caller outside the thread.
 time: 2026-12-28T11:26:01Z
 custom:
     Issue: INFRA-9398

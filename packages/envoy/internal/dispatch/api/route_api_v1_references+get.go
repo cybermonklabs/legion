@@ -17,10 +17,16 @@ var _ = declareRoute(routeDecl{
 		"kind, as one that no node holds. Read as the node, it is the 404 of a missing node, in the same " +
 		"words. As an edge's other end, or as the block an edge is at, its edge is left out. As the parent " +
 		"or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " +
-		"A direct message, whatever issue key its reference spells, is read only as GET /api/v1/messages/{id} " +
-		"reads its thread: a caller not acting for a person names its session in the conversation in " +
-		"?session= (400 SESSION_REQUIRED without one, 403 THREAD_FORBIDDEN for a session not in it), for the " +
-		"message and for a block of it, and the refusal carries none of the message's node or text. " +
+		"A direct message, a message on no issue, whatever issue key its reference spells, is a node the caller " +
+		"may read only as GET /api/v1/messages/{id} reads its thread: a caller that holds the person scope, or one " +
+		"that names in ?session= the session the thread was sent to, a session that wrote a reply in it, or a " +
+		"session the Envoy listener says replaced that recipient; a session the message reached reads it only " +
+		"once it has replied. To any other caller an edge to it is left out, as above. Read as the node, by to " +
+		"or from naming it or a block of it, it is refused as that route refuses it, with none of its node or " +
+		"text: 400 SESSION_REQUIRED when no session is named, 403 THREAD_FORBIDDEN for a session outside the " +
+		"thread, and 503 ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it " +
+		"is then left out). A short id names only messages the caller may read: a prefix that only such direct " +
+		"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
 		"It returns the newest edges first. Supply exactly one " +
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
 		"text index length limit. kind accepts a comma-separated list of structural edge kinds and block[] " +

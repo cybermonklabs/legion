@@ -111,8 +111,14 @@ a session id holding a `/`, `?`, `#` or whitespace names nothing.
 it appears in the graph through the mentions that cite it.
 
 A direct message, a message on no issue, has no address of its own, but a reference can name one under any issue key, `dispatch://<issue key>/message/<message id>`.
-`GET /api/v1/references` reads such a message only as `GET /api/v1/messages/{id}` reads the thread: to a caller acting for a person, or naming a session in the conversation in `?session=`.
-Every other caller is refused with `SESSION_REQUIRED` or `THREAD_FORBIDDEN`, for the message and for a block of it, and the refusal carries none of the message's node or text.
+Every read that resolves nodes through `refs` reads such a message only as `GET /api/v1/messages/{id}` reads its thread (`refs.Conversations`):
+to a caller that holds the `person` scope, or to a caller that names in `session` the session the thread's first message was sent to, a session that wrote a reply in the thread, or a session that the Envoy listener says replaced the session the first message was sent to.
+A session that the message reached is not admitted for that alone: it reads the thread only after it writes a reply in it.
+To every other caller the message is a node it cannot read, as above:
+an item that cites it lists no edge to it, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` answer its member `gone`, and a short id does not name it: a `409 ID_AMBIGUOUS` does not list it, and a prefix that only such messages carry answers as one that nothing carries (for `GET /api/v1/messages/{id}` and `GET /api/v2/messages/{id}`, a `404`).
+Read as the node itself (`to` or `from` of `GET /api/v1/references` or `GET /api/v2/references` naming it or a block of it), it is refused as `GET /api/v1/messages/{id}` refuses it:
+`400 SESSION_REQUIRED` when the caller names no session, `403 THREAD_FORBIDDEN` for a session outside the thread, and `503 ENVOY_UNAVAILABLE` when the Envoy listener cannot say which sessions replaced the first message's recipient; the refusal carries none of the message's node or text.
+When the listener cannot say, an edge to the message and its name are left out, as for a session outside the thread.
 
 Every node the graph reads carries eight facts, whatever its kind:
 `made_by` and `made_at` (who made it and when), `changed_by` and `changed_at` (who last changed its own text or fields and when, its maker while nothing has changed it since), `parent` (`{kind, id, ref?}`, the node it belongs to, `id` that node's own id), `parent_version` (the version of that parent it belongs to:

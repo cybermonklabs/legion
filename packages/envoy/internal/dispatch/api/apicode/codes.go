@@ -725,8 +725,8 @@ var (
 	KeyCommitted = both(contracts.IdempotencyKeyCommitted, http.StatusConflict)
 	KeyInvalid   = both(contracts.IdempotencyKeyInvalid, http.StatusBadRequest)
 	// IDAmbiguous means an ID prefix has several matches and no exact match wins (refs.ResolvePrefix).
-	// The caller can supply more of the ID. The response lists matches as refs.Candidate,
-	// with first_line omitted for direct messages the caller cannot read (refs.Viewer).
+	// The caller can supply more of the ID. The response lists matches as refs.Candidate.
+	// A direct message the caller cannot read (refs.Conversations) is not a match.
 	// See api.server.resolveIDPrefixes for path values and api.server.wholeID for reference queries.
 	// Path resolution does not rewrite body IDs or artifact query filters.
 	IDAmbiguous    = both(contracts.IDAmbiguous, http.StatusConflict)
