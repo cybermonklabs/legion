@@ -166,7 +166,12 @@ func (r *runner) moveTimes(request sidebyside.Request) sidebyside.Request {
 }
 
 func (r *runner) compare(at int, request sidebyside.Request, sides [2]served) {
-	r.cmp.route = request.Mount
+	r.cmp.route, r.cmp.here = request.Mount, nil
+	for k, order := range r.cmp.accepted {
+		if order.holdsAt(request) {
+			r.cmp.here = append(r.cmp.here, k)
+		}
+	}
 	r.cmp.pairTokens(sides[base].answer, sides[head].answer)
 	found := r.cmp.rows(at, r.shapes, sides[base].changes, sides[head].changes)
 	found = append(found, r.cmp.published(at, sides[base].published, sides[head].published)...)

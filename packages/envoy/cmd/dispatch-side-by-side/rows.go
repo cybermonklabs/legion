@@ -248,7 +248,7 @@ func (p *pairing) differences(c *comparer) []difference {
 			found = append(found, c.unpaired(p.at, p.table, p.shape, written, head))
 		}
 	}
-	return append(found, p.disordered()...)
+	return append(found, p.disordered(c)...)
 }
 
 // unorderedTables are the tables whose rows one statement of the server's inserts in no order, so that each
@@ -274,8 +274,9 @@ func (p *pairing) ownNumber() (string, bool) {
 // disordered names each inserted row that the head wrote before a row the base wrote it after, where one
 // transaction wrote both on each side. The number a table's sequence gives a row matches through the map
 // whatever it is, so the map alone would pass two rows in the other order. Two transactions can commit in
-// either order, so the rows of two are held to none.
-func (p *pairing) disordered() []difference {
+// either order, so the rows of two are held to none. Two rows that the subject accepts in either order can
+// hold a third between them that it does not, so where it accepts one, each row is held to every row before it.
+func (p *pairing) disordered(c *comparer) []difference {
 	column, numbered := p.ownNumber()
 	if _, unordered := unorderedTables[p.table]; unordered || !numbered {
 		return nil
@@ -292,18 +293,34 @@ func (p *pairing) disordered() []difference {
 		}
 	}
 	slices.SortFunc(rows, func(a, b written) int { return cmp.Compare(number(a.base), number(b.base)) })
-	last := map[[2]string]written{}
+	accepting := slices.ContainsFunc(c.here, func(k int) bool { return c.accepted[k].Table == p.table })
 	var found []difference
-	for _, row := range rows {
-		of := [2]string{row.base.Xact, row.head.Xact}
-		if before, held := last[of]; held && number(before.head) > number(row.head) {
+	for k, row := range rows {
+		accepted := -1
+		for _, before := range slices.Backward(rows[:k]) {
+			if before.base.Xact != row.base.Xact || before.head.Xact != row.head.Xact {
+				continue
+			}
+			if number(before.head) < number(row.head) {
+				if accepting {
+					continue
+				}
+				break
+			}
+			if by := c.accepts(p.table, before.base.New, row.base.New); by >= 0 {
+				accepted = by
+				continue
+			}
 			where, key, other := "table "+p.table+" column "+column, rowKey(p.shape, row.base.New), render(p.unnumbered(before.base.New))
 			if p.table == eventsTable {
 				where, key, other = "event "+eventName(row.base.New)+" column "+column, "", eventName(before.base.New)
 			}
 			found = append(found, difference{Request: p.at, Where: where, Row: key, Base: "after " + other, Head: "before " + other})
+			break
 		}
-		last[of] = row
+		if accepted >= 0 {
+			c.counted[accepted]++
+		}
 	}
 	return found
 }

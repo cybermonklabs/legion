@@ -22,7 +22,10 @@
 //		[--database-url <url>] [--subject <file>] [--steps <file>]... [--route '<METHOD> <pattern>']...
 //
 // The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
-// moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...]}: the
+// moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...], "accepted":
+// [{"route": "<METHOD> <pattern>", "step": "<step>", "table": "<table>", "groups": ["<column>", ...],
+// "by": "<link>"}, ...]}, in which accepted and step can be left out: an accepted order lets the rows of a
+// table that differ in one of the columns change places at that route, and nothing else (acceptedOrder). The
 // report then names only the subject's routes sent nothing, its tables no request changed and the
 // fields of its tables left out, and every difference whatever route it is on; with no subject, it
 // names them for every route and table. --steps names a _test.go file of package api whose tour steps
@@ -210,7 +213,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		selection := selection
 		selection.World = name
 		return runWorld(ctx, worldOptions{options: opts, name: name, dir: filepath.Join(opts.out, fmt.Sprintf("world-%d", k)), selection: selection,
-			binaries: binaries, env: env, holdsTables: of.holds}, progress)
+			binaries: binaries, env: env, holdsTables: of.holds, accepted: of.accepted}, progress)
 	})
 	if err != nil {
 		return report{}, err

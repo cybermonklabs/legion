@@ -45,6 +45,8 @@ type runLog struct {
 	Worlds []worldCount
 	// Moved counts the requests that named a time their drive read from the recorder's clock.
 	Moved int
+	// Accepted counts, for each order the subject accepts, the rows it let lie elsewhere.
+	Accepted []int
 }
 
 // worldCount is how many lines a world's recorder wrote, a Setup's store writes and states among them, and
@@ -157,6 +159,7 @@ type report struct {
 	Emptied         []emptied         `json:"emptied"`
 	Unproven        []notCovered      `json:"unproven"`
 	MovedTimes      int               `json:"moved_times"`
+	Accepted        []acceptedCount   `json:"accepted,omitempty"`
 	Differences     []located         `json:"differences"`
 	// First is every difference charged to the first request, in the order of the requests, that
 	// differs; Tally counts all the differences by where they are, in the order each place first
@@ -175,14 +178,17 @@ type scope struct {
 	tables  map[string]bool
 	filter  []string
 	steps   []stepsFile
+	// accepted are the orders of rows the subject's owner accepts.
+	accepted []acceptedOrder
 }
 
-// subjectFile is the --subject file: the subject's name, its routes as --route names them, and its
-// tables.
+// subjectFile is the --subject file: the subject's name, its routes as --route names them, its tables,
+// and the orders of rows its owner accepts.
 type subjectFile struct {
-	Name   string   `json:"name"`
-	Routes []string `json:"routes"`
-	Tables []string `json:"tables"`
+	Name     string          `json:"name"`
+	Routes   []string        `json:"routes"`
+	Tables   []string        `json:"tables"`
+	Accepted []acceptedOrder `json:"accepted"`
 }
 
 // readSubject reads the --subject file. A route that names no mount is refused, as a mistyped one.
@@ -204,7 +210,12 @@ func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 	if err != nil {
 		return scope{}, fmt.Errorf("the subject %s: %w", path, err)
 	}
-	of := scope{subject: file.Name, routes: map[string]bool{}, tables: map[string]bool{}}
+	for _, order := range file.Accepted {
+		if err := order.check(mounts); err != nil {
+			return scope{}, fmt.Errorf("the subject %s: %w", path, err)
+		}
+	}
+	of := scope{subject: file.Name, routes: map[string]bool{}, tables: map[string]bool{}, accepted: file.Accepted}
 	for _, mount := range routes {
 		of.routes[mount.Name()] = true
 	}
@@ -216,7 +227,12 @@ func readSubject(path string, mounts []sidebyside.Mount) (scope, error) {
 
 // holds refuses a subject that names a table the servers' databases do not hold, as a mistyped one.
 func (of scope) holds(tables []string) error {
-	for _, table := range slices.Sorted(maps.Keys(of.tables)) {
+	named := slices.Collect(maps.Keys(of.tables))
+	for _, order := range of.accepted {
+		named = append(named, order.Table)
+	}
+	slices.Sort(named)
+	for _, table := range named {
 		if !slices.Contains(tables, table) {
 			return fmt.Errorf("the subject %s names the table %q, which the servers' databases do not hold", of.subject, table)
 		}
@@ -234,6 +250,13 @@ func (of scope) table(name string) bool {
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
 	r := report{Subject: of.subject, Filter: of.filter, Steps: of.steps}
+	for k, order := range of.accepted {
+		counted := acceptedCount{acceptedOrder: order}
+		if k < len(run.Accepted) {
+			counted.Count = run.Accepted[k]
+		}
+		r.Accepted = append(r.Accepted, counted)
+	}
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
@@ -457,6 +480,13 @@ func firstAndTally(differences []located) ([]located, []tallied) {
 // verdict is the run's exit and why.
 func (r report) verdict() (int, string) {
 	exit, why := r.outcome()
+	accepted := 0
+	for _, order := range r.Accepted {
+		accepted += order.Count
+	}
+	if accepted > 0 {
+		why += fmt.Sprintf("; besides %d orders of rows that the subject accepts", accepted)
+	}
 	if r.SameCode {
 		why += "; both sides are the same code, so the run judges no change"
 	}
@@ -595,6 +625,18 @@ func (r report) markdown() string {
 				break
 			}
 			line("- request %d, %s: %s%s: base %s, head %s", found.Request, found.drive(), found.Where, found.row(), clip(found.Base), clip(found.Head))
+		}
+	}
+	if len(r.Accepted) > 0 {
+		line("")
+		line("## Orders of rows the subject accepts (%d)", len(r.Accepted))
+		line("")
+		for _, order := range r.Accepted {
+			met := fmt.Sprintf("met %d times", order.Count)
+			if order.Count == 0 {
+				met = "matched nothing, so the subject can drop it"
+			}
+			line("- %s: %s. Accepted in %s", order, met, order.By)
 		}
 	}
 	section := func(title string, items []notCovered) {

@@ -118,6 +118,10 @@ type comparer struct {
 	// the same: a time in a text is written without its fraction's last zeros, so two such texts can have
 	// two sizes.
 	textSizes map[[2]string]bool
+	// accepted are the orders the subject accepts, here those that hold at the request being compared, and
+	// counted how many rows each let lie elsewhere.
+	accepted      []acceptedOrder
+	here, counted []int
 	// tagKey is the key the world's servers seal a question map's ETag with.
 	tagKey []byte
 	// gitHubTokenKey is the key they seal a person's GitHub tokens with.
