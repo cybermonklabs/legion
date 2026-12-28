@@ -1424,9 +1424,9 @@ type fenceRouteWrite struct {
 	reads   bool
 }
 
-// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write that the Legion daemon's client
-// sends, which the table here lists and a new write of the daemon joins, a write of FENCEA's
-// daemon at FENCEA/2 that would store something passes the first check under fence 2 and is held
+// TestARaiseRefusesEachDaemonRouteBeforeItCommits: for each write of the Legion daemon's client
+// that a route serves, which the table here lists and a new one joins, a write of FENCEA's daemon
+// at FENCEA/2 that would store something passes the first check under fence 2 and is held
 // there (afterFenceCheck), before its first transaction asks for the gate; FENCEA's fence is raised
 // to 3; released, the write answers 409 STALE_EPOCH and stores nothing of its own: every row
 // databaseFingerprint reads, request_keys among them, is as it stood once the raise had answered.
