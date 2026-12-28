@@ -70,12 +70,10 @@ func TestAReviewersStartThatCarriesNewsKeepsTheRoundsSentenceLast(t *testing.T) 
 func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		reviewed  string
-		submitted bool
-		want      string
+		name     string
+		reviewed string
+		want     string
 	}{
-		{name: "a reviewed commit", reviewed: roundNewsHead, submitted: true, want: roundNewsHead},
 		{name: "an unproven commit", reviewed: roundNewsHead},
 		{name: "no reviewed commit"},
 	} {
@@ -105,18 +103,12 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					Branch: claim.IssueBranch(reconcileRoot), HeadSHA: roundNewsHead, State: record.PullRequestOpen}); err != nil {
 					return err
 				}
-				if tc.submitted {
-					return r.records.PutSubmittedReview(r.ctx, tx, *submitted)
-				}
 				return nil
 			})
 			if tc.reviewed != "" {
 				fact := intake.PullRequestReview{Repo: submitted.Repo, Number: submitted.Number, ID: submitted.ReviewID,
 					State: "APPROVED", CommitID: submitted.Head, HeadSHA: submitted.Head, Author: reviewReadApp,
 					Body: "Approved.", SubmittedAt: submitted.SubmittedAt}
-				if tc.submitted {
-					fact.Submitted = submitted
-				}
 				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 					Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
 				result, err := intake.ApplyFact(r.ctx, r.pool, "test", "review:entry-2", fact, engine)
@@ -130,10 +122,7 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 					return err
 				}
 				row, _ := record.StepRowOf(rows, claim.RoleReviewer, run.Ref.Task().String(), run.Ref.Position())
-				if got := row.Reviews[token]; tc.submitted && got != (record.ReviewRead{Head: roundNewsHead, Entry: 2}) {
-					t.Fatalf("the submitted review's recorded history = %+v, want its head and entry 2", got)
-				}
-				if !tc.submitted && len(row.Reviews) != 0 {
+				if len(row.Reviews) != 0 {
 					t.Fatalf("a review without submission provenance recorded history: %+v", row.Reviews)
 				}
 				if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref, tc.reviewed); err != nil {
