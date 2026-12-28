@@ -24,6 +24,9 @@ CACHE_HEAP = [
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
 
 # keep
+DRAWN_UPLOADS = ["TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheDrawnDocuments"]
+
+# keep
 COUNTED = [
     "TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments",
     "TestBareURLShapesParseAndRenderLinearly",
@@ -371,7 +374,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + DRAWN_UPLOADS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -505,6 +508,20 @@ go_test_part(
         "cpu:4",
         "resources:memory:1600",
     ],
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_drawn_uploads_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(DRAWN_UPLOADS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep
