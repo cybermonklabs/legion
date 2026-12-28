@@ -108,6 +108,7 @@ export function DeferredTooltip({
             if (details.reason === "escape-key" && !shown) {
               details.cancel();
               details.allowPropagation();
+              return;
             }
             dismiss();
           }}
