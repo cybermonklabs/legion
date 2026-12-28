@@ -14,7 +14,6 @@ import (
 
 var errBehind = errors.New("the copy of the leases is not whole now")
 
-// heldLeases follows the bucket of the leases. It is the cache of its own watcher.
 type heldLeases struct {
 	bucket  *Bucket
 	watcher *kvwatch.Watcher

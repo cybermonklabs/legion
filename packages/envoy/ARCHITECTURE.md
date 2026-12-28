@@ -340,7 +340,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
 
-- A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in milliseconds, whichever is higher.
+- A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
 
@@ -353,6 +353,16 @@ The four share one module, which pins their dependency versions, and one image; 
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
   So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; the mailboxes' stream refuses a second message on a subject.
   The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.
+  A record counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
+
+- The role service serves no role on a connection that the hub ends later than `natsgrant.MailLoginLife` or never.
+  When a project turns private, an answer that was judged before can still wait in a replica that stands still, so everybody else waits until the last older login of each service that hands out mail has ended.
+
+- The stores of the role service ask a stream's leader again each second for five seconds, and send a write once.
+  A leader that is lost never answers what it was asked, and a write whose answer is lost may have landed; deletes can make a stream stand still for two seconds, so a shorter wait would fail calls for nothing.
+
+- A pass lists the suspend marks before the leases, and an act writes in the order that its decision's fields have.
+  The other way round, a role that a session claimed before its mark, or a holder whose leases are lost between two writes, would be missed.
 
 - An engine lives on one NATS connection that never connects again by itself, and so does every answer.
   A bucket that was deleted and made again starts its revisions anew, so a write decided on the old one could land in the new one; and an answer that was judged before a project turned private may not go out on a later connection.

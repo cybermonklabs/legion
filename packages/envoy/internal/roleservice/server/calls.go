@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,17 +13,14 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/micro"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
-	// maxCalls is how many calls one replica works on at a time. The NATS client gives out one message
-	// after another, so without places of their own one slow call would hold up all others.
-	maxCalls = 256
-	// laterMs is the wait of a call that finds no engine or no place, and unreadableMs that of a request
-	// that this service cannot read: a sign of releases in the wrong order, so its caller keeps its role.
+	maxCalls     = 256
 	laterMs      = 5_000
 	unreadableMs = 60_000
 
@@ -29,21 +28,13 @@ const (
 	chainVerb   = "successors"
 )
 
-// call is one verb of the service.
 type call struct {
-	verb string
-	// from is who asks, if the reply goes to that caller's own inbox.
-	from func(subject, reply string) (native.RoleServiceCaller, bool)
-	// scopeless callers are services that are shown everything, so they state no scope.
-	scopeless bool
-	// answer reads the request, asks the engine and gives the text of the answer. An error is a request
-	// that cannot be read.
-	answer func(ctx context.Context, engine *roleservice.Engine, by rolelease.Caller, request []byte) ([]byte, error)
-	// unavailable is the text for a call that is not decided.
+	verb        string
+	from        func(subject, reply string) (native.RoleServiceCaller, bool)
+	scopeless   bool
+	answer      func(ctx context.Context, engine *roleservice.Engine, by rolelease.Caller, request []byte) ([]byte, error)
 	unavailable func(retryAfterMs uint64) ([]byte, error)
-	// stranger is the text for a service whose scope is not the one that this service has for it, nil
-	// where such a caller hears unavailable.
-	stranger func() ([]byte, error)
+	stranger    func() ([]byte, error)
 }
 
 func callOf[Q, A any](verb string, kinds []string, decode func([]byte) (Q, error), encode func(A) ([]byte, error),
@@ -69,7 +60,6 @@ func endOf(ms uint64) native.RoleEndAnswer {
 	return native.RoleEndAnswer{Result: native.RoleEndResultUnavailable, RetryAfterMs: ms}
 }
 
-// calls are those of a role's holder, and what Dispatch and the daemons ask.
 func calls() []call {
 	holder := []string{native.RoleCallerSession}
 	claim := callOf(native.RoleCallVerbClaim, holder, native.DecodeRoleClaimRequest, native.EncodeRoleClaimAnswer,
@@ -108,8 +98,6 @@ func calls() []call {
 	return []call{claim, readCall(), catchup, receipt, refuse, release, holders, chainCall()}
 }
 
-// readCall asks who holds a role. A daemon and Dispatch take a definite answer as true, so one whose scope
-// is unknown here hears that it may not ask.
 func readCall() call {
 	unavailable := func(ms uint64) native.RoleLeaseRead {
 		return native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: ms}
@@ -129,7 +117,6 @@ func readCall() call {
 	return read
 }
 
-// chainCall says which sessions one session replaced. Catch-up and the listener ask it.
 func chainCall() call {
 	return call{
 		verb: chainVerb, scopeless: true,
@@ -157,8 +144,6 @@ func chainCall() call {
 
 var errScope = errors.New("the request does not state the scope that this service has for its caller")
 
-// caller is who asks, as its sign-in says. The authority is a header, since the request is the same for
-// every caller.
 func (e *Endpoint) caller(subject native.RoleServiceCaller, header micro.Headers) (rolelease.Caller, error) {
 	authority, err := native.DecodeRoleRequestAuthority([]byte(header.Get(native.RoleAuthorityHeader)))
 	if err != nil {
@@ -172,10 +157,19 @@ func (e *Endpoint) caller(subject native.RoleServiceCaller, header micro.Headers
 }
 
 func callerOf(verified native.VerifiedDelegatedCaller, contextID string) rolelease.Caller {
-	return rolelease.Caller{
-		Kind: rolelease.CallerKind(verified.Kind), Principal: verified.Identity, Session: verified.Session, Context: contextID,
-		Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
+	principal := verified.Identity
+	if verified.Kind == native.RoleCallerSession {
+		principal = principalOf(verified.Scope)
 	}
+	return rolelease.Caller{
+		Kind: rolelease.CallerKind(verified.Kind), Principal: principal, Session: verified.Session, Context: contextID,
+		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
+	}
+}
+
+func principalOf(scope native.CanonicalScope) string {
+	digest := sha256.Sum256([]byte(oauthwire.Principal(scope.OnBehalfOf, scope.Scope, scope.Projects, scope.ReadOnly)))
+	return hex.EncodeToString(digest[:])
 }
 
 // AnswerCalls takes the calls of role holders beside the sends. While engine gives none, every call hears

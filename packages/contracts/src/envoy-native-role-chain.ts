@@ -125,11 +125,6 @@ function readRow(reader: RecordReader): RoleChainRow {
   };
 }
 
-/**
- * Holds each row to the sessions named before it. A session can replace two others, so a row goes on
- * from any of them. A row of a later page can go on from a session of an earlier page, which only the
- * reader that joins the pages can check.
- */
 function checkPage(
   reader: RecordReader,
   rows: readonly RoleChainRow[],

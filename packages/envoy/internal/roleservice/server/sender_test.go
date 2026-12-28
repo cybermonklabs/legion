@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// engineSends are the series of a session that only a send which this service serves itself can move.
 var engineSends = []string{
 	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"), seriesOf("session", "unavailable", "stores_unavailable"),
 }

@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# All the orders of one engine beside another do not fit one test's minute.
 _ORDER_PARTS = 4
 
 go_library(

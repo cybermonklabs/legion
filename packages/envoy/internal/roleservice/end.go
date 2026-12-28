@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// publishedKey begins the dedupe key that a publish makes of its caller's idempotency key.
 const publishedKey = "publish."
 
 type ender struct {
@@ -22,7 +21,6 @@ type ender struct {
 	role rolelease.Role
 }
 
-// ender does what has to happen before a copy of role ends without a receipt.
 func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return ender{e, role} }
 
 // Tell stores the notice for the sender, then notes the end in the outcome.
@@ -81,8 +79,6 @@ func (e ender) NoteGap(ctx context.Context, _ rolemailbox.Copy) error {
 	return errContended
 }
 
-// dispatchNotice is bus.KeptCopyExpiry with the reason that makes the end final. That package needs a
-// NATS client, which this one must not.
 type dispatchNotice struct {
 	EventID       string `json:"event_id"`
 	SourceEventID string `json:"source_event_id"`
@@ -116,8 +112,6 @@ func (e ender) notice(c rolemailbox.Copy, record rolelease.CopyRecord, n rolelea
 	return e.letter(c, record, item, n, now)
 }
 
-// letter is what a session is told. It does not name the holder, since nobody asks here whether the
-// sender may see that session.
 func (e ender) letter(c rolemailbox.Copy, record rolelease.CopyRecord, item contracts.Envelope, n rolelease.Notice, now time.Time) ([]byte, error) {
 	item.SourceSession = record.From.Session
 	reason := rolenotice.Expired

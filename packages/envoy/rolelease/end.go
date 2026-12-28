@@ -8,14 +8,11 @@ const (
 
 // Notice is what the sender of a message is told of its end. A repeat has the same ids.
 type Notice struct {
-	// Reader says which form the notice has: CallerSession, CallerDispatch or CallerDaemon.
 	Reader  CallerKind
 	Subject string
-	// ID is its message id in the store and its dedupe key.
 	ID      string
 	EventID string
-	// Reason is EndExpired or EndRefused.
-	Reason string
+	Reason  string
 }
 
 // NoticeOf is the notice for the sender of a copy that ended for this reason. It is false if there is

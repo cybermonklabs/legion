@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// holders reads every page as Dispatch does, holds each to the contract and to the limit of an answer,
-// and gives the names of the roles with the number of pages.
 func (s *passScene) holders(engine *roleservice.Engine, limit int) (roles []string, pages int, last native.RoleHoldersAnswer) {
 	s.Helper()
 	for {
@@ -113,7 +111,6 @@ func TestTheHoldersComeInOrderInPagesThatFit(t *testing.T) {
 		if !slices.Equal(roles, want) {
 			t.Fatalf("the pages of %d bytes hold %v, want %v", limit, roles, want)
 		}
-		// One holder takes at most 140 bytes, so a page that is filled holds 5 or more.
 		if pages > 13 {
 			t.Errorf("61 holders take %d pages of %d bytes, want at most 13", pages, limit)
 		}

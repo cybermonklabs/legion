@@ -93,28 +93,18 @@ const (
 	DeliveryMode Reason = "delivery_mode"
 	// KeyConflict: the message's key names a withdrawn forward for another role.
 	KeyConflict Reason = "key_conflict"
+	// TooLarge: the message fits the bus only without the header that names where it was first published.
+	TooLarge Reason = "too_large"
 	// RecipientRefused: the session that held the role took the message and refused it.
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
 
 // Drop is why Envoy dropped a message.
 type Drop struct {
-	Reason Reason
-	// Forwarded is a message the listener started to forward to the session that held the role and
-	// whose forward it never confirmed: the stream may have stored that forward, so the message may
-	// have reached that session. It qualifies each drop the listener makes, since such a message is
-	// dropped at the end of its keep window, inside it because the role's live holder now does not
-	// take its delivery mode, or at a key conflict.
-	Forwarded bool
-	// Holder is a session that held the role: for a delivery mode drop, the live session that does
-	// not take the message's delivery mode; for an expired message, the live session a walk for a
-	// holder found when it dropped the message, which holds the role now; for a refusal, the session
-	// that refused it. It is empty where no such session is known, as for a walk with no live holder,
-	// or one that sends a dead letter again and no longer knows that session.
-	Holder string
-	// Mode is the delivery mode the holder does not take, empty where none could be read.
-	Mode string
-	// Unreadable is a message whose delivery mode cannot be read unambiguously.
+	Reason     Reason
+	Forwarded  bool
+	Holder     string
+	Mode       string
 	Unreadable bool
 }
 
@@ -127,6 +117,8 @@ func (d Drop) summary() string {
 	switch {
 	case d.Reason == KeyConflict:
 		return "its key is already in use for another role"
+	case d.Reason == TooLarge:
+		return "it is too large for the message bus"
 	case d.Reason == DeliveryMode && d.Unreadable:
 		return "Envoy could not read its delivery mode"
 	case d.Reason == DeliveryMode:
@@ -146,11 +138,9 @@ const readRole = "You can use envoy_role_get to see which session holds the role
 func (d Drop) explanation() string {
 	switch d.Reason {
 	case KeyConflict:
-		text := "Envoy could not send this copy because its key names a withdrawn forward for another role."
-		if d.Forwarded {
-			text += " An earlier forward attempt may have reached a holder."
-		}
-		return text
+		return "Envoy could not send this copy because its key names a withdrawn forward for another role." + d.earlierForward()
+	case TooLarge:
+		return "Envoy adds a header that names where the message was first published. With that header, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()
 	case RecipientRefused:
@@ -167,6 +157,13 @@ func (d Drop) explanation() string {
 		return "The hour ended before session " + d.Holder + ", which holds the role now, took the message. " + readRole
 	}
 	return "No session held the role in the hour that Envoy kept the message. " + readRole
+}
+
+func (d Drop) earlierForward() string {
+	if d.Forwarded {
+		return " An earlier forward attempt may have reached a holder."
+	}
+	return ""
 }
 
 func (d Drop) modeText() string {
@@ -190,20 +187,15 @@ func (d Drop) modeText() string {
 	return text
 }
 
+// KeyPrefix begins the message id and the dedupe key of every dead letter the listener sends.
+const KeyPrefix = "envoy.dead-letter."
+
 // Notice is what a dead letter is about: the message Envoy dropped, as Envoy kept it, the role it
 // was published to, the key its sender gave it, when Envoy kept it and dropped it, and why.
 type Notice struct {
-	Role string
-	// Copy is the message Envoy dropped, as Envoy kept it: the letter goes to its sender's agent
-	// subject (SourceSession), names its event id, and names the message by its first line or, for
-	// a message from Dispatch, by its reference (Named).
-	Copy contracts.Envelope
-	// Key is the key the sender gave the message, which the letter quotes so the sender can send it
-	// again under a new one. Only the caller can read it from how the message was kept: the
-	// listener reads a takeover copy's from the message id of the copy.
-	Key string
-	// KeptAt is when Envoy kept the message, DroppedAt when it dropped it, which the letter names in
-	// UTC and dates itself by (issued_at).
+	Role              string
+	Copy              contracts.Envelope
+	Key               string
 	KeptAt, DroppedAt time.Time
 	Drop              Drop
 }
@@ -224,9 +216,9 @@ type Notice struct {
 // legion-daemon:<project>.
 func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.Envelope, string) {
 	seq := strconv.FormatUint(sequence, 10)
-	key := "envoy.dead-letter." + n.Role + "." + seq
+	key := KeyPrefix + n.Role + "." + seq
 	drop := n.Drop.rendered()
-	letter := n.letter(id.Keyed(key), "envoy.dead-letter."+render(n.Role, roleCap)+"."+seq, drop.summary(), drop.explanation(), sameKey+newMessage)
+	letter := n.letter(id.Keyed(key), KeyPrefix+render(n.Role, roleCap)+"."+seq, drop.summary(), drop.explanation(), sameKey+newMessage)
 	if reportTo != "" && escapedLen(reportTo) <= escapedLen(letter.Topic) {
 		letter.Topic, letter.SourceDedupeKey = reportTo, render(n.Key, sourceKeyCap)
 	}

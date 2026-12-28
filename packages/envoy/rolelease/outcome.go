@@ -8,15 +8,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Outcome is what became of a send. Its key is the copy's id, which holds the caller, the message id
-// and the role. So the end of a copy finds its outcome by the copy alone.
+// Outcome is what became of a send. Its key is the copy's id, which holds the caller, the message id and the
+// role. So the end of a copy finds its outcome by the copy alone. Mailbox is the identity of the mailbox
+// stream that the answer was given for: after a loss or a restore the answer counts for nothing.
 type Outcome struct {
-	Answer SendAnswer
-	// Mailbox is the identity of the mailbox stream that the answer was given for. After a loss or a
-	// restore the answer counts for nothing.
+	Answer  SendAnswer
 	Mailbox string
-	// Ended is EndExpired or EndRefused once the message has ended without a receipt.
-	Ended string
+	Ended   string
 }
 
 func (o Outcome) repeat() SendAnswer {

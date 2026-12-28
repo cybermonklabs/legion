@@ -45,6 +45,7 @@ func (g groups) record(ctx context.Context, key string) (roleservice.Group, map[
 	}
 	group, err := roles.DecodeGroup(key, record.Value)
 	if err != nil {
+		g.bucket.signals.UnreadableRecord()
 		return roleservice.Group{}, nil, err
 	}
 	named := make(map[string]bool, len(group.Roles))

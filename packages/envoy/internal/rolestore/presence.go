@@ -44,8 +44,6 @@ func (p presences) Read(ctx context.Context, session, process string) (rolelease
 	return answer, nil
 }
 
-// absent is an error if the process has a record after all. presence.ReadSession passes over one that the
-// leader lists and cannot read.
 func (p presences) absent(ctx context.Context, session, process string) error {
 	key, err := native.PresenceKey(session, process)
 	if err != nil {
@@ -72,8 +70,6 @@ func (p presences) Known(ctx context.Context) (map[roleservice.Process]bool, err
 	return known, nil
 }
 
-// processOf reads a key back. A key counts only if native.PresenceKey gives it for what was read, so the
-// token of a process without an id needs no case of its own: it is no base64.
 func processOf(key string) (roleservice.Process, bool) {
 	session, token, _ := strings.Cut(key, ".")
 	id, _ := base64.RawURLEncoding.DecodeString(token)

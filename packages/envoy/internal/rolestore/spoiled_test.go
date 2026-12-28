@@ -24,8 +24,6 @@ import (
 
 const role = "ACME.reviewer"
 
-// answers are what the hub can be made to store under a key, by whoever may ask it something. The last one
-// has a version, since it copies a record.
 var answers = map[string]struct{ subject, request string }{
 	"an error":           {"$JS.API.STREAM.INFO.NOBODY", ""},
 	"an empty not found": {"$JS.API.DIRECT.GET." + outcomesStream, `{"last_by_subj":"nobody"}`},
@@ -49,7 +47,6 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 
 func lastGoodStandsAgain(t *testing.T, r *rig, client *nats.Conn) {
 	older := storetest.Record("older")
-	// A record of another release, in a form that this one would not write.
 	foreign := []byte(`{ "v": 2, "held": "otherwise" }`)
 	for name, c := range map[string]struct {
 		bucket, key string
@@ -95,7 +92,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 			log, registry := new(logtest.Buffer), metrics.New()
 			signals := roleservice.NewSignals(registry)
 			engine := func() *roleservice.Engine {
-				return engineOn(r.openWith(t, client, signals, slog.New(slog.NewTextHandler(log, nil))))
+				return engineOn(r.openWith(t, client, signals, slog.New(slog.NewTextHandler(log, nil))), signals)
 			}
 			first := engine().Claim(t.Context(), agent("ses_1"), claim)
 			if first.Result != native.RoleClaimResultHeld {
@@ -128,11 +125,9 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 	}
 }
 
-// The second claim has read the spoiled lease and puts the last good one back when the first claim, which
-// began later, has done both already.
 func oneOfTwoClaimsWins(t *testing.T, r *rig, client *nats.Conn) {
 	r.empty(t, leasesStream, linksStream)
-	fast := engineOn(r.open(t, client))
+	fast := engineOn(r.open(t, client), nil)
 	before := fast.Claim(t.Context(), agent("ses_1"), claim)
 	released := fast.Release(t.Context(), agent("ses_1"), native.RoleReleaseRequest{Mode: native.RoleReleaseModeRelease,
 		HeldRole: native.HeldRole{Role: claim.Role, Project: claim.Project, HolderEpoch: before.HolderEpoch}})
@@ -147,7 +142,7 @@ func oneOfTwoClaimsWins(t *testing.T, r *rig, client *nats.Conn) {
 		once.Do(func() { first = fast.Claim(t.Context(), agent("ses_2"), claim) })
 		return data, nil
 	})
-	second := engineOn(r.open(t, r.client(t, relay.URL()))).Claim(t.Context(), agent("ses_3"), claim)
+	second := engineOn(r.open(t, r.client(t, relay.URL())), nil).Claim(t.Context(), agent("ses_3"), claim)
 	once.Do(func() { t.Error("the second claim wrote nothing") })
 	if first.Result != native.RoleClaimResultHeld || second.Result != native.RoleClaimResultRefused {
 		t.Errorf("the claims hear %+v and %+v, want held and refused", first, second)
@@ -195,34 +190,32 @@ func deletionStands(t *testing.T, r *rig, client *nats.Conn) {
 func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
-	for name, c := range map[string]struct {
-		over    []func(t *testing.T)
-		counted bool
-	}{
-		"three spoiled values": {over: []func(t *testing.T){spoiled, spoiled, spoiled}, counted: true},
-		"a record of another release": {over: []func(t *testing.T){func(t *testing.T) {
+	for name, over := range map[string][]func(t *testing.T){
+		"three spoiled values": {spoiled, spoiled, spoiled},
+		"a record of another release": {func(t *testing.T) {
 			r.put(t, bus.RoleLeasesBucket, role, []byte(`{"v":2,"held":"otherwise"}`))
-		}}},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, leasesStream, linksStream)
-			if got := engineOn(r.open(t, client)).Claim(t.Context(), agent("ses_1"), claim); got.Result != native.RoleClaimResultHeld {
+			if got := engineOn(r.open(t, client), nil).Claim(t.Context(), agent("ses_1"), claim); got.Result != native.RoleClaimResultHeld {
 				t.Fatalf("the first claim hears %+v", got)
 			}
-			for _, put := range c.over {
+			for _, put := range over {
 				put(t)
 			}
 			registry := metrics.New()
-			stores := r.openWith(t, client, roleservice.NewSignals(registry), slog.New(slog.DiscardHandler))
+			signals := roleservice.NewSignals(registry)
+			stores := r.openWith(t, client, signals, slog.New(slog.DiscardHandler))
 			last := r.last(t, leasesStream)
-			if got := engineOn(stores).Claim(t.Context(), agent("ses_2"), claim); got.Result != native.RoleClaimResultUnavailable {
+			if got := engineOn(stores, signals).Claim(t.Context(), agent("ses_2"), claim); got.Result != native.RoleClaimResultUnavailable {
 				t.Errorf("a claim hears %+v, want unavailable", got)
 			}
 			if after := r.last(t, leasesStream); after != last {
 				t.Errorf("the claim wrote: the stream went from %d to %d", last, after)
 			}
-			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") == c.counted {
-				t.Errorf("the signal says %q, want that it counted: %t", text, c.counted)
+			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
+				t.Errorf("the signal says %q, want that it counted", text)
 			}
 		})
 	}
@@ -315,13 +308,12 @@ func agent(session string) rolelease.Caller {
 	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "person of " + session, Session: session, Projects: []string{"ACME"}}
 }
 
-// engineOn is an engine whose leases, links and groups are real. Every process of a test is seen.
-func engineOn(stores roleservice.Stores) *roleservice.Engine {
+func engineOn(stores roleservice.Stores, signals *roleservice.Signals) *roleservice.Engine {
 	world := storetest.NewWorldOn(time.Now)
 	for _, session := range []string{"ses_1", "ses_2", "ses_3"} {
 		world.Seen(session, claim.ClientInstanceID)
 	}
 	mine := world.Stores()
 	mine.Leases, mine.Links, mine.Groups = stores.Leases, stores.Links, stores.Groups
-	return world.EngineOn(mine)
+	return roleservice.New(mine, roleservice.Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// eventIn is a change of a send: a Dispatch event of an issue.
 func eventIn(t *testing.T, id, issue, kind, payload string) func(*roleservice.SendRequest) {
 	return func(ask *roleservice.SendRequest) {
 		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {

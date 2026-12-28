@@ -86,7 +86,6 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief 
 			if keys, err := c.bucket.Keys(c.ctx, ">"); err != nil || len(keys) > 0 {
 				c.t.Fatalf("then the bucket lists %q (%v), want none", keys, err)
 			}
-			// The marker was the next write, and a read of it can come after its end.
 			marker := record + 1
 			c.write(key, "four", record, false)
 			c.write(key, "four", marker, false)
@@ -106,7 +105,6 @@ type bucketCase struct {
 	bucket roleservice.Bucket
 }
 
-// reads wants a record with this text, or none for an empty one, and returns its revision.
 func (c *bucketCase) reads(key, want string) uint64 {
 	c.t.Helper()
 	record, err := c.bucket.Read(c.ctx, key)

@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -28,11 +27,9 @@ const (
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
 )
 
-// rights is all that the service may send, so a case fails at a request that no grant names: a direct get,
-// since a server that is behind answers it too, or a consumer on another stream than the leases'.
 func rights() []string {
 	allow := []string{
-		"$JS.API.INFO", // bustest.Client alone asks it
+		"$JS.API.INFO",
 		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
@@ -51,8 +48,6 @@ func rights() []string {
 	return allow
 }
 
-// rig is three servers with every store. Its own connection may do everything, that of the service has
-// the rights alone, and that of the reader may only read the groups, as a listener does.
 type rig struct {
 	cluster *testnats.Cluster
 	conn    *nats.Conn
@@ -112,11 +107,9 @@ func (r *rig) client(t *testing.T, url string) *nats.Conn {
 	return r.clientAs(t, url, r.service)
 }
 
-// clientAs keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the
-// test, a read that nobody answers would stop the watch of the leases until the test ends.
 func (r *rig) clientAs(t *testing.T, url, seed string) *nats.Conn {
 	t.Helper()
-	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...).Connection()
+	return testnats.Connect(t, url, testnats.SeedOption(t, seed))
 }
 
 func (r *rig) open(t *testing.T, client *nats.Conn) roleservice.Stores {

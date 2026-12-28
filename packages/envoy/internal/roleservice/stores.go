@@ -11,22 +11,18 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Stores are the records of the role service over one connection. A connection that ends takes them
-// with it: a write under an old revision must not land in a store that was made again.
+// Stores are the records of the role service over one connection. A connection that ends takes them with it: a
+// write under an old revision must not land in a store that was made again.
+//
+// Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
+// the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
+// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
 type Stores struct {
-	// Leases holds the lease of each role, under rolelease.Role.Key.
-	Leases Bucket
-	// Links holds which session took the place of which, under rolelease.Link.Key, and the key of each
-	// role whose holder is suspended, under rolelease.SuspendedKey.
-	Links Bucket
-	// Outcomes holds what became of each send, under the id of its copy.
-	Outcomes Bucket
-	// Held is a copy of Leases that follows it. It finds work and fills lists, and nothing is decided
-	// from it.
-	Held HeldLeases
-	// Mail holds the unread messages of every role, under rolelease.Role.Mailbox.
-	Mail rolemailbox.Store
-	// MaxAnswer is the most bytes that one answer of the service may have.
+	Leases    Bucket
+	Links     Bucket
+	Outcomes  Bucket
+	Held      HeldLeases
+	Mail      rolemailbox.Store
 	MaxAnswer int
 	Groups    GroupRecords
 	Presence  Presence
@@ -36,16 +32,14 @@ type Stores struct {
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
+//
+// Read finds no record only if the leader's index names none: a record that is there and cannot be read is an
+// error. Write and Delete land only if the key is still as a read saw it, and are false if it is not. Their
+// error says nothing about whether they landed. Keys can name a deleted record too.
 type Bucket interface {
-	// Read finds no record only if the leader's index names none. A record that is there and cannot be
-	// read is an error.
 	Read(ctx context.Context, key string) (Record, error)
-	// Write and Delete land only if the key is still as a read saw it, and are false if it is not. An
-	// error says nothing about whether they landed.
 	Write(ctx context.Context, key string, value []byte, read uint64) (bool, error)
 	Delete(ctx context.Context, key string, read uint64) (bool, error)
-	// Keys lists the keys that have a record and match filter, as the leader's index has them. It can
-	// name a deleted one too.
 	Keys(ctx context.Context, filter string) ([]string, error)
 }
 
@@ -57,16 +51,15 @@ type Record struct {
 	Revision uint64
 }
 
-// HeldLeases is a copy of the bucket of the leases.
+// HeldLeases is a copy of the bucket of the leases, of whatever kind each record is. It is an error while the
+// copy is not whole.
 type HeldLeases interface {
-	// All gives the record of each key, of whatever kind. It is an error while the copy is not whole.
 	All(ctx context.Context) (map[string][]byte, error)
 }
 
-// GroupRecords says who serves the roles.
+// GroupRecords says who serves the roles. A record that is missing says SideMissing. Without the small group's
+// nobody knows which roles are in it, so the rest is SideMissing too.
 type GroupRecords interface {
-	// Read reads both records at the leader. A record that is missing says SideMissing. Without the
-	// small group's nobody knows which roles are in it, so the rest is SideMissing too.
 	Read(ctx context.Context) (Groups, error)
 }
 
@@ -85,35 +78,30 @@ const (
 // Groups is what both records say.
 type Groups struct {
 	Small, Rest Group
-	// InSmall are the keys of the small group's roles. Every other role belongs to the rest.
-	InSmall map[string]bool
-	// StoreTime is the store's clock when it answered.
-	StoreTime time.Time
+	InSmall     map[string]bool
+	StoreTime   time.Time
 }
 
 // Group is the record of one group.
 type Group struct {
-	Side Side
-	// LeasesLostAt and RestoredAt are when its leases were last lost, and when its mail or its links
-	// were last restored, zero for never.
+	Side         Side
 	LeasesLostAt time.Time
 	RestoredAt   time.Time
 }
 
-// Presence says when a process of a session was last seen.
+// Presence says when a process of a session was last seen. Known lists the processes that have a record, and
+// those that stopped a short time ago.
 type Presence interface {
 	Read(ctx context.Context, session, process string) (rolelease.Presence, error)
-	// Known lists the processes that have a record, and those that stopped a short time ago.
 	Known(ctx context.Context) (map[Process]bool, error)
 }
 
 // Process is one process of a session.
 type Process struct{ Session, ID string }
 
-// Marks says whether a session is suspended.
+// Marks says whether a session is suspended. Standing is an error if a mark that stands can be missing in it.
 type Marks interface {
 	Read(ctx context.Context, session string) (rolelease.Mark, error)
-	// Standing gives the mark of each session whose mark stands. It is an error if one can be missing.
 	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
 }
 
@@ -122,11 +110,9 @@ type Projects interface {
 	Public(ctx context.Context, project string) rolelease.Answer
 }
 
-// Notices sends what the service has to say on its own.
+// Notices sends what the service has to say on its own. Store keeps a message for its reader, and drops one
+// whose id it has already, which is a success. Nobody keeps what Push sends.
 type Notices interface {
-	// Store keeps a message for its reader. A message whose id the store has already is dropped there,
-	// which is a success.
 	Store(ctx context.Context, subject, id string, body []byte) error
-	// Push sends a message that nobody keeps.
 	Push(ctx context.Context, subject string, body []byte) error
 }

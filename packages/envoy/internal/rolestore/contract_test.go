@@ -117,7 +117,6 @@ func TestStoreContract(t *testing.T) {
 	})
 }
 
-// serve writes the records that say this. Groups without a side have none.
 func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	t.Helper()
 	if groups.Small.Side == roleservice.SideMissing {

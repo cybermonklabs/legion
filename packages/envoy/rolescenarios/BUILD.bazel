@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 
-# Each test starts three servers of its own, and all of them do not fit one test's minute.
 _PARTS = {
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_order_test": [
@@ -41,13 +40,13 @@ go_test(
     tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",

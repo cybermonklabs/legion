@@ -150,7 +150,7 @@ type built struct {
 	msgID   string
 }
 
-var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.RecipientRefused, "retired"}
+var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.RecipientRefused, "retired"}
 
 func letters(in inputs) []built {
 	var out []built
@@ -442,7 +442,7 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
-	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict} {
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge} {
 		for _, holder := range []string{"", "ses_holder"} {
 			told, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}), sequence, "")
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")

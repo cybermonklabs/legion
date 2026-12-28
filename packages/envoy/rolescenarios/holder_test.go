@@ -2,11 +2,13 @@ package rolescenarios
 
 import (
 	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
@@ -36,8 +38,7 @@ func TestOneOfAHundredClaimsWins(t *testing.T) {
 func TestClaimOutcomesOfToday(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	a, b, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c", "CORE")
-	stranger.by.Principal = "person-2"
+	a, b, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agentOf(somebodyElse, "ses_c", "CORE")
 	a.holds()
 	b.beat()
 	first := a.epoch
@@ -126,29 +127,35 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 	}
 }
 
-// While its group is with the listener, the service grants no role, stores no message, and leaves the
-// send and the question who holds the role to the program. Without the small group's record it serves
-// neither group.
+// While its group is with the listener, the service grants no role, stores no message, says of no holder and
+// hands the send over. Without the small group's record it serves neither group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	other := rolelease.Role{Project: "ACME", Name: "planner"}
 	r.serve(groupOf(listener, reviewer.Key()), groupOf(service))
 	r.clock.Pass(11 * time.Second)
-	ctx, engine, a := testwait.Context(t), r.engine(), r.agent("ses_a")
+	a := r.agent("ses_a")
 	a.beat()
 
-	claim := native.RoleClaimRequest{Role: reviewer.Name, Project: reviewer.Project, ClientInstanceID: a.process, Mode: native.RoleClaimModeSoft}
-	if got := engine.Claim(ctx, a.by, claim); got.Result != native.RoleClaimResultUnavailable || got.RetryAfterMs == 0 {
+	if got := a.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable || got.RetryAfterMs == 0 {
 		t.Errorf("a claim of the listener's role hears %+v", got)
 	}
-	read := native.RoleLeaseReadRequest{Role: reviewer.Name, Project: reviewer.Project}
-	if got, err := engine.ReadHolder(ctx, a.by, read); err != roleservice.ErrListenerServes {
-		t.Errorf("the question who holds it hears %+v (%v)", got, err)
+	if got := a.triesToAsk(); got.Result != native.LeaseResultUnavailable {
+		t.Errorf("the question who holds it hears %+v", got)
 	}
-	ask := roleservice.SendRequest{Role: reviewer.Name, Project: reviewer.Project, ID: "one", Origin: "envoy.roles.v1.send.session.ses_a", Mode: rolelease.ModeOrdinary, Envelope: []byte(`{"topic":"notifications.role.ACME.reviewer","payload":"one"}`)}
-	if got, err := engine.Send(ctx, a.by, ask); err != roleservice.ErrListenerServes {
-		t.Errorf("a send to it hears %+v (%v)", got, err)
+	unclaimed, err := native.EncodeRolePassAnswer(native.RolePassAnswer{Status: http.StatusNotFound, Body: []byte(`{"error":"nobody holds it","reason":"unclaimed"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.admin.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *nats.Msg) { _ = m.Respond(unclaimed) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.admin.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.send(a.by, reviewer, "one", "one"); got.Outcome != rolelease.SendRefused || got.Reason != rolelease.SendUnclaimed {
+		t.Errorf("a send to it hears %+v, want the listener's answer", got)
 	}
 	r.pass()
 	if n := r.inMailbox(); n != 0 {
@@ -162,8 +169,7 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	}
 	r.dropSmallGroup()
 	r.clock.Pass(11 * time.Second)
-	claim.Role = other.Name
-	if got := r.engine().Claim(ctx, planner.by, claim); got.Result != native.RoleClaimResultUnavailable {
+	if got := planner.triesToClaim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultUnavailable {
 		t.Errorf("without the small group's record a claim of the rest hears %+v", got)
 	}
 }

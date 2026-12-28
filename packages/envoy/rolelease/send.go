@@ -29,32 +29,26 @@ const (
 	SendTooLarge        = "too_large"
 )
 
-// SendInput is a send with what the stores say about it and its role.
+// SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
+// mailbox already, which has to be looked for before a refusal counts. KnowsStored is a daemon that can read
+// SendStored for a suspended holder: every other caller knows that answer from any holder that is away.
 type SendInput struct {
 	Facts
-	By   Caller
-	Copy CopyRecord
-	Mode string
-	// KnowsStored is a daemon that can read SendStored for a suspended holder. Every other caller knows
-	// that answer, since it gets it for any holder that is away.
+	By          Caller
+	Copy        CopyRecord
+	Mode        string
 	KnowsStored bool
 	TooLarge    bool
-	// Found says that the copy is in the mailbox already. It has to be looked for before a refusal
-	// counts.
-	Found bool
-	// Recorded is the outcome under this copy's id, nil if there is none.
-	Recorded *Outcome
-	// Mailbox is the identity of the mailbox stream now.
-	Mailbox string
-	Public  Public
+	Found       bool
+	Recorded    *Outcome
+	Mailbox     string
+	Public      Public
 }
 
 // SendAnswer is the answer of a send.
 type SendAnswer struct {
-	Result string
-	// Reason is that of a refusal, or of the end of a message.
-	Reason string
-	// Holder is the one that the answer rests on, nil if the sender may not see it.
+	Result       string
+	Reason       string
 	Holder       *AnswerHolder
 	RetryAfterMs uint64
 }
@@ -72,7 +66,6 @@ type AnswerHolder struct {
 type SendDecision struct {
 	Answer SendAnswer
 	Store  bool
-	// Record is nil if nothing is decided, or if an outcome says it already.
 	Record *Outcome
 }
 
@@ -173,5 +166,5 @@ func refuseSend(reason string, holder *AnswerHolder) SendAnswer {
 }
 
 func sendLater() SendAnswer {
-	return SendAnswer{Result: SendUnavailable, RetryAfterMs: retryAfterMs}
+	return SendAnswer{Result: SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}
 }

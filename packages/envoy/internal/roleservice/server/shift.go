@@ -16,25 +16,21 @@ import (
 )
 
 const (
-	// shiftRetry is the wait before another try to open a shift, or the stores of one.
 	shiftRetry = 2 * time.Second
-	// shiftOpen is how long it may take to open a shift, its first pass included, or the stores of one.
-	shiftOpen = time.Minute
-	// shiftRest is how long a shift that was relieved may go on with what it has begun. It is longer than
-	// an act of the engine may run.
-	shiftRest = 35 * time.Second
+	shiftOpen  = time.Minute
+	shiftRest  = 35 * time.Second
 )
 
 // Shifts serves role sends and calls on one connection after another. The hub ends every login, and no
-// connection is made again in place: an answer goes out only where it was judged, and what was read before
-// a loss of a store is not used after it. So a shift has its own connections, stores and engine, and the
-// next one takes the requests before the hub ends the last one.
+// connection is made again in place: an answer goes out only where it was judged, and what was read before a
+// loss of a store is not used after it. So a shift has its own connections, stores and engine, and the next
+// one takes the requests before the hub ends the last one.
+//
+// Calls and Stores dial connections that never connect again. Left says how long the hub leaves one, and is an
+// error for a connection on which no role may be served.
 type Shifts struct {
-	// Calls dials the connection on which the requests come, and Stores the one of the storage identity.
-	// Neither comes back once it has ended.
-	Calls  func() (*nats.Conn, error)
-	Stores func() (*nats.Conn, error)
-	// Left is how long the hub leaves a connection. An error is a connection on which no role is served.
+	Calls   func() (*nats.Conn, error)
+	Stores  func() (*nats.Conn, error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
 	Sends   *Sends
@@ -44,25 +40,19 @@ type Shifts struct {
 	reported string
 }
 
-// shift hands each send on to a listener, and answers each call unavailable, while it has no stores.
 type shift struct {
 	calls    *nats.Conn
 	endpoint *Endpoint
 	stores   atomic.Pointer[shiftStores]
-	// next is when the next shift has to open: once half of the time is over that the hub leaves this one.
-	// It is zero where the hub names no end.
-	next time.Time
-	// refused says that NATS did not take a subscription of this shift.
-	refused bool
+	next     time.Time
+	refused  bool
 }
 
 type shiftStores struct {
-	engine *roleservice.Engine
-	conn   *nats.Conn
-	// closed gives a status once conn is closed.
-	closed <-chan nats.Status
-	close  func()
-	// endPasses stops the minute passes, and returns once none runs.
+	engine    *roleservice.Engine
+	conn      *nats.Conn
+	closed    <-chan nats.Status
+	close     func()
 	endPasses func()
 }
 
@@ -103,8 +93,6 @@ func (s *Shifts) Run(ctx context.Context) {
 	}
 }
 
-// open makes the next shift, which takes requests from its return on. It is an error if the last one could
-// serve roles and this one cannot, so that the last one goes on.
 func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	ctx, done := context.WithTimeout(ctx, shiftOpen)
 	defer done()
@@ -121,7 +109,6 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 		calls.Close()
 		return nil, err
 	case last.engine() != nil:
-		// The first pass reads all the mail that waits, so no caller of this shift has to wait for that.
 		if err := next.engine().Pass(ctx); err != nil {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
@@ -169,7 +156,6 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	return rolestore.Open(ctx, conn, s.Options.Signals, s.Options.Logger)
 }
 
-// follow notes when the hub ends this connection of the shift.
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
 	left, err := s.Left(ctx, conn)
 	if err != nil {
@@ -181,8 +167,6 @@ func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
 	return nil
 }
 
-// hold returns once the next shift has to open: in time before the end of this one, or because one of its
-// connections is gone. Until then it opens the stores of a shift that has none.
 func (s *Shifts) hold(ctx context.Context, on *shift) {
 	closed := on.calls.StatusChanged(nats.CLOSED)
 	defer on.calls.RemoveStatusListener(closed)
@@ -215,7 +199,6 @@ func (s *Shifts) hold(ctx context.Context, on *shift) {
 	}
 }
 
-// report logs an error once for each run of tries that fail with it.
 func (s *Shifts) report(ctx context.Context, err error) {
 	if text := err.Error(); text != s.reported && ctx.Err() == nil {
 		s.reported = text
@@ -223,7 +206,6 @@ func (s *Shifts) report(ctx context.Context, err error) {
 	}
 }
 
-// engine is nil while the shift has no stores.
 func (on *shift) engine() *roleservice.Engine {
 	if on == nil {
 		return nil
@@ -248,7 +230,6 @@ func (on *shift) pass() {
 	stores.endPasses = func() { stop(); <-ended }
 }
 
-// end takes no new request, waits for the answers to those that the shift took, and closes it.
 func (on *shift) end(limit time.Duration, logger *slog.Logger) {
 	ctx, done := context.WithTimeout(context.Background(), limit)
 	defer done()

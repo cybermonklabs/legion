@@ -17,13 +17,10 @@ var (
 	errProject  = errors.New("nobody can say now whether the role's project is public")
 )
 
-// refused is the result of a call whose caller may not act as the holder.
 type refused string
 
 func (r refused) Error() string { return "the call is answered " + string(r) }
 
-// reader says what the caller of one request may do and see. It keeps the copies of a page as its
-// caller may see them.
 type reader struct {
 	*Engine
 	facts facts
@@ -90,8 +87,6 @@ func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) ro
 	return rolemailbox.No
 }
 
-// cut takes out of a Dispatch event what it says of other projects that the reader does not see. It is
-// not sure while nobody can judge one of them.
 func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, err error) {
 	if !utf8.Valid(body) {
 		return nil, false, errors.New("its text is no UTF-8")

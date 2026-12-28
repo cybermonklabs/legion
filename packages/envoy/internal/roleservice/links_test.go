@@ -16,7 +16,6 @@ func chainOf(session string) native.RoleChainRequest {
 	return native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: session}
 }
 
-// chain asks as catch-up does, and holds the answer to the contract.
 func (s *passScene) chain(ask native.RoleChainRequest) native.RoleChainAnswer {
 	s.Helper()
 	answer := s.engine.Chain(s.Context(), ask)

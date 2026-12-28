@@ -179,7 +179,6 @@ func TestAStreamWithoutALeader(t *testing.T) {
 			return stores.Notices.Store(ctx, storetest.NoticeSubject, "notice.role.1", nil)
 		},
 	}
-	// The server that is left can still lead another stream than the leases' for some seconds, and answers.
 	others := map[string]func(ctx context.Context) error{
 		"read the groups":    func(ctx context.Context) error { _, err := stores.Groups.Read(ctx); return err },
 		"read a presence":    func(ctx context.Context) error { _, err := stores.Presence.Read(ctx, "ses_1", "p1"); return err },

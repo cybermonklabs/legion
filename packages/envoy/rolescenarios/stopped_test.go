@@ -19,7 +19,7 @@ func TestAStoppedHolderIsWoken(t *testing.T) {
 	a.role = rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}
 	a.holds()
 	r.clock.Pass(301 * time.Second)
-	if got := r.send(sender, a.role, "one", "one"); got.Result != rolelease.SendStored {
+	if got := r.send(sender, a.role, "one", "one"); got.Outcome != rolelease.SendStored {
 		t.Fatalf("the send hears %+v", got)
 	}
 	reports := func() []string {

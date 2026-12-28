@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// diesBefore lets a replica die before it stores a notice.
 type diesBefore struct{ roleservice.Notices }
 
 var errDied = errors.New("the replica died")
@@ -58,7 +57,7 @@ func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 	if notices := r.noticesFor("ses_sender", "two"); len(notices) != 0 {
 		t.Errorf("the sender of the second message reads %q", notices)
 	}
-	if got := r.send(sender, reviewer, "one", "one"); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndExpired {
+	if got := r.send(sender, reviewer, "one", "one"); got.Outcome != rolelease.SendEnded || got.Reason != rolelease.EndExpired {
 		t.Errorf("the same send again hears %+v", got)
 	}
 
@@ -80,13 +79,11 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 		stores.Notices = diesBefore{stores.Notices}
 		return stores
 	})
-	ask := native.RoleRefuseRequest{
-		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: a.held(), Copy: copies[0].Copy, Seq: copies[0].Seq},
-		Reason:             native.DeadLetterReason{Kind: "agent_input_refused", Case: "unreadable"},
-	}
-	if got := dying.engine.Refuse(t.Context(), a.by, ask); got.Result != native.RoleEndResultUnavailable {
-		t.Errorf("a refusal whose notice was not stored hears %+v", got)
-	}
+	r.onlyThrough(dying, func() {
+		if got := a.triesToRefuse(copies[0]); got.Result != native.RoleEndResultUnavailable {
+			t.Errorf("a refusal whose notice was not stored hears %+v", got)
+		}
+	})
 	if got := a.reads(); len(got) != 2 {
 		t.Fatalf("then the holder reads %d copies, want both", len(got))
 	}
@@ -99,7 +96,7 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 	if len(notices) != 1 || !strings.Contains(notices[0], "refused") && !strings.Contains(notices[0], "did not take") {
 		t.Errorf("the sender reads %q", notices)
 	}
-	if got := r.send(sender, reviewer, "one", "one"); got.Result != rolelease.SendEnded || got.Reason != rolelease.EndRefused {
+	if got := r.send(sender, reviewer, "one", "one"); got.Outcome != rolelease.SendEnded || got.Reason != rolelease.EndRefused {
 		t.Errorf("the same send again hears %+v", got)
 	}
 	if got := a.handles(); len(got) != 1 || got[0] != "two" {

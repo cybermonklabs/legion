@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// losesPushes drops every second push.
 type losesPushes struct {
 	roleservice.Notices
 	pushes *atomic.Int64
@@ -50,7 +49,7 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 				for i := first; i < messages; i += atOnce {
 					r.sent(sender, fmt.Sprintf("message-%04d", i))
 					if i == messages/2 {
-						r.replicas[0].down.Store(true)
+						r.replicas[0].dies()
 					}
 				}
 			})
@@ -140,7 +139,7 @@ func TestASilentHolderDelaysNobody(t *testing.T) {
 	for i := range 300 {
 		r.sent(sender, fmt.Sprintf("message-%04d", i))
 	}
-	if got := r.send(sender, busy.role, "for the planner", "for the planner"); got.Result != rolelease.SendDelivered {
+	if got := r.send(sender, busy.role, "for the planner", "for the planner"); got.Outcome != rolelease.SendDelivered {
 		t.Fatalf("the send hears %+v", got)
 	}
 	pushed := r.pushesTo(busy)

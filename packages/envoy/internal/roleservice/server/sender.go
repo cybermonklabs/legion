@@ -55,7 +55,6 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	return sendAnswer(request.PublicationID, answer), nil
 }
 
-// chargeOf counts the sends of each session in this process. It is nil for no limit.
 func chargeOf(limit ratelimit.Limit) func(session string) time.Duration {
 	if limit.Every == 0 {
 		return nil

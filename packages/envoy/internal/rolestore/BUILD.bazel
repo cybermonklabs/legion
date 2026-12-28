@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# Each of these starts three servers of its own, and all of them do not fit one test's minute.
 _PARTS = {
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
@@ -56,7 +55,6 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",

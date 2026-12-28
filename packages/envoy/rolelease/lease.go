@@ -13,36 +13,28 @@ const CopyAge = 72 * time.Hour
 
 const maxEpoch = native.JSONSequenceMax
 
-// Holder is the session that holds a role.
+// Holder is the session that holds a role. Context is the one that claimed last, where a push goes, and Sees
+// is what it sees. If Sees is not known, no push and no wake is held back.
 type Holder struct {
-	Session string
-	// Process is the client_instance_id, empty for a process that sent none.
-	Process   string
-	Principal string
-	// Context is the context that claimed last, where a push goes. It is empty if nobody knows it.
-	Context string
-	// Owner is the program that suspends and resumes the session, by the sign-in of that context. It is
-	// empty if there is none.
-	Owner string
-	// Sees is what that context sees. If it is not known, no push and no wake is held back.
-	Sees native.Visibility
-	// ClaimedAt is when the session became the holder. A new context keeps it.
-	ClaimedAt time.Time
-	// HandedBackAt is when the session gave the role back, zero if it did not.
+	Session      string
+	Process      string
+	Principal    string
+	Context      string
+	Owner        string
+	Sees         native.Visibility
+	ClaimedAt    time.Time
 	HandedBackAt time.Time
 }
 
-// Lease says who holds a role. Lease{Role: role} is no lease.
+// Lease says who holds a role. Lease{Role: role} is no lease. One without an epoch only notes a gap, and
+// counts as no lease in every decision. GoneAt is when the clean-up first found the holder gone.
 type Lease struct {
-	Role   Role
-	Holder *Holder
-	// Epoch is that of the holder, or of the last one after a release. A lease without an epoch only
-	// notes a gap, and counts as no lease in every decision.
+	Role       Role
+	Holder     *Holder
 	Epoch      uint64
 	ReleasedAt time.Time
 	GapAt      time.Time
-	// GoneAt is when the clean-up first found the holder gone.
-	GoneAt time.Time
+	GoneAt     time.Time
 }
 
 // None says that nobody claimed the role since the leases were last lost.

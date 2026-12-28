@@ -18,11 +18,9 @@ var ErrInvalidSend = errors.New("the send cannot be taken")
 
 const (
 	daemonNotices = "notifications.envoy.kept.daemon."
-	// takenOverKey begins the dedupe key that a listener gives a message which it hands to a new holder.
-	takenOverKey = "agent.takeover."
+	takenOverKey  = "agent.takeover."
 )
 
-// message is a send as the mailbox keeps it.
 type message struct {
 	id      string
 	eventID string
@@ -37,7 +35,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	}
 	from := rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: stated.SourceSession}
 	if by.Kind == rolelease.CallerSession {
-		from.Session = by.Session
+		from = rolelease.Sender{Kind: by.Kind, Session: by.Session}
 	}
 	m := message{id: rolelease.CopyID(from, ask.ID, role)}
 	item, body, err := e.text(by, m.id, stated, ask.Envelope)
@@ -64,7 +62,6 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, ask SendReque
 	return m, nil
 }
 
-// text is the envelope that the mailbox keeps, and its bytes. Dispatch's stays as it is.
 func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelope, sent []byte) (contracts.Envelope, []byte, error) {
 	if by.Kind == rolelease.CallerDispatch {
 		return item, sent, item.Validate()
@@ -85,7 +82,6 @@ func (e *Engine) text(by rolelease.Caller, copyID string, item contracts.Envelop
 	return item, body, err
 }
 
-// sessionText keeps what the listener's publish route takes from a session, and nothing else.
 func (e *Engine) sessionText(session string, stated contracts.Envelope) contracts.Envelope {
 	said := contracts.Message{
 		Source: stated.Source, SourceSession: session, Text: stated.PayloadSummary, InReplyTo: stated.InReplyTo,
@@ -100,8 +96,6 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 	return item
 }
 
-// projectsOf are the projects that a text names, and those of the subject on which it was first
-// published. It places no text that can be of any project.
 func projectsOf(origin string, text []byte) (projects []string, placed bool) {
 	named, err := frameprojects.Read(text).Projects()
 	return append(named, contracts.SubjectProjects(origin)...), err == nil

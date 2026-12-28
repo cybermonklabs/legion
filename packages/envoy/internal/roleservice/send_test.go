@@ -133,6 +133,16 @@ func TestTheSameIdOfTwoCallersIsTwoMessages(t *testing.T) {
 	}
 }
 
+func TestARepeatUnderAnotherSignInIsTheSameMessage(t *testing.T) {
+	s := plainScene(t)
+	first := s.send(sender, "m-1", nil)
+	again := sender
+	again.Principal = "person-1 with other projects"
+	if second := s.send(again, "m-1", nil); second.EventID != first.EventID || waiting(t, s) != 1 {
+		t.Errorf("the repeat = %+v with %d copies, want event %s and one", second, waiting(t, s), first.EventID)
+	}
+}
+
 func TestARepeatAfterALossOfTheMailboxStoresTheMessageAgain(t *testing.T) {
 	s := plainScene(t)
 	first := s.send(sender, "m-1", nil)

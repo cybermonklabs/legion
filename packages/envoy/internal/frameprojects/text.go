@@ -16,31 +16,28 @@ import (
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.
 var ErrDispatchProjectUnread = errors.New("the project of the Dispatch message cannot be read")
 
-// Text is one reading of a message's text. A field that two readers can read differently is empty,
-// and its error is roleframe.ErrAmbiguousKey or roleframe.ErrPrototypeKey.
+// Text is one reading of a message's text. A field that two readers can read differently is empty, and its
+// error is roleframe.ErrAmbiguousKey or roleframe.ErrPrototypeKey. Only Role is set beside a TopicErr or a
+// RoleErr, since it is the role that the relay reads, which takes the last of two equal keys.
+//
+// Event and Delivery are nil for a message that is not Dispatch's. Owner is the project of the event, and Child
+// the other project of a child event, which is of both.
 type Text struct {
 	Data []byte
 
-	Topic     string
-	TopicErr  error
-	RoleMark  string
-	RoleErr   error
-	Source    string
-	SourceErr error
-	// Role is the key of the role that the relay reads: that of the topic, or else that of the mark.
-	// The relay takes the last of two equal keys, so Role can be set beside a TopicErr or a RoleErr.
+	Topic      string
+	TopicErr   error
+	RoleMark   string
+	RoleErr    error
+	Source     string
+	SourceErr  error
 	Role       string
 	roleUnread error
 
-	// Event is the event of a message whose source is Dispatch, and Delivery how it is delivered to
-	// one session. Both are nil for every other message.
-	Event    map[string]json.RawMessage
-	Delivery json.RawMessage
-	// Owner is the project of the event. Child is that of the issue that a child event tells its
-	// parent of, where it is another one: such an event is of both.
+	Event        map[string]json.RawMessage
+	Delivery     json.RawMessage
 	Owner, Child string
-	// EventErr says why a Dispatch message has no Owner.
-	EventErr error
+	EventErr     error
 }
 
 // Read reads the text of a message once.

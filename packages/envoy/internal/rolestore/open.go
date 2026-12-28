@@ -108,7 +108,6 @@ func open(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, lo
 	}, held.end, nil
 }
 
-// noMarks says that nobody is suspended, since no program sets a suspend mark that the service could read.
 type noMarks struct{}
 
 func (noMarks) Read(context.Context, string) (rolelease.Mark, error) {

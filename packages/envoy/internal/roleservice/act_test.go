@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// workScene has a holder, a message that is 72 hours old, and a younger one that the holder has read.
 func workScene(t *testing.T) *scene {
 	s := plainScene(t)
 	s.send(sender, "m-old", nil)
@@ -27,8 +26,6 @@ func workScene(t *testing.T) *scene {
 	return s
 }
 
-// everyAct makes a claim, a question who holds the role, a send, a page, a receipt, a release and a minute
-// pass on a new engine. It gives their results in this order, and what they have done.
 func (s *scene) everyAct() (string, error) {
 	s.engine = s.world.Engine()
 	by, charged := agent(sessionA), s.world.Taken(sender.Session)

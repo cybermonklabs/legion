@@ -52,7 +52,6 @@ func Configs() map[string]nats.StreamConfig {
 		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
 			config.MaxMsgsPerSubject, config.AllowMsgTTL = rolestore.KeptValues, true
 		case bus.RoleOutcomesBucket:
-			// The service deletes no outcome. The contract of a bucket does.
 			config.MaxAge, config.AllowMsgTTL = rolelease.CopyAge, true
 		}
 		configs["KV_"+bucket] = config

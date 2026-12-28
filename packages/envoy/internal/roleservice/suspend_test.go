@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// refuses fails each call of this name, or of this name and key.
 func refuses(what string) storetest.Hook {
 	return func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == what || call.Name+" "+call.Key == what {
@@ -36,7 +35,6 @@ func suspendedByKey(s *passScene) {
 	s.world.Leases.Lose()
 }
 
-// keyOf is the key of the role, zero for none.
 func keyOf(s *passScene) rolelease.SuspendedRole {
 	s.Helper()
 	got := record(s.T, &s.world.Links, suspendedKey)
