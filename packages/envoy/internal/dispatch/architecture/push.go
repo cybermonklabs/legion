@@ -97,7 +97,7 @@ func (i *Importer) authorityChanged(ctx context.Context, installationID int64, a
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
 	defer cancel()
 	rows, err := i.store.Pool.Query(ctx, `
-		update architecture_sources set succeeded_at = null
+		update architecture_sources set succeeded_at = succeeded_at
 		where enabled and case
 			when $3::text <> '' then lower(repo) = lower($3::text)
 			else installation_id = $1 or ($2::text <> '' and lower(split_part(repo, '/', 1)) = lower($2::text))
