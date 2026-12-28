@@ -316,7 +316,7 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	var lines []string
 	lines = append(lines, `cd "${LEGION_WORKSPACE:-$PWD}" || exit 1`)
 	for _, commit := range act.held {
-		lines = append(lines, fmt.Sprintf(`echo "UPGRADE-HELD %s $(jj log --no-graph --limit 1 -r 'present(%s)' -T commit_id 2>&1)"`, commit, commit))
+		lines = append(lines, fmt.Sprintf(`echo "UPGRADE-HELD %s $(jj log --no-graph --limit 1 -r 'present(%s) & ::@' -T commit_id 2>&1)"`, commit, commit))
 	}
 	branch := claim.IssueBranch(m.issue)
 	switch act.kind {

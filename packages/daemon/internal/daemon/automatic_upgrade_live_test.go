@@ -83,13 +83,17 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 }
 
 func (r *upgradeRun) stepRuns() map[string]func(*upgradeStep) {
+	replace, resume := r.replace, r.resumedAfterRound
+	if r.due() {
+		replace, resume = r.replaceDue, r.resumedOnItsOwn
+	}
 	return map[string]func(*upgradeStep){
 		"boot-with-the-first-image":          func(s *upgradeStep) { r.boot(s, r.images[0]) },
 		"prepare-the-first-pod":              r.startTask,
 		"boot-with-the-new-image":            r.upgrade,
 		"ordinary-image-drift-keeps-the-pod": r.ordinaryDrift,
-		"replace-the-" + r.fixture + "-pod":  r.replace,
-		"resume-the-task-in-the-new-pod":     r.resumedAfterRound,
+		"replace-the-" + r.fixture + "-pod":  replace,
+		"resume-the-task-in-the-new-pod":     resume,
 		"create-dirty-work-in-the-child-pod": r.startChild,
 		"close-the-child-pod":                r.closeChild,
 		"prepare-the-project-release":        r.prepareRelease,
@@ -165,14 +169,14 @@ type upgradeRun struct {
 	d                                     *daemon
 	boots                                 int
 
-	work1, commit1Call   string
-	session              string
-	generation           uint64
-	pod1, pod2, childPod upgradePod
-	child                string
-	childRole            claim.Token
-	replacedMark         int
-	report               upgradeReport
+	work1, work2, commit1Call string
+	session                   string
+	generation                uint64
+	pod1, pod2, childPod      upgradePod
+	child                     string
+	childRole                 claim.Token
+	replacedMark              int
+	report                    upgradeReport
 }
 
 type upgradeReport struct {
@@ -189,6 +193,8 @@ type upgradeReport struct {
 	PersonActs  []string               `json:"personActs"`
 	Controller  string                 `json:"controller"`
 	Failure     string                 `json:"failure,omitempty"`
+	Trigger     string                 `json:"trigger,omitempty"`
+	Compared    []upgradeCompared      `json:"compared,omitempty"`
 	Coverage    map[string]uint64      `json:"coverage"`
 	Kubernetes  []upgradeKubeOperation `json:"kubernetes"`
 }
@@ -234,7 +240,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		r.fixture = "dirty"
 	}
 	switch r.fixture {
-	case "published", "dirty", "unpushed", "ordinary", "turn", "background", "stale":
+	case "published", "dirty", "unpushed", "ordinary", "turn", "background", "stale", "due", "due-pushed":
 	default:
 		t.Fatalf("unknown upgrade fixture %q", r.fixture)
 	}
@@ -580,13 +586,16 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 		s.fail("fixture origin ref %s is missing", branch)
 	}
 	switch r.fixture {
-	case "published", "unpushed":
+	case "published", "unpushed", "due", "due-pushed":
 		r.work1 = r.makeLocalCommit(s, r.pod1)
-		if r.fixture == "published" {
+		if r.fixture != "unpushed" {
 			r.podExec(s, r.pod1, `jj bookmark track "$1" --remote origin
 jj bookmark set "$1" -r "$2"
 jj git push --bookmark "$1"`, branch, r.work1)
 			want = r.work1
+		}
+		if r.fixture == "due" {
+			r.work2 = r.makeLocalCommitIn(s, r.pod1, "automatic-upgrade-unpushed.txt")
 		}
 	case "dirty":
 		r.dirtyTrackedFile(s, r.pod1)
@@ -596,8 +605,11 @@ jj git push --bookmark "$1"`, branch, r.work1)
 	}
 	parent := r.podExec(s, r.pod1, `jj log --no-graph -r '@-' -T commit_id`)
 	wantParent := want
-	if r.fixture == "unpushed" {
+	switch r.fixture {
+	case "unpushed":
 		wantParent = r.work1
+	case "due":
+		wantParent = r.work2
 	}
 	if parent != wantParent {
 		s.fail("workspace head %s does not match the %s fixture at %s (origin %s)", parent, r.fixture, wantParent, want)
@@ -611,6 +623,11 @@ jj git push --bookmark "$1"`, branch, r.work1)
 	r.report.Work["fixture-origin-head"] = want
 	r.snapshot(s, "before-the-upgrade")
 	s.note("%s fixture: pod %s, checkout %s, origin %s at %s", r.fixture, r.pod1.UID, parent, branch, want)
+	if r.due() {
+		r.report.Work["pushed"], r.report.Work["unpushed"] = r.work1, r.work2
+		s.note("before the upgrade: task %s in pod %s (%s) on %s, implementer session %s in its first turn, pushed commit %s on origin's %s, unpushed local commit %q, open request %s",
+			r.issue, r.pod1.Name, r.pod1.UID, r.images[0], r.session, r.work1, branch, r.work2, r.ask)
+	}
 }
 
 func (r *upgradeRun) publishAsk(s *upgradeStep) {
@@ -667,6 +684,8 @@ func (r *upgradeRun) requestUpdate(s *upgradeStep) {
 		round.Round != supervise.PodRound(r.pod1.UID) || round.Reasons != requestedPodUpdateReasons {
 		s.fail("the operator's request did not authorize replacement of %s (status %d): %s", r.pod1.UID, status, raw)
 	}
+	r.report.Trigger = fmt.Sprintf("the operator identity (the daemon's operator token) minted grant %s and asked POST /legion/v1/issues/pod-update for %s; no controller session took part",
+		grant.GrantID, r.issue)
 	s.note("explicitly authorized round %s for %s: %s", round.Round, r.issue, round.Reasons)
 }
 
@@ -975,6 +994,169 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 	s.note("the task and open question survived in session %s, now on pod %s", r.session, r.pod2.UID)
 }
 
+func (r *upgradeRun) due() bool { return r.fixture == "due" || r.fixture == "due-pushed" }
+
+type upgradeCompared struct {
+	What   string `json:"what"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+func (r *upgradeRun) heldWork() []string {
+	if r.work2 == "" {
+		return []string{r.work1}
+	}
+	return []string{r.work1, r.work2}
+}
+
+func (r *upgradeRun) pod1Gone() bool {
+	ctx, cancel := context.WithTimeout(r.t.Context(), 10*time.Second)
+	defer cancel()
+	pod, err := r.kube.CoreV1().Pods(roleProfileNamespace).Get(ctx, r.pod1.Name, metav1.GetOptions{})
+	return apierrors.IsNotFound(err) || err == nil && string(pod.UID) != r.pod1.UID
+}
+
+func (r *upgradeRun) replaceDue(s *upgradeStep) {
+	firstOp := r.kubePosition()
+	if listed := r.listed(r.implementer); r.model.holding() == 0 || listed["inTurn"] != true {
+		s.fail("the implementer's first task is not in its turn before the update request (%s), so a replacement would cut off no running task",
+			upgradeClaimLine(listed))
+	}
+	r.replacedMark = r.model.last()
+	r.model.enqueue(upgradeAction{kind: "verify", held: r.heldWork(), gate: r.pod1Gone})
+	round := supervise.PodRound(r.pod1.UID)
+	r.requestUpdate(s)
+	var deadline time.Time
+	s.await(4*upgradeTick, "the update round to open on the stored claim", func() (bool, string) {
+		c := r.storedWorker(s)
+		if c.UpdateRound == round && c.UpdateOpenedAt != nil {
+			deadline = c.UpdateOpenedAt.Add(time.Duration(upgradeRoundGraceMinutes) * time.Minute)
+			return true, fmt.Sprintf("round %q opened at %s, deadline %s", round, c.UpdateOpenedAt, deadline)
+		}
+		return false, fmt.Sprintf("round %q, opened at %v", c.UpdateRound, c.UpdateOpenedAt)
+	})
+	if r.fault == "replacement-unpushed-old-hold" && r.fixture == "due" {
+		r.unpushedHoldKept(s)
+	}
+	discarded := false
+	s.await(time.Duration(upgradeRoundGraceMinutes)*time.Minute+5*time.Minute, "a replacement pod on the new image", func() (bool, string) {
+		gone := r.podGone(s, r.pod1)
+		if gone && r.fault == "replacement-loses-the-pushed-work" && !discarded {
+			r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
+			discarded = true
+			s.note("control replacement-loses-the-pushed-work: origin's %s is set back to %s once pod %s is gone, so the replacement's workspace gets no pushed commit",
+				claim.IssueBranch(r.issue), r.origin.branch, r.pod1.UID)
+		}
+		pods := r.livePods(s, r.issue)
+		if gone && len(pods) == 1 && pods[0].UID != r.pod1.UID && pods[0].Phase == string(corev1.PodRunning) &&
+			slices.Contains(pods[0].Images, r.images[1]) {
+			r.pod2 = pods[0]
+			return true, pods[0].UID
+		}
+		return false, fmt.Sprintf("pods: %+v", pods)
+	})
+	suspendedAt := r.requireKubeReplacement(s, firstOp, r.pod1)
+	if suspendedAt.Before(deadline) {
+		s.fail("the daemon replaced pod %s at %s, before the round's bound %s, while the task's turn still ran in it and no worker had answered",
+			r.pod1.UID, suspendedAt, deadline)
+	}
+	if r.fault == "replacement-unpushed-old-hold" {
+		if r.kubeCalls.count("exec") == 0 {
+			s.fail("the hold control's all-pushed case replaced pod %s without the old read", r.pod1.UID)
+		}
+		s.note("the same build with the old hold read pod %s, whose work is all on origin, and replaced it by %s", r.pod1.UID, r.pod2.UID)
+		return
+	}
+	if r.work2 != "" {
+		r.assertAbsentFromOrigin(s, r.work2)
+	}
+	r.snapshot(s, "replacement")
+	r.noInspection(s)
+	s.note("Kubernetes suspended pod %s at %s, at the bound %s of round %s, while the task's first turn still ran and local commit %q was not on origin; pod %s runs %s",
+		r.pod1.UID, suspendedAt.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339), round, r.work2, r.pod2.UID, r.images[1])
+}
+
+func (r *upgradeRun) unpushedHoldKept(s *upgradeStep) {
+	const marker = "control replacement-unpushed-old-hold reached its guard"
+	s.await(time.Duration(upgradeRoundGraceMinutes)*time.Minute+4*upgradeTick, "the due replacement to read and hold the unpushed commit", func() (bool, string) {
+		raw, err := os.ReadFile(filepath.Join(r.evidence, "boot-2", "daemon.log"))
+		if err != nil {
+			s.fail("read the replacement operation's log: %v", err)
+		}
+		for _, line := range loggedMessages(r.t, string(raw[:bytes.LastIndexByte(raw, '\n')+1]), marker) {
+			if line["pod"] == r.pod1.UID && strings.Contains(fmt.Sprint(line["unpushed"]), r.work2) {
+				return true, r.pod1.UID
+			}
+		}
+		return false, r.pod1.UID
+	})
+	if r.podGone(s, r.pod1) || r.kubeCalls.count("exec") == 0 {
+		s.fail("the unpushed-work hold control did not keep the original pod after it read it")
+	}
+	s.fail("the old unpushed-work hold kept %s after it found the unpushed local commit %s", r.pod1.UID, r.work2)
+}
+
+func (r *upgradeRun) resumedOnItsOwn(s *upgradeStep) {
+	var turn *upgradeRequest
+	s.await(8*time.Minute, "the implementer's first turn in the replacement pod with no prompt", func() (bool, string) {
+		for _, req := range r.model.since(r.replacedMark, "implementer") {
+			if id, _, _ := r.model.output(req.seq); req.opensTurn() && strings.HasPrefix(id, "upgrade_verify_") {
+				turn = req
+				return true, req.file
+			}
+		}
+		return false, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s, r.issue), r.claimLine())
+	})
+	r.model.let()
+	if len(r.report.PersonActs) > 0 {
+		s.fail("a person acted on the task in the run: %v", r.report.PersonActs)
+	}
+	if !turn.carries(r.commit1Call) {
+		s.fail("the implementer's turn in the replacement pod (%s) carries none of its earlier turns: it did not resume in its session", turn.file)
+	}
+	session, _ := r.listed(r.implementer)["session"].(string)
+	if session != r.session {
+		s.fail("the daemon lists the implementer's session %q after the replacement, where it was %q", session, r.session)
+	}
+	if pods := r.livePods(s, r.issue); len(pods) != 1 || pods[0].UID != r.pod2.UID || r.pod2.UID == r.pod1.UID {
+		s.fail("the task runs in %+v, where the replacement pod %s alone is wanted in place of %s", pods, r.pod2.UID, r.pod1.UID)
+	}
+	var out string
+	s.await(5*time.Minute, "the result of the read of the replacement pod's workspace", func() (bool, string) {
+		id, text, ok := r.model.output(turn.seq)
+		out = text
+		return ok, fmt.Sprintf("request #%d, call %q", turn.seq, id)
+	})
+	r.report.Work["afterReplacement"] = out
+	if !outputHolds(out, r.work1) {
+		s.fail("the replacement pod's workspace does not hold the pushed commit %s: %q", r.work1, out)
+	}
+	unpushed := "none was made"
+	if r.work2 != "" {
+		unpushed = "not in the replacement workspace"
+		if outputHolds(out, r.work2) {
+			unpushed = "in the replacement workspace"
+		}
+	}
+	r.taskKept(s)
+	r.noInspection(s)
+	r.snapshot(s, "resumed")
+	issue, _ := r.issueRecord()
+	r.report.Compared = []upgradeCompared{
+		{"pod", r.pod1.UID + " on " + r.images[0], r.pod2.UID + " on " + r.images[1]},
+		{"task", fmt.Sprintf("%s in %s at generation %d", r.issue, phase.Implementing, r.generation),
+			fmt.Sprintf("%s in %s at generation %d", issue.Key, issue.Phase, issue.Generation)},
+		{"session", r.session, session},
+		{"first turn after the replacement", "call " + r.commit1Call + " in the first turn", filepath.Base(turn.file) + " carries call " + r.commit1Call},
+		{"pushed commit", r.work1 + " on origin's " + claim.IssueBranch(r.issue), r.work1 + " in the replacement workspace"},
+		{"unpushed local commit", r.work2, unpushed},
+		{"request", r.ask + " open on the person's turn", r.ask + " open on the person's turn"},
+	}
+	for _, c := range r.report.Compared {
+		s.note("%s: before %s; after %s", c.What, c.Before, c.After)
+	}
+}
+
 func (r *upgradeRun) noController(s *upgradeStep) {
 	requests, launches := r.model.since(0, upgradeControllerTurns...), r.launches(r.controller)
 	if len(requests) > 0 || launches > 0 {
@@ -987,6 +1169,9 @@ func (r *upgradeRun) noController(s *upgradeStep) {
 	}
 	s.note("the project's controller %s sent no model request and was never launched; the person's acts the run made: %v",
 		r.controller, r.report.PersonActs)
+	if r.report.Trigger != "" {
+		s.note("the update request: %s", r.report.Trigger)
+	}
 }
 
 func (r *upgradeRun) livePods(s *upgradeStep, issue string) []upgradePod {
@@ -1164,9 +1349,13 @@ func (r *upgradeRun) assertDirtyTrackedFile(s *upgradeStep, pod upgradePod) {
 }
 
 func (r *upgradeRun) makeLocalCommit(s *upgradeStep, pod upgradePod) string {
-	commit := r.podExec(s, pod, `printf '%s\n' 'not on origin' > automatic-upgrade-local-only.txt
+	return r.makeLocalCommitIn(s, pod, "automatic-upgrade-local-only.txt")
+}
+
+func (r *upgradeRun) makeLocalCommitIn(s *upgradeStep, pod upgradePod, file string) string {
+	commit := r.podExec(s, pod, `printf '%s\n' 'not on origin' > "$1"
 	jj --config user.name=Fixture --config user.email=fixture@example.invalid commit -m 'Local work for the lifecycle proof' >&2
-	jj log --no-graph --limit 1 -r @- -T commit_id`)
+	jj log --no-graph --limit 1 -r @- -T commit_id`, file)
 	r.assertLocalCommit(s, pod, commit)
 	return commit
 }

@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -752,6 +752,10 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
+ 
+ func (s *supervision) replacementDue(issue, round, operation string, at time.Time, ended *roundEnd) func(context.Context) error {
+ 	return func(ctx context.Context) error {
++		if !controlControllerScheduled(round) {
++			s.log.Info("control replacement-waits-for-the-controller holds the replacement until the project controller schedules it", "issue", issue, "round", round)
++			return fmt.Errorf("%w: control replacement-waits-for-the-controller: the project controller has not scheduled round %s", errReplacementNotDue, round)
++		}
+ 		current, err := s.readReplacementEligibility(ctx, issue, round, at)
+ 		if err != nil {
+ 			return err
+diff --git a/packages/daemon/internal/daemon/control_controller_schedule.go b/packages/daemon/internal/daemon/control_controller_schedule.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/control_controller_schedule.go
+@@ -0,0 +1,7 @@
++package daemon
++
++import "os"
++
++func controlControllerScheduled(round string) bool {
++	return round != "" && os.Getenv("LEGION_E2E_UPGRADE_CONTROLLER_SCHEDULED") == round
++}

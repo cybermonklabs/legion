@@ -12,8 +12,9 @@ func upgradeStepPlan(fixture, fault string) []string {
 	switch {
 	case fixture == "ordinary":
 		plan = append(plan, "ordinary-image-drift-keeps-the-pod")
-	case fault == "replacement-dirty-old-hold" && fixture == "published":
-		return append(plan, "replace-the-published-pod")
+	case fault == "replacement-dirty-old-hold" && fixture == "published",
+		fault == "replacement-unpushed-old-hold" && fixture == "due-pushed":
+		return append(plan, "replace-the-"+fixture+"-pod")
 	case fixture == "stale":
 		plan = append(plan, "replace-the-stale-pod")
 	default:
@@ -28,7 +29,7 @@ func upgradeStepPlan(fixture, fault string) []string {
 
 func TestEveryPositiveUpgradeCaseEndsWithTheControllerAndCheckoutChecks(t *testing.T) {
 	t.Parallel()
-	for _, fixture := range []string{"published", "dirty", "unpushed", "ordinary", "stale", "turn", "background"} {
+	for _, fixture := range []string{"published", "dirty", "unpushed", "ordinary", "stale", "turn", "background", "due", "due-pushed"} {
 		plan := upgradeStepPlan(fixture, "")
 		if got := plan[max(0, len(plan)-2):]; !slices.Equal(got, []string{"no-controller-took-a-turn", "no-checkout-records"}) {
 			t.Errorf("the %s case ends with %v, want the controller check and then the checkout check: %v", fixture, got, plan)

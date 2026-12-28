@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -2291,6 +2291,10 @@ func (m *Machine) leaveRound(ctx context.Context) error {
+ 		return err
+ 	}
+ 	m.clearUpdate()
++	if m.claim.Pending != nil {
++		m.log.Info("control replacement-loses-the-task dropped the task the round cut off", "task", m.claim.Pending.ID)
++		m.claim.Pending = nil
++	}
+ 	if err := m.persist(ctx); err != nil {
+ 		return err
+ 	}
