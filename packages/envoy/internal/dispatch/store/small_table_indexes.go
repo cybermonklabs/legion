@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 )
@@ -10,8 +9,8 @@ type tableIndex struct{ table, name, on, why string }
 
 // smallTableIndexFiles names, for each relation that holds less than 16 MB in production, the one migration that builds
 // its indexes. A plain build holds up the writers of one relation for a moment, while a concurrent one waits for every
-// older transaction of the database. The indexes of issue_external_links have a file each, so that its writers wait for
-// one build at a time.
+// older transaction of the database. issue_external_links is small too, but its builds run a regular expression over
+// every row, which takes seconds, so they are concurrent (RepositoryLinkIndexMigrations).
 var smallTableIndexFiles = map[string]string{
 	"branch_commits":            "20261227134601_branch_commits_sha",
 	"commit_holds":              "20261227134602_commit_holds_commits",
@@ -24,9 +23,6 @@ var smallTableIndexFiles = map[string]string{
 	"merge_bot_staging_pushes":  "20261227134614_merge_bot_staging_pushes_run",
 	"merge_bot_stagings":        "20261225193812_merge_bot_stagings_indexes",
 	"merge_window_merge_groups": "20261227134618_merge_window_merge_groups_pull_request",
-
-	"issue_external_links_repository_project": "20261227134624_issue_external_links_repository_project",
-	"issue_external_links_item":               "20261227134625_issue_external_links_item",
 }
 
 func smallTableIndexes() []tableIndex {
@@ -57,11 +53,7 @@ func smallTableIndexes() []tableIndex {
 			indexes = append(indexes, link.tableIndex())
 		}
 	}
-	return append(indexes, tableIndex{
-		"issue_external_links", "issue_external_links_item",
-		"((" + GitHubItemOfLink("url") + "))\n    where " + GitHubItemOfLink("url") + " is not null",
-		"Each settled pull request asks which issues link it, and must not read every link for that.",
-	})
+	return indexes
 }
 
 const smallTableIndexHeader = `-- The table holds less than 16 MB in production, so this build holds up its writers for a moment only. A concurrent
@@ -74,7 +66,7 @@ func SmallTableIndexMigrations() []RowSecurityMigration {
 	files := map[string]*RowSecurityMigration{}
 	reasons := map[string]string{}
 	for _, index := range smallTableIndexes() {
-		name := cmp.Or(smallTableIndexFiles[index.name], smallTableIndexFiles[index.table])
+		name := smallTableIndexFiles[index.table]
 		file := files[name]
 		if file == nil {
 			file = &RowSecurityMigration{Name: name, Up: smallTableIndexHeader, Down: "set local lock_timeout = '500ms';\n"}

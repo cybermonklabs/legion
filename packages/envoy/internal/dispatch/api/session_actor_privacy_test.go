@@ -432,7 +432,8 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			bare := httptest.NewRecorder()
-			row.write(bare, httptest.NewRequest(http.MethodGet, "/", nil))
+			request := httptest.NewRequest(http.MethodGet, "/", nil)
+			row.write(bare, request.WithContext(withHeldViewer(request.Context(), model.Viewer{Open: true})))
 			for _, viewer := range []model.Viewer{{Open: true}, {Open: true, AnyPrivate: true, Sees: []string{brokerTestProject, privateTestProject}}} {
 				if got := send(viewer, "", row.write); got.Code != row.status || got.Body.String() != bare.Body.String() || got.Header().Get("Content-Length") != bare.Header().Get("Content-Length") {
 					t.Errorf("a reader of every actor gets %d %s, want the handler's own %s", got.Code, got.Body, bare.Body)

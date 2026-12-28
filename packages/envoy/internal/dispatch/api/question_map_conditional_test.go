@@ -1429,16 +1429,16 @@ func TestACopysTagMovesWithItsSourceWhicheverCommitsFirst(t *testing.T) {
 	})
 }
 
-// TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder: both writes lock the copy's row of artifacts.
-// A rename changes ref_key, a unique key, and a retraction stamps a revision of the document, for which
-// question_document_bump holds that row FOR KEY SHARE.
+// TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder: both writes first lock the node of the copy's
+// block. A rename locks each node whose keys come from the document, and a retraction's row takes its keys from that node,
+// which it holds FOR KEY SHARE.
 func TestACopysRetractionAndItsDocumentsRenameInvalidateItsTagInEitherOrder(t *testing.T) {
 	t.Parallel()
 	srv := newConditionalQuestionMapServer(t, testServerOptions{})
 	db := srv.database
 	handler := srv.handler
 
-	runTwoConnsOnOneRow(t, db, "artifacts", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
+	runTwoConnsOnOneRow(t, db, "graph_nodes", func(t *testing.T) (func(context.Context, pgx.Tx) error, func(context.Context, pgx.Tx) error, func() string, func(string)) {
 		issue := qmCreateIssue(t, handler, db, "RORDER", "Retract vs rename", "# Src")
 		srcAsk := uuid.NewString()
 		seedExec(t, db, "srcAsk", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q?', $3::uuid, 'sq1')`, srcAsk, issue.Key, issue.PrimaryArtifactID)

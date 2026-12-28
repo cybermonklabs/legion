@@ -1490,7 +1490,7 @@ func loadStoreNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		return err
 	}
 	visibility := VisibleRow("graph_nodes", "$4") + readable
-	if kind == graphstore.KindSession {
+	if kind == graphstore.KindSession && !access.SeesEveryRow(*who.Viewer) {
 		visibility += ` and ` + sessionSourceVisibility("graph_nodes.id")
 	}
 	rows, err := q.Query(ctx, `
@@ -1622,7 +1622,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null,
-		       a.issue_key is not null or a.session_id is null or `+visibleSessionParent("a.session_id", "$2")+`
+		       a.issue_key is not null or a.session_id is null or `+visibleSessionParent("a.session_id", "$2", who)+`
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v

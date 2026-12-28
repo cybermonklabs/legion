@@ -43,8 +43,18 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
+	stored, err := l.storedKeysSQL(name)
+	if err != nil {
+		return "", err
+	}
+	body.WriteString(stored)
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	left := l.leftToFill(name)
+	if left != "" && !table.TargetOnly {
+		// Each update of a row that lacks its source rule alone runs this trigger. Where it names a column that the stamp
+		// reads, the other trigger has run before it.
+		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
+	}
 	if left != "" && table.TargetOnly {
 		body.WriteString("if " + left + " then\n")
 		for _, column := range l.KeyColumns(name) {
@@ -224,6 +234,34 @@ func (l RowSecurityList) unfilledRow(name, row string) string {
 		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
 	}
 	return unfilled
+}
+
+// storedKeysSQL gives a new row the complete keys of the row that is stored under its primary key. The insert then updates
+// that row, or leaves it, and the update stamps it where it changes what its keys come from. The lock is a statement of
+// its own, so that the read after it sees what a transaction that held the row left. Where that transaction deleted the
+// row, the new one is stored and needs keys of its own. Under repeatable read the lock could fail an insert that has
+// nothing to do, so there the stamp works the keys out.
+func (l RowSecurityList) storedKeysSQL(name string) (string, error) {
+	table := l[name]
+	if len(table.Upserted) == 0 {
+		return "", nil
+	}
+	if !table.TargetOnly {
+		return "", fmt.Errorf("row security: %s is Upserted and keeps more than its targets, which the stored row alone does not decide", name)
+	}
+	same := make([]string, len(table.Upserted))
+	for index, column := range table.Upserted {
+		same[index] = "held." + column + " = new." + column
+	}
+	row := "public." + name + " held where " + strings.Join(same, " and ")
+	var from, into []string
+	for _, column := range rowSecurityStoredColumns(l, name) {
+		from, into = append(from, "held."+column.Name), append(into, "new."+column.Name)
+	}
+	return "if tg_op = 'INSERT' and current_setting('transaction_isolation') = 'read committed' then\n  perform 1 from " + row +
+		" for key share;\n  if found then\n    select " + strings.Join(from, ", ") + " into " + strings.Join(into, ", ") + " from " + row +
+		" and not (" + l.unfilledRow(name, "held") + ")\n      and array_position(held." + table.TargetColumn() +
+		", null) is null and array_position(held.copied_project_keys, null) is null;\n    if found then return new; end if;\n  end if;\nend if;\n", nil
 }
 
 // unfilledKeys is whether a row lacks what the rows that name it take their own targets from.

@@ -136,7 +136,7 @@ The three share one module, which pins their dependency versions, and one image;
   A Going request takes no lock on its posts: none stands at its insert, and a post whose keys change updates its request.
   A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
   The stamp of a link starts with a short way (`store/row_security_stamp_plain.go`): a new row takes the project of its own item, and that of the item it names, at once where neither has an owner, a second project or a marker.
-  A new link to a row without keys stays without keys until the fill of its table begins: the full way would give it no targets either.
+  A new link to a row without keys stays without keys until the fill of its table, which gives it those of the full way.
   Every other row goes the full way, which finds the locks of the short way held in the same order.
   The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys; they search a block's id, which is its owner's, `#` and the block, as a range in byte order.
   A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
@@ -374,7 +374,8 @@ The three share one module, which pins their dependency versions, and one image;
   Where the key fill makes the item, it is the time of the stored head's last event.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`), and the creation of an issue claims the pull requests that hold its key there.
   Only a creation has to look, because no statement changes an issue's key, project or number.
-  A new link, and an issue that the head row itself names, claim it at once.
+  It also keeps each address that its words cite (`cited_addresses`), by which a new or removed link finds it.
+  The save of an issue or a link waits for these searches, so each takes an index, and neither function keeps a plan from the time when there were few items.
   A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
   The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.
   Retained claims add protection but never choose attribution.
@@ -404,7 +405,8 @@ The three share one module, which pins their dependency versions, and one image;
   Unset viewer settings admit no session group.
   Deploy reads and writes and delivery-settings reads retain their full-member admission.
   The delivery settings answer their configured names as they were typed, since a save sends back the whole form that was read; the time of the last GitHub event and the reconcile error are about no project that the server can name, so a caller who does not see every project gets neither.
-  Delivery timeline, measures and pipeline subscriptions refuse restricted members and end when an admitted reader becomes restricted; other live subscriptions retain their own admission.
+  `GET /ws/live` refuses a restricted member at the upgrade, since its event feed sends each socket the events of every project.
+  A member who becomes restricted while their socket is open loses the delivery timeline, measures and pipeline subscriptions, and keeps the others.
   Each change of access costs a live view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
   A view whose reader sees what it saw is not made again, since the access of every open socket is read anew every five seconds while a project is private.
   A reader whose access cannot be read waits for its retry, and no other reader waits for it.

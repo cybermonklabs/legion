@@ -1303,7 +1303,7 @@ func TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead(t *testing.T) {
 	private := rig.issue(t, privateTestProject, "A private run", nil)
 	public := rig.issue(t, brokerTestProject, "A run the limited member sees", nil)
 	rig.makePrivate(t)
-	seedMember(t, rig.database, rig.deps, limited, string(model.MemberRestricted), brokerTestProject)
+	seedMember(t, rig.database, rig.deps, limited, string(model.MemberFull), "")
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	dial := func(t *testing.T) *socketClient {
@@ -1311,7 +1311,10 @@ func TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead(t *testing.T) {
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=limited-record-sight", asUser(limited)).
 			servedBy(rig.database).read()
 	}
-	live := dial(t)
+	// GET /ws/live refuses a member who is limited already.
+	live, resuming := dial(t), dial(t)
+	seedMember(t, rig.database, rig.deps, limited, string(model.MemberRestricted), brokerTestProject)
+	rig.served.socketAccess.Invalidate()
 	since := subscribeEvents(t, live, "events", nil)
 
 	hiddenStep := writeSignedSightStep(t, rig, privateTestProject, private)
@@ -1377,11 +1380,10 @@ func TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead(t *testing.T) {
 	}
 	t.Run("live", func(t *testing.T) { check(t, readSocket(t, live)) })
 	t.Run("resumed", func(t *testing.T) {
-		client := dial(t)
-		if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+		if start := subscribeEventsStart(t, resuming, "events", &since); !start.ReplayComplete {
 			t.Fatalf("the resumed read did not replay committed positions: %+v", start)
 		}
-		check(t, readSocket(t, client))
+		check(t, readSocket(t, resuming))
 	})
 	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		t.Run(route, func(t *testing.T) {

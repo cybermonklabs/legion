@@ -10,7 +10,7 @@ begin
         grant select (copied_owner_required, copied_parties, copied_project_keys, head_ref, head_sha, number, read_via,
             repo, source_rule_required, target_owner_required, target_parties, target_project_keys, words_unread)
             on public.pull_request_item_heads to dispatch_reader;
-        grant select (copied_owner_required, copied_parties, copied_project_keys, first_unread_at, item_claim_issue_keys,
+        grant select (cited_addresses, copied_owner_required, copied_parties, copied_project_keys, first_unread_at, item_claim_issue_keys,
             item_claims_gone_since, item_claims_retry_after, item_claims_unread, item_own_claimed,
             item_words_unread, number, own_claims_unread, own_inputs, own_issue_keys, own_words_owed_head,
             own_words_unread, repo, source_rule_required, target_owner_required, target_parties,

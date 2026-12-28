@@ -359,6 +359,90 @@ func TestGoingPullRequestEnrichmentRetainsUnreadAndKnownCopyProtection(t *testin
 	}
 }
 
+// TestACopyOfUnreadWordsIsForAReaderOfEveryProject: a visible issue links a pull request whose words Dispatch has not
+// read, so they can name any project. The run of the command bar and the carried result that copied it are read by a
+// member who sees every project, and not once one is hidden from them. Control: let existingProjects leave out
+// store.EveryProjectTarget, and that member still reads both.
+func TestACopyOfUnreadWordsIsForAReaderOfEveryProject(t *testing.T) {
+	requireRelationshipSnapshotDatabase(t)
+	f := newItemConsumerFixture(t)
+	const number = 7106
+	issue := createdIssue(t, "file the work of an unread pull request", f.send(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "ITEMOPEN", "title": "Work of an unread pull request", "force": true}, accessOwner)).Key
+	address := fmt.Sprintf("https://github.com/%s/pull/%d", itemConsumerRepo, number)
+	seedExec(t, f.database, "store a pull request with unread words", `insert into pull_request_heads
+		(repo,number,head_sha,head_ref,base_ref,state,issue_key,attribution_source,attribution_complete,title,url,event_at,checked_at)
+		values($1,$2,$3,'work','main','open',$4,'external_link',true,'Unread work',$5,$6,$6)`,
+		itemConsumerRepo, number, formerB, issue, address, f.at)
+	seedExec(t, f.database, "store its former head", `insert into pull_request_former_heads(repo,number,head_sha,event_at) values($1,$2,$3,$4)`,
+		itemConsumerRepo, number, formerA, f.at)
+	seedExec(t, f.database, "link it from the visible issue", `insert into issue_external_links(issue_key,url,kind) values($1,$2,'url')`, issue, address)
+	f.settleClaims(t)
+
+	served := directServer(f.deps)
+	caller, system := model.BrowserActor(accessFull), store.WithSystemWork(t.Context())
+	question, err := served.recordGoingRequest(system, caller, "ITEMOPEN", "Which pull request does this work have?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.deps.Store = storetest.Request(t, f.database)
+	hit := going.Hit{Kind: "issue", ID: issue, Href: "/issues/" + issue}
+	texts, err := served.goingBodies(question.ID, caller)(served.requestContext(t.Context()), []going.Hit{hit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := texts[hit.Key()].Fields
+	if !strings.Contains(words, fmt.Sprintf("#%d", number)) {
+		t.Fatalf("the run copied %q, want the pull request in it", words)
+	}
+	if _, err := appendGoingEvent(system, f.database.Pool, question.ID, going.Text(words)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endGoingRun(system, f.database.Pool, question.ID, going.End(1, 1)); err != nil {
+		t.Fatal(err)
+	}
+
+	uploadDocument(t, f.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+	requireTaken(t, "record the source pass", f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+		resultBody("k1", "pass", formerA, map[string]any{"role": "", "run": "go test source.go"}), accessFull), http.StatusCreated)
+	carry := f.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/result-carries",
+		map[string]any{"check": "k1", "commit": formerB, "carried_from": formerA, "reason": carryReason}, accessFull)
+	requireTaken(t, "carry the pass between the pull request's heads", carry, http.StatusCreated)
+	carried := decodeBody[recordedResult](t, carry).Result.ID
+
+	for table, id := range map[string]string{"going_requests": question.ID, "check_results": carried} {
+		var copied []string
+		if err := f.database.Pool.QueryRow(t.Context(), `select copied_project_keys from `+table+` where id=$1::uuid`, id).Scan(&copied); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(copied)
+		if want := []string{store.EveryProjectTarget, "ITEMOPEN"}; !slices.Equal(copied, want) {
+			t.Errorf("the copy in %s keeps the projects %q, want %q", table, copied, want)
+		}
+	}
+	requireCopies := func(when string, shown bool) {
+		t.Helper()
+		status := http.StatusNotFound
+		if shown {
+			status = http.StatusOK
+		}
+		if run := f.send(t, http.MethodGet, "/api/v2/going-requests/"+question.ID+"/stream", nil, accessFull); run.Code != status {
+			t.Errorf("%s: the run answers %d %s, want %d", when, run.Code, run.Body, status)
+		}
+		checks := f.send(t, http.MethodGet, "/api/v2/issues/"+issue+"/checks?at="+formerB, nil, accessFull)
+		requireTaken(t, when+": read the checks", checks, http.StatusOK)
+		if strings.Contains(checks.Body.String(), carried) != shown {
+			t.Errorf("%s: the checks show the carried result: %t, want %t: %s", when, !shown, shown, checks.Body)
+		}
+	}
+	requireCopies("while every project is public", true)
+	f.makePrivate(t, "ITEMHIDE")
+	requireCopies("once a project is hidden", false)
+	wantStatus(t, "show the member the private project", f.send(t, http.MethodPut,
+		"/api/v2/projects/ITEMHIDE/access/persons/"+accessFull, nil, accessOwner), http.StatusOK)
+	requireCopies("with every project in sight again", true)
+}
+
 func TestDeliveryLiveReadersOmitAdditionalHiddenPullRequestClaims(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)

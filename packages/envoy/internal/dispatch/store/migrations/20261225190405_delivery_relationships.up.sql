@@ -35,9 +35,9 @@
 --
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
-lock table only delivery_pull_requests, only deploys, only pull_request_deploys, only merge_bot_judgements,
-    only merge_bot_outcome_claims, only merge_bot_staging_claims, only merge_bot_tree_claims, only merge_window_queues,
-    only merge_bot_queue_reads
+lock table delivery_pull_requests, deploys, pull_request_deploys, merge_bot_judgements,
+    merge_bot_outcome_claims, merge_bot_staging_claims, merge_bot_tree_claims, merge_window_queues,
+    merge_bot_queue_reads
 in share row exclusive mode nowait;
 alter table delivery_pull_requests
     add constraint delivery_pull_requests_deploy_id_fkey foreign key (deploy_id) references deploys (id) not valid;

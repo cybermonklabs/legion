@@ -84,36 +84,39 @@ func TestALimitedMemberReadsAndReplacesWhoKeptAndAnswered(t *testing.T) {
 		}
 	}
 
-	ask := createChangeableAsk(t, f.handler, issue)
-	var answeredAt *string
-	for _, answer := range []struct{ login, selected string }{{accessFull, "Ship"}, {accessRestricted, "Hold"}} {
-		answered := answerAskForChange(t, f.handler, ask.ID, answer.login, answer.selected, answeredAt)
-		if answered.Answer == nil {
-			t.Fatalf("the answer of %s left the ask without one", answer.login)
-		}
-		at := timestampValue(answered.Answer.At)
-		answeredAt = &at
-		for _, reader := range []string{accessRestricted, accessOwner} {
-			response := f.send(t, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, reader)
-			requireTaken(t, "read the ask as "+reader, response, http.StatusOK)
-			if read := decodeBody[answerHistoryRead](t, response).Ask; read.Answer == nil || read.Answer.User != answer.login {
-				t.Errorf("after the answer of %s, %s reads the answer %+v, want it from %[1]s", answer.login, reader, read.Answer)
+	// Only the person who gave an answer may change it, so each of the two changes an answer of their own.
+	for _, login := range []string{accessFull, accessRestricted} {
+		ask := createChangeableAsk(t, f.handler, issue)
+		var answeredAt *string
+		for _, selected := range []string{"Ship", "Hold"} {
+			answered := answerAskForChange(t, f.handler, ask.ID, login, selected, answeredAt)
+			if answered.Answer == nil {
+				t.Fatalf("the answer of %s left the ask without one", login)
 			}
-			entries := decisionsOf(reader).Entries
-			index := slices.IndexFunc(entries, func(entry decisionEntry) bool {
-				return entry.Node == decisionEntryNode{Kind: graphstore.KindAsk, ID: ask.ID}
-			})
-			if index < 0 {
-				t.Fatalf("after the answer of %s, %s reads the entries %+v, want the ask among them", answer.login, reader, entries)
+			at := timestampValue(answered.Answer.At)
+			answeredAt = &at
+			for _, reader := range []string{accessRestricted, accessOwner} {
+				response := f.send(t, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, reader)
+				requireTaken(t, "read the ask as "+reader, response, http.StatusOK)
+				if read := decodeBody[answerHistoryRead](t, response).Ask; read.Answer == nil || read.Answer.User != login {
+					t.Errorf("after the answer %s of %s, %s reads the answer %+v, want it from %[2]s", selected, login, reader, read.Answer)
+				}
+				entries := decisionsOf(reader).Entries
+				index := slices.IndexFunc(entries, func(entry decisionEntry) bool {
+					return entry.Node == decisionEntryNode{Kind: graphstore.KindAsk, ID: ask.ID}
+				})
+				if index < 0 {
+					t.Fatalf("after the answer %s of %s, %s reads the entries %+v, want the ask among them", selected, login, reader, entries)
+				}
+				if entry := entries[index]; entry.AnsweredBy == nil || *entry.AnsweredBy != login ||
+					entry.DecidedBy == nil || *entry.DecidedBy != (decisionDecider{Kind: graphstore.KindPerson, ID: login}) {
+					t.Errorf("after the answer %s of %s, %s reads the entry answered by %v and decided by %+v, want both %[2]s", selected, login, reader, entry.AnsweredBy, entry.DecidedBy)
+				}
 			}
-			if entry := entries[index]; entry.AnsweredBy == nil || *entry.AnsweredBy != answer.login ||
-				entry.DecidedBy == nil || *entry.DecidedBy != (decisionDecider{Kind: graphstore.KindPerson, ID: answer.login}) {
-				t.Errorf("after the answer of %s, %s reads the entry answered by %v and decided by %+v, want both %[1]s", answer.login, reader, entry.AnsweredBy, entry.DecidedBy)
-			}
-		}
-		for _, relation := range []string{graphstore.TupleAnsweredBy, graphstore.TupleDecidedBy} {
-			if got, want := standing(graphstore.KindAsk, ask.ID, relation), []string{"person/" + answer.login}; !slices.Equal(got, want) {
-				t.Errorf("after the answer of %s, %s names %q, want %q", answer.login, relation, got, want)
+			for _, relation := range []string{graphstore.TupleAnsweredBy, graphstore.TupleDecidedBy} {
+				if got, want := standing(graphstore.KindAsk, ask.ID, relation), []string{"person/" + login}; !slices.Equal(got, want) {
+					t.Errorf("after the answer %s of %s, %s names %q, want %q", selected, login, relation, got, want)
+				}
 			}
 		}
 	}
@@ -214,7 +217,7 @@ func TestALinkListNamesEachPersonToALimitedMemberOfItsItem(t *testing.T) {
 		for _, end := range []string{"", "#b-" + text.EncodeBlockID("d1")} {
 			for _, version := range []string{"v1", "v2"} {
 				path := func(issue string) string {
-					return "/api/" + version + "/references?from=" + url.QueryEscape("dispatch://"+issue+"/choices-md"+end)
+					return "/api/" + version + "/references?from=" + url.QueryEscape("dispatch://"+issue+"/artifact/choices-md"+end)
 				}
 				response := f.send(t, http.MethodGet, path(seen), nil, reader.login)
 				requireTaken(t, reader.login+" reads "+path(seen), response, http.StatusOK)

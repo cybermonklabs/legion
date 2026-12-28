@@ -1,4 +1,4 @@
--- The read login reads a column only where a migration grants it by name.
+-- Named graph and repository target grants for operators follow the row policies.
 set local lock_timeout = '500ms';
 do $$
 begin

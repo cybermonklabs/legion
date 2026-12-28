@@ -463,6 +463,12 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 	rig := &liveSocketRig{url: "ws" + strings.TrimPrefix(liveServer.URL, "http") + "/ws/live", database: f.database}
 	at := time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC)
 	for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
+		if login == accessRestricted {
+			if status := rig.refusedBuild(t, "dev", asUser(login)); status != http.StatusForbidden {
+				t.Errorf("unconfigured live delivery upgrade of a limited member = %d, want 403", status)
+			}
+			continue
+		}
 		client := rig.dialBuild(t, "dev", asUser(login))
 		func() {
 			defer client.conn.Close()
@@ -472,10 +478,6 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 				livePipelineView(&at),
 			} {
 				client.send(t, deliverySubscribe(view.Kind, view))
-				if login == accessRestricted {
-					client.refusal(t, view.Kind, "RESTRICTED_MEMBER")
-					continue
-				}
 				client.refusal(t, view.Kind, "DELIVERY_NOT_CONFIGURED")
 			}
 			for _, test := range []struct {

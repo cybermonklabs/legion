@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -839,7 +840,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 
 	if input.ExternalLinks != nil {
-		if err := writeExternalLinks(ctx, tx, key, *input.ExternalLinks); err != nil {
+		if err := writeExternalLinks(ctx, tx, key, before.ExternalLinks, *input.ExternalLinks); err != nil {
 			return issueWriteResult{}, err
 		}
 		changed = true
@@ -1421,17 +1422,28 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 	return nil
 }
 
-func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
-	urls := make([]string, len(links))
-	kinds := make([]string, len(links))
-	for index, link := range links {
-		urls[index] = link.URL
-		kinds[index] = cmp.Or(link.Kind, "url")
+// writeExternalLinks writes only the links that differ from held. Each written link marks the pull requests that it claims, and
+// the request settles their items one by one.
+func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, held, links []model.ExternalLink) error {
+	gone := make(map[string]string, len(held))
+	for _, link := range held {
+		gone[link.URL] = link.Kind
+	}
+	var urls, kinds []string
+	for _, link := range links {
+		kind := cmp.Or(link.Kind, "url")
+		if gone[link.URL] == kind {
+			delete(gone, link.URL)
+			continue
+		}
+		urls, kinds = append(urls, link.URL), append(kinds, kind)
 	}
 	taken := ""
 	if err := store.RunWrite(ctx, tx, func(write *store.WriteBatch) error {
-		write.Queue("", `delete from issue_external_links where issue_key = $1`, key)
-		if len(links) > 0 {
+		if len(gone) > 0 {
+			write.Queue("", `delete from issue_external_links where issue_key = $1 and url = any($2)`, key, slices.Sorted(maps.Keys(gone)))
+		}
+		if len(urls) > 0 {
 			write.Queue("", `
 				with written as (
 					insert into issue_external_links (issue_key, url, kind)

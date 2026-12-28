@@ -121,7 +121,8 @@ type relationShape struct {
 
 var priorityListShapes = map[bool]map[string]relationShape{
 	false: {
-		"issues":                        {full: 1},
+		// A row looks its priority's source up, which it names only to a reader who sees that issue.
+		"issues":                        {full: 1, probes: 1},
 		"priority_members":              {full: 2, ranges: 1},
 		"artifacts":                     {full: 1},
 		"issue_resolved":                {full: 1},

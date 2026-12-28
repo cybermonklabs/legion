@@ -385,6 +385,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// SocketAccessClock is what the refresh of every socket's access runs on (startSocketAccessRefresh). Nil is Clock, as
+	// a deployment leaves it; a test that moves Clock sets another, or the refresh's timer counts among those that the
+	// test waits for.
+	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
@@ -1841,20 +1845,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 const liveSocketPattern = accesslog.LiveSocketRoute
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	viewed := func(w http.ResponseWriter, r *http.Request) {
-		r, _, _, err := s.liveSocketViewer(r)
-		if err != nil {
-			s.writeAuthenticationError(w, r, err)
-			return
-		}
-		s.refuseUnstorableParameters(liveSocketPattern, serve)(w, r)
-	}
-	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.trackTransactions(s.socketGate(liveSocketPattern, viewed)))
+	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.trackTransactions(s.socketGate(liveSocketPattern,
+		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
+			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
-// liveSocketViewer is the live socket's viewer read at its upgrade (liveSocketHandler). The
+// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
 // caller gate in front of it has resolved the caller (socketGate), and nothing behind it resolves
 // the caller again, so it observes the upgrade's time on authentication, signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer

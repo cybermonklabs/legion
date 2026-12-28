@@ -210,7 +210,11 @@ select
     end as words_unread,
     array(select r.issue_key from raw_own r
         where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
-    array(select distinct lower(c.url) from claim_words w cross join lateral unnest(w.cited_issues) c(url)
-        where not exists (select from public.issue_external_links known where lower(known.url) = lower(c.url))) as unlinked_addresses
+    array(select distinct lower(c.url) from (
+            select d.attribution_cited_issues as urls from deliveries d
+            union all
+            select array(select jsonb_array_elements_text(s.own_inputs->'inputs'->'CitedIssues')) from saved s
+            where jsonb_typeof(s.own_inputs->'inputs'->'CitedIssues') = 'array'
+        ) cited cross join lateral unnest(cited.urls) c(url) order by 1) as cited_addresses
 from decision dec`
 }

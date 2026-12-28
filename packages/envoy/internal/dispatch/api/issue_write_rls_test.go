@@ -1108,11 +1108,16 @@ func TestALimitedMembersSocketReadsNoPriorityOfAnIssueEvent(t *testing.T) {
 		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=issue-priority-test", asUser(login)).
 			servedBy(f.database).read()
 	}
+	// GET /ws/live refuses a member who is limited already.
+	seedMember(t, f.database, f.deps, accessRestricted, "full", "")
 	readers := []string{accessRestricted, accessFull}
-	live := map[string]*socketClient{}
+	live, resuming := map[string]*socketClient{}, map[string]*socketClient{}
+	for _, login := range readers {
+		live[login], resuming[login] = dial(t, login), dial(t, login)
+	}
+	seedMember(t, f.database, f.deps, accessRestricted, "restricted", "")
 	var since int64
 	for _, login := range readers {
-		live[login] = dial(t, login)
 		since = subscribeEvents(t, live[login], "events", nil)
 	}
 	const renamed = "Renamed for the socket"
@@ -1130,11 +1135,10 @@ func TestALimitedMembersSocketReadsNoPriorityOfAnIssueEvent(t *testing.T) {
 	for _, login := range readers {
 		t.Run(login+"/live", func(t *testing.T) { check(t, live[login], login) })
 		t.Run(login+"/resumed", func(t *testing.T) {
-			client := dial(t, login)
-			if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+			if start := subscribeEventsStart(t, resuming[login], "events", &since); !start.ReplayComplete {
 				t.Fatalf("the resumed read did not replay committed positions: %+v", start)
 			}
-			check(t, client, login)
+			check(t, resuming[login], login)
 		})
 	}
 }

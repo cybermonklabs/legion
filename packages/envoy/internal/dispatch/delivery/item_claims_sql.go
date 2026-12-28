@@ -36,6 +36,8 @@ create table public.pull_request_items (
     item_words_unread boolean not null default false,
     -- The keys that the words name and no issue has. An issue that is created later finds the pull request by them.
     unfound_issue_keys text[] not null default '{}',
+    -- Each address that the words cite, in lower case. A link that is made or removed later finds the pull request by them.
+    cited_addresses text[] not null default '{}',
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
@@ -53,6 +55,11 @@ alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
+-- The insert of an issue or a link waits for these searches, so no pending list may grow before them.
+create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (unfound_issue_keys)
+    with (fastupdate = off) where unfound_issue_keys <> '{}';
+create index pull_request_items_cited_addresses on public.pull_request_items using gin (cited_addresses)
+    with (fastupdate = off) where cited_addresses <> '{}';
 
 create table public.pull_request_item_heads (
     repo text not null,
@@ -101,16 +108,18 @@ $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
 returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
-    unlinked_addresses text[])
+    cited_addresses text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 ` + pullRequestItemClaimsQuery(storedItemClaimSources("p_repo", "p_number")) + `
 $$;
 
 create or replace function public.settled_pull_request_item_claims(p_repo text, p_number integer)
-returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[])
+returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
+    cited_addresses text[])
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     v_unstored text[];
+    v_uncited text[];
     c record;
 begin
     select * into c from public.pull_request_item_claims(p_repo, p_number);
@@ -119,17 +128,22 @@ begin
         except
         select unnest(i.unfound_issue_keys) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
     );
-    -- An issue that is being created finds a key that the item stores. It cannot find one that this transaction is about to
-    -- store, and a new link cannot find a cited address that it is about to store.
-    if v_unstored <> '{}' or c.unlinked_addresses <> '{}' then
+    v_uncited := array(
+        select unnest(c.cited_addresses)
+        except
+        select unnest(i.cited_addresses) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
+    );
+    -- An issue or a link that is being stored finds the keys and the addresses that the item stores. It cannot find one that
+    -- this transaction is about to store.
+    if v_unstored <> '{}' or v_uncited <> '{}' then
         ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
-        ` + store.SharedValueLocksSQL("issue_external_links", "c.unlinked_addresses") + `
+        ` + store.SharedValueLocksSQL("issue_external_links", "v_uncited") + `
         if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from public.issue_external_links l where lower(l.url) = any(c.unlinked_addresses)) then
+                or exists (select from public.issue_external_links l where lower(l.url) = any(v_uncited)) then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
         end if;
     end if;
-    return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys;
+    return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -141,12 +155,13 @@ declare
     v_own_claimed boolean;
     v_words_unread boolean;
     v_unfound text[];
+    v_cited text[];
 begin
     if v_repo is null or v_repo = '' or p_number is null or p_number < 1 then
         return;
     end if;
-    select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys
-    into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound
+    select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses
+    into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound, v_cited
     from public.settled_pull_request_item_claims(v_repo, p_number) c;
 
     update public.pull_request_heads h
@@ -157,8 +172,9 @@ begin
             or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
 
     update public.pull_request_items i
-    set unfound_issue_keys = v_unfound
-    where i.repo = v_repo and i.number = p_number and i.unfound_issue_keys is distinct from v_unfound;
+    set unfound_issue_keys = v_unfound, cited_addresses = v_cited
+    where i.repo = v_repo and i.number = p_number
+        and (i.unfound_issue_keys is distinct from v_unfound or i.cited_addresses is distinct from v_cited);
 
     update public.pull_request_items i
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,

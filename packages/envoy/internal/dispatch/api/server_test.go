@@ -275,6 +275,7 @@ type testServerOptions struct {
 	liveSocketAge                func() time.Duration
 	liveSocketClock              clock.Clock
 	liveSocketPingClock          clock.Clock
+	socketAccessClock            clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
 	liveKinds                    map[string]liveKind
@@ -608,6 +609,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.SearchItemsWorkerRuns = options.searchItemsWorkerRuns
 	deps.LiveSocketClock = options.liveSocketClock
 	deps.LiveSocketPingClock = options.liveSocketPingClock
+	deps.SocketAccessClock = options.socketAccessClock
+	if _, moved := options.clock.(interface{ Set(time.Time) }); moved && deps.SocketAccessClock == nil {
+		deps.SocketAccessClock = clocktest.Held()
+	}
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
 	test, isTest := t.(*testing.T)

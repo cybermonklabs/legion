@@ -51,10 +51,13 @@ func (s *server) repositoryUse(ctx context.Context, caller model.Actor, reposito
 		return refs.RepositoryUse{}, err
 	}
 	var use refs.RepositoryUse
+	if viewer.EveryProject {
+		return use, nil
+	}
 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
 		var err error
 		use, err = refs.ReadRepositoryUse(ctx, q, repository, viewer.Sees)
-		if err != nil || viewer.EveryProject || use.Hidden() {
+		if err != nil || use.Hidden() {
 			return err
 		}
 		now, renamed, err := store.RenamedRepository(ctx, q, refs.RepoKey(repository))
@@ -112,6 +115,8 @@ func BrowserRepositoryItemGate(deps Deps) func(string) RepositoryItemGate {
 	}
 }
 
+// repositoryItemUse reads nothing about the item for a full member who sees every project, since nothing is hidden from
+// them. A limited member who sees every project still gets only the pull requests of its issues.
 func (s *server) repositoryItemUse(ctx context.Context, caller model.Actor, repository string, item RepositoryItem) (RepositoryItemUse, error) {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -126,6 +131,9 @@ func (s *server) repositoryItemUse(ctx context.Context, caller model.Actor, repo
 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
 	if err != nil {
 		return RepositoryItemUse{}, err
+	}
+	if viewer.EveryProject && viewer.Open {
+		return RepositoryItemUse{EveryProject: true}, nil
 	}
 	var use RepositoryItemUse
 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {

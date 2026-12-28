@@ -431,11 +431,14 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	const member, session = "carol", "limited-member-unplaced-session"
 	storetest.CompleteSessionHistory(t, rig.database)
 	seedExec(t, rig.database, "the member's unplaced session", `insert into agent_sessions (id, person, seen_before) values ($1, $2, false)`, session, member)
-	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
-	rig.makePrivate(t)
+	seedMember(t, rig.database, rig.deps, member, "full", "")
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
+	// GET /ws/live refuses a member who is limited already.
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=limited-agent-mark-test", asUser(member)).servedBy(rig.database).read()
+	seedMember(t, rig.database, rig.deps, member, "restricted", brokerTestProject)
+	rig.makePrivate(t)
+	rig.served.socketAccess.Invalidate()
 	subscribeEvents(t, client, "events", nil)
 	const state = "/api/v1/me/agents/" + session + "/state"
 	marks := []struct {

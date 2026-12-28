@@ -99,9 +99,12 @@ func readRelationshipDeliveryView(t *testing.T, handler http.Handler, view Deliv
 
 func assertRelationshipDeliveryViewRefusal(t *testing.T, handler http.Handler, view DeliveryLiveView, login string) {
 	t.Helper()
-	client := subscribeRelationshipDeliveryView(t, handler, view, login)
-	defer client.conn.Close()
-	client.refusal(t, "delivery", "RESTRICTED_MEMBER")
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	rig := &liveSocketRig{url: "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/live"}
+	if status := rig.refusedBuild(t, "dev", asUser(login)); status != http.StatusForbidden {
+		t.Errorf("the socket of the %s view answers the limited member %s %d, want 403", view.Kind, login, status)
+	}
 }
 
 func (body groupsTimeline) parentAgents() map[string]string {

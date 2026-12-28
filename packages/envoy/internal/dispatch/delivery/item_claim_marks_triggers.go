@@ -230,7 +230,9 @@ begin
 end $$;
 
 create or replace function public.issue_external_links_item_claims() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
+set plan_cache_mode = force_custom_plan as $$
 declare
     v_urls text[];
     v_writes jsonb;
@@ -251,11 +253,7 @@ begin
     ), affected (repo, number) as (
         select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
-        select d.repo, d.number from public.delivery_pull_requests d
-        where exists (select from unnest(d.attribution_cited_issues) c(url) join urls on urls.url = lower(c.url))
-        union
-        select i.repo, i.number from public.pull_request_items i
-        where exists (select from jsonb_array_elements_text(i.own_inputs->'inputs'->'CitedIssues') c(url) join urls on urls.url = lower(c.url))
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and i.cited_addresses && v_urls
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -293,33 +291,37 @@ begin
             or d.attribution_body_trailer_keys && (select array_agg(key) from subtree)
             or d.attribution_commit_trailer_keys && (select array_agg(key) from subtree)
             or d.attribution_title_only_keys && (select array_agg(key) from subtree)
-            or exists (select from unnest(d.attribution_cited_issues) c(u) join direct_urls du on du.url = lower(c.u))
         union
         select item.repo, item.number from public.pull_request_items item
         where item.own_issue_keys && (select array_agg(key) from subtree)
             or item.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or item.unfound_issue_keys && (select array_agg(key) from subtree)
-            or exists (select from jsonb_array_elements_text(item.own_inputs->'inputs'->'CitedIssues') c(url)
-                join direct_urls du on du.url = lower(c.url))
+            or item.cited_addresses && (select array_agg(url) from direct_urls)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
 end $$;
 
 create or replace function public.issues_item_claims() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
+set plan_cache_mode = force_custom_plan as $$
 declare
     v_keys text[];
+    v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
+        -- No row names an issue before it exists. Only words do, and a pull request without an item is judged by them at each read.
         select array_agg(i.key) into v_keys from new_rows i;
-    else
-        select array_agg(distinct i.key) into v_keys from (
-            (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
-            union all
-            (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
-        ) i;
+        select jsonb_agg(jsonb_build_object('repo', i.repo, 'number', i.number)) into v_writes
+        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and i.unfound_issue_keys && v_keys;
+        perform public.maintain_pull_request_item_claims(v_writes);
+        return null;
     end if;
+    select array_agg(distinct i.key) into v_keys from (
+        (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
+        union all
+        (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
+    ) i;
     perform public.refresh_issue_pull_request_item_claims(v_keys);
     return null;
 end $$;
@@ -395,5 +397,6 @@ func itemClaimMarksTriggerDownSQL() string {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")
 		}
 	}
+	b.WriteString("drop trigger if exists pull_request_item_claim_marks_notify on public.pull_request_item_claim_marks;\n")
 	return b.String()
 }

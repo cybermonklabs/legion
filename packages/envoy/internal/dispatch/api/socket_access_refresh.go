@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -31,7 +32,7 @@ type socketOpenness struct {
 }
 
 func (s *server) startSocketAccessRefresh(ctx context.Context) {
-	ticker := clock.NewTicker(s.clock(), socketAccessRefreshInterval, false)
+	ticker := clock.NewTicker(cmp.Or(s.deps.SocketAccessClock, s.clock()), socketAccessRefreshInterval, false)
 	go func() {
 		defer ticker.Stop()
 		for {

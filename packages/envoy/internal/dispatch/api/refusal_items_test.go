@@ -385,11 +385,15 @@ func TestARefusalsTextNamesAnActorAsItsAnswerShowsIt(t *testing.T) {
 			})
 		}
 		t.Run(reader.login+"/claim", func(t *testing.T) {
+			holder := "session " + quotedSession
+			if !inside {
+				holder = "another session"
+			}
 			refused := dispatchRequest(t, rig.handler, http.MethodPost, at+"/claim", map[string]any{}, reader.login)
 			code, message := refusalOf(t, refused)
-			if refused.Code != http.StatusConflict || code != "ISSUE_CLAIMED" || !strings.Contains(message, " "+reader.named) ||
+			if refused.Code != http.StatusConflict || code != "ISSUE_CLAIMED" || !strings.HasPrefix(message, holder) ||
 				strings.Contains(refused.Body.String(), quotedSession) != inside || !inside && strings.Contains(refused.Body.String(), quotedSessionTitle) {
-				t.Errorf("the contested claim answered %d %s, want 409 ISSUE_CLAIMED that names %s", refused.Code, refused.Body, reader.named)
+				t.Errorf("the contested claim answered %d %s, want 409 ISSUE_CLAIMED by %s", refused.Code, refused.Body, holder)
 			}
 		})
 		t.Run(reader.login+"/edit_participant", func(t *testing.T) {

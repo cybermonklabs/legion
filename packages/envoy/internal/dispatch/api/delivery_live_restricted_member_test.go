@@ -57,7 +57,7 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 	}, nil)
 	hub := rig.hubOnClock(clock)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
-	seedMember(t, database, rig.served.deps, bob, "restricted", "OPEN")
+	seedMember(t, database, rig.served.deps, bob, "full", "OPEN")
 	if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
 		Session: plannerSessionID, Person: bob, Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
 	}); err != nil {
@@ -82,7 +82,10 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 		hub.settleConnected(t)
 	}
 
+	// GET /ws/live refuses a member who is limited already.
 	limited := rig.dialBuild(t, "dev", asUser(bob))
+	seedMember(t, database, rig.served.deps, bob, "restricted", "")
+	rig.served.socketAccess.Invalidate()
 	for _, item := range views {
 		limited.send(t, deliverySubscribe(item.sub, item.view))
 		limited.refusal(t, item.sub, apicode.RestrictedMember.V1Name())

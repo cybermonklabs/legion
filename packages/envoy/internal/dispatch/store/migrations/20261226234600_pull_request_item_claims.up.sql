@@ -19,6 +19,8 @@ create table public.pull_request_items (
     item_words_unread boolean not null default false,
     -- The keys that the words name and no issue has. An issue that is created later finds the pull request by them.
     unfound_issue_keys text[] not null default '{}',
+    -- Each address that the words cite, in lower case. A link that is made or removed later finds the pull request by them.
+    cited_addresses text[] not null default '{}',
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
@@ -36,6 +38,11 @@ alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
+-- The insert of an issue or a link waits for these searches, so no pending list may grow before them.
+create index pull_request_items_unfound_issue_keys on public.pull_request_items using gin (unfound_issue_keys)
+    with (fastupdate = off) where unfound_issue_keys <> '{}';
+create index pull_request_items_cited_addresses on public.pull_request_items using gin (cited_addresses)
+    with (fastupdate = off) where cited_addresses <> '{}';
 
 create table public.pull_request_item_heads (
     repo text not null,
@@ -112,8 +119,8 @@ begin
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
     -- over them, so it makes their item too.
     insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread,
-        unfound_issue_keys, first_unread_at)
-    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys,
+        unfound_issue_keys, cited_addresses, first_unread_at)
+    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses,
         (select min(w.first_unread_at) from jsonb_to_recordset(v_writes) w(first_unread_at timestamptz))
     from public.settled_pull_request_item_claims(v_repo, p_number) c
     where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
@@ -379,7 +386,7 @@ $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
 returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
-    unlinked_addresses text[])
+    cited_addresses text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with norm as (
     select regexp_replace(lower(p_repo), '\.git$', '') as repo
@@ -539,16 +546,22 @@ select
     end as words_unread,
     array(select r.issue_key from raw_own r
         where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
-    array(select distinct lower(c.url) from claim_words w cross join lateral unnest(w.cited_issues) c(url)
-        where not exists (select from public.issue_external_links known where lower(known.url) = lower(c.url))) as unlinked_addresses
+    array(select distinct lower(c.url) from (
+            select d.attribution_cited_issues as urls from deliveries d
+            union all
+            select array(select jsonb_array_elements_text(s.own_inputs->'inputs'->'CitedIssues')) from saved s
+            where jsonb_typeof(s.own_inputs->'inputs'->'CitedIssues') = 'array'
+        ) cited cross join lateral unnest(cited.urls) c(url) order by 1) as cited_addresses
 from decision dec
 $$;
 
 create or replace function public.settled_pull_request_item_claims(p_repo text, p_number integer)
-returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[])
+returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
+    cited_addresses text[])
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     v_unstored text[];
+    v_uncited text[];
     c record;
 begin
     select * into c from public.pull_request_item_claims(p_repo, p_number);
@@ -557,17 +570,22 @@ begin
         except
         select unnest(i.unfound_issue_keys) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
     );
-    -- An issue that is being created finds a key that the item stores. It cannot find one that this transaction is about to
-    -- store, and a new link cannot find a cited address that it is about to store.
-    if v_unstored <> '{}' or c.unlinked_addresses <> '{}' then
+    v_uncited := array(
+        select unnest(c.cited_addresses)
+        except
+        select unnest(i.cited_addresses) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
+    );
+    -- An issue or a link that is being stored finds the keys and the addresses that the item stores. It cannot find one that
+    -- this transaction is about to store.
+    if v_unstored <> '{}' or v_uncited <> '{}' then
         perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issues ' || nullif(value, '')) as key from unnest(v_unstored) value order by key) named;
-        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issue_external_links ' || nullif(value, '')) as key from unnest(c.unlinked_addresses) value order by key) named;
+        perform pg_advisory_xact_lock_shared(1397052244, named.key) from (select distinct hashtext('issue_external_links ' || nullif(value, '')) as key from unnest(v_uncited) value order by key) named;
         if exists (select from public.issues i where i.key = any(v_unstored))
-                or exists (select from public.issue_external_links l where lower(l.url) = any(c.unlinked_addresses)) then
+                or exists (select from public.issue_external_links l where lower(l.url) = any(v_uncited)) then
             select * into c from public.pull_request_item_claims(p_repo, p_number);
         end if;
     end if;
-    return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys;
+    return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -579,12 +597,13 @@ declare
     v_own_claimed boolean;
     v_words_unread boolean;
     v_unfound text[];
+    v_cited text[];
 begin
     if v_repo is null or v_repo = '' or p_number is null or p_number < 1 then
         return;
     end if;
-    select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys
-    into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound
+    select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses
+    into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound, v_cited
     from public.settled_pull_request_item_claims(v_repo, p_number) c;
 
     update public.pull_request_heads h
@@ -595,8 +614,9 @@ begin
             or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
 
     update public.pull_request_items i
-    set unfound_issue_keys = v_unfound
-    where i.repo = v_repo and i.number = p_number and i.unfound_issue_keys is distinct from v_unfound;
+    set unfound_issue_keys = v_unfound, cited_addresses = v_cited
+    where i.repo = v_repo and i.number = p_number
+        and (i.unfound_issue_keys is distinct from v_unfound or i.cited_addresses is distinct from v_cited);
 
     update public.pull_request_items i
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
@@ -842,7 +862,9 @@ begin
 end $$;
 
 create or replace function public.issue_external_links_item_claims() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
+set plan_cache_mode = force_custom_plan as $$
 declare
     v_urls text[];
     v_writes jsonb;
@@ -863,11 +885,7 @@ begin
     ), affected (repo, number) as (
         select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
-        select d.repo, d.number from public.delivery_pull_requests d
-        where exists (select from unnest(d.attribution_cited_issues) c(url) join urls on urls.url = lower(c.url))
-        union
-        select i.repo, i.number from public.pull_request_items i
-        where exists (select from jsonb_array_elements_text(i.own_inputs->'inputs'->'CitedIssues') c(url) join urls on urls.url = lower(c.url))
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and i.cited_addresses && v_urls
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -905,33 +923,37 @@ begin
             or d.attribution_body_trailer_keys && (select array_agg(key) from subtree)
             or d.attribution_commit_trailer_keys && (select array_agg(key) from subtree)
             or d.attribution_title_only_keys && (select array_agg(key) from subtree)
-            or exists (select from unnest(d.attribution_cited_issues) c(u) join direct_urls du on du.url = lower(c.u))
         union
         select item.repo, item.number from public.pull_request_items item
         where item.own_issue_keys && (select array_agg(key) from subtree)
             or item.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or item.unfound_issue_keys && (select array_agg(key) from subtree)
-            or exists (select from jsonb_array_elements_text(item.own_inputs->'inputs'->'CitedIssues') c(url)
-                join direct_urls du on du.url = lower(c.url))
+            or item.cited_addresses && (select array_agg(url) from direct_urls)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
 end $$;
 
 create or replace function public.issues_item_claims() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+-- The items are few at first, and a plan from then would read all of them for as long as a session keeps it.
+set plan_cache_mode = force_custom_plan as $$
 declare
     v_keys text[];
+    v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
+        -- No row names an issue before it exists. Only words do, and a pull request without an item is judged by them at each read.
         select array_agg(i.key) into v_keys from new_rows i;
-    else
-        select array_agg(distinct i.key) into v_keys from (
-            (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
-            union all
-            (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
-        ) i;
+        select jsonb_agg(jsonb_build_object('repo', i.repo, 'number', i.number)) into v_writes
+        from public.pull_request_items i where i.unfound_issue_keys <> '{}' and i.unfound_issue_keys && v_keys;
+        perform public.maintain_pull_request_item_claims(v_writes);
+        return null;
     end if;
+    select array_agg(distinct i.key) into v_keys from (
+        (select key, parent_key, repo from new_rows except select key, parent_key, repo from old_rows)
+        union all
+        (select key, parent_key, repo from old_rows except select key, parent_key, repo from new_rows)
+    ) i;
     perform public.refresh_issue_pull_request_item_claims(v_keys);
     return null;
 end $$;

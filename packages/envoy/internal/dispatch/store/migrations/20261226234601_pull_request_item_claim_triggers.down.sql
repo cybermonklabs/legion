@@ -20,3 +20,4 @@ drop trigger if exists pull_request_former_heads_item_heads_delete on public.pul
 drop trigger if exists pull_request_heads_item_claims_insert on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_update on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_delete on public.pull_request_heads;
+drop trigger if exists pull_request_item_claim_marks_notify on public.pull_request_item_claim_marks;

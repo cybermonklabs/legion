@@ -78,7 +78,7 @@ func newAccessRig(t *testing.T, checked bool) *accessRig {
 	reads, fake := &accessReads{}, clocktest.New(time.Now())
 	options := testServerOptions{
 		store: tracePublicSocketStore(t, storetest.Open(t), reads), clock: fake,
-		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(), socketAccessClock: fake,
 	}
 	if checked {
 		options.privacyAnswer = newPrivacyAnswer(t, fake)
@@ -322,7 +322,7 @@ func newProjectsFirstIssueIsServed(t *testing.T) {
 	answer := newPrivacyAnswer(t, fake)
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, notices: notices.hub, clock: fake, privacyAnswer: answer,
-		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(), socketAccessClock: fake,
 	}, nil)
 	hub := rig.hubOnClock(fake)
 	createPlainIssue(t, rig.handler, "OPEN")

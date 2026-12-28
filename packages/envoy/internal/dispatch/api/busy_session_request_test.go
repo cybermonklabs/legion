@@ -118,8 +118,10 @@ func busySessionFilled(t *testing.T) storetest.Filled {
 			for _, issue := range []struct{ project, key string }{
 				{busySourceProject, busySource}, {busySourceProject, busyPublicNotes}, {brokerTestProject, busyPlacedNotes},
 			} {
-				if key := createProjectIssue(t, handler, issue.project, "An issue that the busy session writes on", ""); key != issue.key {
-					return fmt.Errorf("the fixture's issue is %s, want %s", key, issue.key)
+				filed := createdIssue(t, "file "+issue.key, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+					map[string]any{"project": issue.project, "title": "An issue that the busy session writes on", "force": true}, "alice"))
+				if filed.Key != issue.key {
+					return fmt.Errorf("the fixture's issue is %s, want %s", filed.Key, issue.key)
 				}
 			}
 			return writeBusySessionTuples(ctx, t, database)

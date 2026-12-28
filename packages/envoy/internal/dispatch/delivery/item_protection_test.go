@@ -970,18 +970,27 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	for index, item := range items {
 		pulls[index] = item.pull
 	}
-	for _, everyProject := range []bool{false, true} {
-		sees := []string{"PUB"}
+	// Until the fill has made its item, a stored pull request is judged by the rows that the item is made from.
+	for _, reader := range []struct{ everyProject, unfilled bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		everyProject, sees := reader.everyProject, []string{"PUB"}
 		if everyProject {
 			sees = []string{"HIDE", "HUSH", "PUB"}
 		}
+		if reader.unfilled && !everyProject {
+			exec(`delete from pull_request_item_claim_marks`)
+			exec(`delete from pull_request_item_heads`)
+			if tag, err := database.Pool.Exec(ctx, `delete from pull_request_items`); err != nil || tag.RowsAffected() == 0 {
+				t.Fatalf("remove the items: %d rows, %v; want at least one", tag.RowsAffected(), err)
+			}
+		}
+		who := fmt.Sprintf("a reader who sees %v, without item rows %t", sees, reader.unfilled)
 		q := &itemUseQueryCounter{Queryer: database.Pool}
 		uses, err := ReadPullRequestItemUses(ctx, q, pulls, sees, everyProject, true)
 		if err != nil {
 			t.Fatalf("read the items: %v", err)
 		}
 		if q.queries != 1 {
-			t.Errorf("a reader who sees %v sent %d statements, want 1", sees, q.queries)
+			t.Errorf("%s: sent %d statements, want 1", who, q.queries)
 		}
 		for index, item := range items {
 			want, targets := item.outsider, item.targets
@@ -991,7 +1000,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				targets = nil
 			}
 			if got := uses[index]; got.GitHubItemUse != want || !slices.Equal(got.TargetProjectKeys, targets) {
-				t.Errorf("a reader who sees %v: a pull request %s answers %+v, want %+v for %v", sees, item.name, got, want, targets)
+				t.Errorf("%s: a pull request %s answers %+v, want %+v for %v", who, item.name, got, want, targets)
 			}
 		}
 		for _, head := range []struct {
@@ -1013,7 +1022,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			}
 			got, err := ReadGitHubItemUse(ctx, database.Pool, head.repo, head.kind, head.id, sees, everyProject, true)
 			if err != nil || got != want {
-				t.Errorf("a reader who sees %v: %s answers %+v, %v; want %+v", sees, head.name, got, err, want)
+				t.Errorf("%s: %s answers %+v, %v; want %+v", who, head.name, got, err, want)
 			}
 		}
 	}

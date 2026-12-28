@@ -60,8 +60,8 @@ begin
     -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
     -- over them, so it makes their item too.
     insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread,
-        unfound_issue_keys, first_unread_at)
-    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys,
+        unfound_issue_keys, cited_addresses, first_unread_at)
+    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses,
         (select min(w.first_unread_at) from jsonb_to_recordset(v_writes) w(first_unread_at timestamptz))
     from public.settled_pull_request_item_claims(v_repo, p_number) c
     where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)

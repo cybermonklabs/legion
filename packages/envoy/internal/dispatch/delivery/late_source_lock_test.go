@@ -135,7 +135,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 		values ('acme/gadgets', 3401, 'first', %s, 'main', 'open', %s, 'none', now())`
 	const delivered = `insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 		values ('acme/gadgets', 3401, 'HIDE-7: work', 'https://github.com/acme/gadgets/pull/3401', 'octocat', now())`
-	const byKey = "item.unfound_issue_keys && (select array_agg(key) from subtree)"
+	const byKey = "i.unfound_issue_keys && v_keys"
 	hidden := `insert into projects (key, name, default_assignee, owner, visibility) values ('HIDE', 'Hidden', 'alice', 'alice', '%s')`
 
 	for _, tc := range []struct {
@@ -186,7 +186,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 			}
 			if tc.unsearched {
 				var search string
-				if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.refresh_issue_pull_request_item_claims(text[])'::regprocedure)`).Scan(&search); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.issues_item_claims()'::regprocedure)`).Scan(&search); err != nil {
 					t.Fatal(err)
 				}
 				if strings.Count(search, byKey) != 1 {
@@ -232,33 +232,45 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 		})
 	}}
 	for _, order := range [][2]crossingWriter{{reading, linking}, {linking, reading}} {
-		for _, locked := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s then %s, with the lock %t", order[0].name, order[1].name, locked), func(t *testing.T) {
-				t.Parallel()
-				database := storetest.Open(t)
-				ctx := t.Context()
-				if err := creatingIssue.run(ctx, database.Pool); err != nil {
-					t.Fatal(err)
-				}
-				// Only an issue of the pull request's repository claims it through an address.
-				if _, err := database.Pool.Exec(ctx, `update issues set repo = $1`, gadgetsRepo); err != nil {
-					t.Fatal(err)
-				}
-				if err := storingNewPullRequest("Work")[0].run(ctx, database.Pool); err != nil {
-					t.Fatal(err)
-				}
-				want := []string{"HIDE"}
-				if !locked {
-					want = []string{}
-					if _, err := database.Pool.Exec(ctx, `drop trigger issue_external_links_value_lock on issue_external_links`); err != nil {
+		for _, spelled := range []bool{false, true} {
+			for _, locked := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s then %s, linked in another spelling %t, with the lock %t", order[0].name, order[1].name, spelled, locked), func(t *testing.T) {
+					t.Parallel()
+					database := storetest.Open(t)
+					ctx := t.Context()
+					if err := creatingIssue.run(ctx, database.Pool); err != nil {
 						t.Fatal(err)
 					}
-				}
-				runCrossing(t, database.Pool, order[0], committing, order[1])
-				if targets := targetsOfNewPullRequest(t, ctx, database, "pull_request_heads"); !slices.Equal(targets, want) {
-					t.Errorf("the head is for the projects %v, want %v", targets, want)
-				}
-			})
+					var want []string
+					if spelled {
+						want = append(want, "SEEN")
+						if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice')`); err != nil {
+							t.Fatal(err)
+						}
+						if _, err := database.Pool.Exec(ctx, `with seen as (insert into issues (key, project_key, number, title, status, created_by, rank)
+								values ('SEEN-1', 'SEEN', 1, 'Seen work', 'todo', '{"kind":"system","id":"test"}', '1') returning key)
+							insert into issue_external_links (issue_key, url, kind) select key, $1, 'github_issue' from seen`, strings.ToUpper(address)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					// Only an issue of the pull request's repository claims it through an address.
+					if _, err := database.Pool.Exec(ctx, `update issues set repo = $1`, gadgetsRepo); err != nil {
+						t.Fatal(err)
+					}
+					if err := storingNewPullRequest("Work")[0].run(ctx, database.Pool); err != nil {
+						t.Fatal(err)
+					}
+					if locked {
+						want = append([]string{"HIDE"}, want...)
+					} else if _, err := database.Pool.Exec(ctx, `drop trigger issue_external_links_value_lock on issue_external_links`); err != nil {
+						t.Fatal(err)
+					}
+					runCrossing(t, database.Pool, order[0], committing, order[1])
+					if targets := targetsOfNewPullRequest(t, ctx, database, "pull_request_heads"); !slices.Equal(targets, want) {
+						t.Errorf("the head is for the projects %v, want %v", targets, want)
+					}
+				})
+			}
 		}
 	}
 }

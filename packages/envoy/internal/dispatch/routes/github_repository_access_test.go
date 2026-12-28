@@ -1092,6 +1092,36 @@ func TestGitHubProxyWithholdsUnreadPullRequestsOnlyWhereAHiddenProjectNamesTheRe
 	}
 }
 
+// The function that reads what claims a pull request raises here, so any read of an item becomes an error.
+func TestGitHubProxyReadsNoItemForAReaderFromWhomNothingIsHidden(t *testing.T) {
+	t.Parallel()
+	const stored = 7
+	rig := newRepositoryRig(t)
+	rig.github.pulls = []int{stored}
+	rig.project(t, "PUBLIC", "public")
+	rig.exec(t, `update projects set default_repo = 'acme/shared' where key = 'PUBLIC';`+
+		repositoryIssue("PUBLIC", 1, "")+
+		repositoryAttributed(stored, "PUBLIC-1", "branch", "PUBLIC-1")+`
+		create or replace function public.pull_request_item_current_claims(p_repo text, p_number integer)
+		returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, observed boolean)
+		language plpgsql as $$ begin raise exception 'an item was read'; end $$;`)
+	sha := repositoryHeadSHA(stored)
+	targets := []string{
+		fmt.Sprintf("repos/acme/shared/pulls/%d", stored), fmt.Sprintf("repos/acme/shared/issues/%d", stored),
+		"repos/acme/shared/commits/" + sha + "/check-runs", "repos/acme/shared/actions/runs?head_sha=" + sha,
+	}
+	for _, target := range targets {
+		rig.wantRead(t, "while every project is public", repositoryOutsider, target)
+	}
+	rig.project(t, "PRIVATE", "private", repositoryMember)
+	for _, target := range targets {
+		rig.wantRead(t, "with a private project that the reader sees", repositoryMember, target)
+		if got := rig.read(repositoryOutsider, target); got.Code != http.StatusInternalServerError {
+			t.Errorf("GET %s with a private project that the reader does not see answered %d %s, want the error of the item's read", target, got.Code, got.Body.String())
+		}
+	}
+}
+
 // A read notes a pull request that Dispatch does not store, so that its words are read. While another transaction stores its
 // head, the read answers without the note, and the next one takes it.
 func TestGitHubProxyAnswersBesideAnOpenWriteOfThePullRequest(t *testing.T) {
