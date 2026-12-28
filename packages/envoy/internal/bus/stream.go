@@ -346,16 +346,19 @@ const (
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
-// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
-// a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
-// filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
-// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
-// route refuses each to every caller. A topic with a token after the wake
-// (notifications.legion.wake.more) is another subject.
+// IsLegionWakeSubject reports whether topic is the shared wake or a project wake,
+// with or without a private project prefix. A wildcard in a project token still
+// counts as a wake so the listener's publish route refuses it too.
 func IsLegionWakeSubject(topic string) bool {
 	if topic == LegionWakeTopic {
 		return true
+	}
+	if scoped, ok := strings.CutPrefix(topic, "private."); ok {
+		project, subject, ok := strings.Cut(scoped, ".")
+		if !ok || project == "" {
+			return false
+		}
+		topic = subject
 	}
 	rest, legion := strings.CutPrefix(topic, contracts.LegionNoticeTopicPrefix)
 	token, wake := strings.CutSuffix(rest, ".wake")
@@ -366,7 +369,7 @@ func IsLegionWakeSubject(topic string) bool {
 // project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
 // lane; the account layout crosses it from fan-out's account (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateLegionWakeSubjects
 }
 
 // LegionReportSubject is where the listener stores its reports to a Legion daemon of project about
@@ -641,11 +644,13 @@ func SessionReplies(sessionID string) string {
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
-// publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
+// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
+// daemon (KeptDaemonPrefix). No session may register a topic under it
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream that this package's
+// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no
+// consumer filter does (StreamSubjects). A reader of one of its notice families reads that family
+// from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -703,13 +708,28 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptSessionPrefix and KeptDaemonPrefix begin the role service's kept lanes of a session and of a
-// daemon, under KeptTopicPrefix: the role service's storage identity alone writes them, never a
-// listener.
-const (
-	KeptSessionPrefix = KeptTopicPrefix + "session."
-	KeptDaemonPrefix  = KeptTopicPrefix + "daemon."
-)
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
+// the role service's storage identity alone writes, never a listener. It lies under
+// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
+// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// register an interest reaching it, the publish route refuses a topic under it, and the kept-role
+// sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
+// in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
+// the stream itself, filtered to KeptDaemonPrefix + <P> + ".>", which no other project's notice
+// matches.
+const KeptDaemonPrefix = KeptTopicPrefix + "daemon."
+
+// KeptDaemonSubject is the subject of a stored notice to project's daemon about a message for
+// role: notifications.envoy.kept.daemon.<project>.<role>. project is the project's key, the token
+// a reader takes the project from (contracts.SubjectProject), never read from role; role keeps
+// its spelling, as KeptRoleSubject writes it.
+func KeptDaemonSubject(project, role string) string {
+	return KeptDaemonPrefix + project + "." + role
+}
+
+// KeptSessionPrefix begins the role service's kept lane of a session, under KeptTopicPrefix: the
+// role service's storage identity alone writes it, never a listener.
+const KeptSessionPrefix = KeptTopicPrefix + "session."
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return
@@ -820,13 +840,16 @@ func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
 
-var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
+// The listener's fan-out must not consume the analytics reader's GitHub API reports or a
+// daemon's private wakes (consumerFilterSubjects, StreamSubjects).
+var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">", PrivateLegionWakeSubjects()}
 
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
 	contracts.LegionNoticeTopicPrefix + ">",
+	PrivateLegionWakeSubjects(),
 	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
 	ExceptionTopicPrefix + "notifications.team.>",
 	KeptTopicPrefix + ">",
@@ -959,14 +982,16 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether the stream retains a publish to topic.
 func StreamCaptures(topic string) bool {
 	for _, subject := range streamCarriedSubjects {
+		if subject == PrivateLegionWakeSubjects() {
+			if strings.HasPrefix(topic, "private.") && !strings.Contains(topic, "..") &&
+				subjectsCapture([]string{subject}, topic) {
+				return true
+			}
+			continue
+		}
 		prefix := strings.TrimSuffix(subject, ">")
 		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
 			return true
@@ -999,7 +1024,7 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 

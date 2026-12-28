@@ -26,10 +26,13 @@ import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  LEGION_NOTICE_TOPIC_PREFIX,
   NO_PROJECT,
   ROLE_TOPIC_PREFIX,
   SUBJECT_MAX_BYTES,
 } from "./subject";
+
+export const PRIVATE_LEGION_WAKE_SUBJECTS = `private.*.${LEGION_NOTICE_TOPIC_PREFIX}*.wake`;
 
 const NOTIFICATIONS = "notifications.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
@@ -112,6 +115,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
   },
+  { family: PRIVATE_LEGION_WAKE_SUBJECTS, read: (rest) => ({ project: projectOfToken(rest[0]) }) },
   {
     family: `${GITHUB_MERGE_STATE_PREFIX}>`,
     read: (rest) => ({ project: "", repo: githubRepository(rest.slice(1)) }),
@@ -136,6 +140,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
+      if (rest[0] === "daemon" && rest.length >= 3) {
+        return { project: projectOfToken(rest[1]) };
+      }
       const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
       return rest[start] === "role" || rest[start] === "cursor"
         ? { project: roleLaneProject(rest.slice(start + 1)) }
@@ -176,6 +183,9 @@ export function subjectProjectFamilies(): string[] {
 }
 
 function familyRest(family: string, subject: string): string | undefined {
+  if (family === PRIVATE_LEGION_WAKE_SUBJECTS) {
+    return /^private\.([^.]+)\.notifications\.legion\.[^.]+\.wake$/.exec(subject)?.[1];
+  }
   if (!family.endsWith(">")) return subject === family ? "" : undefined;
   const prefix = family.slice(0, -1);
   return subject.length > prefix.length && subject.startsWith(prefix)

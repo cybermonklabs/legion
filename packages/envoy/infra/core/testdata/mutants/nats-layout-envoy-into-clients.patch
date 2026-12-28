@@ -3,8 +3,8 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -273,6 +273,7 @@
- 	for _, family := range clientsFamilies() {
+@@ -300,6 +300,7 @@
+ 	for _, family := range clientsFamilies(step) {
  		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
  	}
 +	b.service(holder(bus.Stream), ClientsAccount, "notifications.envoy.>", Response{})

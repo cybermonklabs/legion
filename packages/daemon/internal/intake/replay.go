@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -30,6 +32,8 @@ type Records struct {
 	Held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
+	projectWake  func() *projectWake
+	js           jetstream.JetStream
 	Handoff      HandoffHandler
 }
 
@@ -40,6 +44,8 @@ type GiveUps struct {
 	held         func(issue string) bool
 	links        *linkIndex
 	created      time.Time
+	projectWake  func() *projectWake
+	js           jetstream.JetStream
 	handlers     []Handler
 	handoff      HandoffHandler
 	token        string
@@ -62,7 +68,8 @@ func NewGiveUps(records Records, handlers ...Handler) (*GiveUps, error) {
 		return nil, err
 	}
 	return &GiveUps{pool: records.Pool, spec: spec, repositories: records.Repositories, held: records.Held, links: records.links,
-		created: records.created, handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
+		created: records.created, projectWake: records.projectWake, js: records.js,
+		handlers: handlers, handoff: records.Handoff, token: token, handoffs: handoffConsumerName(token)}, nil
 }
 
 type ReplayHeldError struct{ Issue string }
@@ -127,7 +134,25 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	decoded, err := decodeMessage(given.Subject, g.spec.Project, g.repositories(), g.links, given.Payload, g.spec.RankWatch)
+	if ownProjectWake(given.Subject, g.spec.Project) {
+		if g.projectWake == nil {
+			return g.failed(ctx, replayed, errors.New("project wake intake is not active"))
+		}
+		p := g.projectWake()
+		if !p.accepts(given.Subject, given.WakeStreamID, given.StreamSeq) {
+			return g.failed(ctx, replayed, errors.New("recorded project wake has no verified sequence above the committed boundary"))
+		}
+		read, cancel := context.WithTimeout(ctx, g.spec.AckWait)
+		stream, err := readNotificationStream(read, g.js)
+		cancel()
+		if err == nil {
+			err = p.trust.validate(g.spec.Project, stream.CachedInfo())
+		}
+		if err != nil {
+			return g.failed(ctx, replayed, fmt.Errorf("verify the project wake stream before replay: %w", err))
+		}
+	}
+	decoded, err := g.decode(given)
 	if err != nil {
 		return g.failed(ctx, replayed, err)
 	}
@@ -166,6 +191,17 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return replayed
+}
+
+func (g *GiveUps) decode(given record.IntakeFailure) (decodedMessage, error) {
+	var headers nats.Header
+	if given.Headers != nil {
+		var err error
+		if headers, err = nats.DecodeHeadersMsg(given.Headers); err != nil {
+			return decodedMessage{}, fmt.Errorf("read the headers stored with the message on %s: %w", given.Subject, err)
+		}
+	}
+	return decodeDelivery(given.Subject, headers, given.Payload, g.spec.Project, g.repositories(), g.links, g.spec.RankWatch)
 }
 
 func (g *GiveUps) replayHandoff(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, caller string) ReplayedGiveUp {
