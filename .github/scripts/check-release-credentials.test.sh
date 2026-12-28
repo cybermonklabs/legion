@@ -205,7 +205,7 @@ jobs:
           persist-credentials: false
       - run: echo hello
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, claude_envoy_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -298,6 +298,12 @@ jobs:
   pi_legion_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_legion_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  pi_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -605,9 +611,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-legion-v --tag "pi-legion-v$PI_LEGION"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
-          printf 'current=true\npi_envoy=true\npi_legion=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
+          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
