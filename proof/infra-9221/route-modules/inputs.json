@@ -1,0 +1,659 @@
+[
+  {
+    "bindings": {
+      "base": "096df1fd85775588ff1ec06fcfc07384b0d52f8a",
+      "head": "675d01399f02f00511f750786e072e45ed674cac",
+      "tree": "1467108665752ca9dd963c36f10e60c586d6c3a6"
+    },
+    "omitted": [],
+    "original_sha256": "850ce9d60b0efba619aa25a6bea3635728687ac47871b314eddf9d80a7af2a3e",
+    "path": "current/openapi-096-d57.tar.gz",
+    "saved_sha256": "850ce9d60b0efba619aa25a6bea3635728687ac47871b314eddf9d80a7af2a3e"
+  },
+  {
+    "bindings": {
+      "base": "096df1fd85775588ff1ec06fcfc07384b0d52f8a",
+      "head": "e35ad2119627ecdaac84f5f26004fb7b704043dd",
+      "tracked_paths": 38709,
+      "tree": "23672d8456a9925c2f246c43b762e22f1a066939"
+    },
+    "omitted": [],
+    "original_sha256": "b64dad28d548d7c11a19cbbf06d4f6bc2259e03d3c69d6f0f3b740c7d383fe40",
+    "path": "current/openapi-composed-final-d57.tar.gz",
+    "saved_sha256": "b64dad28d548d7c11a19cbbf06d4f6bc2259e03d3c69d6f0f3b740c7d383fe40"
+  },
+  {
+    "bindings": {
+      "base": "096df1fd85775588ff1ec06fcfc07384b0d52f8a",
+      "head": "7f2d6e753e2ef22b9c2fae97bfffdedaad7a5b7f",
+      "tracked_paths": 38709,
+      "tree": "a69419c3880b5145e01691c9c653b96937cb79cb"
+    },
+    "omitted": [],
+    "original_sha256": "a34030a09800406be956e33e547b93bf083b65358f95e4f2090efd73c573c540",
+    "path": "current/openapi-composed-reader-fixes-d57.tar.gz",
+    "saved_sha256": "a34030a09800406be956e33e547b93bf083b65358f95e4f2090efd73c573c540"
+  },
+  {
+    "bindings": {
+      "base": "096df1fd85775588ff1ec06fcfc07384b0d52f8a",
+      "head": "675d01399f02f00511f750786e072e45ed674cac",
+      "tree": "1467108665752ca9dd963c36f10e60c586d6c3a6"
+    },
+    "omitted": [],
+    "original_sha256": "9907e99bd9f0d44456f3d6cf678e0f924ac0b507ea562291738a66f8a7f8c3e6",
+    "path": "current/openapi-composition-d57.tar.gz",
+    "saved_sha256": "9907e99bd9f0d44456f3d6cf678e0f924ac0b507ea562291738a66f8a7f8c3e6"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "9d913ecdd9cf9915364b6f9a3597ee855a9d8bd648ff0ada0da90e9acba33d9c",
+    "path": "current/recut-route-text-registry-d57.tar.gz",
+    "saved_sha256": "9d913ecdd9cf9915364b6f9a3597ee855a9d8bd648ff0ada0da90e9acba33d9c"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "b8f87abb813dfaf78096d8059538504eed7246fe87648f6b9d6d6daf7a96d50c",
+    "path": "current/recut-route-text.tar.gz",
+    "saved_sha256": "b8f87abb813dfaf78096d8059538504eed7246fe87648f6b9d6d6daf7a96d50c"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "5e7214f424dab03c74c751abdf9715c166eca94453c398ce0f6c064389688095",
+    "path": "current/regenerate-d57.tar.gz",
+    "saved_sha256": "5e7214f424dab03c74c751abdf9715c166eca94453c398ce0f6c064389688095"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "f752c1ed86948d1f1aa0edb3ac1d4fbfb4119456"
+      },
+      "tree": {
+        "combined": "9607164dfdacea6ece9d97e4d203b4dfd5d69420"
+      }
+    },
+    "omitted": [],
+    "original_sha256": "f31bdade222f4045f7a067f9575880bc81054d3c0ba3e8230e1ed04347b17188",
+    "path": "current/site-current-d57.tar.gz",
+    "saved_sha256": "f31bdade222f4045f7a067f9575880bc81054d3c0ba3e8230e1ed04347b17188"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "9cfd531a9788ef5fe31202c9890291a51169d6d4"
+      },
+      "tree": {
+        "combined": "db3c9bfa7019a4e720250bedbcfd02f60b603ae9"
+      }
+    },
+    "omitted": [],
+    "original_sha256": "56ded625abfd9941db25007fa8befbf3e1c0e4d264e88a2251524a642f690b15",
+    "path": "current/site-d57.tar.gz",
+    "saved_sha256": "56ded625abfd9941db25007fa8befbf3e1c0e4d264e88a2251524a642f690b15"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "f752c1ed86948d1f1aa0edb3ac1d4fbfb4119456"
+      },
+      "tree": {
+        "combined": "9607164dfdacea6ece9d97e4d203b4dfd5d69420"
+      }
+    },
+    "omitted": [],
+    "original_sha256": "64138bc96334db58905b88aa6b9c8e60fcb7be76eb88fdac9b423a89bd9e2a54",
+    "path": "current/site-native-d57.tar.gz",
+    "saved_sha256": "64138bc96334db58905b88aa6b9c8e60fcb7be76eb88fdac9b423a89bd9e2a54"
+  },
+  {
+    "bindings": {
+      "base92": "79e323e8396cfffc336fbd26dc0c10b41e657698",
+      "published": {
+        "12451": "dd30a48da64e6f6397789b45c74b69c7cad2b250",
+        "13791": "3691150c7a83ab23fc2ddf4c94101a17238a45c7",
+        "13792": "1d16260901075df30fe4344763abd685a0cd4779",
+        "14237": "e093def7594304306f0e9001cf2291721d32f425"
+      },
+      "ref": {
+        "base": "896f4968c1e3052ebf1e5a7d440759aa691e325e",
+        "combined": "414a8c27181e2a412193e3de5d22c42a02eedb18",
+        "generated": "1873308e2bebe9a07cc6481ef086e117db58f059",
+        "prior": "22484b490236280089d4b015bf34fed3d85ecb21",
+        "split": "9cfad59545e7f4b0558cbf1e6d6da00493e9646f",
+        "text": "880b5416f47bf3d21529bf1b0546a62cb1ddd19a"
+      },
+      "retained": {
+        "13791": "02479873a5112a2e8813fe316959294ced9a5bf7",
+        "13792": "e05030cbf92c0647c998993ba111b85e4074a8d7",
+        "14237": "fd566125fd368a29edd0962e5daf49d50635952a"
+      },
+      "runner": "9ae8e91a86ef269b4999109f22164862afdc3471",
+      "tree": {
+        "base": "0098fb4a0985e8d467a43a46224b93b88914b099",
+        "combined": "b6ba248a4b51e1217aa0a3517a5ed9348990e91f",
+        "generated": "7f4cd06eed484337f53fa31fa6b8367a256501d2",
+        "prior": "dd75aa8ef38238f6697c2750f495b52da2abd9b6",
+        "split": "216adbbb6fbefdf24287a6b8447967fe4c24926d",
+        "text": "4e772e95b6668ea438e6215b48286825b1c1bb86"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "cfcfab0c377a22dd3566073a9594f6c69f4769fd1bd683233947e215c2d83e55"
+      }
+    ],
+    "original_sha256": "1be9db18dc612d2d00fd4c6e8250196cd860813253232db62b72d86c45c8f80b",
+    "path": "initial/approved.tar.gz",
+    "saved_sha256": "aadbd5d93d4904b591f0d5f26e18b1a78eb0f887819b187c4038834ec2b7da26"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "4f5baa75d941254a1bc872e51c77e95a6e85280c953321749cfbbf0594521e52",
+    "path": "initial/generate.tar.gz",
+    "saved_sha256": "4f5baa75d941254a1bc872e51c77e95a6e85280c953321749cfbbf0594521e52"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "d70f61406f2d8ad8e49890e541dbd0b8f208fbda87524df86cf587c7ea1e4e26",
+    "path": "initial/materialize.tar.gz",
+    "saved_sha256": "d70f61406f2d8ad8e49890e541dbd0b8f208fbda87524df86cf587c7ea1e4e26"
+  },
+  {
+    "bindings": {
+      "base92": "79e323e8396cfffc336fbd26dc0c10b41e657698",
+      "published": {
+        "12451": "dd30a48da64e6f6397789b45c74b69c7cad2b250",
+        "13791": "3691150c7a83ab23fc2ddf4c94101a17238a45c7",
+        "13792": "1d16260901075df30fe4344763abd685a0cd4779",
+        "14237": "e093def7594304306f0e9001cf2291721d32f425"
+      },
+      "ref": {
+        "base": "896f4968c1e3052ebf1e5a7d440759aa691e325e",
+        "combined": "414a8c27181e2a412193e3de5d22c42a02eedb18",
+        "generated": "1873308e2bebe9a07cc6481ef086e117db58f059",
+        "prior": "22484b490236280089d4b015bf34fed3d85ecb21",
+        "split": "9cfad59545e7f4b0558cbf1e6d6da00493e9646f",
+        "text": "880b5416f47bf3d21529bf1b0546a62cb1ddd19a"
+      },
+      "retained": {
+        "13791": "02479873a5112a2e8813fe316959294ced9a5bf7",
+        "13792": "e05030cbf92c0647c998993ba111b85e4074a8d7",
+        "14237": "fd566125fd368a29edd0962e5daf49d50635952a"
+      },
+      "runner": "9ae8e91a86ef269b4999109f22164862afdc3471",
+      "tree": {
+        "base": "0098fb4a0985e8d467a43a46224b93b88914b099",
+        "combined": "b6ba248a4b51e1217aa0a3517a5ed9348990e91f",
+        "generated": "7f4cd06eed484337f53fa31fa6b8367a256501d2",
+        "prior": "dd75aa8ef38238f6697c2750f495b52da2abd9b6",
+        "split": "216adbbb6fbefdf24287a6b8447967fe4c24926d",
+        "text": "4e772e95b6668ea438e6215b48286825b1c1bb86"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "cfcfab0c377a22dd3566073a9594f6c69f4769fd1bd683233947e215c2d83e55"
+      }
+    ],
+    "original_sha256": "9baadb6f86226f48892714aa30f008e541f21aa5aafb87db4f026ce7d13ee341",
+    "path": "initial/routes.tar.gz",
+    "saved_sha256": "e5ac20ef8f15195b8648c7a4b02cf95f33763a2ff07f34e389aa3cb0c1e36dc3"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "e4e8d5223ae2ebb53e6353d62f6e08fd6cf0aefdf196111ea0de6fb0d381591b",
+    "path": "initial/sources.tar.gz",
+    "saved_sha256": "e4e8d5223ae2ebb53e6353d62f6e08fd6cf0aefdf196111ea0de6fb0d381591b"
+  },
+  {
+    "bindings": {
+      "base92": "79e323e8396cfffc336fbd26dc0c10b41e657698",
+      "published": {
+        "12451": "dd30a48da64e6f6397789b45c74b69c7cad2b250",
+        "13791": "3691150c7a83ab23fc2ddf4c94101a17238a45c7",
+        "13792": "1d16260901075df30fe4344763abd685a0cd4779",
+        "14237": "e093def7594304306f0e9001cf2291721d32f425"
+      },
+      "ref": {
+        "base": "896f4968c1e3052ebf1e5a7d440759aa691e325e",
+        "combined": "414a8c27181e2a412193e3de5d22c42a02eedb18",
+        "generated": "1873308e2bebe9a07cc6481ef086e117db58f059",
+        "prior": "22484b490236280089d4b015bf34fed3d85ecb21",
+        "split": "9cfad59545e7f4b0558cbf1e6d6da00493e9646f",
+        "text": "880b5416f47bf3d21529bf1b0546a62cb1ddd19a"
+      },
+      "retained": {
+        "13791": "02479873a5112a2e8813fe316959294ced9a5bf7",
+        "13792": "e05030cbf92c0647c998993ba111b85e4074a8d7",
+        "14237": "fd566125fd368a29edd0962e5daf49d50635952a"
+      },
+      "runner": "9ae8e91a86ef269b4999109f22164862afdc3471",
+      "tree": {
+        "base": "0098fb4a0985e8d467a43a46224b93b88914b099",
+        "combined": "b6ba248a4b51e1217aa0a3517a5ed9348990e91f",
+        "generated": "7f4cd06eed484337f53fa31fa6b8367a256501d2",
+        "prior": "dd75aa8ef38238f6697c2750f495b52da2abd9b6",
+        "split": "216adbbb6fbefdf24287a6b8447967fe4c24926d",
+        "text": "4e772e95b6668ea438e6215b48286825b1c1bb86"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "cfcfab0c377a22dd3566073a9594f6c69f4769fd1bd683233947e215c2d83e55"
+      }
+    ],
+    "original_sha256": "6305ce04996eb4d3e9e43c5bd82b7ff707c5bc3931e26c360f81f02497d009e5",
+    "path": "initial/tools.tar.gz",
+    "saved_sha256": "0c8f944d4505f5e5c1d5af1bcebc106abde702db309526eb98708df8327e0a97"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "0bbe76266a54c78bf4f31569c26ae113dab067fe",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "c0c0b2ec770b6bda7ef8712ba4dd5175a4d4ca3c",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "b5d30a413d78ec45694c6dabbca7aa48c20516f9",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "281d8d5453395f1a58b23f2b6c466216d761c5bf",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "bc5285000037e7a4313152930993e865fcb7f26a",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "56450eca88af0f7f51c7aed3ff10298e8cccf32f",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "2d6aa4b8c92d4c47b3d3618c27f9dc85e2c144dfd3a32ee1f6ea86e156fac9ed"
+      }
+    ],
+    "original_sha256": "c2ff8a98b5531c407c77b1bacb6fa49494845e2b2f011ff2d61c724ac710d6c8",
+    "path": "reconciliation/catalogue.tar.gz",
+    "saved_sha256": "7305e0760fd3d83cd9bc5e9aa9c65454bd0573652138fd8606e939000d41e3ef"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "candidate": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "candidate": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "f851358709db764895fe321aabb994feffccae41698aac5d460e7c3b0859231a"
+      }
+    ],
+    "original_sha256": "0f7b7a980e0cca0a29987a7721ac6bb91073591c48f10450de686d9d3c83d555",
+    "path": "reconciliation/cursor.tar.gz",
+    "saved_sha256": "375ddc7f83bc92b163971adc8e267c5e55272ba22ae6e6b3e8b11d1d87d8f5af"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "de6f897e354791d0d9334f71dd14fa64e16e7cb1",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "838ef5e70b641e89d6559c929bb2cf8de6758234",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "c809f3a82f66e229372f57cbdea67d64baa2c3a6",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "da146acc057f79d3a57c3cd4eae3d282818f93d7",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "1dbfe3c8566bc983ba05eb29de8956fc1bdacf8e",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "d48db857e741a01df59f52b88e5c8c03cec68a97",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "4f73e852c44aaa94bc5c1ae744c974b8b02ee136824587ec00dfddfa3cf48be2"
+      },
+      {
+        "member": "owner.diff",
+        "reason": "This patch included the separate route search change owned by pull request #14734.",
+        "sha256": "7de32e4eb6f21a59951db20f4a98788707ab047882928b7c9ec9adbb6c3e5853"
+      }
+    ],
+    "original_sha256": "6c1009da69f9864d9516d5cd015d0161afb2f277da2ba20785a233ea678b909c",
+    "path": "reconciliation/integrated.tar.gz",
+    "saved_sha256": "e986b15d87a5100266434a013b4b83f74eb664d71166b989ad6e95df2511c872"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "split": "b5d30a413d78ec45694c6dabbca7aa48c20516f9"
+      },
+      "tree": {
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "split": "56450eca88af0f7f51c7aed3ff10298e8cccf32f"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "3b59ff13e5a2062b9bd07caecdf67f1ee20987d79ced17c2101a2ffac8320d70"
+      }
+    ],
+    "original_sha256": "62940d73c860e072d35e47001a058a3ed332fb77b9c088a9d33cb576e53084fe",
+    "path": "reconciliation/layout.tar.gz",
+    "saved_sha256": "1e000f46f72bdea1740f675974352eb4a1e2f6a4f88a0a74da5be1bae769eab7"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "15a90afbea18230a96bb8c9b4b22171eb2b15aecbdb7214ada0a03c233d5d2ef",
+    "path": "reconciliation/moves.tar.gz",
+    "saved_sha256": "15a90afbea18230a96bb8c9b4b22171eb2b15aecbdb7214ada0a03c233d5d2ef"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "de6f897e354791d0d9334f71dd14fa64e16e7cb1",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "838ef5e70b641e89d6559c929bb2cf8de6758234",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "c809f3a82f66e229372f57cbdea67d64baa2c3a6",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "da146acc057f79d3a57c3cd4eae3d282818f93d7",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "1dbfe3c8566bc983ba05eb29de8956fc1bdacf8e",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "d48db857e741a01df59f52b88e5c8c03cec68a97",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "4f73e852c44aaa94bc5c1ae744c974b8b02ee136824587ec00dfddfa3cf48be2"
+      }
+    ],
+    "original_sha256": "33bee64af4a438b696c790c14bb9a4d4990bf69236bc552d1082f231f402f1bf",
+    "path": "reconciliation/reviewed.tar.gz",
+    "saved_sha256": "f90a3c9d288b7c05fd998d498bc7673104838cfc77c6947a3d0721ec14183aae"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "c0c0b2ec770b6bda7ef8712ba4dd5175a4d4ca3c",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f"
+      },
+      "tree": {
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "bc5285000037e7a4313152930993e865fcb7f26a",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "5de33c77c1ed4eb87ed7def7c8e606b57b83d4a6cc613c29aa2d3ee7bad03302"
+      },
+      {
+        "member": "owner.diff",
+        "reason": "This patch included the separate route search change owned by pull request #14734.",
+        "sha256": "7de32e4eb6f21a59951db20f4a98788707ab047882928b7c9ec9adbb6c3e5853"
+      }
+    ],
+    "original_sha256": "0f61aba98083a86974cd783f5353956b687859af623bec0ce4e43a35d497cfd0",
+    "path": "reconciliation/search.tar.gz",
+    "saved_sha256": "0befd87e6a28bf2e4022abb5b9d3a354a19002de0c0ec18b1c5aec78a3c1fc0b"
+  },
+  {
+    "bindings": {},
+    "omitted": [],
+    "original_sha256": "2ca4c983ce09bc44d7a5e97a5dc3a28ec0327941f0c2d03f824ba5a15cdc81e6",
+    "path": "staged-regeneration/regenerate.tar.gz",
+    "saved_sha256": "2ca4c983ce09bc44d7a5e97a5dc3a28ec0327941f0c2d03f824ba5a15cdc81e6"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "de6f897e354791d0d9334f71dd14fa64e16e7cb1",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "838ef5e70b641e89d6559c929bb2cf8de6758234",
+        "combinedCoverage": "3641bc94cb03f2227307a2a6df039dd3779dbd44",
+        "coverage": "214d8d054981843ac25cc044568032950f8fe543",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "c809f3a82f66e229372f57cbdea67d64baa2c3a6",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "da146acc057f79d3a57c3cd4eae3d282818f93d7",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "1dbfe3c8566bc983ba05eb29de8956fc1bdacf8e",
+        "combinedCoverage": "0c7bf14a7619bb1bd308660c2347238a9d62680c",
+        "coverage": "69632089f4c4e09b6c09606acfa7c1b683e96374",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "d48db857e741a01df59f52b88e5c8c03cec68a97",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "4f73e852c44aaa94bc5c1ae744c974b8b02ee136824587ec00dfddfa3cf48be2"
+      },
+      {
+        "member": "delta.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "ab72ab0e3cd829a27b16ec8cc0c312c9daabe9709f00adc241f0e7f0dcdba114"
+      }
+    ],
+    "original_sha256": "f84d8ff0613ac0e29e4fe43019acfd25c0f5f1895dadeccdce46af88b144f9db",
+    "path": "verification/coverage.tar.gz",
+    "saved_sha256": "a507c1263b23ae0cb5447201ee45d58197d5f2094a7abdd66222714736201c60"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "de6f897e354791d0d9334f71dd14fa64e16e7cb1",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "838ef5e70b641e89d6559c929bb2cf8de6758234",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "c809f3a82f66e229372f57cbdea67d64baa2c3a6",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "da146acc057f79d3a57c3cd4eae3d282818f93d7",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "1dbfe3c8566bc983ba05eb29de8956fc1bdacf8e",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "d48db857e741a01df59f52b88e5c8c03cec68a97",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "4f73e852c44aaa94bc5c1ae744c974b8b02ee136824587ec00dfddfa3cf48be2"
+      }
+    ],
+    "original_sha256": "dc136dc4162edc27298aa8f25f754ecd2e0574cc9a1060b75a38c92270c64703",
+    "path": "verification/joint.tar.gz",
+    "saved_sha256": "a69b4375ceab8ccf0b822ccc30d214429296f2f70d8b7c1a040afd62266f434e"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "all": "de6f897e354791d0d9334f71dd14fa64e16e7cb1",
+        "base": "eba5671a18ebf561df768fb8524e55d1b833df96",
+        "combined": "838ef5e70b641e89d6559c929bb2cf8de6758234",
+        "generated": "57a01ab1dde61d5f4726167b61b8fc2029d86ba5",
+        "prior": "fd77ced4334a2bb568286d8b0651b53d5885f398",
+        "split": "c809f3a82f66e229372f57cbdea67d64baa2c3a6",
+        "text": "f56ff80f898c9786d7c617ed51fce281b7e62e6f",
+        "tour": "dba1d17d76cb5167902872b1fbab4075536c006d"
+      },
+      "tree": {
+        "all": "da146acc057f79d3a57c3cd4eae3d282818f93d7",
+        "base": "2a41b81fbf5447579718aa82b2d40fdbad9421a8",
+        "combined": "1dbfe3c8566bc983ba05eb29de8956fc1bdacf8e",
+        "generated": "92ec6db4aa33054495f490409ffbd6106123a9a8",
+        "prior": "10497b0e8e1524a7f50219b92a02ff6a20492190",
+        "split": "d48db857e741a01df59f52b88e5c8c03cec68a97",
+        "text": "ba44fb867690c1bac96be6c74bdffb147a5b72f6",
+        "tour": "b36debfc97f40c3a61693e6c3bab7af5ea0f0a80"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "4f73e852c44aaa94bc5c1ae744c974b8b02ee136824587ec00dfddfa3cf48be2"
+      }
+    ],
+    "original_sha256": "545bf2a9df9c6f9d2ee366149fcd095d447076f480b6cfa9995165d64dfcd706",
+    "path": "verification/site.tar.gz",
+    "saved_sha256": "158a723af603a02b0ae2a0052ffa5e2b355636e9afd021632864b783598e7240"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "f9449acec983396d968ab30fc2f15c502ea6a048",
+        "candidate": "bb0bf7e51682a74c6226f55289f6ff0456147d82"
+      },
+      "tree": {
+        "base": "e102983b30ec55b90b0f329b13bec2aa4197b1f5",
+        "candidate": "e63d79588d9698eef62acc7e2b78204802806cb2"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "1131f439e6f1e6bf6fa1330d2a37e491bd382a52d3e591df2d23b8b57e757f79"
+      }
+    ],
+    "original_sha256": "07c74ef665d020b79ca38116e98578499ba6b52f5490ecd144e7a3653d2c6280",
+    "path": "tour/tour-fixed.tar.gz",
+    "saved_sha256": "04a60a87c4c0bee8add6fba6ef5c64cf1b24f3da64e05f99cf0b0531cff346c6"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "f9449acec983396d968ab30fc2f15c502ea6a048",
+        "candidate": "48e30f78ada94ac10d8ccb79f278618dbe3deaf1"
+      },
+      "tree": {
+        "base": "e102983b30ec55b90b0f329b13bec2aa4197b1f5",
+        "candidate": "9b1ad401e8d90dc90c886bef5bf2b6050a0c002f"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "f6f5eac2c3f7f761dba8d9c96552544061153f40bcd644d78679187c9f76fc79"
+      }
+    ],
+    "original_sha256": "15ea4a1ffb0660b9284b2abb1b3c5851601fd5b0101dd6981108721bf2ff012f",
+    "path": "tour/tour-root.tar.gz",
+    "saved_sha256": "bbd5921d271029a9beafff108565d66612d8bec3abb5e83c11ce4e0b9cba5b18"
+  },
+  {
+    "bindings": {
+      "ref": {
+        "base": "f9449acec983396d968ab30fc2f15c502ea6a048",
+        "candidate": "130b0dbdc077e3e370ebf302d40d046f90d6fd05"
+      },
+      "tree": {
+        "base": "e102983b30ec55b90b0f329b13bec2aa4197b1f5",
+        "candidate": "7b10229aff717662aa637c2bc71b3b2f29e7c530"
+      }
+    },
+    "omitted": [
+      {
+        "member": "inputs.pack",
+        "reason": "Git objects are preserved and audited by commit instead of distributing this opaque pack.",
+        "sha256": "1200f424a657de4ba66b7d88f98d9017087a19cdea8aedb3a1cb3faafe92cf09"
+      }
+    ],
+    "original_sha256": "07e1441cfb9a4f8267a956f456827ac6b0c7108165e361b0318a77bd9cfce9b9",
+    "path": "tour/tour.tar.gz",
+    "saved_sha256": "170f1d3194ab9128510b935111ca5e326f1748c29fac6c4be05a78a0f32ecc6a"
+  },
+  {
+    "omitted": [
+      {
+        "reason": "Contains machine-specific paths or infrastructure references. The worker payload is preserved separately."
+      }
+    ],
+    "original_sha256": "65d599fdb5629293d948a134b62e4ea74860c1949ac39521dbd6c901b2b47d84",
+    "path": "helpers/prepare_regeneration.py"
+  },
+  {
+    "omitted": [
+      {
+        "reason": "Contains machine-specific paths or infrastructure references. The worker payload is preserved separately."
+      }
+    ],
+    "original_sha256": "bd301cc3dfb8f1c5b80e8faa4e0b48e5ed7476239e4ddd58717fec408a34e84d",
+    "path": "helpers/prepare_site.py"
+  },
+  {
+    "omitted": [
+      {
+        "reason": "Contains machine-specific paths or infrastructure references. The worker payload is preserved separately."
+      }
+    ],
+    "original_sha256": "1e43adbfbb69d2e953da2f134ea767a43593535ec9bfba68618f7865df875b43",
+    "path": "helpers/recut_route_text.py"
+  }
+]
