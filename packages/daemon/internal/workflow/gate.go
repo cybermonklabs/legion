@@ -583,7 +583,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 }
 
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {
-	outcome := record.RelayNone
+	kept := false
 	ref := stepRef(fact.Key, step)
 	if handover.root != nil {
 		gates, err := e.store.GatesOf(ctx, tx, fact.Key)
@@ -592,28 +592,28 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 		}
 		approval := Decision{Kind: record.DecisionDesignApproved, Artifact: fact.ArtifactID, Version: fact.Version, Mark: fact.Mark}
 		if RefSuperseded(gates, e.cfg.Steps, fact.Key, ref, approval) == nil {
-			if outcome, err = e.relayRefusedHandover(ctx, tx, fact, *handover.root, ref); err != nil {
+			if kept, err = e.keepRefusedApproval(ctx, tx, fact, *handover.root, ref); err != nil {
 				return err
 			}
 		}
 	}
-	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
-		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
-		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.Issue.StatusSeq, "controller_told", outcome == record.RelaySent)
+	attrs := []any{"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
+		"approval_seq", fact.Mark.Seq, "status_seq", fact.Issue.StatusSeq, "kept_for_architect", kept}
+	if fact.Issue.StatusSeq == 0 {
+		e.warnOnCommit(ctx, "workflow: Dispatch does not say when a parked root's status last moved; a person's approval of it is not queued as their handover", attrs...)
+		return nil
+	}
+	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover", attrs...)
 	return nil
 }
 
-func (e *Engine) relayRefusedHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (record.RelayOutcome, error) {
-	reason := fmt.Sprintf("the approval, at Dispatch event %d, came before a change of %s's status: its status changed after the approval, by event %d, "+
-		"so Legion did not queue %s as the person's handover; set %s to todo to bring it back", fact.Mark.Seq, fact.Key, fact.Issue.StatusSeq, fact.Key, fact.Key)
-	if fact.Mark.Seq == 0 || fact.Issue.StatusSeq == 0 {
-		reason = fmt.Sprintf("Dispatch did not say whether %s's status changed after the approval, so Legion did not queue %s as the person's handover; "+
-			"set %s to todo to bring it back", fact.Key, fact.Key, fact.Key)
+func (e *Engine) keepRefusedApproval(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, root record.Issue, ref string) (bool, error) {
+	outcome, err := record.RelayDecisionOutcome(ctx, tx, e.store, root, true, fact.Actor.Name(), e.cfg.Steps)
+	if err != nil || (outcome != record.RelayKept && outcome != record.RelaySent) {
+		return false, err
 	}
-	return record.RelayParkedDecision(ctx, tx, e.store, fact.Key, root, true,
-		record.ParkedDecision{Ref: ref, Decision: record.DecisionDesignApproved, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
-			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version},
-		record.Notice{Version: fact.Version, Reason: reason}, e.cfg.Steps)
+	return true, e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: fact.Key, Ref: ref, Decision: record.DecisionDesignApproved,
+		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
 }
 
 func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact) error {

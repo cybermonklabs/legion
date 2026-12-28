@@ -392,15 +392,36 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	}
 }
 
-func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing.T) {
+func keptDecisionsOf(t *testing.T, pool *pgxpool.Pool, tree string) []record.ParkedDecision {
+	t.Helper()
+	var kept []record.ParkedDecision
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		var err error
+		kept, err = record.NewStore().ParkedDecisions(t.Context(), tx, tree)
+		return err
+	}); err != nil {
+		t.Fatalf("read the decisions kept for %s: %v", tree, err)
+	}
+	return kept
+}
+
+func parkedDecisionNotices(told []record.OutboxPayload) []record.ControllerNotice {
+	var relayed []record.ControllerNotice
+	for _, payload := range told {
+		if notice, ok := payload.(record.ControllerNotice); ok && notice.Kind == record.ParkedDecisionNotice {
+			relayed = append(relayed, notice)
+		}
+	}
+	return relayed
+}
+
+func TestARefusedPersonsHandoverIsWarnedAndKeptOnlyForTheTreesArchitect(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
 			Title: title, Rank: "U", HandedOver: true}
 	}
 	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
-	relayed := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-208",
-		Ref: "dispatch://LEGION-208/spec", Actor: askPerson.Name(), Version: 2}
 	for _, tc := range []struct {
 		name      string
 		recorded  bool
@@ -408,10 +429,10 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		statusSeq int64
 		queued    bool
 		warned    float64
-		told      []record.OutboxPayload
+		kept      bool
 	}{
 		{name: "a recorded root parked after the approval", recorded: true, events: []intake.DispatchIssue{event(10, "root")}, statusSeq: parkedAfterTheApproval,
-			warned: 10, told: []record.OutboxPayload{relayed}},
+			warned: 10, kept: true},
 		{name: "an unrecorded root parked after the approval", events: []intake.DispatchIssue{event(10, "root")}, statusSeq: parkedAfterTheApproval, warned: 10},
 		{name: "a recorded root parked before the approval and renamed after it", recorded: true,
 			events: []intake.DispatchIssue{event(8, "root"), event(11, "the root, renamed")}, statusSeq: parkedBeforeTheApproval, queued: true},
@@ -444,39 +465,32 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 			case tc.warned == 0 && len(warnings) != 0:
 				t.Fatalf("the approval logged the refusal %v, want no warning", warnings)
 			case tc.warned != 0 && (len(warnings) != 1 || warnings[0]["level"] != "WARN" || warnings[0]["issue"] != "LEGION-208" ||
-				warnings[0]["approval_seq"] != float64(9) || warnings[0]["status_change_seq"] != tc.warned):
-				t.Fatalf("the refusal's warnings = %v, want one at WARN naming LEGION-208, the approval at 9 and the status change at %v; the engine logged:\n%s",
-					warnings, tc.warned, logged.String())
+				warnings[0]["approval_seq"] != float64(9) || warnings[0]["status_seq"] != tc.warned || warnings[0]["kept_for_architect"] != tc.kept):
+				t.Fatalf("the refusal's warnings = %v, want one at WARN naming LEGION-208, the approval at 9, the status move at %v and kept for the architect %v; the engine logged:\n%s",
+					warnings, tc.warned, tc.kept, logged.String())
 			}
-			told := noticeRows(t, pool)
-			for i, payload := range told {
-				notice, ok := payload.(record.ControllerNotice)
-				if !ok || notice.Kind != record.ParkedDecisionNotice {
-					continue
-				}
-				if !strings.Contains(notice.Reason, "came before a change of LEGION-208's status") || !strings.Contains(notice.Reason, "set LEGION-208 to todo") {
-					t.Errorf("the parked-decision's reason %q does not say the approval came before a change of the root's status and that todo brings it back", notice.Reason)
-				}
-				notice.Reason = ""
-				told[i] = notice
+			if relayed := parkedDecisionNotices(noticeRows(t, pool)); len(relayed) != 0 {
+				t.Fatalf("the approval relayed %#v to the controller, want no parked decision relayed: only the tree's architect keeps it", relayed)
 			}
-			if !sameNotices(told, tc.told) {
-				t.Fatalf("the notices the approval left = %#v, want %#v", told, tc.told)
+			kept := keptDecisionsOf(t, pool, "LEGION-208")
+			switch {
+			case !tc.kept && len(kept) != 0:
+				t.Fatalf("the decisions kept for LEGION-208 = %#v, want none", kept)
+			case tc.kept && (len(kept) != 1 || kept[0].Issue != "LEGION-208" || kept[0].Ref != "dispatch://LEGION-208/spec" ||
+				kept[0].Decision != record.DecisionDesignApproved || kept[0].Actor != askPerson.Name() || kept[0].Seq != 9 || kept[0].Version != 2):
+				t.Fatalf("the decisions kept for LEGION-208 = %#v, want the person's approval of version 2 at 9, kept for the tree's architect", kept)
 			}
 		})
 	}
 }
 
-// A person's approval of a parked root whose read does not say when the root's status last moved
-// (Dispatch serves no status_seq: an older Dispatch, or a history its fill could not read whole) is
-// no person's handover: Legion queues no todo and relays the approval to the controller with the
-// reason, as it does an approval a later status move answered.
-func TestAPersonsApprovalOfARootWhoseLastStatusMoveIsUnknownIsRelayedToTheController(t *testing.T) {
+func TestAPersonsApprovalOfARootWhoseLastStatusMoveIsUnknownQueuesNoTodoAndRelaysNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2})
-	engine := testEngine(config.DesignGateRootIssues, nil)
+	var logged bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logged, nil)))
 	applyMirrored(t, pool, engine, "event-8", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 8, Type: "issue.updated",
 		Status: "icebox", Title: "root", Rank: "U", HandedOver: true})
 
@@ -485,15 +499,21 @@ func TestAPersonsApprovalOfARootWhoseLastStatusMoveIsUnknownIsRelayedToTheContro
 	if writes := statusWrites(t, pool, "LEGION-208"); slices.Contains(writes, personHandoverWrite("icebox")) {
 		t.Fatalf("the approval queued the person's handover though Dispatch did not say when the root's status last moved; status writes %#v", writes)
 	}
-	var relayed []record.ControllerNotice
-	for _, payload := range noticeRows(t, pool) {
-		if notice, ok := payload.(record.ControllerNotice); ok && notice.Kind == record.ParkedDecisionNotice {
-			relayed = append(relayed, notice)
+	if relayed := parkedDecisionNotices(noticeRows(t, pool)); len(relayed) != 0 {
+		t.Fatalf("the approval relayed %#v to the controller, want nothing relayed: Dispatch did not say when the root's status last moved", relayed)
+	}
+	const unknown = "workflow: Dispatch does not say when a parked root's status last moved; a person's approval of it is not queued as their handover"
+	warned := 0
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == unknown && entry["level"] == "WARN" && entry["issue"] == "LEGION-208" {
+			warned++
 		}
 	}
-	if len(relayed) != 1 || relayed[0].Root != "LEGION-208" || relayed[0].Decision != record.DecisionDesignApproved ||
-		!strings.Contains(relayed[0].Reason, "Dispatch did not say whether LEGION-208's status changed after the approval") ||
-		!strings.Contains(relayed[0].Reason, "set LEGION-208 to todo") {
-		t.Fatalf("the notices relayed to the controller = %#v, want one parked decision of LEGION-208 whose reason says Dispatch did not say when its status moved and that todo brings it back", relayed)
+	if warned != 1 {
+		t.Fatalf("logged %d warnings that Dispatch does not say when LEGION-208's status last moved, want one; the engine logged:\n%s", warned, logged.String())
+	}
+	if kept := keptDecisionsOf(t, pool, "LEGION-208"); len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved {
+		t.Fatalf("the decisions kept for LEGION-208 = %#v, want the person's approval kept for the tree's architect", kept)
 	}
 }
