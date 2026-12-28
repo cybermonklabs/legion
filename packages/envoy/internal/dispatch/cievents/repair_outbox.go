@@ -381,7 +381,7 @@ func (s *RepairStep) checkAnsweredClaims(ctx context.Context) error {
 	for _, c := range claims {
 		o := c.object
 		owner, repo, _ := strings.Cut(o.Repo, "/")
-		c.stream, c.subject = stream, contracts.GithubCIRepairSubject(owner, repo)
+		c.stream, c.subject, c.storedAt = stream, contracts.GithubCIRepairSubject(owner, repo), time.Now()
 		c.id = fmt.Sprintf("answered:%s:%d:%s:%s:%s:%d:%d:%q:%d", c.stream, c.epoch, o.Kind, o.Repo, o.HeadSHA, o.ID,
 			o.Attempt, o.Name, c.through)
 		looks = append(looks, c)
