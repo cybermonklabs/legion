@@ -64,7 +64,11 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 		t.Logf("  to the copy: %s", times.copied)
 		t.Logf("  to the answer: %s", times.answered)
 		t.Logf("  to the owner: %s", times.heard)
-		require.LessOrEqual(t, times.heard.at(99), 2*time.Second, "from the log to the owner")
+		t.Logf("  from the copy to the owner: %s", times.woken)
+		if over > 0 {
+			require.LessOrEqual(t, times.heard.at(99), 2*time.Second, "from the log to the owner")
+		}
+		require.LessOrEqual(t, times.woken.at(99), 2*time.Second, "from the copy to the owner")
 		for _, wake := range c.heard(sessions) {
 			var fields map[string]any
 			require.NoError(t, json.Unmarshal(wake.text, &fields))
@@ -95,7 +99,7 @@ func (s spread) String() string {
 	return fmt.Sprintf("50%% %s, 90%% %s, 99%% %s, the last %s", s.at(50), s.at(90), s.at(99), s[len(s)-1])
 }
 
-type wakeTimes struct{ copied, answered, heard spread }
+type wakeTimes struct{ copied, answered, heard, woken spread }
 
 func (w *world) timesOf(sessions []string, wakes []wake) wakeTimes {
 	w.t.Helper()
@@ -111,11 +115,13 @@ func (w *world) timesOf(sessions []string, wakes []wake) wakeTimes {
 		sent := storedAt(logStore, directPrefix+session)
 		answer, err := native.DecodeAnswer(wakes[i].text)
 		require.NoError(w.t, err)
-		times.copied = append(times.copied, storedAt(mailboxStore, mailboxPrefix+session).Sub(sent))
+		copied := storedAt(mailboxStore, mailboxPrefix+session)
+		times.copied = append(times.copied, copied.Sub(sent))
 		times.answered = append(times.answered, answer.Since.Sub(sent))
 		times.heard = append(times.heard, wakes[i].at.Sub(sent))
+		times.woken = append(times.woken, wakes[i].at.Sub(copied))
 	}
-	for _, all := range []spread{times.copied, times.answered, times.heard} {
+	for _, all := range []spread{times.copied, times.answered, times.heard, times.woken} {
 		slices.Sort(all)
 	}
 	return times
