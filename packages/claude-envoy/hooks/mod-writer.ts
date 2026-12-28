@@ -573,12 +573,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const stamp = messageStamp(message)
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
-      if (sent.drop === undefined) {
-        return sent.isForeign && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
-          ? FOR_AN_ENDED_SESSION
-          : { as: "prompt" }
-      }
       if (sent.isForeign) return FOR_AN_ENDED_SESSION
+      if (sent.drop === undefined) return { as: "prompt" }
       if (sent.drop !== HOST_STOPPED || message.kind === "person") {
         return { deny: sent.drop, as: "prompt" }
       }
@@ -829,8 +825,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       turnPrompts.clear()
       storedPrompts.clear()
       enteredEvents.clear()
-      const entersTurns = claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
-      for (const waiting of awaitedRows) waiting.isForeign = entersTurns
+      for (const waiting of awaitedRows) waiting.isForeign = true
     },
     claimRow(content, uuid) {
       const claimed = claimAwaited(content, false)

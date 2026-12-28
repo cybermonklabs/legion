@@ -719,3 +719,23 @@ test("a message that entered a turn is recorded as written once a request carrie
   await settled()
   expect([...store.values()]).toEqual([{ as: "prompt" }])
 })
+
+test.each([LAST_BEFORE_TURN_PROMPTS, MOD_TURN_PROMPT_CLAUDE_VERSION])(
+  "on %s the plugin's own prompt for unread cards is foreign once the session has changed",
+  async (version) => {
+    const { card, events, submits, writer } = rig(version)
+    writer.turnStarted("turn")
+    writer.stepRequested()
+    await card("a peer's words")
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    const words = [{ type: "text", text: submits[0]?.args.text }] as const
+    writer.sessionEnded()
+    submits[0]?.answer({ text: "" })
+    await settled()
+
+    expect(writer.claimForeignRow(words)).toBe(true)
+    expect(events.filter(({ kind }) => kind === "rows-read")).toEqual([])
+  },
+)
