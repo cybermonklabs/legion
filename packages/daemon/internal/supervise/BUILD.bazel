@@ -222,6 +222,7 @@ go_test(
         "sign_off_queue_test.go",
         "spawn_agent_test.go",
         "stale_contract_test.go",
+        "stale_relaunch_stop_test.go",
         "stallbackstop_test.go",
         "standing_test.go",
         "start_failure_test.go",
@@ -260,6 +261,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_test.tsv",
     embed = [":supervise"],
     services = ["postgres"],  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     tools = ["jj"],  # keep
     deps = [
@@ -307,7 +309,9 @@ go_test_part(
         anchored(TABLE_PINS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/supervise/supervise_table_pins_test.tsv",
+    deadline = 300,
     services = [],
+    shared = True,
     tags = [],
 )
 

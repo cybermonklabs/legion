@@ -227,7 +227,6 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
-	CoreObligationOwnerNotice,
 	OwnerStepNotice,
 }
 
@@ -265,7 +264,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"session-store-fault":          ClassAlert,
 	"worker-stalled":               ClassAlert,
 	StallStoppedNotice:             ClassAlert,
-	CoreObligationAlertNotice:      ClassAlert,
 }
 
 type OutboxRow struct {
