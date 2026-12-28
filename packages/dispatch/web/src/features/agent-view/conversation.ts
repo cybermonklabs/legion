@@ -3,8 +3,10 @@ import type {
   AgentStreamCommand,
   AgentStreamFrame,
   AgentStreamMessage,
+  AgentStreamPlanFrame,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamSubagentsFrame,
   AgentStreamToolResult,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
@@ -47,6 +49,8 @@ export interface AgentConversation {
   readonly settings?: AgentStreamSettings;
   readonly context?: AgentStreamContextFrame;
   readonly turn?: AgentStreamTurnFrame;
+  readonly plan?: AgentStreamPlanFrame;
+  readonly subagents?: AgentStreamSubagentsFrame;
   readonly applied: Readonly<Record<string, number>>;
 }
 
@@ -153,6 +157,14 @@ export function applyRenderableFrame(
   if (frame.kind === "turn") {
     if (state.turn !== undefined && state.turn.seq >= frame.seq) return state;
     return { ...state, turn: frame };
+  }
+  if (frame.kind === "plan") {
+    if (state.plan !== undefined && state.plan.seq >= frame.seq) return state;
+    return { ...state, plan: frame };
+  }
+  if (frame.kind === "subagents") {
+    if (state.subagents !== undefined && state.subagents.seq >= frame.seq) return state;
+    return { ...state, subagents: frame };
   }
   if (frame.kind === "context" || frame.kind === "context-cleared") {
     const key = "context";
