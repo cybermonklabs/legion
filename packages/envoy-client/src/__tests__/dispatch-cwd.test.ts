@@ -353,4 +353,34 @@ describe("defaultExec", () => {
     expect(rejection).toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
     expect(await settled("the child's death, which closes alive", died)).toBe("");
   });
+
+  // Bun 1.4.4's node:child_process reports a real-time signal, which Bun names by its number, as exit 0.
+  it.if(process.platform === "linux").each(["kill -36 $$", "kill -64 $$"])(
+    "refuses a child that `%s` ends",
+    async (script) => {
+      const call = defaultExec("sh", ["-c", script], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect(await call.then(() => "resolved", (error: unknown) => String(error))).toMatch(
+        / was killed by signal (36|64)$/
+      );
+    },
+    20_000
+  );
+
+  it.each([
+    ["kill -TERM $$", "sh was killed by signal SIGTERM"],
+    ["exit 3", "sh exited 3"],
+  ])(
+    "refuses a child that `%s` ends",
+    async (script, why) => {
+      const call = defaultExec("sh", ["-c", script], {
+        cwd: makeDirectory(),
+        signal: new AbortController().signal,
+      });
+      expect(await call.then(() => "resolved", (error: unknown) => String(error))).toEndWith(why);
+    },
+    20_000
+  );
 });

@@ -1,10 +1,6 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { machineID } from "./machine";
-
-const execFileAsync = promisify(execFile);
 
 export type ExecFn = (
   file: string,
@@ -12,12 +8,32 @@ export type ExecFn = (
   options: { readonly cwd: string; readonly signal: AbortSignal }
 ) => Promise<{ readonly stdout: string }>;
 
-export const defaultExec: ExecFn = (file, args, { cwd, signal }) => {
-  const call = execFileAsync(file, args, { cwd, signal });
-  const kill = () => call.child.kill("SIGKILL");
-  if (signal.aborted) kill();
-  else signal.addEventListener("abort", kill, { once: true });
-  return call;
+// Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
+// number, such as a real-time signal, as exit 0, so a killed child would read as an answer.
+export const defaultExec: ExecFn = async (file, args, { cwd, signal }) => {
+  const child = Bun.spawn([file, ...args], {
+    cwd,
+    signal,
+    killSignal: "SIGKILL",
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [stdout] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (signal.aborted) {
+    throw Object.assign(new Error("The operation was aborted", { cause: signal.reason }), {
+      name: "AbortError",
+      code: "ABORT_ERR",
+    });
+  }
+  if (child.exitCode !== 0) {
+    const how =
+      child.signalCode === null
+        ? `exited ${child.exitCode}`
+        : `was killed by signal ${child.signalCode}`;
+    throw new Error(`${file} ${how}`);
+  }
+  return { stdout };
 };
 
 const REMOTE_LOOKUP_MS = 5_000;
