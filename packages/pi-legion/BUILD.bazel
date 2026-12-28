@@ -74,9 +74,17 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+_IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@localhost commit-tree -m 'the copy' \"$(git write-tree --missing-ok)\")\""
+
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
+
+_CONTROLLER_P0_INPUTS_TESTS = ["scripts/skill-scenarios/controller-p0-inputs.test.ts"]
+
+_CONTROLLER_P0_API_FIELDS_TESTS = ["scripts/skill-scenarios/controller-p0-api-fields.test.ts"]
 
 _REPLAY_TESTS = [
     "scripts/skill-scenarios/captured-asks.test.ts",
@@ -85,7 +93,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -115,7 +123,7 @@ _PLUGIN_TOOLS = [
 
 _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//:.omp-pin",
-    "//packages/dispatch:e2e_files",
+    "//packages/dispatch:pi_legion_rig_inputs",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/envoy:.gitignore",
     "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
@@ -123,19 +131,65 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
     "//scripts/sessions:archive_reader",
 ]
 
+_JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//packages/cipher-client:srcs",
+    "//packages/contracts:srcs",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:all_files",
+    "//skills:tree",
+]
+
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
 _GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
-_CONTROLLER_P0_DATA = _RIG_DATA + [
-    "//:go_work",
+_CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
+    "//:.gitignore",
+    "//:.omp-pin",
+    "//:bun.lock",
+    "//:bun_install_inputs",
+    "//:go.work",
+    "//:go.work.sum",
+    "//:package.json",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:all_files",
+    "//packages/dispatch:all_files",
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy-client:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/testnats:go_files",
+    "//packages/envoy/scripts:reads_pi_legion",
+    "//packages/pi-envoy:tree",
+    "//packages/pi-shared:test_support",
+    "//packages/test-fixtures:srcs",
+    "//scripts:bundled-dependencies.ts",
+    "//scripts:daemon-contract.sh",
+    "//scripts:pi-plugin-prepack.sh",
+    "//scripts:third-party-notices.ts",
+    "//scripts/e2e/lib:all_files",
+    "//scripts/sessions:archive_reader",
+    "//skills:tree",
+]
+
+_CONTROLLER_P0_SCORED_RUN_DATA = _CONTROLLER_P0_DATA + [
     "//packages/daemon/internal/api:test_files",
     "//packages/daemon/internal/daemon:test_files",
-    "//packages/daemon/internal/workflow:all_files",
-    "//packages/envoy/internal/testnats:go_files",
     "//packages/pi-envoy:package.json",
+    "//packages/pi-shared:srcs",
 ]
+
+_CONTROLLER_P0_CASES = {
+    "t36": _CONTROLLER_P0_SCORED_RUN_DATA,
+    "t37": _CONTROLLER_P0_DATA,
+    "t38": _CONTROLLER_P0_SCORED_RUN_DATA,
+    "texts": _CONTROLLER_P0_SCORED_RUN_DATA,
+}
 
 plugin_pack(name = "rig_plugins")
 
@@ -229,10 +283,12 @@ served_parsers(
 
 repository_parsers(
     name = "repository_parsers",
-    srcs = _PARSER_SRCS + [
+    srcs = _PARSER_SRCS,
+    go_srcs = [
         "//:go_work",
         "//packages/envoy:pi_legion_parser_go_srcs",
     ],
+    seed = "//packages/envoy:pi_legion_parser_seed",
 )
 
 filegroup(
@@ -324,30 +380,61 @@ bun_test(
         name = "bun_test_controller_p0_" + case,
         size = "small",
         srcs = _CONTROLLER_P0_TESTS,
-        before = _LANES_BEFORE + "\n",
+        before = _IDS_BEFORE + "\n",
         bun_args = [
             "--timeout=60000",
             "--test-name-pattern=^controller-p0.%s:" % case.upper(),
         ] + _CONTROLLER_P0_TESTS,
-        data = _CONTROLLER_P0_DATA + _RIG_BINARIES.values(),
+        data = data + _RIG_BINARIES.values(),
         deadline = 60,
         env = _RIG_ENV,
-        git_index = "objects",
+        git_index = "ids",
         overlay = API_GENERATED,
         script = None,
         services = [
             "nats_jetstream",
             "postgres_bun",
         ],
-        tags = ["x86_64"],
+        tags = (["cpu:4"] if case in ("t36", "t38") else []) + ["x86_64"],
         tools = _GO_TOOLS + ["postgresql"],
     )
-    for case in [
-        "t36",
-        "t37",
-        "texts",
-    ]
+    for case, data in _CONTROLLER_P0_CASES.items()
 ]
+
+[
+    bun_test(
+        name = "bun_test_controller_p0_%s_inputs" % dataset,
+        size = "small",
+        srcs = _CONTROLLER_P0_INPUTS_TESTS,
+        bun_args = _CONTROLLER_P0_INPUTS_TESTS,
+        data = data,
+        deadline = 60,
+        env = {"CONTROLLER_P0_INPUTS": dataset},
+        overlay = API_GENERATED,
+        script = None,
+        tags = ["x86_64"],
+    )
+    for dataset, data in {
+        "scored": _CONTROLLER_P0_SCORED_RUN_DATA,
+        "capture": _CONTROLLER_P0_CASES["t37"],
+    }.items()
+]
+
+bun_test(
+    name = "bun_test_controller_p0_api_fields",
+    size = "small",
+    srcs = _CONTROLLER_P0_API_FIELDS_TESTS,
+    bun_args = ["--timeout=60000"] + _CONTROLLER_P0_API_FIELDS_TESTS,
+    data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
+        "tsconfig.json",
+        "//packages/envoy-client:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    deadline = 60,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+)
 
 bun_test(
     name = "bun_test_replay",
@@ -384,16 +471,35 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_visible_world",
+    size = "small",
+    srcs = _VISIBLE_WORLD_TESTS,
+    # runner.sh puts this directory first on the PATH of the tests.
+    before = "ln -s \"$TEST_SRCDIR/$LEGION_TEST_BWRAP\" \"$TEST_TMPDIR/bin/bwrap\"",
+    bun_args = _VISIBLE_WORLD_TESTS,
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["git"],
+)
+
+bun_test(
     name = "bun_test_judge_docker",
     size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    data = _JUDGE_DOCKER_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
     git_index = "objects",
-    overlay = API_GENERATED,
     script = None,
     tags = [
         "block-network",
@@ -494,7 +600,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 exports_files(

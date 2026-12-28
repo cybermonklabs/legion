@@ -38,9 +38,6 @@ var (
 const sourceMapCacheControl = "private, no-cache"
 
 func (s *server) getSourceMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	file := r.PathValue("file")
 	if !sourceMapName.MatchString(file) {
 		writeError(w, r, apicode.SourceMapNotFound, fmt.Sprintf("%q names no chunk's source map: a map is named <chunk>.js.map", file))

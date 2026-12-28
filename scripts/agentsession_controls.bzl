@@ -18,6 +18,7 @@ _E2E_RUNS = [
     "control_e2e_fail_when_no_compaction_fits_run",
     "control_e2e_ignore_anthropic_many_image_limit_run",
     "control_e2e_ignore_fallback_image_tokens_run",
+    "control_e2e_ignore_provider_image_budgets_bytes_run",
     "control_e2e_ignore_provider_image_budgets_run",
     "control_e2e_ignore_route_image_limits_run",
     "control_e2e_ignore_summary_output_tokens_run",

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,7 +113,6 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 }
 
 var censusExempt = []artifactColumn{
-	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
@@ -698,43 +696,5 @@ func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
 	}
 	if after := held(); after != unmarked {
 		t.Fatalf("the unmarked document after the refusals is\n%s\nand before them it was\n%s", after, unmarked)
-	}
-}
-
-func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, pass := range []struct {
-		state string
-		done  bool
-	}{{"finished", true}, {"running", false}} {
-		t.Run("a "+pass.state+" pass", func(t *testing.T) {
-			t.Parallel()
-			handler, database := newTestHandlerWithStore(t)
-			issue := createInteractionIssue(t, handler, "TEST", "A document the search fill reached last", "# Spec\n\nA passage.\n")
-			document := emptyDocument(t, handler, issue.Key, "Cursor notes")
-			set, err := database.Pool.Exec(ctx,
-				`update document_search_backfill set artifact_id = $1, done = $2`, document.ID, pass.done)
-			if err != nil || set.RowsAffected() != 1 {
-				t.Fatalf("set the fill's cursor to %s: %d rows, %v; want its one row", document.ID, set.RowsAffected(), err)
-			}
-
-			removedDocument(t, handler, document.ID)
-
-			var rows int
-			var cursor string
-			var done bool
-			if err := database.Pool.QueryRow(ctx,
-				`select count(*) over (), artifact_id::text, done from document_search_backfill`).Scan(&rows, &cursor, &done); err != nil {
-				t.Errorf("read the fill's progress row after the removal of %s: %v", document.ID, err)
-			} else if rows != 1 || cursor != document.ID || done != pass.done {
-				t.Errorf("the fill's progress is %d rows, cursor %s, done %v after the removal, want its one row as it was: cursor %s, done %v",
-					rows, cursor, done, document.ID, pass.done)
-			}
-			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
-				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
-			}
-		})
 	}
 }

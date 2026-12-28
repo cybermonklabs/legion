@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,6 +15,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
+
+func causeCommand() subcommand {
+	command := newSubcommand("cause", `Replays a completed staging run's cause for the given pull requests at their tested heads. It prints the failed targets left out using recorded base attempts, the members that reach other failures, and the cause verdict. It reads GitHub and Dispatch without starting a run.`, collectCause, checkCause)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		var members string
+		fs.Int64Var(&o.run, "run", 0, "staging workflow run id")
+		fs.IntVar(&o.attempt, "attempt", 1, "exact attempt to replay")
+		fs.StringVar(&members, "members", "", "staging pull requests as number@full-commit-SHA, separated by commas")
+	}
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+		if o.run <= 0 || o.attempt <= 0 {
+			return errors.New("cause requires --run and a positive --attempt")
+		}
+		var err error
+		o.members, err = parseCauseMembers(fs.Lookup("members").Value.String())
+		return err
+	}
+	return command
+}
 
 type causeMember struct {
 	number int

@@ -9,6 +9,7 @@ export CLICKHOUSE_DATA="$runtime/data/"
 export CLICKHOUSE_ACCESS="$runtime/access/"
 export CLICKHOUSE_KEEPER_LOG="$runtime/keeper/log"
 export CLICKHOUSE_KEEPER_SNAPSHOTS="$runtime/keeper/snapshots"
+export CLICKHOUSE_WATCHDOG_ENABLE=0
 mkdir -p "$dir/config.d" "$dir/users.d"
 restore=
 if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
@@ -22,10 +23,10 @@ if [[ -n ${CLICKHOUSE_STATE:-} ]]; then
     restore=1
   fi
 fi
-cp "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
-cp "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
-cp "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
-cp "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
+cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_CONFIG" "$dir/config.xml"
+cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml"
+cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
+cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
 if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
   export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
   cat > "$dir/config.d/fixture-backup.xml" <<'XML'
@@ -42,7 +43,7 @@ XML
 XML
 fi
 if [[ -n $LEGION_REPLICA ]]; then
-  cp "$runfiles/$CLICKHOUSE_FIXTURE_REPLICA" "$dir/config.d/replica.xml"
+  cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_REPLICA" "$dir/config.d/replica.xml"
   cat > "$dir/config.d/zz-service.xml" <<'XML'
 <clickhouse>
     <interserver_http_host replace="1">127.0.0.1</interserver_http_host>
@@ -67,7 +68,9 @@ else
         <log_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_LOG"/>
         <snapshot_storage_path replace="1" from_env="CLICKHOUSE_KEEPER_SNAPSHOTS"/>
         <coordination_settings>
+            <min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms>
             <force_sync>false</force_sync>
+            <max_log_file_size>0</max_log_file_size>
         </coordination_settings>
         <raft_configuration>
             <server><port replace="1" from_env="CLICKHOUSE_RAFT_PORT"/></server>
@@ -91,7 +94,7 @@ stop() {
     kill "$restorer" 2>/dev/null || true
     wait "$restorer" || true
   fi
-  kill "$server" 2>/dev/null || true
+  kill -KILL "$server" 2>/dev/null || true
   wait "$server" || true
 }
 trap 'stop; exit 143' TERM

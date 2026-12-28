@@ -47,7 +47,6 @@ type specs struct {
 	variants                func(ctx context.Context, tree, issue string, role claim.Role) (experiment.Arms, error)
 	designSteps             []record.DesignStep
 	productionCheck         claim.Role
-	slackChannels           []string
 	commitIssueTrailerRepos []ghrepo.Repository
 	same                    func(a, b string) bool
 	identity                func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
@@ -59,6 +58,7 @@ type specs struct {
 	runtimeName             string
 	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
+	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
@@ -78,9 +78,18 @@ func (s specs) ownersOf(app appauth.AppRole) []string {
 }
 
 func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	kept, err := s.codexIssues.checkClaim(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	if kept {
+		cfg := s.codexIssues.cfg
+		s.backendFor = func(role claim.Role) runtime.Backend {
+			return cfg.BackendForIssue(c.Issue, role)
+		}
+	}
 	s.copies.refresh(ctx)
 	var spec runtime.SpawnSpec
-	var err error
 	if c.Role == claim.RoleController {
 		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
@@ -89,6 +98,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if err != nil {
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
+	spec.KeepIssueVolume = kept
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	if s.gitBase != "" {
@@ -554,9 +564,6 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 		return runtime.SpawnSpec{}, err
 	}
 	addressing := DesignGateFragment(s.designSteps) + " " + RepositoriesSentence(s.ownersOf(resolved.app))
-	if len(s.slackChannels) > 0 {
-		addressing += " " + SlackChannelsFragment(s.slackChannels)
-	}
 	return runtime.SpawnSpec{
 		Env:     map[string]string{},
 		Secrets: maps.Clone(s.secrets),
@@ -773,14 +780,4 @@ func ModelsFragment(models []string) string {
 		return "This deployment lists no model, so a role of your plan names none and starts on the default model."
 	}
 	return "The models of this deployment, which a role of your plan can name: " + strings.Join(models, ", ") + "."
-}
-
-func SlackChannelsFragment(channels []string) string {
-	named := make([]string, 0, len(channels))
-	for _, channel := range channels {
-		named = append(named, "`"+channel+"`")
-	}
-	return "Slack channels: " + strings.Join(named, ", ") +
-		": your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel."
 }
