@@ -11,6 +11,12 @@
 -- and reads the object again; a 'checked' row's answer reached the CI intake or the stream, so its
 -- claim stays, as the release before keeps a claim whose answer the broker stored. Then it drops the
 -- table.
+--
+-- The file keeps its version row, so no boot creates the table again: to serve the release that
+-- writes it again, first run the up file by hand (internal/dispatch/store/README.md, "A rollback run
+-- by hand is one transaction"). The claims at 'infinity' then have no row, and the passes look for
+-- their answers on the notification stream: a claim whose answer the stream no longer holds is
+-- released and its object read once more.
 lock table ci_repair_outbox in access exclusive mode;
 update ci_receipt_debts d set claimed_at = o.stored_at
 from ci_repair_outbox o
