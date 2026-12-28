@@ -65,7 +65,7 @@ const SuiteHeadroom = 20
 
 // ServerConnections gives the ceiling check a sizing reference for older builds that do not read
 // a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
-// ServerConnections plus the superuser reserve, so PoolBudget scales down its pools.
+// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
