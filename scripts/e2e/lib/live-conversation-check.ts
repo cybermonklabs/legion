@@ -1,8 +1,12 @@
+import { existsSync } from "node:fs";
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  type AgentStreamToolKind,
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
+  PICTURE_PLACEHOLDER,
+  pictureSyntax,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
@@ -14,6 +18,8 @@ import {
 } from "./live-conversation-attachments";
 import type {
   ConversationPage,
+  FormQuestion,
+  HistoryProbeResponse,
   ReaderPlace,
   Row,
   SendBinding,
@@ -23,24 +29,42 @@ import type {
   Wire,
 } from "./live-conversation-browser";
 import {
+  type DrawnRow,
+  displayRecordsWanted,
+  frameCompactions,
+  mainCompactions,
+  type Observed,
+  PAGE_ROWS,
+  type PageRecord,
+  type PageRow,
+  pageProblems,
+  pageUnjudgedWords,
+  type RecordedPage,
+  type ReferenceCase,
+  referenceProblems,
+  reloadChanges,
+  type UnjudgedWords,
+  unjudgedWords,
+} from "./live-conversation-reference";
+import {
   blocks,
   digest,
   type Fields,
   fields,
   fixturePng,
   isPiModeKind,
-  type Journal,
+  Journal,
   type PiModeKind,
   piInstructionMarker,
   piLongTail,
   piModePrefixChars,
   piRawMarker,
   readObject,
+  render,
   type TranscriptRow,
   text,
   WaitTimeout,
   waitFor,
-  within,
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
@@ -82,10 +106,14 @@ export type HookWitness =
       modelJournalEntries: number;
     };
 type NativeWitness = { kind: "journal"; line: number; id?: string; type: string };
-type Tool = { name: string; command: string; id: string } & (
-  | { kind: "call" }
-  | { kind: "result"; output: string }
-);
+type Tool = {
+  name: string;
+  command?: string;
+  id: string;
+  toolKind: AgentStreamToolKind;
+  title: string;
+  form?: readonly FormQuestion[];
+} & ({ kind: "call" } | { kind: "result"; output: string });
 type QueueWitness = { eventId: string; callId: string; callRow: string; bridgeLogLine: number };
 export type HeldTurnWitness = {
   firstCallId: string;
@@ -101,7 +129,7 @@ export type Check = {
   select?: (rows: TranscriptRow[]) => TranscriptRow | undefined;
   hook?: (rows: TranscriptRow[]) => Promise<HookWitness | undefined>;
   id?: string | ((row: TranscriptRow) => string);
-  baselinePersonId?: (row: TranscriptRow, at: unknown) => string;
+  baselinePersonId?: (row: TranscriptRow) => string;
   eventBody?: (row: TranscriptRow) => string[] | undefined;
   attachment?: AttachmentExpectation;
   bodyRow?: (row: TranscriptRow, rows: TranscriptRow[]) => TranscriptRow | undefined;
@@ -116,11 +144,18 @@ export type Check = {
   testId?: string;
   tool?: (row: TranscriptRow, rows: TranscriptRow[]) => Tool | undefined;
   dispatch?: StoredSend;
+  typed?: boolean;
   carriers?: (rows: TranscriptRow[]) => TranscriptRow[];
   queue?: QueueWitness;
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
+  picture?: boolean;
   nativeOrder?: number;
+  replyEnding?: {
+    reply: (row: TranscriptRow) => string;
+    words: (row: TranscriptRow) => string;
+  };
+  unseen?: string;
 };
 
 type Selected = {
@@ -131,19 +166,31 @@ type Selected = {
   attachment?: ExpectedClaudeAttachment;
   bodyRow?: TranscriptRow;
   carriers?: TranscriptRow[];
+  others?: ReadonlySet<string>;
 };
 type Captured = { messages: Map<string, Fields>; results: Map<string, Fields> };
 type Observation = {
   exposed: boolean;
   results: Result[];
   settled: boolean;
+  holding: string[];
   capturedFrames: number;
   ids: string[];
   replayed: string[];
   lines: (number | undefined)[];
+  page: PageRecord;
 };
+
+function unsettled(which: string, observed: Observation | undefined): string {
+  const holding = observed?.holding ?? [];
+  return holding.length === 0
+    ? `the ${which} observation did not settle`
+    : `the ${which} observation did not settle while ${holding.join(", ")} failed`;
+}
+export type ReplaySize = { frames: number; messages: number; bytes: number };
 type EarlierTurns = {
   opening: Observation;
+  replay: ReplaySize;
   presses: number;
   start: boolean;
   failure?: string;
@@ -184,6 +231,17 @@ const personRow = "agent-message-user";
 
 const LEGACY_TASK = "<task-notification>";
 const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
+const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
+  edit: "Edit",
+  execute: "Run",
+  fetch: "Fetch",
+  other: "Tool",
+  plan: "To-do",
+  question: "Question from the agent",
+  read: "Read",
+  search: "Search",
+  subagent: "Subagent",
+};
 const asText = (parts: Fields[]) =>
   parts.filter((part) => part.type === "text").map((part) => text(part.text));
 
@@ -239,6 +297,8 @@ export function frameBody(message: Fields): string | undefined {
 }
 
 const dispatchKey = (row: Row) => row.dispatchTurn ?? row.id;
+
+const isSendKey = (key: string) => key.startsWith("dispatch:") || key.startsWith("send:");
 
 export function replayedRowIds(rows: readonly Row[], wires: readonly Wire[]): string[] {
   const replayed = new Set<string>();
@@ -363,19 +423,31 @@ function typedTerminal(check: Check, row: TranscriptRow | undefined): boolean {
   return (
     check.dispatch === undefined &&
     check.personText !== undefined &&
-    item.type === "UserMessage" &&
-    text(item.client_id) !== ""
+    (check.typed === true || (item.type === "UserMessage" && text(item.client_id) !== ""))
   );
 }
 
-function drawnAsEvent(check: Check, baseline: boolean, olderWeb: boolean): boolean {
-  return check.source !== undefined && !olderWeb && (!baseline || check.piCard === true);
+function drawnAsEvent(check: Check, baseline: boolean, predatesEventRows: boolean): boolean {
+  return check.source !== undefined && !predatesEventRows && (!baseline || check.piCard === true);
 }
+
+export type Web = Pick<ConversationPage, "olderDispatch" | "predatesEventRows">;
+
+export const EVENT_ROWS_FIRST = "f048df29d712c8c7b0d725cebac776f4e8d40b20";
 
 function firstLine(row: Row): string {
   const words = (row.text.find((part) => part.trim() !== "") ?? "").trimStart();
   const end = words.indexOf("\n");
   return normalize(end < 0 ? words : words.slice(0, end));
+}
+
+function endingBody(parts: readonly Fields[], words: string): string[] | undefined {
+  const body = parts.slice(1);
+  if (words === "" || body.length === 0 || body.some((part) => part.type !== "text")) {
+    return undefined;
+  }
+  const said = body.map((part) => text(part.text));
+  return said.join("\n").includes(words) ? said : undefined;
 }
 
 function carrierProblems(
@@ -452,17 +524,18 @@ export function assess(
   expected: Baseline,
   modeIds: ReadonlySet<string>,
   baseline: boolean,
-  olderWeb: boolean
+  web: Web,
+  compactions: ReadonlySet<string> = new Set()
 ): Result {
-  const { row, hook, tool, body } = selected;
+  const { row, hook, tool } = selected;
   if (!row && !hook) {
-    return { count: 0, index: -1, source: false, wireKeys: [], transport: false };
+    return { count: 0, index: -1, source: false, wireKeys: [], transport: false, rows: [] };
   }
   const nativeId = typeof check.id === "string" ? check.id : row && check.id?.(row);
   const baselinePersonId = expected === "wrong source" ? check.baselinePersonId : undefined;
   const event = check.source !== undefined;
-  const styledEvent = drawnAsEvent(check, baseline, olderWeb);
-  const legacyEvent = event && olderWeb && !baseline;
+  const styledEvent = drawnAsEvent(check, baseline, web.predatesEventRows);
+  const legacyEvent = event && web.predatesEventRows && !baseline;
   const uuid = text(row?.uuid);
   const dispatch = check.dispatch;
   const typed = typedTerminal(check, row);
@@ -473,8 +546,20 @@ export function assess(
       : undefined;
   const matchesMarker = (part: string): boolean =>
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
+  const others = expected === "missing" || expected === "withheld" ? undefined : selected.others;
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  const picturesDrawn = !baseline && !web.olderDispatch;
+  const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
+  const summaries = new Set(
+    [
+      ...[...frames.messages.values()].flatMap(({ message: value }) => {
+        const message = fields(value);
+        return message.eventKind === "compaction" ? [text(message.id)] : [];
+      }),
+      ...compactions,
+    ].filter((id) => id !== nativeId)
+  );
   const oldAttachmentLabel =
     baseline && check.attachment?.version !== undefined
       ? `Claude Code ${check.attachment.kind}:`
@@ -492,13 +577,14 @@ export function assess(
     digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
   const matches = [...frames.messages.values()].filter(({ message: value }) => {
     const message = fields(value);
+    if (summaries.has(text(message.id))) return false;
     const parts = blocks(message.parts);
     if (tool) {
       return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
     }
     const nativeMatch =
       (nativeId !== undefined && message.id === nativeId) ||
-      (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
+      (row && baselinePersonId && message.id === baselinePersonId(row)) ||
       ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`));
     if (typed) return nativeMatch;
     if (
@@ -527,6 +613,7 @@ export function assess(
     return (
       message.role === check.role &&
       (event || !isAgentStreamEventId(text(message.id))) &&
+      others?.has(text(message.id)) !== true &&
       asText(parts).some(matchesMarker)
     );
   });
@@ -534,21 +621,25 @@ export function assess(
   const wire = matches[0];
   const message = fields(wire?.message);
   const parts = blocks(message.parts);
+  const body =
+    row !== undefined && check.replyEnding !== undefined
+      ? endingBody(parts, check.replyEnding.words(row))
+      : selected.body;
   const wireText = asText(parts);
   const callParts = parts.filter((part) => part.type === "tool-call");
   const slot = tool ? callParts.findIndex((part) => part.toolCallId === tool.id) : -1;
   const call = callParts[slot];
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
+  const taken =
+    dispatch !== undefined &&
+    matches.some(({ message }) => fields(message).dispatchMessageId === dispatch.id);
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
-    if (
-      dispatch &&
-      expected !== "missing" &&
-      expected !== "withheld" &&
-      dispatchKey(shown) === `dispatch:${dispatch.id}`
-    ) {
-      return [index];
+    if (summaries.has(shown.id)) return [];
+    if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
+      if (expected === "withheld") return taken ? [index] : [];
+      if (expected !== "missing") return [index];
     }
     if (typed) return [];
     if (
@@ -576,6 +667,7 @@ export function assess(
     const separateEvent = !event && isAgentStreamEventId(shown.id);
     if (
       (marker !== undefined &&
+        others?.has(shown.id) !== true &&
         ((shown.testId === check.testId && !separateEvent && shown.text.some(matchesMarker)) ||
           (event && shown.event.body?.includes(marker)))) ||
       (dispatch !== undefined && expected === "missing" && shown.event.body === dispatch.body)
@@ -589,19 +681,26 @@ export function assess(
     ? carrierProblems(selected.carriers, rows, frames, dispatch, matchesDom)
     : undefined;
   const dom = rows[index];
+  const reply = row !== undefined ? check.replyEnding?.reply(row) : undefined;
   const domText = dom?.text.map(normalize) ?? [];
   const first = wireText[0];
   const displayBody = body?.join("\n") || null;
   const preview = dom?.foldedBody;
+  const notice =
+    message.sender === undefined &&
+    isAgentStreamEventId(text(message.id)) &&
+    !isAgentStreamPiCardId(text(message.id)) &&
+    message.eventKind !== "compaction";
   const openedFromFolded =
     dom?.event.expanded === "true" &&
     preview !== undefined &&
-    preview.endsWith("…") &&
-    preview.length > 1 &&
     displayBody !== null &&
-    preview.length < displayBody.length &&
-    displayBody.startsWith(preview.slice(0, -1)) &&
-    !preview.includes(piLongTail);
+    ((preview === "" && notice) ||
+      (preview.endsWith("…") &&
+        preview.length > 1 &&
+        preview.length < displayBody.length &&
+        displayBody.startsWith(preview.slice(0, -1)) &&
+        !preview.includes(piLongTail)));
   const isEventFrame = (): boolean => {
     if (message.role !== "user" || message.id !== nativeId) return false;
     if (label === undefined || body === undefined) return false;
@@ -611,101 +710,194 @@ export function assess(
       parts.every((part, index) => part.type === "text" && part.text === wanted[index])
     );
   };
-  let source = false;
-  if (
+  let conditions: [string, boolean][] = [];
+  const drawn =
     dom &&
     !dom.pending &&
     wire &&
     isRenderableFrame(wire) &&
     wire.kind === "message" &&
-    wire.message.streaming !== true &&
-    dom.testId === (styledEvent ? eventRow : check.testId)
-  ) {
-    if (tool) {
-      const card = dom.tools[slot];
-      const args = text(call?.argsText);
-      source =
-        ids.has(dom.id) &&
-        dom.model !== "" &&
-        dom.model === message.model &&
-        callParts.filter((part) => part.toolCallId === tool.id).length === 1 &&
-        call?.toolName === tool.name &&
-        readObject(args).command === tool.command &&
-        card?.name === tool.name &&
-        normalize(card.args) === normalize(args) &&
-        (tool.kind === "call" ||
+    wire.message.streaming !== true;
+  const styled = dom !== undefined && dom.testId === (styledEvent ? eventRow : check.testId);
+  if (!drawn) {
+    conditions = [
+      ["drawn row", dom !== undefined],
+      ["settled row", dom !== undefined && !dom.pending],
+      ["frame", wire !== undefined && isRenderableFrame(wire) && wire.kind === "message"],
+      [
+        "finished frame",
+        wire !== undefined &&
+          isRenderableFrame(wire) &&
+          wire.kind === "message" &&
+          wire.message.streaming !== true,
+      ],
+      ["style", styled],
+    ];
+  } else if (tool) {
+    const card = dom.tools[slot];
+    const args = text(call?.argsText);
+    const title = normalize(tool.title);
+    const sent =
+      baseline ||
+      (call?.kind === tool.toolKind && title !== "" && normalize(text(call?.title)) === title);
+    const named =
+      card?.callId === null
+        ? (web.olderDispatch || baseline) && card.name === tool.name
+        : card?.callId === tool.id &&
+          (baseline
+            ? card.name === tool.name
+            : card.name === KIND_WORDS[tool.toolKind] && normalize(card.title) === title);
+    const view = fields(call?.view);
+    const formWords = (form: readonly FormQuestion[]) =>
+      JSON.stringify(form.map(({ question, choices }) => [question, ...choices].map(normalize)));
+    const asked = [fields(view.question), ...blocks(view.more)].map((question) => ({
+      question: text(question.question),
+      choices: Array.isArray(question.choices) ? question.choices.map(text) : [],
+    }));
+    conditions = [
+      ["row id", ids.has(dom.id)],
+      ["model", dom.model !== "" && dom.model === message.model],
+      ["one call part", callParts.filter((part) => part.toolCallId === tool.id).length === 1],
+      ["tool name", call?.toolName === tool.name],
+      ["command", tool.command === undefined || readObject(args).command === tool.command],
+      [
+        "question form",
+        tool.form === undefined ||
+          baseline ||
+          (view.kind === "question" &&
+            formWords(asked) === formWords(tool.form) &&
+            (web.olderDispatch ||
+              (card !== undefined && formWords(card.form) === formWords(tool.form)))),
+      ],
+      ["card", card !== undefined],
+      ["kind and title", sent],
+      ["card name", named],
+      ["card args", card !== undefined && normalize(card.args) === normalize(args)],
+      [
+        "result",
+        tool.kind === "call" ||
           (isRenderableFrame(resultFrame) &&
             normalize(tool.output) !== "" &&
             normalize(text(result.output)) === normalize(tool.output) &&
-            normalize(card.output) === normalize(tool.output)));
-    } else if (styledEvent) {
-      source =
-        isEventFrame() &&
-        ids.has(dom.id) &&
-        dom.event.source === label &&
-        dom.event.body === displayBody &&
-        (check.foldInitially !== true || openedFromFolded) &&
-        (check.foldLong !== true ||
+            card !== undefined &&
+            normalize(card.output) === normalize(tool.output)),
+      ],
+    ];
+  } else if (styledEvent) {
+    conditions = [
+      ["event frame", isEventFrame()],
+      ["row id", ids.has(dom.id)],
+      ["source heading", dom.event.source === label],
+      ["body", dom.event.body === displayBody],
+      ["opened from folded", check.foldInitially !== true || openedFromFolded],
+      [
+        "long body",
+        check.foldLong !== true ||
           (displayBody !== null &&
             displayBody.length > 16000 &&
             displayBody.endsWith(piLongTail) &&
-            openedFromFolded));
-    } else if (legacyEvent) {
-      source = isEventFrame() && dom.id === nativeId && firstLine(dom) === label;
-    } else if (baselinePersonId && row) {
-      source =
-        message.role === "user" &&
-        message.dispatchMessageId === undefined &&
-        message.id === baselinePersonId(row, message.at) &&
-        dom.id === message.id &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        body?.length === 1 &&
-        first === body[0] &&
-        domText.join(" ") === normalize(check.personText ?? body[0] ?? "");
-    } else if (expected === "wrong source") {
-      const actualFirst = parts[0]?.type === "text" ? first : undefined;
-      source =
-        message.role === "user" &&
-        ids.has(dom.id) &&
-        text(message.id).startsWith("u") &&
-        text(actualFirst).startsWith(LEGACY_TASK) &&
-        actualFirst === fields(row?.message).content &&
-        domText[0] === normalize(text(actualFirst));
-    } else if (dispatch) {
-      source =
-        message.role === "user" &&
-        message.dispatchMessageId === dispatch.id &&
-        (nativeId === undefined || message.id === nativeId) &&
-        parts.length === 1 &&
-        parts[0]?.type === "text" &&
-        first === dispatch.body &&
-        dispatchKey(dom) === `dispatch:${dispatch.id}` &&
-        domText.join(" ") === normalize(dispatch.body);
-    } else {
-      source =
-        ids.has(dom.id) &&
-        (nativeId === undefined ||
+            openedFromFolded),
+      ],
+    ];
+  } else if (legacyEvent) {
+    conditions = [
+      ["event frame", isEventFrame()],
+      ["row id", dom.id === nativeId],
+      ["heading first", firstLine(dom) === label],
+    ];
+  } else if (baselinePersonId && row) {
+    const said = body?.join("\n");
+    conditions = [
+      ["role", message.role === "user"],
+      ["no Dispatch message", message.dispatchMessageId === undefined],
+      ["message id", message.id === baselinePersonId(row)],
+      ["row id", dom.id === message.id],
+      ["text parts", parts.length > 0 && parts.every((part) => part.type === "text")],
+      ["frame words", said !== undefined && wireText.join("\n") === said],
+      [
+        "drawn words",
+        said !== undefined && domText.join(" ") === normalize(check.personText ?? said),
+      ],
+    ];
+  } else if (expected === "wrong source") {
+    const actualFirst = parts[0]?.type === "text" ? first : undefined;
+    conditions = [
+      ["role", message.role === "user"],
+      ["row id", ids.has(dom.id)],
+      ["message id", text(message.id).startsWith("u")],
+      ["legacy task", text(actualFirst).startsWith(LEGACY_TASK)],
+      ["frame words", actualFirst === fields(row?.message).content],
+      ["drawn words", domText[0] === normalize(text(actualFirst))],
+    ];
+  } else if (dispatch) {
+    const said = body ?? [dispatch.body];
+    conditions = [
+      ["role", message.role === "user"],
+      ["Dispatch message", message.dispatchMessageId === dispatch.id],
+      ["message id", nativeId === undefined || message.id === nativeId],
+      [
+        "frame words",
+        parts.length === said.length &&
+          parts.every((part, at) => part.type === "text" && part.text === said[at]),
+      ],
+      ["dispatch key", dispatchKey(dom) === `dispatch:${dispatch.id}`],
+      [
+        "drawn words",
+        normalize(domText.join(" ")) ===
+          normalize(
+            said
+              .filter(drawnPart)
+              .map((words) => words.replace(pictureSyntax(), ""))
+              .join(" ")
+          ),
+      ],
+    ];
+  } else {
+    conditions = [
+      ["row id", ids.has(dom.id)],
+      [
+        "message id",
+        nativeId === undefined ||
           message.id === nativeId ||
-          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`))) &&
-        message.role === check.role &&
+          (baseline && event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)),
+      ],
+      ["role", message.role === check.role],
+      [
+        "marker",
         marker !== undefined &&
-        wireText.some((part) => part.includes(marker)) &&
-        domText.some((part) => part.includes(normalize(marker))) &&
-        (check.exactPart === undefined ||
-          (wireText.includes(check.exactPart) && domText.includes(normalize(check.exactPart)))) &&
-        (check.personText === undefined ||
+          wireText.some((part) => part.includes(marker)) &&
+          domText.some((part) => part.includes(normalize(marker))),
+      ],
+      [
+        "exact part",
+        check.exactPart === undefined ||
+          (wireText.includes(check.exactPart) &&
+            domText.includes(normalize(check.exactPart)) === drawnPart(check.exactPart)),
+      ],
+      [
+        "person text",
+        check.personText === undefined ||
           (parts.length === 1 &&
             first === check.personText &&
-            domText.join(" ") === normalize(check.personText))) &&
-        (check.role !== "assistant" ||
-          (dom.model !== "" &&
-            dom.model === message.model &&
-            (check.reasoning !== true ||
-              (dom.reasoning.some((part) => part.trim() !== "") &&
-                parts.some((part) => part.type === "reasoning" && text(part.text) !== "")))));
-    }
+            domText.join(" ") === normalize(check.personText)),
+      ],
+      ["model", check.role !== "assistant" || (dom.model !== "" && dom.model === message.model)],
+      [
+        "reasoning",
+        check.role !== "assistant" ||
+          check.reasoning !== true ||
+          (dom.reasoning.some((part) => part.trim() !== "") &&
+            parts.some((part) => part.type === "reasoning" && text(part.text) !== "")),
+      ],
+    ];
   }
+  if (drawn) conditions.push(["style", styled]);
+  const misses = conditions.flatMap(([name, held]) => (held ? [] : [name]));
+  const source = drawn === true && misses.length === 0;
+  const pictureDrawn =
+    check.picture === true && picturesDrawn && dom !== undefined
+      ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
+      : undefined;
   const projected = dom
     ? JSON.stringify({
         text: domText,
@@ -716,26 +908,40 @@ export function assess(
         ...(tool && { card: dom.tools[slot] }),
       })
     : undefined;
-  const shownWords =
-    dom?.testId === eventRow ? [dom.event.source ?? "", dom.event.body ?? ""] : dom?.text;
-  let words: Result["words"];
-  if (shownWords !== undefined && wire) {
-    const drawn = normalize(shownWords.join(" "));
-    const frameWords = wireText.join("\n");
-    words = {
-      frame: digest(frameWords),
-      drawn: digest(drawn),
-      own: drawn === normalize(frameWords),
-    };
+  const places: number[] = [];
+  let place = 0;
+  for (const shown of rows) {
+    places.push(place);
+    if (!isSendKey(dispatchKey(shown))) place++;
   }
+  const drawnRows = matchesDom.flatMap((at): DrawnRow[] => {
+    const shown = rows[at];
+    if (shown === undefined) return [];
+    const { drawn, ...read } = readRow(
+      shown,
+      frames.messages.get(shown.id) ?? (matchesDom.length === 1 ? wire : undefined)
+    );
+    return [
+      {
+        index: at,
+        place: places[at],
+        style: shown.testId,
+        source: shown.event.source,
+        native: shown.id === nativeId,
+        drawnWords: keptDrawn(drawn),
+        ...read,
+      },
+    ];
+  });
   return {
     count: matchesDom.length,
     index,
     source,
+    ...(misses.length > 0 && { misses }),
     wireKeys: [...ids].sort(),
     transport: tool?.kind === "result" ? resultFrame !== undefined : matches.length > 0,
-    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom), style: dom.testId }),
-    ...(words && { words }),
+    rows: drawnRows,
+    ...(dom && { domId: dom.id, dispatchKey: dispatchKey(dom) }),
     ...((check.foldLong || check.foldInitially) &&
       dom && {
         bodyLength: dom.event.body?.length ?? 0,
@@ -743,24 +949,25 @@ export function assess(
       }),
     ...(projected && { domDigest: digest(projected) }),
     ...(carried !== undefined && { carried }),
+    ...(pictureDrawn !== undefined && { pictureDrawn }),
+    ...(reply !== undefined &&
+      dom !== undefined && { follows: { reply, above: rows[index - 1]?.id ?? null } }),
   };
 }
 
-type Result = {
-  count: number;
+export type Result = Observed & {
   index: number;
-  source: boolean;
-  wireKeys: string[];
-  transport: boolean;
   domId?: string;
   dispatchKey?: string;
   bodyLength?: number;
   openedFromFolded?: boolean;
   domDigest?: string;
-  style?: string;
-  words?: { frame: string; drawn: string; own: boolean };
   carried?: string[];
+  pictureDrawn?: boolean;
+  follows?: { reply: string; above: string | null };
 };
+
+const keptWords = 600;
 
 function nativeWitness(row: TranscriptRow): NativeWitness {
   return {
@@ -777,6 +984,14 @@ type OrderInversion = {
   againstShown: number;
   line: number;
   shown: number;
+};
+
+export type FailureClass = "unseen" | "unsettled" | "records";
+
+export type Failure = {
+  text: string;
+  class?: FailureClass;
+  observation?: "live" | "reload" | "across";
 };
 
 export type Report = {
@@ -800,7 +1015,7 @@ export type Report = {
   openingReplay?: { beforeReload?: Result; afterReload?: Result };
   earlierTurns?: Record<
     "beforeReload" | "afterReload",
-    { presses: number; start: boolean; openingRows: number } | undefined
+    (Pick<EarlierTurns, "presses" | "start" | "replay"> & { openingRows: number }) | undefined
   >;
   padding?: { rows: number; characters: number; modelCalls: number };
   witness?: NativeWitness | HookWitness;
@@ -818,20 +1033,61 @@ export type Report = {
     allFrameKinds: true;
   };
   evidence?: Record<string, unknown>;
+  wordsNotCompared?: UnjudgedWords[];
+  mainFailsToo?: string[];
+  notJudged?: string[];
+  page?: RecordedPage;
   failures: string[];
+  failureClasses?: Record<string, FailureClass>;
 };
 
-export function problems(observed: Result, expected: Baseline): string[] {
+const nativeOrderReversed = "native message_end order reversed against";
+
+export function reportedFailures(
+  failures: readonly Failure[]
+): Pick<Report, "failures" | "failureClasses"> {
+  const failureClasses = Object.fromEntries(
+    failures.flatMap(({ text, class: of }) => (of === undefined ? [] : [[text, of] as const]))
+  );
+  return {
+    failures: failures.map(({ text }) => text),
+    ...(Object.keys(failureClasses).length > 0 && { failureClasses }),
+  };
+}
+
+export function failuresOf(
+  report: Pick<Report, "failures" | "failureClasses">,
+  ...of: FailureClass[]
+): string[] {
+  return report.failures.filter((failure) => {
+    const recorded = report.failureClasses?.[failure];
+    return recorded !== undefined && of.includes(recorded);
+  });
+}
+
+export function sharedRecordFailures(
+  head: readonly Failure[],
+  main: Pick<Report, "failures" | "failureClasses"> | undefined
+): Failure[] {
+  const shared = new Set(main === undefined ? [] : failuresOf(main, "records"));
+  return head.filter((failure) => failure.class === "records" && shared.has(failure.text));
+}
+
+const ownCheck = "wrong frame shape, source or rendered content";
+
+export function problems(observed: Result, expected: Baseline): Failure[] {
   if (expected === "missing" || expected === "withheld") {
     if (observed.count === 0 && !observed.transport) return [];
     return [
-      expected === "withheld"
-        ? "the protected notice reached the conversation"
-        : "the baseline was expected to omit this native event",
+      {
+        text:
+          expected === "withheld"
+            ? "the protected notice reached the conversation"
+            : "the baseline was expected to omit this native event",
+      },
     ];
   }
   const failures: string[] = [];
-  if (!observed.transport) failures.push("no matching frame");
   if (observed.carried === undefined) {
     if (observed.count !== 1) {
       failures.push(`${observed.count} matching rendered rows, expected one`);
@@ -843,141 +1099,95 @@ export function problems(observed: Result, expected: Baseline): string[] {
     failures.push(
       expected === "wrong source"
         ? "expected the exact native text under the old user attribution"
-        : "wrong frame shape, source or rendered content"
+        : ownCheck
     );
   }
   if (observed.carried === undefined && observed.wireKeys.length > 1) {
     failures.push("duplicate wire identities");
   }
-  return failures;
+  if (observed.pictureDrawn === false) {
+    failures.push("the row did not draw its picture's bytes");
+  }
+  const { follows } = observed;
+  if (follows !== undefined && follows.above !== follows.reply) {
+    failures.push(
+      `drawn below ${follows.above ?? "no row"}, not right after its reply's row ${follows.reply}`
+    );
+  }
+  return [
+    ...(observed.transport ? [] : [{ text: "no matching frame", class: "unseen" as const }]),
+    ...failures.map((text) => ({ text })),
+  ];
 }
 
-export function stillUndrawn(
-  check: Check,
-  selected: Selected,
-  rows: Row[],
-  frames: Captured,
-  expected: Baseline,
-  modeIds: ReadonlySet<string>,
+function keptDrawn(drawn: string): string {
+  return drawn.length > keptWords
+    ? `${drawn.slice(0, keptWords)}… [${drawn.length - keptWords} more characters]`
+    : drawn;
+}
+
+function readRow(
+  shown: Row,
+  own: Fields | undefined
+): Pick<DrawnRow, "frameId" | "words"> & { drawn: string } {
+  const said =
+    shown.testId === eventRow ? [shown.event.source ?? "", shown.event.body ?? ""] : shown.text;
+  const drawn = normalize(said.join(" "));
+  if (own === undefined) return { drawn, words: { drawn: digest(drawn) } };
+  const message = fields(own.message);
+  const frameWords = asText(blocks(message.parts)).join("\n");
+  return {
+    drawn,
+    frameId: text(message.id),
+    words: {
+      drawn: digest(drawn),
+      frame: digest(frameWords),
+      own: drawn === normalize(frameWords),
+    },
+  };
+}
+
+export function pageRecord(
+  rows: readonly Row[],
+  messages: ReadonlyMap<string, Fields>,
+  restyled: ReadonlySet<string> = new Set()
+): PageRecord {
+  const page: PageRecord = { rows: [], sends: [] };
+  for (const shown of rows) {
+    const { drawn, words } = readRow(shown, messages.get(shown.id));
+    (isSendKey(dispatchKey(shown)) ? page.sends : page.rows).push({
+      id: shown.id,
+      style: shown.testId,
+      source: shown.event.source,
+      drawnWords: keptDrawn(drawn),
+      model: shown.testId === "agent-message-assistant",
+      ...(restyled.has(shown.id) && { restyled: true }),
+      words,
+    });
+  }
+  return page;
+}
+
+export function excludedRowIds(
+  rows: readonly TranscriptRow[],
   baseline: boolean,
-  olderWeb: boolean
-): boolean {
-  if (selected.row === undefined && selected.hook === undefined) return false;
-  const result = assess(check, selected, rows, frames, expected, modeIds, baseline, olderWeb);
-  return result.count === 0 || (check.dispatch !== undefined && !result.transport);
-}
-
-export function referenceProblems(
-  observed: Result,
-  recorded: Result,
-  { restyled, modelWords }: { restyled: boolean; modelWords: boolean }
-): string[] {
-  const failures: string[] = [];
-  if (recorded.count === 0) {
-    if (observed.count > 0) {
-      failures.push(`${observed.count} matching rendered rows, where main's web draws none`);
-    }
-    if (observed.transport && !recorded.transport) {
-      failures.push("a frame of this row crossed the transport, where main's stack carried none");
-    }
-    return failures;
-  }
-  if (!observed.transport) failures.push("no matching frame");
-  if (observed.count !== 1) failures.push(`${observed.count} matching rendered rows, expected one`);
-  if (observed.wireKeys.length > 1) failures.push("duplicate wire identities");
-  if (observed.count === 0) return failures;
-  if (restyled) {
-    if (!observed.source) failures.push("wrong frame shape, source or rendered content");
-    return failures;
-  }
-  if (recorded.source && !observed.source) {
-    failures.push("wrong frame shape, source or rendered content");
-  }
-  if (observed.style !== recorded.style) {
-    failures.push(`drawn as ${observed.style}, where main's web draws ${recorded.style}`);
-  }
-  const [mine, main] = [observed.words, recorded.words];
-  if (
-    mine !== undefined &&
-    main !== undefined &&
-    (mine.frame === main.frame ? mine.drawn !== main.drawn : !modelWords && mine.own !== main.own)
-  ) {
-    failures.push("drawn in other words than main's web draws");
-  }
-  return failures;
-}
-
-function recordedResult(value: unknown): Result | undefined {
-  const { count, index, source, transport, wireKeys, style, words } = fields(value);
-  if (
-    typeof count !== "number" ||
-    typeof index !== "number" ||
-    typeof source !== "boolean" ||
-    typeof transport !== "boolean" ||
-    !Array.isArray(wireKeys) ||
-    (count > 0 && typeof style !== "string")
-  ) {
-    return undefined;
-  }
-  const recorded: Result = { count, index, source, transport, wireKeys: wireKeys.map(text) };
-  if (typeof style === "string") recorded.style = style;
-  const { frame, drawn, own } = fields(words);
-  if (typeof frame === "string" && typeof drawn === "string" && typeof own === "boolean") {
-    recorded.words = { frame, drawn, own };
-  }
-  return recorded;
-}
-
-type ReferenceCase = { beforeReload: Result; afterReload: Result };
-
-export class MainReference {
-  readonly path: string;
-  readonly revision: string;
-  private readonly cases = new Map<string, Fields[]>();
-  private readonly taken = new Map<string, number>();
-
-  constructor(path: string, report: unknown) {
-    this.path = path;
-    const recorded = fields(report);
-    if (recorded.label !== "baseline" || recorded.olderDispatch !== true) {
-      throw new Error(`${path} is no report of a --baseline --older-dispatch run`);
-    }
-    const revision = /^[0-9a-f]{40}(?= |$)/.exec(text(recorded.plugins))?.[0];
-    if (revision === undefined) {
-      throw new Error(`${path} names no revision its plugins were built from`);
-    }
-    this.revision = revision;
-    for (const item of blocks(recorded.cases)) {
-      if (item.witness === undefined && item.beforeReload === undefined) continue;
-      const key = JSON.stringify([text(item.phase), text(item.kind), text(item.operation)]);
-      const items = this.cases.get(key);
-      if (items) items.push(item);
-      else this.cases.set(key, [item]);
-    }
-    if (this.cases.size === 0) throw new Error(`${path} records no case`);
-  }
-
-  take(phase: string, check: Pick<Check, "kind" | "operation">): ReferenceCase | string {
-    const key = JSON.stringify([phase, check.kind, check.operation]);
-    const at = this.taken.get(key) ?? 0;
-    this.taken.set(key, at + 1);
-    const item = this.cases.get(key)?.[at];
-    if (item === undefined) return "the reference run recorded no such case";
-    const beforeReload = recordedResult(item.beforeReload);
-    const afterReload = recordedResult(item.afterReload);
-    if (item.witness === undefined || !beforeReload || !afterReload) {
-      return "the reference run did not record main's drawing of this case";
-    }
-    return { beforeReload, afterReload };
-  }
-
-  untaken(): number {
-    let left = 0;
-    for (const [key, items] of this.cases) {
-      left += Math.max(0, items.length - (this.taken.get(key) ?? 0));
-    }
-    return left;
-  }
+  referenced: boolean
+): Set<string> {
+  const commandOutput = baseline && !referenced;
+  return new Set(
+    rows.flatMap((row) => {
+      const id = text(row.uuid) || text(row.id);
+      if (!id) return [];
+      const message = fields(row.message);
+      const parts = blocks(message.content);
+      const toolOutput =
+        message.role === "toolResult" ||
+        (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
+      const terminal =
+        commandOutput && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+      return toolOutput || terminal ? [id] : [];
+    })
+  );
 }
 
 export function dispatchLogRefusals(log: string): string[] {
@@ -995,24 +1205,16 @@ export type HistoryProbeRecord = Pick<
   "errors" | "historyProbeErrors" | "historyProbeResponses" | "historyProbeFailures" | "session"
 >;
 
-export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): boolean {
-  const refusals = page.historyProbeResponses.filter(({ status }) => status === 409).length;
-  return (
-    page.errors.length === page.historyProbeErrors.length &&
-    page.historyProbeErrors.length === refusals &&
-    page.historyProbeFailures.length === 0 &&
-    page.historyProbeResponses.every(
-      ({ status }) => status === 409 || (status >= 200 && status < 300)
-    )
-  );
+export function historyProbeErrorsLogged(answers: readonly HistoryProbeResponse[]): number {
+  return answers.filter(({ status }) => status >= 400).length;
 }
 
 export function historyProbesOwed(
   inFlight: readonly string[],
-  page: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
+  document: Pick<HistoryProbeRecord, "historyProbeErrors" | "historyProbeResponses">
 ): string[] {
-  const logged = page.historyProbeResponses.filter(({ status }) => status >= 400).length;
-  const errorsToCome = logged - page.historyProbeErrors.length;
+  const errorsToCome =
+    historyProbeErrorsLogged(document.historyProbeResponses) - document.historyProbeErrors.length;
   return [
     ...inFlight.map((url) => `the history probe ${url} has no answer and no failure`),
     ...(errorsToCome > 0
@@ -1070,6 +1272,117 @@ export function failureStatus(error: unknown): string {
   return (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
 }
 
+const windowRefusal =
+  /prompt is too long|context ?window|context_window_exceeded|context_length_exceeded|context limit reached/i;
+
+function errorRecord(row: TranscriptRow): string | undefined {
+  const message = fields(row.message);
+  if (row.isApiErrorMessage === true) {
+    const { content } = message;
+    return typeof content === "string" ? content : asText(blocks(content)).join("\n");
+  }
+  if (message.role === "assistant" && message.stopReason === "error") {
+    return text(message.errorMessage);
+  }
+  const payload = fields(row.payload);
+  if (row.type === "event_msg" && payload.type === "task_complete" && payload.error != null) {
+    const error = fields(payload.error);
+    return `${text(error.message)} ${render(error.codex_error_info)}`.trim();
+  }
+  return undefined;
+}
+
+function promptTokens(row: TranscriptRow): number {
+  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  const usage = fields(fields(row.message).usage);
+  if (row.type === "assistant") {
+    return (
+      count(usage.input_tokens) +
+      count(usage.cache_creation_input_tokens) +
+      count(usage.cache_read_input_tokens)
+    );
+  }
+  if (fields(row.message).role === "assistant") {
+    return count(usage.input) + count(usage.cacheRead) + count(usage.cacheWrite);
+  }
+  const payload = fields(row.payload);
+  return row.type === "event_msg" && payload.type === "token_count"
+    ? count(fields(fields(payload.info).last_token_usage).input_tokens)
+    : 0;
+}
+
+function opensTurn(row: TranscriptRow): boolean {
+  const message = fields(row.message);
+  if (row.type === "user") {
+    const parts = blocks(message.content);
+    return row.isMeta !== true && !parts.some((part) => part.type === "tool_result");
+  }
+  if (row.type === "message") return message.role === "user";
+  const payload = fields(row.payload);
+  return payload.type === "item_completed" && fields(payload.item).type === "UserMessage";
+}
+
+export function transcriptWindow(rows: readonly TranscriptRow[]): {
+  largestPrompt: number;
+  refusals: string[];
+} {
+  let largestPrompt = 0;
+  let turn: TranscriptRow | undefined;
+  const refusals: string[] = [];
+  for (const row of rows) {
+    largestPrompt = Math.max(largestPrompt, promptTokens(row));
+    if (opensTurn(row)) turn = row;
+    const error = errorRecord(row);
+    if (error === undefined || !windowRefusal.test(error)) continue;
+    const content = fields(turn?.message).content ?? fields(fields(turn?.payload).item).content;
+    const words = typeof content === "string" ? content : asText(blocks(content)).join(" ");
+    const opened =
+      turn === undefined
+        ? "no input before it"
+        : `the turn of line ${turn.line} (${normalize(words).slice(0, 80)})`;
+    refusals.push(
+      `line ${row.line}, ${opened}: the model refused it for its window: ${normalize(error).slice(0, 200)}`
+    );
+  }
+  return { largestPrompt, refusals };
+}
+
+export async function sessionWindows(
+  directory: string
+): Promise<{ transcript: string; largestPrompt: number; refusals: string[] }[]> {
+  const windows: { transcript: string; largestPrompt: number; refusals: string[] }[] = [];
+  if (!existsSync(directory)) return windows;
+  const found = new Bun.Glob("**/*.jsonl").scan({
+    cwd: directory,
+    absolute: true,
+    onlyFiles: true,
+  });
+  for await (const transcript of found) {
+    const { largestPrompt, refusals } = transcriptWindow(await new Journal(transcript).read());
+    if (largestPrompt > 0 || refusals.length > 0) {
+      windows.push({ transcript, largestPrompt, refusals });
+    }
+  }
+  return windows.sort((a, b) => a.transcript.localeCompare(b.transcript));
+}
+
+export function windowReport(
+  phase: string,
+  transcript: string,
+  rows: readonly TranscriptRow[]
+): Report {
+  const { largestPrompt, refusals } = transcriptWindow(rows);
+  return {
+    baseline: "shown",
+    evidence: { transcript, largestPrompt },
+    failures: refusals,
+    kind: "the model's window",
+    operation: "every turn under the model's window",
+    phase,
+    ...(refusals.length === 0 && { verdict: "shown" as const }),
+  };
+}
+
 export function unreportedFailures(
   failures: ReadonlyMap<string, string>,
   reports: readonly Report[],
@@ -1116,7 +1429,7 @@ export function bindingProblems(
       if (index === turn.index) continue;
       const side = index < turn.index ? "above" : "below";
       let place: number | "pressed" | "waiting" | undefined;
-      if (key.startsWith("dispatch:") || key.startsWith("send:")) {
+      if (isSendKey(key)) {
         const at = key.startsWith("dispatch:") ? lineOf(key) : undefined;
         place = at !== undefined && at <= take.journalAtBinding ? at : "waiting";
       } else {
@@ -1233,8 +1546,7 @@ export function earlierTurnsProblems(
   }: Pick<EarlierTurns, "failure" | "presses" | "start"> & {
     opening: Pick<Observation, "ids" | "replayed">;
   },
-  historyOffered: boolean,
-  undrawn: boolean
+  historyOffered: boolean
 ): string[] {
   const failures: string[] = [];
   if (failure !== undefined) failures.push(`${when}: ${failure}`);
@@ -1247,13 +1559,189 @@ export function earlierTurnsProblems(
     if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
   } else if (presses === 0) {
     failures.push(`${when}: no press of Load earlier turns read a page`);
-  } else if (!start && undrawn) {
+  } else if (!start) {
     failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
   }
   return failures;
 }
 
-export async function checkPhase({
+export function replaySize(wires: readonly Wire[]): ReplaySize {
+  const frames = wires.filter(({ mode }) => mode === "replay").map(({ frame }) => frame);
+  return {
+    frames: frames.length,
+    messages: frames.filter((frame) => frame.kind === "message").length,
+    bytes: frames.reduce((sum, frame) => sum + Buffer.byteLength(JSON.stringify(frame)), 0),
+  };
+}
+
+export type JudgedPhase = {
+  cases: readonly Check[];
+  scope: (rows: TranscriptRow[]) => TranscriptRow[];
+  failed: ReadonlyMap<string, string>;
+};
+
+export function earlierTurnsCases(
+  phases: readonly JudgedPhase[],
+  historyOffered = true
+): { check: Check; failed?: string }[] {
+  return phases.flatMap(({ cases, scope, failed }) =>
+    cases.map((check) => {
+      const { select, hook, bodyRow, tool, carriers } = check;
+      const failure = failed.get(check.operation);
+      return {
+        check: {
+          ...check,
+          ...(check.baseline === "wrong order" && { baseline: "shown" as const }),
+          ...(!historyOffered && check.baseline !== "withheld" && { baseline: "missing" as const }),
+          ...(select && { select: (rows: TranscriptRow[]) => select(scope(rows)) }),
+          ...(hook && { hook: (rows: TranscriptRow[]) => hook(scope(rows)) }),
+          ...(bodyRow && {
+            bodyRow: (row: TranscriptRow, rows: TranscriptRow[]) => bodyRow(row, scope(rows)),
+          }),
+          ...(tool && {
+            tool: (row: TranscriptRow, rows: TranscriptRow[]) => tool(row, scope(rows)),
+          }),
+          ...(carriers && { carriers: (rows: TranscriptRow[]) => carriers(scope(rows)) }),
+        },
+        ...(failure !== undefined && { failed: failure }),
+      };
+    })
+  );
+}
+
+type PhaseOptions = Parameters<typeof preparePhase>[0];
+
+type Drawing = {
+  take: (phase: string, check: Pick<Check, "kind" | "operation">) => ReferenceCase | string;
+  takePage: (phase: string) => RecordedPage | undefined;
+};
+
+export const MAIN_HELD = "main's view held still";
+
+export type HeldRead = "live" | "reload";
+
+export function heldApart(
+  failures: readonly Failure[],
+  held: ReadonlySet<HeldRead>
+): { judged: Failure[]; notJudged: Failure[] } {
+  const heldBy = ({ observation }: Failure) =>
+    observation === "across" ? held.size > 0 : observation !== undefined && held.has(observation);
+  return {
+    judged: failures.filter((failure) => !heldBy(failure)),
+    notJudged: failures.filter(heldBy),
+  };
+}
+
+export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
+  const main = options.view.beside;
+  if (main === undefined) return judgePhase(options);
+  const mainRun = await preparePhase({ ...options, view: main, reference: undefined });
+  const { drawing } = mainRun;
+  const byCase = new Map<Pick<Check, "kind" | "operation">, ReferenceCase | string>(
+    options.cases.map((check, index) => [
+      check,
+      drawing.cases[index] ?? "main's view recorded no such case",
+    ])
+  );
+  const headRun = await preparePhase({
+    ...options,
+    reference: {
+      take: (_phase, check) => byCase.get(check) ?? "main's view recorded no such case",
+      takePage: () => drawing.page,
+    },
+  });
+  const through = options.pages === undefined ? "" : " and its pages";
+  const held: string[] = [];
+  const heldWhen = new Set<HeldRead>();
+  const stillDrawn = async (
+    observation: HeldRead,
+    when: string,
+    transport: "frame" | "replay",
+    page: PageRecord
+  ) => {
+    const change = heldChange(page, await mainRun.pageNow(transport));
+    if (change === undefined) return;
+    heldWhen.add(observation);
+    held.push(
+      `${when}: once recorded, main's view drew ${change}, so the two views were not read as one`
+    );
+  };
+  await mainRun.live();
+  await headRun.live();
+  await stillDrawn(
+    "live",
+    `${options.mode === "frame" ? "live" : "opening replay"}${through}`,
+    options.mode,
+    drawing.page.beforeReload
+  );
+  await mainRun.reload();
+  await headRun.reload();
+  const mainReplay = await mainRun.replay();
+  const headReplay = await headRun.replay();
+  const replayed = drawing.page.afterReload;
+  if (mainReplay !== undefined && headReplay !== undefined && replayed !== undefined) {
+    await stillDrawn("reload", `reload replay${through}`, "replay", replayed);
+  }
+  const mainReports = mainRun.report();
+  main.recorded.push(...mainReports);
+  const reports = headRun.report(heldWhen, mainReports);
+  if (held.length > 0) {
+    reports.push({
+      baseline: "shown",
+      failures: held,
+      kind: MAIN_HELD,
+      operation: "inspect rendered thread",
+      phase: options.phase,
+    });
+  }
+  return reports;
+}
+
+const drawnOf: [string, (row: PageRow) => unknown][] = [
+  ["another style", ({ style }) => style],
+  ["another source heading", ({ source }) => source],
+  ["other words", ({ words }) => words.drawn],
+];
+
+export function heldChange(page: PageRecord, again: PageRecord): string | undefined {
+  for (const [what, before, after] of [
+    ["row", page.rows, again.rows],
+    ["Send row", page.sends, again.sends],
+  ] as const) {
+    for (let at = 0; at < Math.max(before.length, after.length); at++) {
+      const was = before[at];
+      const now = after[at];
+      const which = `${what} ${at + 1} of the page`;
+      if (was === undefined) return `${which}, ${now?.id}, which it had not drawn`;
+      if (now === undefined) return `no ${which}, which it had drawn as ${was.id}`;
+      if (now.id !== was.id) return `${which} as ${now.id}, which it had drawn as ${was.id}`;
+      const otherwise = drawnOf.find(([, of]) => of(now) !== of(was));
+      if (otherwise !== undefined) return `${which}, ${was.id}, in ${otherwise[0]}`;
+    }
+  }
+  return undefined;
+}
+
+async function judgePhase(options: PhaseOptions): Promise<Report[]> {
+  const run = await preparePhase(options);
+  await run.live();
+  await run.reload();
+  await run.replay();
+  return run.report();
+}
+
+type PhaseRun = {
+  drawing: { cases: (ReferenceCase | string)[]; page: RecordedPage };
+  live: () => Promise<Observation>;
+  reload: () => Promise<void>;
+  replay: () => Promise<Observation | undefined>;
+  pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
+  report: (held?: ReadonlySet<HeldRead>, main?: readonly Report[]) => Report[];
+};
+
+type Draft = Omit<Report, "failures" | "notJudged" | "failureClasses"> & { failures: Failure[] };
+
+async function preparePhase({
   view,
   journal,
   scope,
@@ -1281,15 +1769,19 @@ export async function checkPhase({
   pages?: number;
   historyOffered?: boolean;
   journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
-  reference?: MainReference;
+  reference?: Drawing;
   liveReplay?: boolean;
-}): Promise<Report[]> {
+}): Promise<PhaseRun> {
   const expected = cases.map((check): Baseline => {
     if (!baseline && check.baseline !== "withheld") return "shown";
     return reference !== undefined && check.baseline === "wrong order" ? "shown" : check.baseline;
   });
   const recorded: (ReferenceCase | string | undefined)[] =
     reference === undefined ? [] : cases.map((check) => reference.take(phase, check));
+  const placedByMain = (index: number) =>
+    typeof recorded[index] === "object" && cases[index]?.dispatch === undefined;
+  const modelWordsOf = (check: Check | undefined) =>
+    check?.role === "assistant" || check?.tool !== undefined;
   let selected: Selected[] = [];
   let excludedIds = new Set<string>();
   let journalRows: TranscriptRow[] = [];
@@ -1299,20 +1791,7 @@ export async function checkPhase({
       async () => {
         const rows = scope(await journal.read());
         journalRows = rows;
-        excludedIds = new Set(
-          rows.flatMap((row) => {
-            const id = text(row.uuid) || text(row.id);
-            if (!id) return [];
-            const message = fields(row.message);
-            const parts = blocks(message.content);
-            const toolOutput =
-              message.role === "toolResult" ||
-              (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
-            const terminal =
-              baseline && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
-            return toolOutput || terminal ? [id] : [];
-          })
-        );
+        excludedIds = excludedRowIds(rows, baseline, reference !== undefined);
         selected = await Promise.all(
           cases.map(async (check) => {
             const row = check.select?.(rows);
@@ -1320,6 +1799,12 @@ export async function checkPhase({
             const bodyInput = check.bodyRow ? bodyRow : row;
             const attachment =
               row && check.attachment ? expectedClaudeAttachment(row, check.attachment) : undefined;
+            const { id } = check;
+            const own = row !== undefined && typeof id === "function" ? id(row) : undefined;
+            const others =
+              check.role === "assistant" && typeof id === "function" && own !== undefined
+                ? new Set(rows.map(id).filter((other) => other !== "" && other !== own))
+                : undefined;
             return {
               hook: await check.hook?.(rows),
               row,
@@ -1328,6 +1813,7 @@ export async function checkPhase({
               attachment,
               bodyRow,
               carriers: check.carriers?.(rows),
+              ...(others !== undefined && { others }),
             };
           })
         );
@@ -1356,6 +1842,34 @@ export async function checkPhase({
         : []
     )
   );
+  const nativeIds = cases.map((check, index) => {
+    const row = selected[index]?.row;
+    return typeof check.id === "string" ? check.id : row && check.id?.(row);
+  });
+  const referencedCompactions = () =>
+    reference === undefined ? undefined : mainCompactions(nativeIds, recorded);
+  const emptyResult = (): Result => ({
+    count: 0,
+    index: -1,
+    source: false,
+    transport: false,
+    wireKeys: [],
+    rows: [],
+  });
+  const drawing: PhaseRun["drawing"] = {
+    cases: cases.map((_check, index): ReferenceCase | string => {
+      const { row, hook } = selected[index] ?? {};
+      if (!row && !hook) return "main's view recorded no drawing of this case";
+      return {
+        beforeReload: emptyResult(),
+        afterReload: emptyResult(),
+        ...(hook?.kind === "post-mode context hook" && {
+          displayRecords: hook.displayRecordIds.length,
+        }),
+      };
+    }),
+    page: { beforeReload: { rows: [], sends: [] } },
+  };
   const reveals = (found: ExpectedClaudeAttachment | undefined, value: string) =>
     found !== undefined &&
     (found.privateValues.some((path) => containsPrivatePath(value, path)) ||
@@ -1411,8 +1925,7 @@ export async function checkPhase({
       value.includes(LEGACY_TASK) &&
       taskBookkeeping.some((marker) => value.includes(marker)));
   const expandTools = cases.some((check) => check.tool !== undefined);
-  const olderWeb = view.olderDispatch;
-  const sendPlacement = baseline || !olderWeb;
+  const sendPlacement = baseline || !view.olderDispatch;
   const eventIds = new Set<string>();
   const modeIds = new Set<string>();
   for (const [index, check] of cases.entries()) {
@@ -1420,7 +1933,7 @@ export async function checkPhase({
     if (!check.source || !row) continue;
     const id = typeof check.id === "string" ? check.id : check.id?.(row);
     if (id === undefined) continue;
-    if (drawnAsEvent(check, baseline, olderWeb)) eventIds.add(id);
+    if (drawnAsEvent(check, baseline, view.predatesEventRows)) eventIds.add(id);
     if (!baseline && selected[index]?.hook?.kind === "native message_end") modeIds.add(id);
   }
   const lineOf = journalLine?.(journalRows);
@@ -1429,7 +1942,7 @@ export async function checkPhase({
     result: Result,
     index: number,
     wanted: readonly Baseline[]
-  ): string[] => {
+  ): Failure[] => {
     const record = recorded[index];
     if (when === undefined || record === undefined) {
       return problems(result, wanted[index] ?? "shown");
@@ -1437,22 +1950,28 @@ export async function checkPhase({
     if (typeof record === "string") return [];
     const check = cases[index];
     return referenceProblems(result, record[when], {
-      restyled: check !== undefined && drawnAsEvent(check, baseline, olderWeb),
-      modelWords: check?.role === "assistant" || check?.tool !== undefined,
+      restyled: check !== undefined && drawnAsEvent(check, baseline, view.predatesEventRows),
+      modelWords: modelWordsOf(check),
+      placed: placedByMain(index),
     });
   };
+  const keepsPage = reference !== undefined || view.recordsReference;
+  const recordedPage = reference?.takePage(phase);
   const inspect = async (
     transport: "frame" | "replay",
     wanted: readonly Baseline[] = expected,
     when?: "beforeReload" | "afterReload"
   ): Promise<Observation> => {
-    const observesAbsence = wanted.includes("missing") || wanted.includes("withheld");
+    const observesAbsence =
+      view.recordsReference || wanted.includes("missing") || wanted.includes("withheld");
     let results: Result[] = [];
     let drawn: Row[] = [];
     let exposed = false;
     let settled = false;
+    let holding: string[] = [];
     let previous = "";
     let settledAt: number | undefined;
+    let page: PageRecord = { rows: [], sends: [] };
     try {
       await waitFor(
         "the browser to draw this phase's settled rows",
@@ -1480,6 +1999,9 @@ export async function checkPhase({
               return wireGuards.some((value) => raw.includes(value));
             });
           }
+          const compactions =
+            referencedCompactions() ??
+            (view.recordsReference ? frameCompactions(nativeIds, view.frames) : new Set<string>());
           results = cases.map((check, index) =>
             assess(
               check,
@@ -1489,15 +2011,25 @@ export async function checkPhase({
               wanted[index] ?? "shown",
               modeIds,
               baseline,
-              olderWeb
+              view,
+              compactions
             )
           );
+          if (keepsPage) {
+            const restyled = results.flatMap((result, index) => {
+              const check = cases[index];
+              return check !== undefined && drawnAsEvent(check, baseline, view.predatesEventRows)
+                ? result.rows.flatMap(({ index: at }) => rows[at]?.id ?? [])
+                : [];
+            });
+            page = pageRecord(rows, frames.messages, new Set(restyled));
+          }
           exposed ||= rows.some((row) => {
             const value = [row.event.source, row.event.body, ...row.text].join("\n");
             if (value.includes(piInstructionMarker)) return true;
             const event =
               row.testId === eventRow ||
-              (view.olderDispatch &&
+              (view.predatesEventRows &&
                 (isAgentStreamEventId(row.id) || isAgentStreamPiCardId(row.id)));
             return (
               (row.testId === personRow ||
@@ -1535,19 +2067,24 @@ export async function checkPhase({
               )
             );
           });
+          const wantedPage = when === undefined ? undefined : recordedPage?.[when];
           if (
-            results.some(
+            !view.recordsReference &&
+            (results.some(
               (result, index) =>
                 (selected[index]?.row || selected[index]?.hook) &&
                 judge(when, result, index, wanted).length > 0
-            )
+            ) ||
+              (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0))
           ) {
             settledAt = undefined;
             return undefined;
           }
-          const projection = JSON.stringify(
-            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys])
-          );
+          const projection = JSON.stringify([
+            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys]),
+            ...(keepsPage ? [page] : []),
+            ...(view.recordsReference ? [view.frames.length] : []),
+          ]);
           const now = performance.now();
           if (settledAt === undefined || projection !== previous) {
             settledAt = now;
@@ -1563,6 +2100,22 @@ export async function checkPhase({
       settled = true;
     } catch (error) {
       if (!(error instanceof WaitTimeout)) throw error;
+      const wantedPage = when === undefined ? undefined : recordedPage?.[when];
+      holding = view.recordsReference
+        ? []
+        : [
+            ...cases.flatMap((check, index) => {
+              const result = results[index];
+              return result !== undefined &&
+                (selected[index]?.row || selected[index]?.hook) &&
+                judge(when, result, index, wanted).length > 0
+                ? [check.kind]
+                : [];
+            }),
+            ...(wantedPage !== undefined && pageProblems(page, wantedPage).length > 0
+              ? [PAGE_ROWS]
+              : []),
+          ];
     }
     return {
       exposed,
@@ -1574,12 +2127,14 @@ export async function checkPhase({
           : drawnLines(drawn, currentFrames(view.frames, transport, liveReplay).messages, lineOf),
       results,
       settled,
+      holding,
       capturedFrames: view.frames.length,
+      page,
     };
   };
   const absent = cases.map((): Baseline => "withheld");
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
-    const earlier: Omit<EarlierTurns, "opening"> = { presses: 0, start: false };
+    const earlier: Omit<EarlierTurns, "opening" | "replay"> = { presses: 0, start: false };
     try {
       await waitFor(
         "the opening replay's rows",
@@ -1592,28 +2147,9 @@ export async function checkPhase({
       if (!(error instanceof WaitTimeout)) throw error;
     }
     const opening = await inspect(transport, absent);
+    const opened = replaySize(view.frames);
     try {
       while (earlier.presses < limit) {
-        const frames = currentFrames(view.frames, transport);
-        const rows = await within(
-          "the thread's rows",
-          (budget) => view.rows(budget, false, new Set()),
-          15000,
-          view.signal
-        );
-        const undrawn = cases.some((check, index) =>
-          stillUndrawn(
-            check,
-            selected[index] ?? {},
-            rows,
-            frames,
-            expected[index] ?? "shown",
-            modeIds,
-            baseline,
-            olderWeb
-          )
-        );
-        if (!undrawn) break;
         const more = await view.loadEarlier();
         if (more === undefined) break;
         earlier.presses++;
@@ -1626,326 +2162,517 @@ export async function checkPhase({
       view.signal.throwIfAborted();
       earlier.failure = failureStatus(error);
     }
-    return { ...earlier, opening };
+    return { ...earlier, opening, replay: opened };
   };
 
-  const liveEarlier = pages === undefined ? undefined : await observeEarlier(mode, pages);
-  const live = await inspect(mode, expected, "beforeReload");
-  let replay: Observation | undefined;
-  let replayEarlier: EarlierTurns | undefined;
-  try {
-    await view.reload();
-    if (pages !== undefined) replayEarlier = await observeEarlier("replay", pages);
-    replay = await inspect("replay", expected, "afterReload");
-  } catch (error) {
-    view.signal.throwIfAborted();
-    if (!(error instanceof WaitTimeout)) throw error;
-  }
-  view.clearCapture();
-  const paged = (
-    [
-      ["opening replay", liveEarlier, live],
-      ["reload replay", replayEarlier, replay],
-    ] as const
-  ).flatMap(([when, earlier, settledView]) => {
-    if (earlier === undefined) return [];
-    const below = drawnBelowReplay(
-      earlier.opening.replayed,
-      settledView?.ids ?? [],
-      settledView?.results.map(({ index }) => index) ?? []
-    );
-    return [{ when, earlier, below }];
-  });
+  let liveObservation: Observation | undefined;
+  let liveEarlierTurns: EarlierTurns | undefined;
+  let replayObservation: Observation | undefined;
+  let replayEarlierTurns: EarlierTurns | undefined;
+  let reloaded = false;
+  return {
+    drawing,
+    live: async () => {
+      liveEarlierTurns = pages === undefined ? undefined : await observeEarlier(mode, pages);
+      const live = await inspect(mode, expected, "beforeReload");
+      liveObservation = live;
+      for (const [index, result] of live.results.entries()) {
+        const record = drawing.cases[index];
+        if (typeof record === "object") record.beforeReload = result;
+      }
+      drawing.page.beforeReload = live.page;
+      return live;
+    },
+    reload: async () => {
+      try {
+        await view.reload();
+        reloaded = true;
+      } catch (error) {
+        view.signal.throwIfAborted();
+        if (!(error instanceof WaitTimeout)) throw error;
+      }
+    },
+    replay: async () => {
+      if (!reloaded) return undefined;
+      try {
+        if (pages !== undefined) replayEarlierTurns = await observeEarlier("replay", pages);
+        const replay = await inspect("replay", expected, "afterReload");
+        replayObservation = replay;
+        for (const [index, result] of replay.results.entries()) {
+          const record = drawing.cases[index];
+          if (typeof record === "object") record.afterReload = result;
+        }
+        drawing.page.afterReload = replay.page;
+      } catch (error) {
+        view.signal.throwIfAborted();
+        if (!(error instanceof WaitTimeout)) throw error;
+      }
+      return replayObservation;
+    },
+    pageNow: (transport) =>
+      waitFor(
+        "the page's rows, read again",
+        async (budget) =>
+          pageRecord(
+            await view.rows(budget, expandTools, eventIds),
+            currentFrames(view.frames, transport, liveReplay).messages
+          ),
+        12000,
+        view.signal
+      ),
+    report: (held = new Set(), main) => {
+      const live = liveObservation;
+      if (live === undefined) throw new Error(`${phase}: the live observation was never made`);
+      const liveEarlier = liveEarlierTurns;
+      const replay = replayObservation;
+      const replayEarlier = replayEarlierTurns;
+      view.clearCapture();
+      const paged = (
+        [
+          ["opening replay", liveEarlier, live],
+          ["reload replay", replayEarlier, replay],
+        ] as const
+      ).flatMap(([when, earlier, settledView]) => {
+        if (earlier === undefined) return [];
+        const below = drawnBelowReplay(
+          earlier.opening.replayed,
+          settledView?.ids ?? [],
+          settledView?.results.map(({ index }) => index) ?? []
+        );
+        return [{ when, earlier, below }];
+      });
 
-  const reports = cases.map((check, index): Report => {
-    const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
-    const before = live.results[index];
-    const after = replay?.results[index];
-    const wants = expected[index] ?? "shown";
-    const failures: string[] = [];
-    const record = recorded[index];
-    if (typeof record === "string") failures.push(record);
-    if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
-    if (attachment) failures.push(...attachment.failures);
-    if (check.hook && !hook) {
-      failures.push(
-        isPiModeKind(check.kind)
-          ? "no independent Pi mode message_end witness"
-          : "no native provider-input hook witness"
-      );
-    }
-    if (hook?.kind === "post-mode context hook") {
-      if (
-        hook.requests.some(
-          (item) =>
-            item.modeInputs !== 0 || item.displayMetadataInputs !== 0 || item.bodyMatches.length > 0
-        )
-      ) {
-        failures.push("a post-mode provider request carried prior mode context");
-      }
-      const ids = hook.displayRecordIds;
-      if (
-        ids.length !== (baseline ? 0 : 3) ||
-        ids.includes("") ||
-        new Set(ids).size !== ids.length ||
-        hook.modelJournalEntries !== 0
-      ) {
-        failures.push("the journal did not keep exactly the expected display-only mode records");
-      }
-    }
-    if (check.bodyRow && !bodyRow) failures.push("no linked native body witness");
-    if (check.kind === "Dispatch Send" && !check.dispatch) failures.push("no stored Dispatch Send");
-    const held = check.heldTurn;
-    if (held) {
-      const [first, second] = held.steering;
-      if (
-        held.firstCallId === "" ||
-        !held.streaming ||
-        held.steering.length !== 2 ||
-        first !== held.steer ||
-        second !== check.dispatch?.body
-      ) {
-        failures.push("the Send was not queued behind the steer while the turn ran");
-      }
-      const { firstResult, steer, secondCall, send, reply } = held.lines;
-      const order = [firstResult, steer, secondCall, send, reply];
-      if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
-        failures.push("the held turn's journal lines are missing or out of order");
-      }
-    }
-    const watch = check.dispatch?.watch;
-    const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
-    const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
-    if (watch && !baseline && sendPlacement) {
-      failures.push(...sendWatchProblems(watch, check.heldTurn !== undefined));
-    }
-    if (check.tool && !tool) failures.push("no exact native tool call ID");
-    if (row || hook) {
-      const later = pages === undefined ? "" : " and its pages";
-      for (const [when, key, observed] of [
-        [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before],
-        [`reload replay${later}`, "afterReload", after],
+      const reports = cases.map((check, index): Draft => {
+        const { row, hook, tool, bodyRow, attachment } = selected[index] ?? {};
+        const before = live.results[index];
+        const after = replay?.results[index];
+        const wants = expected[index] ?? "shown";
+        const failures: Failure[] = [];
+        const fail = (...texts: string[]) => failures.push(...texts.map((text) => ({ text })));
+        const unjudged: UnjudgedWords[] = [];
+        const mainFailsToo: string[] = [];
+        const record = recorded[index];
+        if (typeof record === "string") fail(record);
+        if (!row && !(baseline && check.hook)) {
+          failures.push({
+            text:
+              check.unseen === undefined
+                ? "no native journal witness"
+                : `no native journal witness: ${check.unseen}`,
+            class: "unseen",
+          });
+        }
+        if (attachment) fail(...attachment.failures);
+        if (check.hook && !hook) {
+          fail(
+            isPiModeKind(check.kind)
+              ? "no independent Pi mode message_end witness"
+              : "no native provider-input hook witness"
+          );
+        }
+        if (hook?.kind === "post-mode context hook") {
+          if (
+            hook.requests.some(
+              (item) =>
+                item.modeInputs !== 0 ||
+                item.displayMetadataInputs !== 0 ||
+                item.bodyMatches.length > 0
+            )
+          ) {
+            fail("a post-mode provider request carried prior mode context");
+          }
+          const ids = hook.displayRecordIds;
+          if (
+            ids.length !== displayRecordsWanted(baseline, record) ||
+            ids.includes("") ||
+            new Set(ids).size !== ids.length ||
+            hook.modelJournalEntries !== 0
+          ) {
+            fail("the journal did not keep exactly the expected display-only mode records");
+          }
+        }
+        if (check.bodyRow && !bodyRow) fail("no linked native body witness");
+        if (check.kind === "Dispatch Send" && !check.dispatch) fail("no stored Dispatch Send");
+        const held = check.heldTurn;
+        if (held) {
+          const [first, second] = held.steering;
+          if (
+            held.firstCallId === "" ||
+            !held.streaming ||
+            held.steering.length !== 2 ||
+            first !== held.steer ||
+            second !== check.dispatch?.body
+          ) {
+            fail("the Send was not queued behind the steer while the turn ran");
+          }
+          const { firstResult, steer, secondCall, send, reply } = held.lines;
+          const order = [firstResult, steer, secondCall, send, reply];
+          if (row?.line !== send || order.some((line, index) => line <= (order[index - 1] ?? 0))) {
+            fail("the held turn's journal lines are missing or out of order");
+          }
+        }
+        const watch = check.dispatch?.watch;
+        const aboveSend = watch?.insertions.filter((insertion) => insertion.aboveSend) ?? [];
+        const whileScrolled = aboveSend.filter((insertion) => insertion.window !== null);
+        if (watch && !baseline && sendPlacement) {
+          fail(...sendWatchProblems(watch, check.heldTurn !== undefined));
+        }
+        if (check.tool && !tool) fail("no exact native tool call ID");
+        if (row || hook) {
+          const later = pages === undefined ? "" : " and its pages";
+          for (const [when, key, observed, observation] of [
+            [mode === "frame" ? "live" : `opening replay${later}`, "beforeReload", before, "live"],
+            [`reload replay${later}`, "afterReload", after, "reload"],
+          ] as const) {
+            if (!observed) {
+              failures.push({ text: `${when}: no observation`, class: "unseen", observation });
+            } else {
+              for (const problem of judge(key, observed, index, expected)) {
+                failures.push({ ...problem, text: `${when}: ${problem.text}`, observation });
+              }
+              if (typeof record === "object") {
+                const restyled = drawnAsEvent(check, baseline, view.predatesEventRows);
+                const modelWords = modelWordsOf(check);
+                unjudged.push(
+                  ...unjudgedWords(when, observed, record[key], { restyled, modelWords })
+                );
+                const main = record[key];
+                if (
+                  !restyled &&
+                  observed.count > 0 &&
+                  main.count > 0 &&
+                  !observed.source &&
+                  !main.source
+                ) {
+                  mainFailsToo.push(
+                    `${when}: main fails ${(main.misses ?? []).join(", ")} | head fails ${(observed.misses ?? []).join(", ")}`
+                  );
+                }
+              }
+            }
+          }
+          for (const { when, earlier, below } of paged) {
+            const opening = earlier.opening.results[index];
+            if (opening && (opening.count > 0 || opening.transport)) {
+              fail(`${when}: drawn or sent before Load earlier turns`);
+            }
+            if (below.has(index)) fail(`${when}: drawn below a row the replay drew`);
+          }
+          if (placedByMain(index)) {
+            if (before && after && typeof record === "object") {
+              for (const text of reloadChanges(before, after, record)) {
+                failures.push({ text, observation: "across" });
+              }
+            }
+          } else if (
+            before &&
+            after &&
+            (before.dispatchKey !== after.dispatchKey ||
+              before.domDigest !== after.domDigest ||
+              JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
+          ) {
+            failures.push({
+              text: "reload changed a settled wire identity or rendered row",
+              observation: "across",
+            });
+          }
+          if (
+            sendPlacement &&
+            check.kind === "Dispatch Send" &&
+            wants !== "wrong order" &&
+            before &&
+            after &&
+            before.index !== after.index
+          ) {
+            failures.push({
+              text: "reload moved the Dispatch Send to another place",
+              observation: "across",
+            });
+          }
+        }
+        return {
+          afterReload: after,
+          baseline: check.baseline,
+          beforeReload: before,
+          failures,
+          kind: check.kind,
+          nativeOrder: check.nativeOrder,
+          nativeAttachment: check.attachment && {
+            kind: check.attachment.kind,
+            exactUuidObserved: false,
+            beforeReloadMode: mode,
+            ...attachment?.receipt,
+          },
+          operation: check.operation,
+          ...(wants === "wrong order" && {
+            orderInversions: { beforeReload: [], afterReload: [] },
+          }),
+          ...(pages !== undefined && {
+            openingReplay: {
+              beforeReload: liveEarlier?.opening.results[index],
+              afterReload: replayEarlier?.opening.results[index],
+            },
+          }),
+          phase,
+          queue: check.queue,
+          heldTurn: check.heldTurn,
+          sendWatch: watch && {
+            ...watch,
+            rowsAboveSend: aboveSend.length,
+            rowsAboveSendWhileScrolled: whileScrolled.length,
+          },
+          source: check.source,
+          toolCallId: tool?.id,
+          hook: row ? hook : undefined,
+          witness: row ? nativeWitness(row) : hook,
+          bodyWitness: bodyRow && nativeWitness(bodyRow),
+          ...(unjudged.length > 0 && { wordsNotCompared: unjudged }),
+          ...(mainFailsToo.length > 0 && { mainFailsToo }),
+        };
+      });
+      const withIds = selected.map((chosen, index) => {
+        const id = cases[index]?.id;
+        return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
+      });
+      const journalId = (index: number) => {
+        const row = selected[index]?.row;
+        return row === undefined ? "none" : (nativeWitness(row).id ?? `at line ${row.line}`);
+      };
+      for (const [label, key, observed, observation] of [
+        ["before reload", "beforeReload", live.results, "live"],
+        ["after reload", "afterReload", replay?.results ?? [], "reload"],
       ] as const) {
-        if (!observed) failures.push(`${when}: no observation`);
-        else {
-          for (const problem of judge(key, observed, index, expected)) {
-            failures.push(`${when}: ${problem}`);
+        const orderable = observed.map((result, index) => {
+          if (placedByMain(index)) {
+            return { ...result, index: result.rows.find(({ native }) => native)?.index ?? -1 };
+          }
+          return sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 };
+        });
+        for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
+          if (placedByMain(previous.index) && placedByMain(current.index)) continue;
+          const report = reports[current.index];
+          const against = cases[previous.index]?.kind;
+          if (report?.orderInversions) {
+            report.orderInversions[key].push({
+              against,
+              againstLine: previous.line,
+              againstShown: previous.shown,
+              line: current.line,
+              shown: current.shown,
+            });
+          } else {
+            report?.failures.push({
+              text: `${label}: transcript order reversed against ${against}`,
+              observation,
+            });
+          }
+        }
+        const nativeOrder = cases
+          .flatMap(({ nativeOrder }, index) => {
+            const shown = observed[index]?.index ?? -1;
+            return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
+          })
+          .sort((a, b) => a.nativeOrder - b.nativeOrder);
+        for (const [index, current] of nativeOrder.entries()) {
+          const previous = nativeOrder[index - 1];
+          if (previous && previous.shown >= current.shown) {
+            reports[current.index]?.failures.push({
+              text: `${label}: ${nativeOrderReversed} ${cases[previous.index]?.kind}, whose journal row ${journalId(previous.index)} ended before ${journalId(current.index)}`,
+              class: "records",
+              observation,
+            });
           }
         }
       }
-      for (const { when, earlier, below } of paged) {
-        const opening = earlier.opening.results[index];
-        if (opening && (opening.count > 0 || opening.transport)) {
-          failures.push(`${when}: drawn or sent before Load earlier turns`);
+      for (const report of reports) {
+        const inversions = report.orderInversions;
+        if (inversions && inversions.beforeReload.length + inversions.afterReload.length === 0) {
+          report.failures.push({
+            text: "the baseline was expected to draw this row out of journal order, live or after the reload",
+          });
         }
-        if (below.has(index)) failures.push(`${when}: drawn below a row the replay drew`);
       }
-      if (
-        before &&
-        after &&
-        (before.dispatchKey !== after.dispatchKey ||
-          before.domDigest !== after.domDigest ||
-          JSON.stringify(before.wireKeys) !== JSON.stringify(after.wireKeys))
-      ) {
-        failures.push("reload changed a settled wire identity or rendered row");
+      if (lineOf !== undefined && sendPlacement) {
+        for (const [label, observation, read] of [
+          ["before reload", live, "live"],
+          ["after reload", replay, "reload"],
+        ] as const) {
+          if (observation === undefined) continue;
+          const sends = cases.flatMap((check, index): Placed[] => {
+            const row = selected[index]?.row;
+            const shown = observation.results[index]?.index ?? -1;
+            return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+          });
+          const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
+          for (const { index, against } of misplaced) {
+            reports[index]?.failures.push({
+              text:
+                against === undefined
+                  ? `${label}: the Send's row is not drawn from its native journal row`
+                  : `${label}: drawn out of transcript order against ${against}`,
+              observation: read,
+            });
+          }
+        }
       }
-      if (
-        sendPlacement &&
-        check.kind === "Dispatch Send" &&
-        before &&
-        after &&
-        before.index !== after.index
-      ) {
-        failures.push("reload moved the Dispatch Send to another place");
+      for (const [index, report] of reports.entries()) {
+        const shared = sharedRecordFailures(report.failures, main?.[index]);
+        if (shared.length === 0) continue;
+        report.failures = report.failures.filter((failure) => !shared.includes(failure));
+        report.mainFailsToo = [
+          ...(report.mainFailsToo ?? []),
+          ...shared.map(({ text }) => `main: ${text} | head: ${text}`),
+        ];
       }
-    }
-    return {
-      afterReload: after,
-      baseline: check.baseline,
-      beforeReload: before,
-      failures,
-      kind: check.kind,
-      nativeOrder: check.nativeOrder,
-      nativeAttachment: check.attachment && {
-        kind: check.attachment.kind,
-        exactUuidObserved: false,
-        beforeReloadMode: mode,
-        ...attachment?.receipt,
-      },
-      operation: check.operation,
-      ...(wants === "wrong order" && { orderInversions: { beforeReload: [], afterReload: [] } }),
-      ...(pages !== undefined && {
-        openingReplay: {
-          beforeReload: liveEarlier?.opening.results[index],
-          afterReload: replayEarlier?.opening.results[index],
-        },
-      }),
-      phase,
-      queue: check.queue,
-      heldTurn: check.heldTurn,
-      sendWatch: watch && {
-        ...watch,
-        rowsAboveSend: aboveSend.length,
-        rowsAboveSendWhileScrolled: whileScrolled.length,
-      },
-      source: check.source,
-      toolCallId: tool?.id,
-      hook: row ? hook : undefined,
-      witness: row ? nativeWitness(row) : hook,
-      bodyWitness: bodyRow && nativeWitness(bodyRow),
-    };
-  });
-  const withIds = selected.map((chosen, index) => {
-    const id = cases[index]?.id;
-    return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
-  });
-  for (const [label, key, observed] of [
-    ["before reload", "beforeReload", live.results],
-    ["after reload", "afterReload", replay?.results ?? []],
-  ] as const) {
-    const orderable = observed.map((result, index) =>
-      sendPlacement || !cases[index]?.dispatch ? result : { ...result, index: -1 }
-    );
-    for (const { previous, current } of journalOrderInversions(withIds, orderable)) {
-      const report = reports[current.index];
-      const against = cases[previous.index]?.kind;
-      if (report?.orderInversions) {
-        report.orderInversions[key].push({
-          against,
-          againstLine: previous.line,
-          againstShown: previous.shown,
-          line: current.line,
-          shown: current.shown,
+      if (!live.settled || !replay?.settled) {
+        reports.push({
+          baseline: "shown",
+          failures: [
+            ...(!live.settled
+              ? [
+                  {
+                    text: unsettled("live", live),
+                    class: "unsettled",
+                    observation: "live",
+                  } as const,
+                ]
+              : []),
+            ...(!replay?.settled
+              ? [
+                  {
+                    text: unsettled("reload", replay),
+                    class: "unsettled",
+                    observation: "reload",
+                  } as const,
+                ]
+              : []),
+          ],
+          kind: "settled conversation",
+          operation: "inspect rendered thread",
+          phase,
         });
-      } else {
-        report?.failures.push(`${label}: transcript order reversed against ${against}`);
       }
-    }
-    for (const report of reports) {
-      if (report.orderInversions?.[key].length === 0) {
-        report.failures.push(
-          `${label}: the baseline was expected to draw this row out of journal order`
-        );
+      if (pages !== undefined) {
+        const failures: Failure[] = [];
+        const earlierTurns: NonNullable<Report["earlierTurns"]> = {
+          beforeReload: undefined,
+          afterReload: undefined,
+        };
+        for (const [key, when, earlier] of [
+          ["beforeReload", "opening replay", liveEarlier],
+          ["afterReload", "reload replay", replayEarlier],
+        ] as const) {
+          if (!earlier) {
+            failures.push({ text: `${when}: no observation`, class: "unseen" });
+            continue;
+          }
+          const { opening, presses, start, replay: opened } = earlier;
+          earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
+          failures.push(
+            ...earlierTurnsProblems(when, earlier, historyOffered).map((text) => ({ text }))
+          );
+        }
+        reports.push({
+          baseline: historyOffered ? "shown" : "missing",
+          earlierTurns,
+          failures,
+          kind: "earlier turns",
+          operation: "Load earlier turns",
+          phase,
+        });
       }
-    }
-    const nativeOrder = cases
-      .flatMap(({ nativeOrder }, index) => {
-        const shown = observed[index]?.index ?? -1;
-        return nativeOrder !== undefined && shown >= 0 ? [{ index, nativeOrder, shown }] : [];
-      })
-      .sort((a, b) => a.nativeOrder - b.nativeOrder);
-    for (const [index, current] of nativeOrder.entries()) {
-      const previous = nativeOrder[index - 1];
-      if (previous && previous.shown >= current.shown) {
-        reports[current.index]?.failures.push(
-          `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
-        );
+      const exposed =
+        live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
+      if (exposed || globalPrivateValues !== undefined) {
+        reports.push({
+          baseline: "shown",
+          failures: exposed ? [{ text: "the stream or thread exposed excluded fixture data" }] : [],
+          ...(globalPrivateValues !== undefined && {
+            privacy: {
+              guardedValues: globalGuards.length,
+              beforeReloadFrames: live.capturedFrames,
+              afterReloadFrames: replay?.capturedFrames ?? 0,
+              wholeDom: true as const,
+              allFrameKinds: true as const,
+            },
+          }),
+          kind: "guarded content",
+          operation: "inspect rendered thread",
+          phase,
+        });
       }
-    }
-  }
-  if (lineOf !== undefined && sendPlacement) {
-    for (const [label, observation] of [
-      ["before reload", live],
-      ["after reload", replay],
-    ] as const) {
-      if (observation === undefined) continue;
-      const sends = cases.flatMap((check, index): Placed[] => {
-        const row = selected[index]?.row;
-        const shown = observation.results[index]?.index ?? -1;
-        return check.dispatch && row && shown >= 0 ? [{ line: row.line, index, shown }] : [];
+      if (keepsPage) {
+        const throughPages = pages === undefined ? "" : " and its pages";
+        const liveName = `${mode === "frame" ? "live" : "opening replay"}${throughPages}`;
+        const reloadName = `reload replay${throughPages}`;
+        const reloaded = replay !== undefined ? recordedPage?.afterReload : undefined;
+        const pageFailures: Failure[] =
+          reference === undefined
+            ? []
+            : recordedPage === undefined
+              ? [{ text: "main's view recorded no rows of this phase's page" }]
+              : [
+                  ...pageProblems(live.page, recordedPage.beforeReload).map(
+                    (problem): Failure => ({ text: `${liveName}: ${problem}`, observation: "live" })
+                  ),
+                  ...(replay !== undefined && reloaded !== undefined
+                    ? pageProblems(replay.page, reloaded).map(
+                        (problem): Failure => ({
+                          text: `${reloadName}: ${problem}`,
+                          observation: "reload",
+                        })
+                      )
+                    : []),
+                ];
+        const pageUnjudged =
+          recordedPage === undefined
+            ? []
+            : [
+                ...pageUnjudgedWords(liveName, live.page, recordedPage.beforeReload),
+                ...(replay !== undefined && reloaded !== undefined
+                  ? pageUnjudgedWords(reloadName, replay.page, reloaded)
+                  : []),
+              ];
+        reports.push({
+          baseline: "shown",
+          failures: pageFailures,
+          kind: PAGE_ROWS,
+          operation: "inspect rendered thread",
+          page: {
+            beforeReload: live.page,
+            ...(replay !== undefined && { afterReload: replay.page }),
+          },
+          ...(pageUnjudged.length > 0 && { wordsNotCompared: pageUnjudged }),
+          phase,
+        });
+      }
+      return reports.map((draft, index): Report => {
+        const { judged, notJudged } = heldApart(draft.failures, held);
+        const report: Report = {
+          ...draft,
+          ...reportedFailures(judged),
+          ...(notJudged.length > 0 && { notJudged: notJudged.map(({ text }) => text) }),
+        };
+        if (draft.failures.length === 0) {
+          let wants = expected[index] ?? report.baseline;
+          const record = recorded[index];
+          if (typeof record === "object") {
+            const drawn = record.beforeReload.count > 0 || record.afterReload.count > 0;
+            wants = drawn ? "shown" : report.baseline === "withheld" ? "withheld" : "missing";
+          }
+          report.verdict =
+            wants === "missing"
+              ? "omission witnessed"
+              : wants === "wrong source"
+                ? "misattribution witnessed"
+                : wants === "withheld"
+                  ? "withheld"
+                  : wants === "wrong order"
+                    ? "ordering defect witnessed"
+                    : "shown";
+        }
+        return report;
       });
-      const misplaced = misplacedAmongRows(sends, observation.ids, observation.lines);
-      for (const { index, against } of misplaced) {
-        reports[index]?.failures.push(
-          against === undefined
-            ? `${label}: the Send's row is not drawn from its native journal row`
-            : `${label}: drawn out of transcript order against ${against}`
-        );
-      }
-    }
-  }
-  if (!live.settled || !replay?.settled) {
-    reports.push({
-      baseline: "shown",
-      failures: [
-        ...(!live.settled ? ["the live observation did not settle"] : []),
-        ...(!replay?.settled ? ["the reload observation did not settle"] : []),
-      ],
-      kind: "settled conversation",
-      operation: "inspect rendered thread",
-      phase,
-    });
-  }
-  if (pages !== undefined) {
-    const failures: string[] = [];
-    const earlierTurns: NonNullable<Report["earlierTurns"]> = {
-      beforeReload: undefined,
-      afterReload: undefined,
-    };
-    for (const [key, when, earlier, settledView] of [
-      ["beforeReload", "opening replay", liveEarlier, live],
-      ["afterReload", "reload replay", replayEarlier, replay],
-    ] as const) {
-      if (!earlier) {
-        failures.push(`${when}: no observation`);
-        continue;
-      }
-      const { opening, presses, start } = earlier;
-      earlierTurns[key] = { presses, start, openingRows: opening.ids.length };
-      const undrawn =
-        settledView?.results.some(
-          (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
-        ) ?? false;
-      failures.push(...earlierTurnsProblems(when, earlier, historyOffered, undrawn));
-    }
-    reports.push({
-      baseline: historyOffered ? "shown" : "missing",
-      earlierTurns,
-      failures,
-      kind: "earlier turns",
-      operation: "Load earlier turns",
-      phase,
-    });
-  }
-  const exposed =
-    live.exposed || replay?.exposed || paged.some(({ earlier }) => earlier.opening.exposed);
-  if (exposed || globalPrivateValues !== undefined) {
-    reports.push({
-      baseline: "shown",
-      failures: exposed ? ["the stream or thread exposed excluded fixture data"] : [],
-      ...(globalPrivateValues !== undefined && {
-        privacy: {
-          guardedValues: globalGuards.length,
-          beforeReloadFrames: live.capturedFrames,
-          afterReloadFrames: replay?.capturedFrames ?? 0,
-          wholeDom: true as const,
-          allFrameKinds: true as const,
-        },
-      }),
-      kind: "guarded content",
-      operation: "inspect rendered thread",
-      phase,
-    });
-  }
-  for (const [index, report] of reports.entries()) {
-    if (report.failures.length === 0) {
-      let wants = expected[index] ?? report.baseline;
-      const record = recorded[index];
-      if (typeof record === "object") {
-        const drawn = record.beforeReload.count > 0 || record.afterReload.count > 0;
-        wants = drawn ? "shown" : report.baseline === "withheld" ? "withheld" : "missing";
-      }
-      report.verdict =
-        wants === "missing"
-          ? "omission witnessed"
-          : wants === "wrong source"
-            ? "misattribution witnessed"
-            : wants === "withheld"
-              ? "withheld"
-              : wants === "wrong order"
-                ? "ordering defect witnessed"
-                : "shown";
-    }
-  }
-  return reports;
+    },
+  };
 }

@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  A Claude Code session's live view: a to-do update's result says what the update changed in the
+  list before it, a `TodoWrite`'s in its first frame, also where the mod reports the result before
+  the transcript's row is read, a task tool's once that row is read, since only the row records an
+  update Claude Code refused, and on a history page; until then a task tool's row shows its call's
+  status; an update Claude Code refused (`success: false`) draws no list and changes no later
+  update's; a subagent call's
+  result names the child it started with its title, kind, state and transcript cursor, and goes
+  out again whenever that entry changes, also once the frame's cap left the child out; a task
+  notification names the child it is about by its id, and one read before the rows that start
+  its child, as a subagent's own subagent's is in a session taken up later, goes out again naming
+  the child once they are read; and when the session's next turn starts, a done to-do list leaves
+  the `plan` frame and each subagent an earlier turn ended leaves the `subagents` frame and its
+  count of those left out, live and in a session taken up later. A turn starts at the first
+  prompt after the session's last response or the row that ends its turn, so the notifications
+  Claude Code hands an idle session before one reply start one turn, and a restart's take-up and
+  the end of the session's process date the end of the work they cut. Claude Code 2.1.311's
+  notice at a resume that a background subagent didn't finish, which it writes to the transcript
+  alone, shows as its notice naming that subagent, live and after a reload, ends the subagent at
+  the notice's time and starts no turn, so each subagent a restart cut stays pinned, incomplete,
+  until the person's next prompt.
+time: 2026-12-21T02:00:00Z
+custom:
+    Issue: LINUX-2501

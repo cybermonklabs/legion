@@ -1542,7 +1542,7 @@ import { writeFileSync } from "node:fs"
 const source = ${JSON.stringify(source())}
 const inbox = ${JSON.stringify(inbox)}
 const reservation = ${JSON.stringify(reservation)}
-await takeInbox(inbox, "hook", undefined, async (name) => {
+await takeInbox(inbox, "hook", undefined, false, undefined, async (name) => {
   if (!(await prepareCodexHookNews(source, inbox, name, {
     messageId: ${JSON.stringify(fixtureMessage)}, turnId: ${JSON.stringify(turnId)}, reservation,
   }))) throw new Error("the hook reservation was refused")
@@ -1565,7 +1565,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         await envoy.stop()
         envoy = await startEnvoy()
       } else {
-        expect(await takeInbox(inbox, "hook", undefined, async (name) => {
+        expect(await takeInbox(inbox, "hook", undefined, false, undefined, async (name) => {
           expect(await prepareCodexHookNews(source(), inbox, name, {
             messageId: fixtureMessage, turnId, reservation,
           })).toBe(true)

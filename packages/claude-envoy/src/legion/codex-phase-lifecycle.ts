@@ -16,13 +16,13 @@ import {
   type CodexRelayDelivery,
   type CodexRelayNewsTarget,
   codexRelayDeliveryWasHandled,
-  fitArgument,
   isCodexQueueRemote,
-  queueMessage,
+  queuePhaseReminder,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
 import { hookTakeState, retryHookTake } from "../codex/codex-inbox"
+import { fitArgument } from "../codex/codex-spill"
 import { writeAtomicStateFile } from "../session-state"
 import { recordTakenMessage } from "../taken-messages"
 import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
@@ -200,7 +200,7 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
-      await queueMessage(command, claim.sessionID, input)
+      await queuePhaseReminder(command, claim.sessionID, input)
     },
     retainsCards: true,
     armTimer(callback, delay) {

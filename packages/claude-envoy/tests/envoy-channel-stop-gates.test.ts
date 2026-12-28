@@ -40,10 +40,11 @@ import {
 } from "./channel-session-harness"
 import { startFakeMod } from "./fake-mod"
 import { sessionModSocket } from "./mod-socket-scratch"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 import { ROW_TIMEOUT_MS, startReopenServer } from "./reopen-server"
 import { reportReleaseFailures, rowReleases } from "./row-release"
 
+standInPodBroker()
 const releases = rowReleases()
 isolatePaneEnvironment()
 

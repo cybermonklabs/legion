@@ -1,5 +1,3 @@
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
-import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
 import { drawnSources } from "./drawn-sources";
 import { writeReferenceText } from "./reference-punctuation";
 
@@ -37,7 +35,6 @@ function* identify(
   outlets: PaintOutlets,
   ids: Map<Node, number>,
   interned: Map<string, number>,
-  ignoreGeneratedBlockIds: boolean,
   prepareElement?: (source: Element, node: Node) => void
 ): Generator<SliceYield, number> {
   const source = drawnSources.get(node) ?? node;
@@ -47,23 +44,14 @@ function* identify(
   if (!ownsChildren) {
     for (let child = source.firstChild; child !== null; child = child.nextSibling) {
       children ??= [];
-      children.push(
-        yield* identify(child, outlets, ids, interned, ignoreGeneratedBlockIds, prepareElement)
-      );
+      children.push(yield* identify(child, outlets, ids, interned, prepareElement));
     }
   }
   let attributes: [string, string][] | undefined;
   if (source instanceof Element) {
     prepareElement?.(source, node);
     const authored = authoredAttributes.get(source);
-    if (authored !== undefined) {
-      const ignoreId = ignoreGeneratedBlockIds && !authored.has(TYPED_BLOCK_TYPE_ATTRIBUTE);
-      for (const attribute of authored) {
-        if (ignoreId && attribute[0] === BLOCK_ID_ATTRIBUTE) continue;
-        attributes ??= [];
-        attributes.push(attribute);
-      }
-    }
+    if (authored !== undefined) attributes = [...authored];
   }
   const key = JSON.stringify([
     source.nodeType,
@@ -425,8 +413,7 @@ export function* reconcileMarkdown(
   previous: PaintOutlets | undefined,
   next: PaintOutlets,
   openMermaid: Node | undefined,
-  batchLimit: number,
-  ignoreGeneratedBlockIds: boolean
+  batchLimit: number
 ): Generator<SliceYield, ReadonlyMap<HTMLElement, HTMLElement>> {
   const outlets = new Map<HTMLElement, HTMLElement>();
   const ids = new Map<Node, number>();
@@ -650,10 +637,10 @@ export function* reconcileMarkdown(
   } else {
     const interned = new Map<string, number>();
     for (let node = root.firstChild; node !== null; node = node.nextSibling) {
-      yield* identify(node, previous, ids, interned, ignoreGeneratedBlockIds);
+      yield* identify(node, previous, ids, interned);
     }
     for (let node = draft.firstChild; node !== null; node = node.nextSibling) {
-      yield* identify(node, next, ids, interned, ignoreGeneratedBlockIds, prepareDraftElement);
+      yield* identify(node, next, ids, interned, prepareDraftElement);
     }
     yield* patchChildren(root, draft);
   }

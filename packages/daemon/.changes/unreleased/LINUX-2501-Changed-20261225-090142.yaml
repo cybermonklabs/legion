@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Legion starts and resumes Claude Code with `--disallowed-tools AskUserQuestion`, so an agent
+  asks a person with `dispatch ask`.
+time: 2026-12-25T09:01:42Z
+custom:
+    Issue: LINUX-2501

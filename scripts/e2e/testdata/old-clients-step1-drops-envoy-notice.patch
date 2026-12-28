@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
+--- a/packages/dispatch/web/src/features/agent-view/conversation.ts
++++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
+@@ -861,7 +861,10 @@
+   const noTurnRuns = state.turn?.running === false;
+   const later = laterTurns(state.messages);
+   const slot = state.subagents?.subagents;
++  let notices = 0;
+   return state.messages.flatMap<StreamMessage>((message, index) => {
++    const first = message.parts[0];
++    if (first?.type === "text" && first.text === "Envoy notice:" && ++notices === 2) return [];
+     const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
+     const results = calls.map((call) => state.results[call.toolCallId]);
+     const ended = calls.length > 0 && (noTurnRuns || later[index] === true);

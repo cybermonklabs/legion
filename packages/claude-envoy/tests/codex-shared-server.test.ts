@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { commandLine } from "@legion/test-fixtures/process-end"
-import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxDeliveries, uuidV7Time } from "../src/codex/codex-inbox"
 import { acceptingCodexOwner, registerServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { readSharedCodexState } from "../src/codex/codex-session-record"
@@ -52,7 +52,7 @@ describe("under Codex's shared app server", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("a message to each thread goes into that thread alone, through codex queue for its id", async () => {
+  test("a message to each thread goes into that thread alone, as a line queued for its id", async () => {
     const run = await startSharedAppServer(1)
     await run.record(A, "alpha")
     await run.record(B, "beta")
@@ -66,14 +66,14 @@ describe("under Codex's shared app server", () => {
       run
         .queued()
         .filter((call) => call.some((arg) => arg.includes(nonce)))
-        .map((call) => call[2] ?? "")
+        .map((call) => call[0] ?? "")
     await run.until(
       "each nonce queued",
       () => holding("nonce-for-alpha").length > 0 && holding("nonce-for-beta").length > 0,
     )
     expect(holding("nonce-for-alpha")).toEqual([A])
     expect(holding("nonce-for-beta")).toEqual([B])
-    for (const call of run.queued()) expect(call.slice(0, 2)).toEqual(["queue", "--thread"])
+    for (const call of run.queued()) expect(uuidV7Time(call[2] ?? "")).toBeNumber()
     const answers = (reply: string): string[] =>
       run.hub.published.filter((frame) => frame.subject === reply).map((frame) => frame.payload)
     await run.until(
@@ -82,7 +82,7 @@ describe("under Codex's shared app server", () => {
     )
   })
 
-  test("a card codex queue hands an idle thread is taken at its own row, tagged with its Send, and never at a typed row of the same words", async () => {
+  test("a card the plugin queues into an idle thread is taken at its own row, tagged with its Send, and never at a typed row of the same words", async () => {
     const run = await startSharedAppServer(1)
     const state = join(run.root, "state")
     const transcript = join(run.root, "idle-transcript.jsonl")
@@ -124,14 +124,10 @@ describe("under Codex's shared app server", () => {
         }),
       })
     const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
-      const argument = (): string | undefined =>
-        run.queued().find((args) => args.some((arg) => arg.includes(body)))?.[3]
-      await run.until(`the card of ${body} queued`, () => argument() !== undefined)
-      const time = Date.now().toString(16).padStart(12, "0")
-      return {
-        text: (argument() ?? "").slice("--message=".length),
-        clientId: `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`,
-      }
+      const line = (): string[] | undefined =>
+        run.queued().find((fields) => fields[1]?.includes(body))
+      await run.until(`the card of ${body} queued`, () => line() !== undefined)
+      return { text: line()?.[1] ?? "", clientId: line()?.[2] ?? "" }
     }
     const userRow = (id: string, words: string, clientId: string): string =>
       `${JSON.stringify({
@@ -168,11 +164,15 @@ describe("under Codex's shared app server", () => {
     appendFileSync(transcript, userRow("first-row", firstRun.text, firstRun.clientId))
     await takenWhen(first, "the first card's take at its own row")
 
-    const read = transcriptReader(inboxDeliveries(codexInboxDirectory(state, A)))
+    const read = transcriptReader(inboxDeliveries(state, A))
+    let start = 0
     const rows = readFileSync(transcript, "utf8")
       .split("\n")
-      .filter((line) => line !== "")
-      .flatMap((line) => read(line))
+      .flatMap((line) => {
+        const events = line === "" ? [] : read(line, start)
+        start += Buffer.byteLength(line) + 1
+        return events
+      })
       .map((event) =>
         event.kind === "user" ? [event.id, event.dispatchMessageId, event.text] : [event.kind],
       )
@@ -223,7 +223,7 @@ describe("under Codex's shared app server", () => {
     expect(readdirSync(run.root)).toContain("held-catch-up")
     const queued = run.queued()
     expect(queued).toHaveLength(1)
-    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", A])
+    expect(queued[0]?.[0]).toBe(A)
     expect(queued[0]?.join(" ")).toContain("after-late-replay")
   })
 
@@ -252,7 +252,7 @@ describe("under Codex's shared app server", () => {
     )
     const queued = run.queued()
     expect(queued).toHaveLength(1)
-    expect(queued[0]?.slice(0, 3)).toEqual(["queue", "--thread", B])
+    expect(queued[0]?.[0]).toBe(B)
     expect(queued[0]?.join(" ")).toContain("only-live-thread")
   })
 

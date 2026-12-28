@@ -1,13 +1,26 @@
-import { readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
+import { existsSync, readFileSync, readlinkSync, unwatchFile, watchFile } from "node:fs"
 import { access, mkdir, readdir, readFile, rename, rm, utimes, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
+import {
+  CODEX_RESUMED_THREAD_FILE,
+  type CodexLaunch,
+  codexLaunchForPid,
+  codexResumeEndedFile,
+  readCodexResumedThread,
+} from "@legion/envoy-client/codex-dispatch"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
-import { type PsOutcome, processStarted, psLater, psNow } from "./codex-process-reads"
+import {
+  type PsOutcome,
+  processStarted,
+  processStartedAt,
+  psLater,
+  psNow,
+} from "./codex-process-reads"
 import { threadIdShape } from "./codex-thread-id"
 
 export const CodexSessionRecord = z.object({
@@ -48,12 +61,70 @@ export async function writeSharedCodexRecord(
   file: string,
   record: CodexSessionRecord & { generation: string },
   signal?: AbortSignal,
+  seededGeneration?: string,
 ): Promise<void> {
   if (record.codex_started === null)
     throw new Error("a shared Codex record must name its process start")
   await withSharedCodexMutation(
     sharedCodexMutationDirectory(file, record.codex_started),
-    () => writeCodexSessionRecord(file, record),
+    async () => {
+      if (seededGeneration !== undefined) {
+        const existing = await readCodexSessionRecord(file)
+        if (
+          existing?.generation === seededGeneration &&
+          existing.codex_started === record.codex_started &&
+          existing.session_id === record.session_id &&
+          existing.transcript_path === record.transcript_path &&
+          existing.cwd === record.cwd &&
+          !(await sharedCodexThreadEnded(file, seededGeneration))
+        )
+          return
+      }
+      await writeCodexSessionRecord(file, record)
+    },
+    signal,
+  )
+}
+
+export async function seedSharedCodexResume({
+  stateDirectory,
+  launch,
+  started,
+  home,
+  signal,
+}: {
+  stateDirectory: string
+  launch: CodexLaunch
+  started: string
+  home: string
+  signal: AbortSignal
+}): Promise<void> {
+  const resumed = readCodexResumedThread(launch)
+  if (resumed === undefined) return
+  const file = sharedCodexRecordFile(stateDirectory, launch.pid, resumed.thread)
+  await withSharedCodexMutation(
+    sharedCodexMutationDirectory(file, started),
+    async () => {
+      signal.throwIfAborted()
+      if (readCodexResumedThread(launch)?.thread !== resumed.thread) return
+      const existing = await readCodexSessionRecord(file)
+      if (
+        (existing === undefined || !recordOfProcess(existing, started)) &&
+        !(await sharedCodexThreadEnded(file, launch.marker, launch))
+      ) {
+        await writeCodexSessionRecord(file, {
+          session_id: resumed.thread,
+          transcript_path: resumed.transcript,
+          cwd: resumed.cwd,
+          source: "resume",
+          codex_home: home,
+          codex_executable: codexExecutable(launch.pid) ?? null,
+          codex_started: started,
+          generation: launch.marker,
+        })
+      }
+      await rm(join(launch.directory, CODEX_RESUMED_THREAD_FILE), { force: true })
+    },
     signal,
   )
 }
@@ -70,14 +141,23 @@ export async function markSharedCodexThreadEnded(file: string, generation: strin
   }
 }
 
-export async function sharedCodexThreadEnded(file: string, generation: string): Promise<boolean> {
+export async function sharedCodexThreadEnded(
+  file: string,
+  generation: string,
+  launch?: CodexLaunch | null,
+): Promise<boolean> {
   try {
     await access(sharedCodexEndedFile(file, generation))
     return true
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
-    return false
   }
+  const activeLaunch =
+    launch === undefined ? codexLaunchForPid(Number(basename(dirname(file))), process.env) : launch
+  return (
+    activeLaunch?.marker === generation &&
+    existsSync(codexResumeEndedFile(activeLaunch.directory, basename(file, ".json"), generation))
+  )
 }
 
 export async function sharedCodexRecordActive(file: string, generation: string): Promise<boolean> {
@@ -179,10 +259,14 @@ export async function readSharedCodexState(
   pid: number,
   started: string,
   readRecord = readCodexSessionRecord,
-  readEnded = sharedCodexThreadEnded,
+  readEnded?: typeof sharedCodexThreadEnded,
 ): Promise<SharedCodexState> {
   const directory = sharedCodexRecordsDirectory(stateDirectory, pid)
   const names = await sharedNames(directory)
+  const launch = readEnded === undefined ? (codexLaunchForPid(pid, process.env) ?? null) : null
+  const endedFor =
+    readEnded ??
+    ((file: string, generation: string) => sharedCodexThreadEnded(file, generation, launch))
   const live: SharedCodexState["live"] = new Map()
   const ended = new Map<string, CodexSessionRecord & { generation: string }>()
   const staleRecords: CodexSessionRecord[] = []
@@ -200,7 +284,7 @@ export async function readSharedCodexState(
     }
     if (generation === undefined) continue
     generations.set(thread, generation)
-    if (await readEnded(file, generation)) ended.set(thread, { ...record, generation })
+    if (await endedFor(file, generation)) ended.set(thread, { ...record, generation })
     else live.set(thread, { ...record, generation })
   }
   const liveRegistrations = registrationsOf(directory, names, live)
@@ -232,6 +316,7 @@ export async function reclaimEndedSharedCodexRecords(
   options: {
     readonly owns: () => Promise<boolean>
     readonly hasRuntime: (thread: string) => boolean
+    readonly launch?: CodexLaunch
     readonly signal?: AbortSignal
     readonly removeRecord?: (file: string) => Promise<void>
   },
@@ -271,10 +356,19 @@ export async function reclaimEndedSharedCodexRecords(
             return
         }
         const names = await sharedNames(dirname(file))
+        const launch = options.launch
+        const pendingResume =
+          launch && existsSync(join(launch.directory, CODEX_RESUMED_THREAD_FILE))
+            ? launch.marker
+            : undefined
         if (record !== undefined && !stale) {
           for (const name of names) {
             const marker = endedMarker(name)
-            if (marker?.thread === thread && marker.generation !== record.generation)
+            if (
+              marker?.thread === thread &&
+              marker.generation !== record.generation &&
+              marker.generation !== pendingResume
+            )
               await rm(join(dirname(file), name), { force: true })
           }
         }
@@ -302,6 +396,7 @@ export async function reclaimEndedSharedCodexRecords(
           const marker = endedMarker(name)
           if (
             marker?.thread === thread &&
+            marker.generation !== pendingResume &&
             (stale || record === undefined || marker.generation === record.generation)
           )
             await rm(join(dirname(file), name), { force: true })
@@ -435,6 +530,10 @@ function procParent(pid: number): number | undefined {
 
 export function recordOfProcess(record: CodexSessionRecord, started: string | undefined): boolean {
   return record.codex_started !== null && started !== undefined && record.codex_started === started
+}
+
+export function codexProcessStartedAt(record: CodexSessionRecord, pid: number): number | undefined {
+  return recordOfProcess(record, processStarted(pid)) ? processStartedAt(pid) : undefined
 }
 
 export function sharedAppServer(

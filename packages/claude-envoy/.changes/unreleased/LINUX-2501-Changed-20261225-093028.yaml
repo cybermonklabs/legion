@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  With Dispatch on, claude-envoy denies Claude Code's `AskUserQuestion` before it runs, so the
+  agent asks a person with `dispatch ask`. With Dispatch off, the tool stays.
+time: 2026-12-25T09:30:28Z
+custom:
+    Issue: LINUX-2501

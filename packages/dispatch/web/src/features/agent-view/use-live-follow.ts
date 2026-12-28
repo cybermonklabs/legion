@@ -1,15 +1,28 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { changeTheBoxRange, moveTheBox, putTheBoxAt } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { changeTheBoxRange, moveTheBox, putTheBoxAt, thePageLeftIt } from "../doc/readers-place";
+import {
+  aLinkMadeTheScroll,
+  theReaderIsScrolling,
+  watchTheReadersScroll,
+} from "../doc/readers-scroll";
 import type { LivePlace } from "./live-views";
 import {
   awaitingTurns,
+  HELD_BY_ATTRIBUTE,
   type HeldLine,
   holdTheLine,
-  lineAt,
+  JumpTargets,
+  keptBy,
+  LineHolds,
   lineThrough,
+  measuredLine,
+  onThePage,
   placedTurn,
+  ROW_CHANGES,
+  readingLineAt,
+  relinedTurn,
+  rememberedAgain,
   rememberTurn,
   renderedIds,
   showsIds,
@@ -61,7 +74,7 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
 
 export interface LiveFollowControl {
   atEnd: boolean;
-  holdLine: () => () => void;
+  holdLine: (kind?: "swap") => () => void;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
   newCount: number;
@@ -128,7 +141,11 @@ export function useLiveFollow({
   const previousRows = useRef(historyRows);
   const heldAt = useRef<number | null>(null);
   const line = useRef<HeldLine | typeof THE_TOP | null>(null);
-  const lineHolds = useRef(0);
+  const [holds] = useState(() => new LineHolds());
+  const reading = useRef<HeldLine | null>(null);
+  const readingWidth = useRef(0);
+  const widthHeld = useRef(false);
+  const [jumpTargets] = useState(() => new JumpTargets());
   const landing = useRef<Landing>(NO_LANDING);
   const landingTop = useRef(0);
   const inFront = useRef(front);
@@ -165,9 +182,32 @@ export function useLiveFollow({
     report.current(place);
   }, []);
 
-  const takeLine = useCallback((element: HTMLElement) => {
-    line.current = lineHolds.current === 0 ? null : lineAt(element);
+  const takeLine = useCallback(
+    (element: HTMLElement) => {
+      line.current = holds.lineIn(element, reading.current);
+    },
+    [holds]
+  );
+
+  const takeReading = useCallback((element: HTMLElement) => {
+    reading.current = readingLineAt(element);
+    readingWidth.current = element.clientWidth;
   }, []);
+
+  const keepReading = useCallback(
+    (element: HTMLElement) => {
+      const kept = reading.current;
+      const onPage = (point: HeldLine[number]) => onThePage(element, point);
+      const relined = kept === null || kept.every(onPage) ? kept : relinedTurn(element, kept);
+      if (relined === null || (relined !== kept && relined.length < 2)) {
+        takeReading(element);
+        return;
+      }
+      reading.current = measuredLine(element, relined);
+      readingWidth.current = element.clientWidth;
+    },
+    [takeReading]
+  );
 
   const takeAsSeen = useCallback(() => {
     if (seenIds.current !== ids.current) {
@@ -191,12 +231,15 @@ export function useLiveFollow({
       }
       remember(null);
       heldAt.current = null;
+      reading.current = null;
+      widthHeld.current = false;
+      holds.jump(null);
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
       setPlaced(true);
     },
-    [remember, setScrollFloor, takeAsSeen]
+    [holds, remember, setScrollFloor, takeAsSeen]
   );
 
   const countUnseen = useCallback(() => {
@@ -280,13 +323,20 @@ export function useLiveFollow({
         setAtEnd(false);
       }
       if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
+        if (source === "scroll") {
+          const jumped =
+            aLinkMadeTheScroll() || !theReaderIsScrolling() ? jumpTargets.turnIn(element) : null;
+          holds.jump(jumped === null ? null : rememberTurn(element, jumped));
+        }
         remember(rememberTurn(element));
         heldAt.current = element.scrollTop;
+        takeReading(element);
         takeLine(element);
+        widthHeld.current = false;
       }
       return false;
     },
-    [follow, moveToLiveEnd, remember, setScrollFloor, takeLine]
+    [follow, holds, jumpTargets, moveToLiveEnd, remember, setScrollFloor, takeLine, takeReading]
   );
 
   const settleRebuild = useCallback(
@@ -306,6 +356,11 @@ export function useLiveFollow({
         moveToLiveEnd(element);
         return;
       }
+      const retake = () => {
+        if (element.clientWidth === readingWidth.current) keepReading(element);
+        else if (reading.current === null) takeReading(element);
+        takeLine(element);
+      };
       const viewportTop = element.getBoundingClientRect().top;
       const delta = turn.getBoundingClientRect().top - viewportTop - place.top;
       const current = scrollLanding(landing.current);
@@ -315,7 +370,7 @@ export function useLiveFollow({
         putTheBoxAt(element, target);
         landingTop.current = element.scrollTop;
         heldAt.current = element.scrollTop;
-        takeLine(element);
+        retake();
         const kind = atLiveEnd(element) ? "anchored" : "settled";
         if (kind !== current.kind || padded !== current.padded) {
           landing.current = replaceScrollLanding(landing.current, { kind, padded });
@@ -323,63 +378,91 @@ export function useLiveFollow({
       } else {
         moveTheBox(element, delta);
         heldAt.current = element.scrollTop;
-        takeLine(element);
+        retake();
         observe(element);
       }
       if (!following.current) countUnseen();
       setPlaced(true);
     },
-    [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine]
+    [countUnseen, keepReading, moveToLiveEnd, observe, takeAsSeen, takeLine, takeReading]
   );
 
   const holdPlace = useCallback(
     (element: HTMLElement) => {
       const place = remembered.current;
+      if (place === null || !inFront.current || following.current || restoringDispatch.current) {
+        return;
+      }
+      const newWidth = reading.current !== null && element.clientWidth !== readingWidth.current;
+      if (newWidth) widthHeld.current = true;
+      const clamped =
+        widthHeld.current &&
+        heldAt.current !== null &&
+        element.scrollTop < heldAt.current &&
+        atLiveEnd(element);
       if (
-        place === null ||
-        !inFront.current ||
-        following.current ||
-        restoringDispatch.current ||
         pendingRebuild.current !== null ||
         scrollLanding(landing.current).kind !== "settled" ||
-        element.scrollTop !== heldAt.current ||
+        (element.scrollTop !== heldAt.current && !clamped) ||
         theReaderIsScrolling()
       ) {
         return;
       }
       const held = line.current;
       if (held === THE_TOP) return;
-      const kept = held?.find(({ element: on }) => on.isConnected && element.contains(on));
-      if (held != null && kept !== undefined) {
-        line.current = holdTheLine(element, held, kept);
+      const onPage = (point: HeldLine[number]) => onThePage(element, point);
+      const relined = held != null && !held.some(onPage) ? relinedTurn(element, held) : null;
+      const lineKept = (relined ?? held)?.find(onPage);
+      const block =
+        widthHeld.current || (held === null && holds.jumped === null)
+          ? reading.current?.find(onPage)
+          : undefined;
+      if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
+        line.current = holdTheLine(element, relined ?? held, lineKept);
+        element.setAttribute(HELD_BY_ATTRIBUTE, keptBy(lineKept));
+        keepReading(element);
+      } else if (reading.current !== null && block !== undefined) {
+        reading.current = holdTheLine(element, reading.current, block);
+        element.setAttribute(HELD_BY_ATTRIBUTE, keptBy(block));
+        readingWidth.current = element.clientWidth;
+        if (held != null) {
+          line.current = measuredLine(element, held);
+        }
+      } else {
+        const kept = holds.jumped ?? place;
+        const turn = placedTurn(element, kept);
+        if (turn === undefined) return;
+        const wanted = element.getBoundingClientRect().top + kept.top;
+        moveTheBox(element, turn.getBoundingClientRect().top - wanted);
+        element.setAttribute(HELD_BY_ATTRIBUTE, holds.jumped === null ? "place" : "jump");
         heldAt.current = element.scrollTop;
-        const now = rememberTurn(element);
-        if (now?.id !== place.id || now.top !== place.top) remember(now);
+        keepReading(element);
         return;
       }
-      const turn = placedTurn(element, place);
-      if (turn === undefined) return;
-      const wanted = element.getBoundingClientRect().top + place.top;
-      moveTheBox(element, turn.getBoundingClientRect().top - wanted);
       heldAt.current = element.scrollTop;
+      const now = rememberedAgain(element, place) ?? rememberTurn(element);
+      if (now?.id !== place.id || now.top !== place.top) remember(now);
     },
-    [remember]
+    [holds, keepReading, remember]
   );
 
-  const holdLine = useCallback((): (() => void) => {
-    lineHolds.current += 1;
-    if (lineHolds.current === 1 && viewport !== null && inFront.current && !following.current) {
-      holdPlace(viewport);
-      line.current = lineAt(viewport);
-    }
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
-      lineHolds.current -= 1;
-      if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
-    };
-  }, [holdPlace, viewport]);
+  const holdLine = useCallback(
+    (kind?: "swap"): (() => void) => {
+      const swap = kind === "swap";
+      const { first, only } = holds.take(swap);
+      if (first && viewport !== null && inFront.current && !following.current) {
+        if (only) holdPlace(viewport);
+        line.current = holds.lineIn(viewport, reading.current);
+      }
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        if (holds.release(swap) && !theReaderIsScrolling()) line.current = null;
+      };
+    },
+    [holdPlace, holds, viewport]
+  );
 
   const restorePlace = useCallback(
     (element: HTMLElement, place: LivePlace) => {
@@ -444,24 +527,32 @@ export function useLiveFollow({
   useEffect(() => {
     const element = viewport;
     if (element === null) return;
+    const stopTargets = jumpTargets.watch();
     const onScroll = () => {
-      if (inFront.current) {
-        const { kind } = scrollLanding(landing.current);
-        if (kind === "pending") return;
-        if (kind === "anchored") {
-          const top = element.scrollTop;
-          if (top === landingTop.current) return;
-          if (top < landingTop.current && atLiveEnd(element)) {
-            if (pendingRebuild.current === null) settleRebuild(element);
-            return;
+      try {
+        if (inFront.current) {
+          const { kind } = scrollLanding(landing.current);
+          if (kind === "pending") return;
+          if (kind === "anchored") {
+            const top = element.scrollTop;
+            if (top === landingTop.current) return;
+            if (top < landingTop.current && atLiveEnd(element)) {
+              if (pendingRebuild.current === null) settleRebuild(element);
+              return;
+            }
           }
         }
+        observe(element, "scroll");
+      } finally {
+        jumpTargets.seen();
       }
-      observe(element, "scroll");
     };
     element.addEventListener("scroll", onScroll, { passive: true });
-    return () => element.removeEventListener("scroll", onScroll);
-  }, [observe, settleRebuild, viewport]);
+    return () => {
+      element.removeEventListener("scroll", onScroll);
+      stopTargets();
+    };
+  }, [jumpTargets, observe, settleRebuild, viewport]);
 
   useLayoutEffect(() => {
     const element = viewport;
@@ -473,6 +564,9 @@ export function useLiveFollow({
       if (inFront.current && kind !== "settled") {
         if (kind === "anchored" && pendingRebuild.current === null) settleRebuild(element);
         return;
+      }
+      if (reading.current !== null && element.clientWidth !== readingWidth.current) {
+        holdPlace(element);
       }
       if (observe(element, "resize")) {
         moveToLiveEnd(element, true);
@@ -487,9 +581,9 @@ export function useLiveFollow({
       sizes.observe(content);
     }
     const rows = new MutationObserver(() => holdPlace(element));
-    rows.observe(element, { characterData: true, childList: true, subtree: true });
+    rows.observe(element, ROW_CHANGES);
     const pressed = (event: Event) => {
-      if (lineHolds.current === 0 || !(event.target instanceof Element)) return;
+      if (!holds.out || !(event.target instanceof Element)) return;
       const box = element.getBoundingClientRect();
       const target = event.target.getBoundingClientRect();
       if (target.bottom <= box.top || target.top >= box.bottom) return;
@@ -499,7 +593,7 @@ export function useLiveFollow({
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
     const stopWatching = watchTheReadersScroll(() => {
       holdPlace(element);
-      if (lineHolds.current === 0) line.current = null;
+      if (!holds.out) line.current = null;
     });
     return () => {
       sizes.disconnect();
@@ -509,7 +603,7 @@ export function useLiveFollow({
       stopWatching();
       resizeWatcher.current = null;
     };
-  }, [holdPlace, moveToLiveEnd, observe, settleRebuild, viewport]);
+  }, [holdPlace, holds, moveToLiveEnd, observe, settleRebuild, viewport]);
 
   useLayoutEffect(() => {
     const element = viewport;

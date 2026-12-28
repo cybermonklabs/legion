@@ -6,6 +6,7 @@ import {
   inventory,
   type NativeAttachmentInventoryEntry,
   nativeAttachment,
+  withoutReceipts,
 } from "./live-conversation-native";
 import {
   type NativeMentionAdmission,
@@ -20,6 +21,7 @@ import {
 } from "./live-conversation-native-inputs";
 import { startNativeTerminal } from "./live-conversation-native-terminal";
 import { fields, fixturePng, type TranscriptRow, waitFor } from "./live-conversation-runtime";
+import { terminalEarlierTurns } from "./live-conversation-scenarios";
 
 export async function nativeMentionScenario(
   view: ConversationPage,
@@ -121,6 +123,13 @@ export async function nativeMentionScenario(
       );
     }
     const phase = "Claude Code native terminal mentions";
+    const mentionCases = [
+      assistantControl(nativeMentionControlReply("before")),
+      ...checks,
+      assistantControl(nativeMentionReply),
+      assistantControl(nativeMentionControlReply("after")),
+    ];
+    const globalPrivateValues = [...Object.values(paths), fixturePng];
     const cases = await checkPhase({
       baseline,
       journal: terminal.journal,
@@ -128,13 +137,8 @@ export async function nativeMentionScenario(
       scope,
       phase,
       mode: "frame",
-      globalPrivateValues: [...Object.values(paths), fixturePng],
-      cases: [
-        assistantControl(nativeMentionControlReply("before")),
-        ...checks,
-        assistantControl(nativeMentionReply),
-        assistantControl(nativeMentionControlReply("after")),
-      ],
+      globalPrivateValues,
+      cases: mentionCases,
     });
     const rows = scope(await terminal.journal.read());
     const ids = cases.flatMap(({ nativeAttachment }) => nativeAttachment?.wireId ?? []);
@@ -181,6 +185,26 @@ export async function nativeMentionScenario(
       verdict: admitted ? "shown" : undefined,
       failures: admitted ? [] : ["the provider did not admit all four authored fixtures"],
     });
+    const ceiling = (await terminal.journal.read()).length;
+    cases.push(
+      ...withoutReceipts(
+        await terminalEarlierTurns({
+          view,
+          terminal,
+          scope,
+          phase,
+          phases: [
+            {
+              cases: mentionCases,
+              failed: new Map(),
+              scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+            },
+          ],
+          baseline,
+          globalPrivateValues,
+        })
+      )
+    );
     return { cases, nativeInventory: await inventory(terminal.journal, terminal.id), provider };
   } finally {
     await terminal.stop();

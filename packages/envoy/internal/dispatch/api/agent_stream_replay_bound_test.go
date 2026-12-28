@@ -17,7 +17,7 @@ type withheldReplay struct {
 	asked chan<- context.Context
 }
 
-func (w withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+func (w withheldReplay) Replay(ctx context.Context, _ string, _ []string) (agentstream.Frame, error) {
 	w.asked <- ctx
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -33,7 +33,7 @@ func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 		viewer, leave := context.WithCancel(t.Context())
 		defer leave()
 		go func() {
-			replay := (&server{deps: Deps{Clock: fake}}).replayAgentStream(viewer, withheldReplay{asked: asked}, "ses_withheld_replay")
+			replay := (&server{deps: Deps{Clock: fake}}).replayAgentStream(viewer, withheldReplay{asked: asked}, "ses_withheld_replay", nil)
 			done <- replay.state
 		}()
 		replaying := testwait.Receive(t, "the replay to ask the session", asked)

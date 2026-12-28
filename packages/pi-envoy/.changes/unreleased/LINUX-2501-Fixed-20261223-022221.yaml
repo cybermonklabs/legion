@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In an Oh My Pi session's live view, a viewer who opens the session as it reads its records
+  again, at a restart, after a move along the session's tree or when the view holds none of its
+  branch, sees each subagent's own subagents in their places at once, where the list showed the
+  subagent without them until a later update. The view's first answer waits for each subagent's
+  own session to be read, at most 1.5 seconds.
+time: 2026-12-23T02:22:21Z
+custom:
+  Issue: LINUX-2501

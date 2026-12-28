@@ -114,6 +114,7 @@ function readView(stored: string | null): "board" | "list" {
 }
 
 const ALICE_KEYS: Record<UserPreference, string> = {
+  "agents.activity-pane": "dispatch.agents.activity-pane:alice",
   "inbox.folded-groups": "dispatch.inbox.folded-groups:alice",
   "inbox.pane-width": "dispatch.inbox.pane-width:alice",
   "inbox.thread-order": "dispatch.inbox.thread-order:alice",

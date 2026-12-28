@@ -35,3 +35,26 @@ export function codeLanguage(info: unknown): CodeLanguage | undefined {
   const name = info.trim().toLowerCase().split(/\s+/, 1)[0];
   return Object.hasOwn(languages, name) ? languages[name as keyof typeof languages] : undefined;
 }
+
+const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
+  cc: "cpp",
+  cjs: "javascript",
+  cxx: "cpp",
+  h: "c",
+  hh: "cpp",
+  hpp: "cpp",
+  jsx: "javascript",
+  mjs: "javascript",
+  mts: "typescript",
+  tsx: "typescript",
+  v: "coq",
+};
+
+export function fileLanguage(path: string): string {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return "";
+  const extension = name.slice(dot + 1).toLowerCase();
+  const language = EXTENSION_LANGUAGES[extension] ?? extension;
+  return codeLanguage(language) === undefined ? "" : language;
+}

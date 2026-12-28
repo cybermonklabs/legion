@@ -1,3 +1,4 @@
+import { codexThreadAdmitted, nearestCodexLaunch } from "@legion/envoy-client/codex-dispatch"
 import { pluginDataDirectory } from "../src/claude-session"
 import {
   type CodexInboxItem,
@@ -47,8 +48,13 @@ async function postToolUse(text: string): Promise<void> {
   const input: unknown = JSON.parse(text)
   if (typeof input !== "object" || input === null || !("session_id" in input)) return
   const sessionId = input.session_id
+  const prompt = "hook_event_name" in input && input.hook_event_name === "UserPromptSubmit"
+  const rollout = "transcript_path" in input && typeof input.transcript_path === "string"
+    ? input.transcript_path
+    : undefined
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
+  if (!codexThreadAdmitted(nearestCodexLaunch(process.env)?.launch, sessionId)) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
   const parent = await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
@@ -57,6 +63,8 @@ async function postToolUse(text: string): Promise<void> {
     inbox,
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
+    prompt,
+    rollout,
     parent === undefined ? undefined : async (name, item) => {
       if (!isAcceptedDispatchMessage(item, sessionId)) return
       if (!turnId) return false
@@ -88,7 +96,7 @@ async function postToolUse(text: string): Promise<void> {
   const context = JSON.stringify({
     hookSpecificOutput: {
       additionalContext,
-      hookEventName: "PostToolUse",
+      hookEventName: prompt ? "UserPromptSubmit" : "PostToolUse",
     },
   })
   let updateMark: string | undefined

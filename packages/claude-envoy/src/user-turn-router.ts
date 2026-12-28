@@ -1,4 +1,3 @@
-import { comparableLines } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
@@ -21,6 +20,7 @@ import {
   isUserTurnCandidate,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -31,7 +31,6 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
@@ -45,8 +44,6 @@ const PICTURES_TIMEOUT_MS = 20_000
 export const COMMAND_WAITING_MS = 10_000
 
 export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
-
-const AWAITED_ROWS_MAX = 16
 
 const ANSWERED_DELIVERIES_MAX = 64
 
@@ -175,11 +172,6 @@ export function answerBtw(
   })
 }
 
-interface AwaitedRow {
-  readonly body: string
-  readonly messageId: string
-}
-
 export interface UserTurnRouterOptions {
   readonly sessionId: () => string
   readonly taken: (take: TakenMessage) => Promise<void>
@@ -275,15 +267,6 @@ export function routerWrites(
   }
 }
 
-function rowText(content: readonly ModContentBlock[]): string {
-  const pieces: string[] = []
-  for (const block of content) {
-    const text = block["text"]
-    if (block.type === "text" && typeof text === "string") pieces.push(text)
-  }
-  return pieces.join("\n")
-}
-
 export function claudeContentBlocks(content: string | readonly ContentBlock[]): ModContentBlock[] {
   if (typeof content === "string") return [{ type: "text", text: content }]
   return content.map((block) =>
@@ -309,21 +292,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   const shownPictures = new Set<string>()
-  const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
-
-  const expectRow = (body: string, messageId: string): AwaitedRow => {
-    const row = { body, messageId }
-    awaited.push(row)
-    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
-    return row
-  }
-
-  const forgetRow = (row: AwaitedRow): void => {
-    const index = awaited.indexOf(row)
-    if (index >= 0) awaited.splice(index, 1)
-  }
-
   const writes = routerWrites(options.taken, state, warn)
   const record = (row: string, messageId: string): void => {
     void writes.track(
@@ -393,7 +362,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const write = async (): Promise<PersonWriteOutcome> => {
       startHandoff()
       const blocks = claudeContentBlocks(pictures.content)
-      const expected = expectRow(turn.body, turn.messageId)
       if (!inPane) {
         let row: string | undefined
         try {
@@ -403,7 +371,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             messageId: turn.messageId,
             text: turn.body,
             recordRecovered: async (uuid) => {
-              forgetRow(expected)
               const landed = state.delivered(uuid, turn.messageId)
               void writes.track(
                 landed.then(
@@ -414,12 +381,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               await landed
             },
             failed: (error) => {
-              forgetRow(expected)
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
           })
         } catch (error) {
-          forgetRow(expected)
           if (!(error instanceof ComposerSendRefused)) throw error
           try {
             await post(delivery, { error: error.message })
@@ -433,14 +398,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       } else {
         const outcome = await options.inbox({
           content: turn.body,
-          eventId: turn.messageId,
           messageId: turn.messageId,
           ...(blocks.length > 1 ? { blocks } : {}),
         })
-        if (outcome !== "taken") {
-          forgetRow(expected)
-          return outcome
-        }
+        if (outcome !== "taken") return outcome
         void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
@@ -637,19 +598,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     idle: writes.idle,
     observe(event) {
       if (event.kind !== "append") return
-      if (event.dispatchMessageId !== undefined) {
-        record(event.uuid, event.dispatchMessageId)
-        return
-      }
-      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
-      const { message } = event
-      if (message.type !== "user" && message.role !== "user") return
-      const said = comparableLines(rowText(message.content)).join("\n")
-      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
-      const row = awaited[index]
-      if (row === undefined) return
-      awaited.splice(index, 1)
-      record(event.uuid, row.messageId)
+      if (event.dispatchMessageId !== undefined) record(event.uuid, event.dispatchMessageId)
     },
   }
 }

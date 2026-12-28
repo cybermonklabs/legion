@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import type { NodeType, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof, type SoftBreaks } from "../src/lib-headless.js";
 import { remarkReadOnlyDirectives } from "../src/read-only-directives.js";
+import { BLOCK_GROUP_NODES, contentFits } from "../src/typed-block-content.js";
 import { blocks, runs, serverBlockSchema } from "./block-schema-fixture";
 
 const blockSchema: BlockSchema = {
@@ -421,3 +423,148 @@ test("read-only still draws a typed block whose forged server attribute the sche
     ]);
   }
 });
+
+async function serverSchema(): Promise<Schema> {
+  return (await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true })).schema;
+}
+
+test("the block group the content rules read as data is the group of the schema the parse builds", async () => {
+  const schema = await serverSchema();
+  const typed = new Set(serverBlockSchema.types.map(({ name }) => name));
+  const group = Object.values(schema.nodes)
+    .filter((type) => type.isInGroup("block") && !typed.has(type.name))
+    .map((type) => type.name);
+  expect(group.sort()).toEqual([...BLOCK_GROUP_NODES].sort());
+});
+
+test("a typed block's content rule as data takes exactly the children the schema builds the block around", async () => {
+  const schema = await serverSchema();
+  const defaults = (type: NodeType) =>
+    Object.fromEntries(
+      Object.entries(type.spec.attrs ?? {}).map(([key, attr]) => [key, attr.default ?? null])
+    );
+  const kinds = [...BLOCK_GROUP_NODES, ...serverBlockSchema.types.map(({ name }) => name)];
+  const nodes = new Map(
+    kinds.map((kind) => {
+      const type = schema.nodes[kind];
+      return [kind, type.createAndFill(defaults(type))] as const;
+    })
+  );
+  const sequences: string[][] = [[]];
+  for (let length = 1; length <= 3; length += 1) {
+    for (const sequence of sequences.filter((each) => each.length === length - 1)) {
+      for (const kind of kinds) sequences.push([...sequence, kind]);
+    }
+  }
+  const disagreements: string[] = [];
+  for (const { name } of serverBlockSchema.types) {
+    const type = schema.nodes[name];
+    for (const sequence of sequences) {
+      const children = sequence.map((kind) => nodes.get(kind));
+      if (children.some((child) => child === null || child === undefined)) continue;
+      const built = type.createAndFill(defaults(type), children as ProseMirrorNode[]) !== null;
+      if (contentFits(serverBlockSchema, name, sequence) !== built) {
+        disagreements.push(
+          `${name} [${sequence.join(", ")}]: the schema ${built ? "builds" : "refuses"} it`
+        );
+      }
+    }
+  }
+  expect(disagreements).toEqual([]);
+});
+
+function shape(node: ProseMirrorNode): unknown[] {
+  if (node.isTextblock) return [node.type.name, node.textContent];
+  const children: unknown[] = [];
+  node.forEach((child) => {
+    children.push(shape(child));
+  });
+  return [node.type.name, ...children];
+}
+
+const lines = (...texts: string[]) => texts.map((text) => ["paragraph", text]);
+
+const PLACED: readonly (readonly [string, string, unknown[]])[] = [
+  [
+    "a decision whose content breaks its rule in a quote draws the reading it holds as its lines, the quote and its words kept",
+    "Lead.\n\n> ::::decision{#d-1}\n> The decision.\n>\n> :::reading{#r-1}\n> The reading.\n> :::\n>\n> After.\n> ::::\n\nTail.",
+    [
+      "doc",
+      ["paragraph", "Lead."],
+      [
+        "blockquote",
+        ...lines(
+          "::::decision{#d-1}",
+          "The decision.",
+          ":::reading{#r-1}",
+          "The reading.",
+          ":::",
+          "After.",
+          "::::"
+        ),
+      ],
+      ["paragraph", "Tail."],
+    ],
+  ],
+  [
+    "a reading in a list item draws as its lines, the list item and its words kept",
+    "Lead.\n\n- :::reading{#r-1}\n  The reading.\n  :::\n\nTail.",
+    [
+      "doc",
+      ["paragraph", "Lead."],
+      ["bullet_list", ["list_item", ...lines(":::reading{#r-1}", "The reading.", ":::")]],
+      ["paragraph", "Tail."],
+    ],
+  ],
+  [
+    "a reading at the document's top draws as its lines",
+    ":::reading{#r-1}\nThe reading.\n:::\n\nTail.",
+    ["doc", ...lines(":::reading{#r-1}", "The reading.", ":::", "Tail.")],
+  ],
+  [
+    "a reading in a block whose type it does not name draws as its lines, that block kept typed",
+    "::::check\nRan.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+    ["doc", ["check", ...lines("Ran.", ":::reading{#r-1}", "The reading.", ":::")]],
+  ],
+  [
+    "a reading in a callout inside a decision draws as its lines, the callout and the decision kept typed",
+    ":::::decision{#d-1}\nThe decision.\n\n::::callout\n:::reading{#r-1}\nThe reading.\n:::\n::::\n:::::",
+    [
+      "doc",
+      [
+        "decision",
+        ["paragraph", "The decision."],
+        ["callout", ...lines(":::reading{#r-1}", "The reading.", ":::")],
+      ],
+    ],
+  ],
+  [
+    "a reading in a decision stays typed",
+    "::::decision{#d-1}\nThe decision.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+    [
+      "doc",
+      ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
+    ],
+  ],
+  [
+    "a reading in a block-level mark span in a decision stays typed",
+    '::::decision{#d-1}\nThe decision.\n\n<span data-dispatch="ask" data-id="x">\n\n:::reading{#r-1}\nThe reading.\n:::\n\n</span>\n::::',
+    [
+      "doc",
+      ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
+    ],
+  ],
+  [
+    "a reading in an ask stays typed",
+    "::::ask\nWhich?\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+    ["doc", ["ask", ["paragraph", "Which?"], ["reading", ["paragraph", "The reading."]]]],
+  ],
+];
+
+test.each(PLACED)(
+  "read-only places a reading as Milkdown can build it: %s",
+  async (_, markdown, drawn) => {
+    const proof = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
+    expect(shape(proof.parseMarkdown(markdown))).toEqual(drawn);
+  }
+);

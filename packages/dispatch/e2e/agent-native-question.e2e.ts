@@ -5,6 +5,7 @@
  */
 import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
 
+import { toolFold } from "./agent-view-parts";
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
@@ -107,12 +108,11 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(tools).toHaveCount(3);
   await expect(pending).toHaveCount(1);
   const replayed = view.locator('[data-message-id="replayed"]').getByTestId("agent-tool-call");
-  const disclosure = replayed.getByRole("button");
+  const disclosure = toolFold(replayed);
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
-  await expect(mode).toHaveValue("steer");
-  await expect(mode.locator("option:checked")).toHaveText("Send");
+  await expect(mode).toHaveText("Send");
   const composer = view.getByTestId("agent-composer");
   const input = composer.locator("textarea");
   const reply = "Use Canary & monitor and review it the same day.";
@@ -161,7 +161,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     const message = view.locator(`[data-message-id="${id}"]`);
     const tool = message.getByTestId("agent-tool-call");
     const preview = tool.getByTestId("agent-native-question");
-    const button = tool.getByRole("button");
+    const button = toolFold(tool);
     await publishAgentStreamFrame(
       sessionId,
       toolFrame(seq, id, JSON.stringify({ html: partial }), true)

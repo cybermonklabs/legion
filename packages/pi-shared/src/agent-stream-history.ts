@@ -195,7 +195,13 @@ export function historyCursor(secret: Uint8Array, entry: OrderedHistoryEntry | u
   return `${body}.${signHistory(secret, body)}`;
 }
 
-export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+const ADAPTER_CURSOR_MARK = "!";
+
+const IMAGE_CURSOR_MARK = "~";
+
+const IMAGE_OFFSET_ROOM = String(Number.MAX_SAFE_INTEGER);
+
+function signedBody(secret: Uint8Array, before: string): string | undefined {
   if (before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES) return undefined;
   const end = before.lastIndexOf(".");
   if (end === -1) return undefined;
@@ -203,14 +209,66 @@ export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBo
   const expected = Buffer.from(signHistory(secret, body));
   const received = Buffer.from(before.slice(end + 1));
   if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
+  return body;
+}
+
+export function readHistoryCursor(secret: Uint8Array, before: string): HistoryBoundary | undefined {
+  const body = signedBody(secret, before);
+  if (
+    body === undefined ||
+    body.startsWith(ADAPTER_CURSOR_MARK) ||
+    body.startsWith(IMAGE_CURSOR_MARK)
+  ) {
+    return undefined;
+  }
   if (body === "tail") return body;
   const separator = body.indexOf(":");
   return { at: Number(body.slice(0, separator)), tie: body.slice(separator + 1) };
 }
 
+export function adapterCursor(secret: Uint8Array, body: string): string | undefined {
+  const marked = `${ADAPTER_CURSOR_MARK}${body}`;
+  const cursor = `${marked}.${signHistory(secret, marked)}`;
+  return encoder.encode(cursor).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES ? cursor : undefined;
+}
+
+export function readAdapterCursor(secret: Uint8Array, before: string): string | undefined {
+  const body = signedBody(secret, before);
+  return body?.startsWith(ADAPTER_CURSOR_MARK) ? body.slice(ADAPTER_CURSOR_MARK.length) : undefined;
+}
+
+function signedCursor(secret: Uint8Array, body: string): string {
+  return `${body}.${signHistory(secret, body)}`;
+}
+
+export function imageCursor(
+  secret: Uint8Array,
+  locator: string,
+  offset: number
+): string | undefined {
+  const widest = `${IMAGE_CURSOR_MARK}${IMAGE_OFFSET_ROOM}:${locator}`;
+  if (encoder.encode(signedCursor(secret, widest)).length > AGENT_STREAM_HISTORY_CURSOR_BYTES) {
+    return undefined;
+  }
+  return signedCursor(secret, `${IMAGE_CURSOR_MARK}${offset}:${locator}`);
+}
+
+export function readImageCursor(
+  secret: Uint8Array,
+  before: string
+): { readonly locator: string; readonly offset: number } | undefined {
+  const body = signedBody(secret, before);
+  if (!body?.startsWith(IMAGE_CURSOR_MARK)) return undefined;
+  const separator = body.indexOf(":");
+  const offset = Number(body.slice(IMAGE_CURSOR_MARK.length, separator));
+  return separator === -1 || !Number.isSafeInteger(offset) || offset < 0
+    ? undefined
+    : { locator: body.slice(separator + 1), offset };
+}
+
 const encoder = new TextEncoder();
 export const JSON_ARRAY_BYTES = 2;
-const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
+export const MAX_HISTORY_FRAME_BYTES = AGENT_STREAM_LIMITS.historyBytes - JSON_ARRAY_BYTES;
 
 export function jsonBytes(value: unknown): number {
   return encoder.encode(JSON.stringify(value)).length;
@@ -272,7 +330,10 @@ export class HistoryFrames {
   }
 }
 
-function fitHistoryFrame(frame: AgentStreamFrame): { frame: AgentStreamFrame; bytes: number } {
+export function fitHistoryFrame(frame: AgentStreamFrame): {
+  frame: AgentStreamFrame;
+  bytes: number;
+} {
   const bytes = jsonBytes(frame);
   if (bytes <= MAX_HISTORY_FRAME_BYTES || frame.kind !== "message") {
     return { frame, bytes };
@@ -362,6 +423,10 @@ export class TranscriptRows {
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 1);
     row.at = at;
     this.#rows.splice(firstAtOrAfter(this.#rows, row), 0, row);
+  }
+
+  row(key: string): TranscriptRow | undefined {
+    return this.#bySlot.get(key);
   }
 
   page(boundary: HistoryBoundary, held: { has(key: string): boolean }): TranscriptRow[] {

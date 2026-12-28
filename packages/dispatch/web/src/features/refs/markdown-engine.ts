@@ -399,7 +399,7 @@ export function citedReferences(
   return cited;
 }
 
-function nameReferences(
+export function nameReferences(
   text: string,
   naming: ReferenceNaming,
   references: LineReferences
@@ -428,7 +428,7 @@ function nameReferences(
   return { questions: reading.needs.questions, words: words + text.slice(cursor) };
 }
 
-function linkDrawn(
+export function linkDrawn(
   href: string,
   words: string,
   formatting: WordsFormatting,
@@ -686,7 +686,7 @@ function sameHeadline(
   );
 }
 
-function headlineOf(
+export function headlineOf(
   document: ProseMirrorNode,
   max: number,
   naming: ReferenceNaming,

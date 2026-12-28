@@ -43,4 +43,15 @@ Analysis refuses one whose tags, services or env differ from the test it runs; t
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 
-Six patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh` and `send-order-case1` and `send-order-case3` of `live-conversation.ts`, which their drivers apply when they run; `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+Twelve patches under those directories have no control test: `settings-drops` and `signin-scopes` of `issue-create-clients.sh`, which its driver applies when it runs; `send-order-case1`, `send-order-case3`, `history-page-omits-python`, `old-clients-step1-drops-envoy-notice`, `old-clients-step1-goal-mode-twice`, `old-clients-step1-ask-drops-question-notice`, `old-clients-step1-ask-failed-call-completed` and `old-clients-step2-no-failed-reply-notice` of `live-conversation.ts`, which a person applies to the tree a control's run builds from ([Live conversation](live-conversation.md)); `hook-prompt-two-builds-legacy.patch`, which applies only to the archived base tree; and `daemon-go-job-planted.patch`, which only adds two test files, so only a new file of one of those names stops it applying, and `go_control_test` refuses a patch that adds files.
+
+The expectation of each c-old-clients control's run lives in its step's table, which `live-conversation.ts --control <name>` reads: [`testdata/old-clients-step1-controls.json`](../testdata/old-clients-step1-controls.json) with `--main-web`, and [`testdata/old-clients-step2-controls.json`](../testdata/old-clients-step2-controls.json) on step 2's flags.
+The driver exits 3 only where the run ends as the control's row names, and 2 with the row's lines among its failures otherwise ([Old clients](live-conversation.md#old-clients)).
+Step 2's control runs from a checkout of the head with its patch applied, since the stack builds the plugins from it, and with `ANTHROPIC_BASE_URL` set to the model gateway, as the served kit sets it: without the gateway no reply ends on an error, so the failed-reply notice's case fails on another line than the table names and the run exits 2, not 3.
+
+```sh
+git apply scripts/e2e/testdata/old-clients-step2-no-failed-reply-notice.patch
+ANTHROPIC_BASE_URL="$MODEL_GATEWAY" SESSION_DELIVERY_DISPATCH_BIN="$MAIN_DISPATCH" \
+  bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --older-dispatch --web-dist "$MAIN_WEB" \
+  --web-revision "$MAIN" --control old-clients-step2-no-failed-reply-notice  # expect exit 3
+```

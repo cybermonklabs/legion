@@ -706,7 +706,10 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const stamp = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
+    const stamp =
+      arrived.door === "prompt"
+        ? writer.claimRow(arrived.message.content, arrived.origin)
+        : undefined
     send({
       kind: "append",
       at: Date.now(),

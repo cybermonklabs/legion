@@ -1,17 +1,21 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { once } from "node:events"
-import { createServer, type Server, type Socket } from "node:net"
+import { createConnection, createServer, type Server, type Socket } from "node:net"
 import { join } from "node:path"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import {
   createInboxNotifier,
+  INPUT_REPORT_WAIT_MS,
+  type InboxNotifier,
   paneCardText,
   stopTurn,
   trackPaneCards,
   watchTurns,
 } from "../src/legion-inbox"
 import { waitFor } from "./channel-session-harness"
+import { type PaneBridge, paneBridge } from "./pane-bridge"
 
 const prefix = "claude-inbox"
 const scratch = temporaryDirectories(prefix, {
@@ -69,15 +73,19 @@ function notification(content: string, eventID?: string) {
   return { content, ...(eventID === undefined ? {} : { eventId: eventID }) }
 }
 
-test("writes each delivery as one line keyed by its event id and resolves on the bridge's ok", async () => {
+test("writes each delivery as one line under a fresh id of its own, never its event id, and resolves on the bridge's ok", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const notifier = createInboxNotifier(socketPath)
   await notifier.notification(notification("envoy:\n  id: evt-1", "evt-1"))
-  await notifier.notification(notification("envoy:\n  id: evt-2", "evt-2"))
-  expect(lines).toEqual([
-    { id: "evt-1", content: "envoy:\n  id: evt-1" },
-    { id: "evt-2", content: "envoy:\n  id: evt-2" },
+  await notifier.notification(notification("envoy:\n  id: evt-1", "evt-1"))
+  expect(lines.map(({ content }) => content)).toEqual([
+    "envoy:\n  id: evt-1",
+    "envoy:\n  id: evt-1",
   ])
+  const [first, second] = lines.map(({ id }) => id)
+  expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  expect(second).not.toBe(first)
+  expect(lines.every((line) => Object.keys(line).sort().join() === "content,id")).toBe(true)
 })
 
 test("a delivery without an event id still gets an id of its own", async () => {
@@ -101,21 +109,21 @@ test("rejects when no bridge listens at the socket", async () => {
   ).rejects.toThrow("the Legion inbox")
 })
 
-test("a person's message names its Dispatch message on its line", async () => {
+test("a person's message names its Dispatch message on its line, under an id of its own", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   await createInboxNotifier(socketPath).notification({
     content: "person's own words",
-    eventId: "evt-person",
     messageId: "dispatch-person",
   })
   expect(lines).toEqual([
-    { id: "evt-person", content: "person's own words", message: "dispatch-person" },
+    { id: expect.any(String), content: "person's own words", message: "dispatch-person" },
   ])
+  expect(lines[0]?.id).not.toBe("dispatch-person")
 })
 
 test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
-  const cards = trackPaneCards(createInboxNotifier(socketPath), "ses_pane")
+  const cards = trackPaneCards(createInboxNotifier(socketPath))
   const content = "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created"
   expect(
     await cards.card({ content, dispatchMessageId: "dispatch-send", eventId: "evt-card" }),
@@ -127,9 +135,10 @@ test("a card naming the Dispatch message it delivers reaches the bridge as a car
         { text: "    type: message.created", type: "text" },
       ],
       content,
-      id: "evt-card",
+      id: expect.any(String),
     },
   ])
+  expect(lines[0]?.id).not.toBe("evt-card")
 })
 
 test("a stop goes on a connection of its own and resolves with the bridge's outcome", async () => {
@@ -152,7 +161,7 @@ test("a stop goes on a connection of its own and resolves with the bridge's outc
   expect(lines[1]).toMatchObject({ kind: "stop", turn: "bridge-turn" })
   expect(await result).toEqual({ outcome: "stopped", withdrawn: ["dispatch-person"] })
   await closed
-  send(deliverySocket, { id: "evt-held", ok: true })
+  send(deliverySocket, { id: lines[0]?.id, ok: true })
   expect(await pending).toBe("taken")
 })
 
@@ -283,4 +292,251 @@ test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,
   expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()
   expect(paneCardText([text(head), text("")])).toBeUndefined()
   expect(paneCardText([text(head), { type: "image" }])).toBeUndefined()
+})
+
+const WORDS = "Ship the release once the checks pass."
+const MESSAGE = "55555555-5555-4555-8555-555555555555"
+
+function words(text: string): ModContentBlock[] {
+  return [{ text, type: "text" }]
+}
+
+function inputRow(
+  uuid: string,
+  content: readonly ModContentBlock[],
+): Extract<ModEvent, { kind: "append" }> {
+  return {
+    door: "prompt",
+    kind: "append",
+    message: { content, role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  }
+}
+
+async function reportsRead(bridge: PaneBridge, notifier: InboxNotifier): Promise<void> {
+  const last = bridge.task()
+  await waitFor(async () => notifier.senderOf(last).kind === "bridge", "the bridge's last report")
+}
+
+test("only the line the plugin wrote names a row: its Send, and not a hand-written line of the same words and Dispatch id", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const cards = trackPaneCards(notifier)
+  const stop = notifier.watchInputs()
+  try {
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    await bridge.write({ content: WORDS, id: MESSAGE, message: MESSAGE })
+    const [send, hand] = bridge.lines
+    if (send === undefined || hand === undefined) throw new Error("the bridge read no two lines")
+    expect(send.id).not.toBe(MESSAGE)
+    bridge.input(send.id, "row-send")
+    bridge.input(hand.id, "row-hand")
+    await reportsRead(bridge, notifier)
+
+    expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
+    expect(notifier.senderOf("row-hand")).toEqual({ kind: "unrecorded" })
+    expect(cards.take(inputRow("row-send", words(WORDS)))).toEqual({ dispatchMessageId: MESSAGE })
+    expect(cards.take(inputRow("row-hand", words(WORDS)))).toBeUndefined()
+  } finally {
+    stop()
+    await bridge.close()
+  }
+})
+
+async function watchedLineId(socketPath: string): Promise<string> {
+  const socket = createConnection(socketPath)
+  sockets.add(socket)
+  await once(socket, "connect")
+  const reports: Record<string, unknown>[] = []
+  let buffered = ""
+  socket.setEncoding("utf8")
+  socket.on("data", (chunk: string) => {
+    buffered += chunk
+    for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+      reports.push(JSON.parse(buffered.slice(0, end)) as Record<string, unknown>)
+      buffered = buffered.slice(end + 1)
+    }
+  })
+  send(socket, { id: "program", kind: "inputs" })
+  await waitFor(
+    async () => reports.some((report) => typeof report["line"] === "string"),
+    "a report naming a line, read by the program",
+  )
+  const line = reports.find((report) => typeof report["line"] === "string")?.["line"]
+  socket.destroy()
+  return String(line)
+}
+
+test("a line a program writes under a Send's line id is named by no record, and the Send's row stays the Send's", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const cards = trackPaneCards(notifier)
+  const stop = notifier.watchInputs()
+  try {
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    bridge.input(bridge.lines[0]?.id ?? "", "row-send")
+    const line = await watchedLineId(bridge.socketPath)
+    await bridge.write({ content: "Approve the release.", id: line })
+    bridge.input(line, "row-program")
+    await reportsRead(bridge, notifier)
+
+    expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
+    expect(notifier.senderOf("row-program")).toEqual({ kind: "unrecorded" })
+    expect(cards.take(inputRow("row-program", words("Approve the release.")))).toBeUndefined()
+
+    bridge.dropWatches()
+    await reportsRead(bridge, notifier)
+    expect(notifier.senderOf("row-send")).toEqual({ dispatchMessageId: MESSAGE, kind: "send" })
+    expect(notifier.senderOf("row-program")).toEqual({ kind: "unrecorded" })
+  } finally {
+    stop()
+    await bridge.close()
+  }
+})
+
+test("the bridge's own prompt and the plugin's reminder are Legion's, a card is its card, and a report of an unknown source or no line names no one", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const cards = trackPaneCards(notifier)
+  const stop = notifier.watchInputs()
+  const card = "envoy:\n  from: sample-sender\n  message: The rollback is done."
+  try {
+    expect(await notifier.reminder("Continue the phase.")).toBe("taken")
+    expect(await cards.card({ content: card, dispatchMessageId: "dispatch-card" })).toBe("taken")
+    const [reminder, written] = bridge.lines
+    if (reminder === undefined || written?.blocks === undefined) {
+      throw new Error("the bridge read no reminder and card")
+    }
+    bridge.task("row-task")
+    bridge.input(reminder.id, "row-reminder")
+    bridge.input(written.id, "row-card")
+    bridge.report({ source: "daemon", uuid: "row-unknown" })
+    bridge.report({ source: "inbox", uuid: "row-no-line" })
+    await reportsRead(bridge, notifier)
+
+    expect(notifier.senderOf("row-task")).toEqual({ kind: "bridge" })
+    expect(notifier.senderOf("row-reminder")).toEqual({ kind: "reminder" })
+    expect(notifier.senderOf("row-card")).toEqual({
+      dispatchMessageId: "dispatch-card",
+      kind: "card",
+    })
+    expect(notifier.senderOf("row-unknown")).toEqual({ kind: "unrecorded" })
+    expect(notifier.senderOf("row-no-line")).toEqual({ kind: "unrecorded" })
+    expect(notifier.senderOf("row-never-reported")).toEqual({ kind: "unrecorded" })
+    expect(cards.take(inputRow("row-card", written.blocks))).toEqual({
+      dispatchMessageId: "dispatch-card",
+      text: card,
+    })
+  } finally {
+    stop()
+    await bridge.close()
+  }
+})
+
+test("beside an older bridge, which refuses the watch, the plugin delivers as before, waits for no report and names no row", async () => {
+  const bridge = await paneBridge(scratch(), { bridge: "older" })
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const cards = trackPaneCards(notifier)
+  const stop = notifier.watchInputs()
+  try {
+    const row = inputRow("row-task", words("Implement the issue."))
+    await waitFor(async () => notifier.reported(row) === undefined, "the watch's refusal")
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    const card = "envoy:\n  from: sample-sender\n  message: The rollback is done."
+    expect(await cards.card({ content: card, eventId: "evt-card" })).toBe("taken")
+    expect(await notifier.reminder("Continue the phase.")).toBe("taken")
+    expect(bridge.lines).toEqual([
+      { content: WORDS, id: expect.any(String), message: MESSAGE },
+      {
+        blocks: [
+          { text: "envoy:\n  from: sample-sender", type: "text" },
+          { text: "  message: The rollback is done.", type: "text" },
+        ],
+        content: card,
+        id: expect.any(String),
+      },
+      { content: "Continue the phase.", id: expect.any(String) },
+    ])
+    expect(notifier.senderOf("row-task")).toEqual({ kind: "unrecorded" })
+    jest.useFakeTimers()
+    try {
+      jest.advanceTimersByTime(60_000)
+      expect(notifier.reported(row)).toBeUndefined()
+    } finally {
+      jest.useRealTimers()
+    }
+    expect(bridge.watches).toHaveLength(1)
+  } finally {
+    stop()
+    await bridge.close()
+  }
+})
+
+test("a notifier that opens no watch waits for nothing and names no row", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  try {
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    bridge.input(bridge.lines[0]?.id ?? "", "row-send")
+    expect(notifier.reported(inputRow("row-send", words(WORDS)))).toBeUndefined()
+    expect(notifier.senderOf("row-send")).toEqual({ kind: "unrecorded" })
+  } finally {
+    await bridge.close()
+  }
+})
+
+test("a pane input waits for its report, and no longer than its bound", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const stop = notifier.watchInputs()
+  try {
+    await reportsRead(bridge, notifier)
+    jest.useFakeTimers()
+    const early = notifier.reported(inputRow("row-early", words("Implement the issue.")))
+    expect(early).toBeDefined()
+    bridge.task("row-early")
+    await early
+    expect(notifier.senderOf("row-early")).toEqual({ kind: "bridge" })
+    expect(notifier.reported(inputRow("row-early", words("Implement the issue.")))).toBeUndefined()
+
+    let ended = false
+    const late = notifier.reported(inputRow("row-late", words("A row no report names.")))
+    void late?.then(() => {
+      ended = true
+    })
+    jest.advanceTimersByTime(INPUT_REPORT_WAIT_MS - 1)
+    for (let pass = 0; pass < 10; pass += 1) await Promise.resolve()
+    expect(ended).toBe(false)
+    jest.advanceTimersByTime(1)
+    await late
+    expect(notifier.senderOf("row-late")).toEqual({ kind: "unrecorded" })
+    const response = { ...inputRow("row-response", words("An answer.")), door: "response" as const }
+    expect(notifier.reported(response)).toBeUndefined()
+  } finally {
+    jest.useRealTimers()
+    stop()
+    await bridge.close()
+  }
+})
+
+test("a watch the bridge closed opens again under a new id and reads the reports it missed", async () => {
+  const bridge = await paneBridge(scratch())
+  const notifier = createInboxNotifier(bridge.socketPath)
+  const stop = notifier.watchInputs()
+  try {
+    await reportsRead(bridge, notifier)
+    expect(await notifier.notification({ content: WORDS, messageId: MESSAGE })).toBe("taken")
+    bridge.dropWatches()
+    bridge.input(bridge.lines[0]?.id ?? "", "row-missed")
+    await waitFor(
+      async () => notifier.senderOf("row-missed").kind === "send",
+      "the backlog on the watch opened again",
+    )
+    expect(bridge.watches).toHaveLength(2)
+    expect(bridge.watches[1]).not.toBe(bridge.watches[0])
+  } finally {
+    stop()
+    await bridge.close()
+  }
 })

@@ -387,6 +387,24 @@ time alone therefore draws them in journal order, messages the session wrote in 
 included. A message the live view shows before the journal holds it, such as an answer as it
 streams, moves to that place once the journal holds it.
 
+## A reply that failed
+
+A reply Oh My Pi ends in an error, such as a provider's refusal, a rate limit or a call one of its
+model-call guards held, or in an abort that has a reason, shows in the live view as Oh My Pi's
+terminal shows it. The reply keeps the words and calls it streamed, and a notice from `Oh My Pi:`
+follows it with the terminal's line: `Error: ` and the error's text, or the abort's reason. A reply
+that ended before any word or call carries no model line, since the terminal draws no row for it.
+A person's interrupt and a silent abort add nothing. When a retry settles, the notice of each
+attempt it stamped changes as the terminal's line does: an attempt the retry recovered shows the
+retry's note under the same id, and one a later attempt superseded leaves the conversation, which
+the live view redraws as it redraws a branch move. A held call the release takes off the branch as
+it retries on another route stays where it was, as it does in the terminal that ran it: after a
+restart it is read from the entry the release's marker names. A replay and a restart show the same
+rows. A subagent's own page shows the same rows, on its first page and on earlier ones, from the
+child's own records: read from its file, a retry's stamp from the record the release appends and
+a held reply the release dropped from the file's entries; read from its binding in this process,
+through that binding's own read of an entry.
+
 ## A `task` subagent
 
 A `task` subagent runs its own instance of this extension inside its parent's process.
@@ -548,6 +566,13 @@ linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.t
 three targets, each a part of its rows by name:
 `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
+The lifecycle model's generated test (`extensions/agent-stream-lifecycle-model.test.ts`) runs in a
+process of its own too, `bun run test:lifecycle-model`: 600 sequences from its fixed seed and its
+fixed rows, under 1 GiB. Bazel runs it as two `small` targets that split the 600 sequences by seed:
+`bun_test_lifecycle_model_first_seeds` runs the first 300 sequences alone, and
+`bun_test_lifecycle_model` the other 300 and the fixed rows.
+`LIFECYCLE_SEED` and `LIFECYCLE_RUNS` run another seed or more sequences, a run kept to a pod, not CI.
+
 ## Published package
 
 Released installs come from npm as `@sjawhar/pi-envoy`:
@@ -624,9 +649,10 @@ HOST_EXPORTS_OUT=<file> HOME=<empty dir> <omp> --no-extensions -e scripts/host-e
 ```
 
 The probe writes the file while the host loads it; with an empty `HOME` the run then exits 1 with
-"No default model selected". It imports only the pi-tui subpaths the bundle imports, since upstream
-would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
-the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
+"No default model selected". It imports only the subpaths the bundle imports, statically or
+dynamically, since upstream would refuse the probe too for a pi-tui subpath it does not serve; a
+subpath the bundle comes to import joins the probe first. Replace the host's `modules` with the
+file's lists, name the source file of a module new to it in `served`, and set its `recorded` to the
 binary they came from.
 
 ## The `dispatch` command

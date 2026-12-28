@@ -32,6 +32,12 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/__tests__/setup.ts": _STYLES,
     "web/src/api/results-reads.property.test.ts": ["web/src/api/results-reads-masks.txt"],
     "web/src/features/agent-view/AgentConversationPage.test.tsx": ["../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json"],
+    "web/src/features/agent-view/AgentThread.boundary.test.tsx": [
+        "../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
+        "../claude-envoy/tests/fixtures/codex/failed-turn.frames.json",
+        "../pi-envoy/test/fixtures/failed-reply.frames.json",
+    ],
+    "web/src/features/agent-view/parts/code-diff.test.tsx": _STYLES,
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],

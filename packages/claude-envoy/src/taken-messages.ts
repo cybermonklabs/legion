@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { lstat, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
@@ -14,6 +14,63 @@ export const QUEUED_SUFFIX = ".queued"
 
 export function takenMessagesDirectory(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${TAKEN_SUFFIX}`)
+}
+
+export function queuedTakesDirectory(stateDirectory: string, thread: string): string {
+  return join(stateDirectory, "turns", `${encodeURIComponent(thread)}${QUEUED_SUFFIX}`)
+}
+
+export interface QueuedTake {
+  readonly argument: string
+  readonly afterByte: number
+  readonly order: number
+  readonly take: TakenMessage
+}
+
+function queuedTake(value: unknown): QueuedTake | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const { argument, afterByte, order, take } = value as Record<string, unknown>
+  const { sessionId, messageId } = (
+    typeof take === "object" && take !== null ? take : {}
+  ) as Record<string, unknown>
+  return typeof argument === "string" &&
+    typeof afterByte === "number" &&
+    Number.isSafeInteger(afterByte) &&
+    afterByte >= 0 &&
+    typeof order === "number" &&
+    Number.isSafeInteger(order) &&
+    order >= 0 &&
+    typeof sessionId === "string" &&
+    sessionId !== "" &&
+    typeof messageId === "string" &&
+    messageId !== ""
+    ? { afterByte, argument, order, take: { messageId, sessionId } }
+    : undefined
+}
+
+export function readQueuedTakes(directory: string): readonly QueuedTake[] | undefined {
+  let names: string[]
+  try {
+    names = readdirSync(directory)
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT") ? [] : undefined
+  }
+  const records: QueuedTake[] = []
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue
+    let record: QueuedTake | undefined
+    try {
+      record = queuedTake(JSON.parse(readFileSync(join(directory, name), "utf8")))
+    } catch {
+      return undefined
+    }
+    if (record === undefined) return undefined
+    records.push(record)
+  }
+  records.sort((a, b) => a.order - b.order)
+  return records.some((record, index) => index > 0 && records[index - 1]?.order === record.order)
+    ? undefined
+    : records
 }
 
 export function takenMarkerName(messageId: string): string {

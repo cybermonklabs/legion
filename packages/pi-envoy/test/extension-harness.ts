@@ -34,6 +34,7 @@ import {
   rowCheck,
   stillOn,
 } from "./listener-stand-in";
+import { fileSessionStorage } from "./session-storage";
 import {
   createStandInHost,
   type EventHandler,
@@ -344,6 +345,7 @@ export const topLevelSession = {
   getSessionFile: (): string | undefined => undefined,
   ensureOnDisk: async (): Promise<void> => undefined,
   getEntries: (): readonly unknown[] => [],
+  getStorage: () => fileSessionStorage,
 };
 
 export function sessionContext(

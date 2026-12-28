@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -1001,7 +1002,8 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			resume, err = decodeLiveResume[EventsLiveResume](frame.Resume)
 			complete = resume != nil
 		case liveAgentView:
-			complete = !hasLiveResume(frame.Resume) && frame.View.SessionID != nil
+			frames, problem := agentViewStateFrames(frame.View.Frames)
+			complete = !hasLiveResume(frame.Resume) && frame.View.SessionID != nil && problem == "" && slices.Equal(frames, contracts.AgentStreamStateFrames)
 		}
 		if err != nil || !complete {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)
