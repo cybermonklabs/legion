@@ -18,9 +18,8 @@ body: |-
 
   The listener's publish and send routes now answer 400 to a message whose `expires_at` is past
   2^53 - 1, such as one in nanoseconds, and to one whose `source_session` is white space alone.
-  Neither shared reader takes them. Until now the listener stored both: it delivered the first, which
-  a plugin shows with a note on the field, and not the second, whose stamped sender is blank. The
-  answer names the field, and nothing is published. The routes use the new `Envelope.ValidateSend`.
+  Neither shared reader takes them. Until now the listener stored both and answered 200. The answer
+  names the field, and nothing is published. The routes use the new `Envelope.ValidateSend`.
   `Envelope.Validate` is unchanged, so the live listener still delivers a message with such an
   `expires_at` that was stored before.
 time: 2026-12-27T23:30:00Z

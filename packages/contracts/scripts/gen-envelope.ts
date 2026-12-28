@@ -58,7 +58,6 @@ function integerBounds(prop: Property): { minimum: number; maximum: number } {
   return { minimum, maximum };
 }
 
-/** What every refusal of an integer says, with the unit of one that the schema calls a time. */
 export function integerRule(prop: Pick<Property, "minimum" | "maximum" | "x-time">): string {
   const unit = prop["x-time"] === undefined ? "" : ` of ${prop["x-time"]},`;
   return `must be a whole number${unit} from ${prop.minimum} to ${prop.maximum}`;
