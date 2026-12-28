@@ -387,6 +387,9 @@ func (s *Service) applyCaptured(ctx context.Context, room string, origin any, mu
 var errRoomReplaced = errors.New("document room was replaced")
 
 func (s *Service) applySuppressed(ctx context.Context, room string, want *crdt.Doc, mutate func(doc *crdt.Doc, origin any) error) (*suppressSlot, []byte, error) {
+	if want != nil && s.srv.GetDoc(room) != want {
+		return nil, nil, errRoomReplaced
+	}
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &identityClosureOrigin{slot: slot}
 	updates, err := s.applyCaptured(ctx, room, origin, func(doc *crdt.Doc) error {
