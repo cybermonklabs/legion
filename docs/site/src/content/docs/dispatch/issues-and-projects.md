@@ -74,9 +74,11 @@ applies.
 Dispatch checks every issue in a close that includes children before changing any status.
 If saving pending document edits changes a check, Dispatch checks it again. Those versions
 stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGED`, which
-means Dispatch could not confirm the check answers against stored state on any attempt:
-inputs either changed while being read or were not saved. If a close would also change the
-set of pull requests it checks, save the links, repository, or parent separately, then close the issue.
+means Dispatch could not confirm the check answers against stored state on any attempt: the
+check results it read changed before it confirmed them, or its checks did not all pass again
+over the stored facts they read. If a close would also change the set of pull requests it
+checks, or the repository the issue resolves to, save the links, repository, or parent
+separately, then close the issue.
 
 A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
 Dispatch uses them to check the basis for the close without saving them or anything it discovers.
