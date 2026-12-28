@@ -18,7 +18,7 @@ import (
 func mountOperations(mux api.RouteMux, background api.Background, testHooks bool, operations []routing.Binding) error {
 	layer := routing.Layer{Chain: background.Chain, Request: background.Request, Needs: api.OperationNeeds, TestHooks: testHooks}
 	for _, version := range []int{1, 2} {
-		served := humago.New(humaMux{mux}, humaconfig.New(routing.NewRegistry(nil), problemOf))
+		served := humago.New(humaMux{mux}, humaconfig.New(routing.NewRegistry(nil)))
 		if _, err := routing.Compose(served, version, layer, operations); err != nil {
 			return err
 		}
@@ -33,6 +33,8 @@ type humaMux struct{ api.RouteMux }
 func (mux humaMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mux.RouteMux.(http.Handler).ServeHTTP(w, r)
 }
+
+func init() { humaconfig.SetErrors(problemOf) }
 
 // problemOf is the refusal that answers an error of an operation's handler, as the server's error
 // writer answers it. Huma has written the headers of a huma.ErrorWithHeaders around the error, and

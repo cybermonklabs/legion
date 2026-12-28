@@ -29,6 +29,8 @@ type mappedRefusal struct {
 	Error string `json:"error"`
 }
 
+func init() { SetErrors(mapError) }
+
 func mapError(ctx huma.Context, status int, message string, errs ...error) huma.StatusError {
 	for _, err := range errs {
 		if err != nil {
@@ -41,7 +43,7 @@ func mapError(ctx huma.Context, status int, message string, errs ...error) huma.
 func newAPI(t *testing.T) (*http.ServeMux, huma.Config) {
 	t.Helper()
 	registry := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
-	config := New(registry, mapError)
+	config := New(registry)
 	if config.Components.Schemas != registry {
 		t.Fatal("the configuration does not hold the registry it was given")
 	}
@@ -140,13 +142,31 @@ func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
 			t.Fatalf("huma.NewError(0, \"\") = %T, want *routing.Problem", huma.NewError(0, ""))
 		}
 	})
+}
 
-	t.Run("the constructors are set once", func(t *testing.T) {
-		New(huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer),
-			func(huma.Context, int, string, ...error) huma.StatusError { return huma.Error418Teapot("another") })
-		answer := serve(mux, "/failed", nil)
-		if answer.Code != http.StatusServiceUnavailable {
-			t.Fatalf("after a second New the constructor answered %d, want the first constructor's 503", answer.Code)
-		}
-	})
+func panicOf(call func()) (said string) {
+	defer func() { said, _ = recover().(string) }()
+	call()
+	return ""
+}
+
+func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
+	held := constructor
+	constructor = nil
+	defer func() { constructor = held }()
+	if said := panicOf(func() { New(huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)) }); !strings.Contains(said, "SetErrors") {
+		t.Errorf("New with no error constructor set panicked %q, want the call that sets one named", said)
+	}
+}
+
+func TestASecondErrorConstructorIsRefused(t *testing.T) {
+	another := func(huma.Context, int, string, ...error) huma.StatusError {
+		return routing.NewProblem(http.StatusTeapot, "", "another", nil, nil)
+	}
+	if said := panicOf(func() { SetErrors(another) }); !strings.Contains(said, "second") {
+		t.Errorf("setting another constructor panicked %q, want it refused", said)
+	}
+	if status := huma.NewErrorWithContext(nil, http.StatusBadGateway, "down").GetStatus(); status != http.StatusBadGateway {
+		t.Errorf("after the refused constructor Huma's answers %d, want the first one's 502", status)
+	}
 }
