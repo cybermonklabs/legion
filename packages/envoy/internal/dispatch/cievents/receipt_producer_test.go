@@ -156,11 +156,12 @@ func TestEachProducerJobsReceiptCountsItsMarksForOwesLog(t *testing.T) {
 				{Name: "Count the GitHub rate refusals this job's scripts marked", Conclusion: "success"},
 				{Name: name, Conclusion: "success"},
 			})
-			// A row carries the receipt; a job owed no row carries none.
+			// owesLog returns the receipt it read, owed or not: a later delivery's usable receipt
+			// upgrades a row owed no download (#13698).
 			owed, download, read := owesLog(c.conclusion, steps)
-			if want := map[bool]string{true: c.receipt}[c.owed]; read != want || owed != c.owed || download != c.download {
+			if read != c.receipt || owed != c.owed || download != c.download {
 				t.Errorf("owesLog(%s, %q) = owed %v, download %v, receipt %q; want %v, %v, %q",
-					c.conclusion, name, owed, download, read, c.owed, c.download, want)
+					c.conclusion, name, owed, download, read, c.owed, c.download, c.receipt)
 			}
 		})
 	}
