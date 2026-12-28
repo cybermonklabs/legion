@@ -96,6 +96,18 @@ The three share one module, which pins their dependency versions, and one image;
   A proven worker session may submit its bound report while its daemon is unavailable.
   Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
 
+- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
+  It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
+  The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
+  NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
+  The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
+  It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
+  It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
+  It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  A request that meets a reconnect can still go out before the new connection's probe, and then reads as one that the service can have taken.
+  Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
+  NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
