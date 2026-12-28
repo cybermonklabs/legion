@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -66,7 +67,8 @@ type BuildSettings struct {
 	NativePlatform             string
 	ArmPlatform                string
 	BazelOptions               []string
-	CacheKeyRef                string
+	RemoteCache                string
+	CacheCredentialHelper      string
 	WriterPin                  map[string]WriterPin
 }
 
@@ -122,6 +124,21 @@ func (s BuildSettings) Validate() error {
 	}
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
+	}
+	if s.RemoteCache == "" {
+		if s.CacheCredentialHelper != "" {
+			return errors.New("build-service tester: cache_credential_helper needs remote_cache")
+		}
+		return nil
+	}
+	cache, err := url.Parse(s.RemoteCache)
+	if err != nil || cache.Hostname() == "" || cache.User != nil || cache.RawQuery != "" || cache.Fragment != "" {
+		return errors.New("build-service tester: remote_cache must be a Bazel cache URL without embedded credentials, query, or fragment")
+	}
+	switch cache.Scheme {
+	case "http", "https", "grpc", "grpcs":
+	default:
+		return errors.New("build-service tester: remote_cache must use http, https, grpc, or grpcs")
 	}
 	return nil
 }
@@ -225,7 +242,8 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
-		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")}, {"MB_CACHE_KEY_REF", s.CacheKeyRef},
+		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")},
+		{"MB_REMOTE_CACHE", s.RemoteCache}, {"MB_CACHE_CREDENTIAL_HELPER", s.CacheCredentialHelper},
 		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
@@ -322,6 +340,10 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 			args = append(args, label)
 		}
 		test["args"] = args
+		if s.RemoteCache != "" {
+			set["MB_REMOTE_CACHE"] = s.RemoteCache
+			set["MB_CACHE_CREDENTIAL_HELPER"] = s.CacheCredentialHelper
+		}
 	} else {
 		set["RT_CMD"] = s.command(req)
 	}
@@ -335,11 +357,12 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 		}
 		if v, ok := set[name]; ok {
 			entry["value"] = strings.ReplaceAll(v, "$", "$$")
+			delete(entry, "valueFrom")
 			delete(set, name)
 		}
 		kept = append(kept, e)
 	}
-	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD"} {
+	for _, name := range []string{"RT_REF", "RT_RUN", "RT_CMD", "MB_REMOTE_CACHE", "MB_CACHE_CREDENTIAL_HELPER"} {
 		if v, ok := set[name]; ok {
 			kept = append(kept, map[string]any{"name": name, "value": strings.ReplaceAll(v, "$", "$$")})
 		}

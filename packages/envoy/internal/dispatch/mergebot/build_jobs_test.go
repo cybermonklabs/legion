@@ -14,7 +14,8 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	t.Parallel()
 	template := strings.Replace(string(rigNativeJob), `"spec":{"initContainers"`, `"spec":{"activeDeadlineSeconds":10800,"initContainers"`, 1)
 	template = strings.Replace(template, `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"x"},{"name":"RT_STORE_KEY","value":"store-key-of-the-template"}`, 1)
-	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour}
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour,
+		RemoteCache: "grpcs://cache.example.invalid", CacheCredentialHelper: "cache.example.invalid=/bin/cache-auth"}
 	commit := strings.Repeat("c", 40)
 	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
@@ -72,7 +73,9 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	if env["RT_REF"] != commit || env["RT_RUN"] != "mbb-1-plan" || env["RT_STORE_KEY"] != "mbb-1-plan" ||
 		!strings.Contains(env["RT_CMD"], "MB_ROLE='plan'") || !strings.Contains(env["RT_CMD"], "MB_PREFIX='out/legion/'") ||
-		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") {
+		!strings.Contains(env["RT_CMD"], "MB_JOB='mbb-1-plan'") ||
+		!strings.Contains(env["RT_CMD"], "MB_REMOTE_CACHE='grpcs://cache.example.invalid'") ||
+		!strings.Contains(env["RT_CMD"], "MB_CACHE_CREDENTIAL_HELPER='cache.example.invalid=/bin/cache-auth'") {
 		t.Fatalf("the test container's env %v", env)
 	}
 	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
@@ -117,6 +120,9 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	if kataEnv["RT_RUN"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" || kataEnv["RT_REF"] != commit || kataEnv["RT_STORE_KEY"] != "mbb-kata-1a2b3c4d-2-k9x0qa-p5" {
 		t.Fatalf("the Kata container's env is %v", kataEnv)
+	}
+	if kataEnv["MB_REMOTE_CACHE"] != "grpcs://cache.example.invalid" || kataEnv["MB_CACHE_CREDENTIAL_HELPER"] != "cache.example.invalid=/bin/cache-auth" {
+		t.Fatalf("the Kata entrypoint did not receive the cache settings: %v", kataEnv)
 	}
 	if kataJob.Metadata.GenerateName != "mbb-kata-1a2b3c4d-2-k9x0qa-p5-" {
 		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)

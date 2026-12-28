@@ -39,7 +39,8 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	l, err := LoadConfig(writeConfig(t, func(c map[string]any) {
 		c["google_service_account"] = "builder@example.invalid"
 		c["workload_api_version"] = "v1beta1"
-		c["cache_key_ref"] = "shared-cache-key"
+		c["remote_cache"] = "grpcs://cache.example.invalid"
+		c["cache_credential_helper"] = "cache.example.invalid=/usr/local/bin/bazel-cache-credential"
 		c["deadline"] = "2h"
 	}))
 	if err != nil {
@@ -49,7 +50,8 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	if s.Namespace != "builds" || s.Parts != 4 || s.AdmitLimit != 60*time.Minute || s.Deadline != 2*time.Hour ||
 		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || s.NativePlatform != "@rules_go//go/platform:linux_amd64" ||
 		l.Manager.Server != "https://manager.example.invalid" ||
-		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || s.CacheKeyRef != "shared-cache-key" || len(s.NativeJob) == 0 {
+		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || len(s.NativeJob) == 0 ||
+		s.RemoteCache != "grpcs://cache.example.invalid" || s.CacheCredentialHelper != "cache.example.invalid=/usr/local/bin/bazel-cache-credential" {
 		t.Fatalf("loaded %+v", l)
 	}
 }
@@ -94,6 +96,9 @@ func TestBuildConfigRefusesAnIncompleteFile(t *testing.T) {
 		{"a bad duration", "is not a positive duration", func(c map[string]any) { c["admit_limit"] = "soon" }},
 		{"too many parts", "parts", func(c map[string]any) { c["parts"] = 13 }},
 		{"an unknown Workload version", "workload_api_version", func(c map[string]any) { c["workload_api_version"] = "v1" }},
+		{"legacy_cache_key_only", "cache_key_ref does not configure a cache", func(c map[string]any) { c["cache_key_ref"] = "legacy-key" }},
+		{"cache_helper_without_endpoint", "cache_credential_helper needs remote_cache", func(c map[string]any) { c["cache_credential_helper"] = "/usr/local/bin/cache-auth" }},
+		{"cache_url_with_secret", "without embedded credentials", func(c map[string]any) { c["remote_cache"] = "https://fixture:password@cache.example.invalid" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

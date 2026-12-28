@@ -51,6 +51,9 @@ info)
 	*) exit 2 ;;
 	esac ;;
 test)
+	if [[ -n ${SPECIMEN_BAZEL_ARGS:-} ]]; then
+		printf '%s\n' "$@" > "$SPECIMEN_BAZEL_ARGS"
+	fi
 	[[ ${*: -1} == //:gazelle_test ]]
 	base='' metadata_base=''
 	for arg; do
@@ -177,9 +180,11 @@ https://releases.example.invalid/merge-bot-check.tgz)
 		bytestream   bool
 		logFault     string
 		noHook       bool
+		cache        bool
 	}{
 		{name: "verified_archive", digest: digest, usable: true, attempts: single},
 		{name: "without_base_hook_or_tree_target", digest: digest, usable: true, attempts: single, noHook: true},
+		{name: "with_shared_cache", digest: digest, usable: true, attempts: single, cache: true},
 		{name: "two_failed_shards", digest: digest, usable: true, attempts: shards},
 		{name: "unreadable_shard_log", digest: digest, usable: true, attempts: shards, logFault: "missing"},
 		{name: "bytestream_single_log", digest: digest, usable: true, attempts: single, bytestream: true},
@@ -235,6 +240,12 @@ https://releases.example.invalid/merge-bot-check.tgz)
 			}
 			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
 				WriterPin: map[string]WriterPin{"amd64": {URL: "https://releases.example.invalid/merge-bot-check.tgz", SHA256: tc.digest}}}
+			const cache = "grpcs://cache.example.invalid:443"
+			const helper = "cache.example.invalid=/usr/local/bin/bazel-cache-credential"
+			if tc.cache {
+				settings.RemoteCache = cache
+				settings.CacheCredentialHelper = helper
+			}
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = specimen
@@ -242,11 +253,25 @@ https://releases.example.invalid/merge-bot-check.tgz)
 				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive)
 			cmd.Env = append(cmd.Env, fmt.Sprintf("SPECIMEN_EMPTY_INPUTS=%t", tc.emptyInputs),
 				"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null")
+			argLog := filepath.Join(tmp, "bazel-args")
+			cmd.Env = append(cmd.Env, "SPECIMEN_BAZEL_ARGS="+argLog)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("the part command: %v\n%s", err, out)
 			}
 			t.Logf("part output:\n%s", out)
+			if tc.cache {
+				args, err := os.ReadFile(argLog)
+				if err != nil {
+					t.Fatalf("read target Bazel invocation: %v", err)
+				}
+				actual := strings.Split(string(args), "\n")
+				for _, want := range []string{"--remote_cache=" + cache, "--credential_helper=" + helper, "--remote_accept_cached=true", "--remote_upload_local_results=true"} {
+					if !slices.Contains(actual, want) {
+						t.Errorf("configured cache flag %q was absent from the Bazel test invocation", want)
+					}
+				}
+			}
 			paths, records := []string{"BUILD.bazel"}, []string{"BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after"}
 			if len(tc.attempts) > 1 {
 				paths = append(paths, "pkg/BUILD.bazel")

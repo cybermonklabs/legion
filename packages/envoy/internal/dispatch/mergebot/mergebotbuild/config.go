@@ -20,31 +20,31 @@ import (
 // Config is the build-service tester's settings file, which the deployment writes and
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 type Config struct {
-	Namespace      string   `json:"namespace"`
-	TokenLabel     string   `json:"token_label"`
-	Bucket         string   `json:"bucket"`
-	Prefix         string   `json:"prefix"`
-	Parts          int      `json:"parts"`
-	AdmitLimit     string   `json:"admit_limit"`
-	EndGrace       string   `json:"end_grace"`
-	Deadline       string   `json:"deadline"`
-	Interval       string   `json:"interval"`
-	MaxObjectBytes int64    `json:"max_object_bytes"`
-	MaxRunBytes    int64    `json:"max_run_bytes"`
-	NativePlatform string   `json:"native_platform"`
-	ArmPlatform    string   `json:"arm_platform"`
-	BazelOptions   []string `json:"bazel_options"`
-	// CacheKeyRef names the shared Bazel cache's key, which the Job command receives as
-	// MB_CACHE_KEY_REF.
-	CacheKeyRef      string                        `json:"cache_key_ref"`
-	WriterPin        map[string]mergebot.WriterPin `json:"writer_pin"`
-	NativeJobFile    string                        `json:"native_job_file"`
-	ArmJobFile       string                        `json:"arm_job_file"`
-	KataJobFile      string                        `json:"kata_job_file"`
-	Manager          EndpointFile                  `json:"manager"`
-	LegacyWorker     json.RawMessage               `json:"worker"`
-	LegacyKataWorker json.RawMessage               `json:"kata_worker"`
-	LegacyWorkers    json.RawMessage               `json:"workers"`
+	Namespace             string                        `json:"namespace"`
+	TokenLabel            string                        `json:"token_label"`
+	Bucket                string                        `json:"bucket"`
+	Prefix                string                        `json:"prefix"`
+	Parts                 int                           `json:"parts"`
+	AdmitLimit            string                        `json:"admit_limit"`
+	EndGrace              string                        `json:"end_grace"`
+	Deadline              string                        `json:"deadline"`
+	Interval              string                        `json:"interval"`
+	MaxObjectBytes        int64                         `json:"max_object_bytes"`
+	MaxRunBytes           int64                         `json:"max_run_bytes"`
+	NativePlatform        string                        `json:"native_platform"`
+	ArmPlatform           string                        `json:"arm_platform"`
+	BazelOptions          []string                      `json:"bazel_options"`
+	RemoteCache           string                        `json:"remote_cache"`
+	CacheCredentialHelper string                        `json:"cache_credential_helper"`
+	LegacyCacheKeyRef     string                        `json:"cache_key_ref"`
+	WriterPin             map[string]mergebot.WriterPin `json:"writer_pin"`
+	NativeJobFile         string                        `json:"native_job_file"`
+	ArmJobFile            string                        `json:"arm_job_file"`
+	KataJobFile           string                        `json:"kata_job_file"`
+	Manager               EndpointFile                  `json:"manager"`
+	LegacyWorker          json.RawMessage               `json:"worker"`
+	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
+	LegacyWorkers         json.RawMessage               `json:"workers"`
 	// GoogleServiceAccount, where set, is the account Dispatch impersonates from its application
 	// default credentials for every call of the tester; unset, the tester uses those credentials.
 	GoogleServiceAccount string `json:"google_service_account"`
@@ -81,10 +81,13 @@ func LoadConfig(path string) (Loaded, error) {
 	if err := dec.Decode(&c); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if c.LegacyCacheKeyRef != "" && c.RemoteCache == "" {
+		return Loaded{}, fmt.Errorf("%s: cache_key_ref does not configure a cache: give remote_cache", path)
+	}
 	s := mergebot.BuildSettings{
 		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
-		BazelOptions: c.BazelOptions, CacheKeyRef: c.CacheKeyRef, WriterPin: c.WriterPin,
+		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
 	}
 	for name, d := range map[string]struct {
 		text string
