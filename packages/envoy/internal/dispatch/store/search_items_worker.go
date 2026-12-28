@@ -102,9 +102,9 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		return 0, nil
 	}
 	var items []searchItem
-	for _, source := range searchItemSourcesOf(form, fileText) {
+	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
-		if len(ids) == 0 {
+		if len(ids) == 0 || source.fileText && !fileText {
 			continue
 		}
 		read, err := readSearchItems(ctx, tx, source, ids)

@@ -227,7 +227,11 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 const queueOwedFileSearchItemQuery = `
 	with taken as (
 	  delete from file_text_search_owed
-	   where artifact_id = (select artifact_id from file_text_search_owed limit 1 for update skip locked)
+	   where artifact_id = (
+	         select o.artifact_id from file_text_search_owed o left join file_text f using (artifact_id)
+	          order by f.owed_at desc nulls last, o.artifact_id
+	          limit 1
+	            for update of o skip locked)
 	  returning artifact_id),
 	queued as (
 	  insert into search_items_queue (kind, item_id) select 'document', artifact_id::text from taken)
@@ -235,10 +239,11 @@ const queueOwedFileSearchItemQuery = `
 	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
 
 // QueueOwedFileSearchItem queues the search item of one file of file_text_search_owed
-// (OweFileSearchItemsMissing), as one batch of the backlog lane does for a file it reads: what it
-// answers is that batch's FileTextBatchResult, with the file in Wrote, in Texts where it still has
-// text, and the bytes of its text in TextBytes, and Claimed 0. With no file owed it answers an
-// empty result.
+// (OweFileSearchItemsMissing), the one whose latest version is the newest (file_text.owed_at), so a
+// file uploaded during a roll never waits behind the files stored before it. It answers what one
+// batch of the backlog lane answers for a file it reads: a FileTextBatchResult with the file in
+// Wrote, in Texts where it still has text, and the bytes of its text in TextBytes, and Claimed 0.
+// With no file owed it answers an empty result.
 func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
 	var id string
 	var size int64
@@ -293,19 +298,17 @@ type FileTextBacklogTurn struct {
 const takeFileTextBacklogTurnQuery = `
 	update file_text_backlog_turn set next_at = now() + make_interval(secs => $1)
 	 where next_at <= now()
-	   and (exists (select from file_text_search_owed)
-	        or exists (select from file_text where ` + fileTextClaimable + ` and owed_at < $2))
 	returning next_at`
 
 // TakeFileTextBacklogTurn takes the turn the backlog lanes of every process share
-// (file_text_backlog_turn, migration 20261227205657) where its time has come and the backlog lane
-// with since has work, setting it FileTextBacklogTurnHold ahead, and answers the turn and whether
-// it took it. A lane that took it runs one batch and then ends it (EndFileTextBacklogTurn). So two
-// app pods' backlog lanes run their batches one after another, paced together, as one process's
-// does, and a lane with nothing to do writes nothing.
-func (s *Store) TakeFileTextBacklogTurn(ctx context.Context, since time.Time) (FileTextBacklogTurn, bool, error) {
+// (file_text_backlog_turn, migration 20261227205657) where its time has come, setting it
+// FileTextBacklogTurnHold ahead, and answers the turn and whether it took it. A lane that took it
+// runs one batch and then ends it (EndFileTextBacklogTurn). So two app pods' backlog lanes run their
+// batches one after another, paced together, as one process's does. A lane takes the turn only once
+// FileTextDue has answered that it has work, so a lane with nothing to do writes nothing.
+func (s *Store) TakeFileTextBacklogTurn(ctx context.Context) (FileTextBacklogTurn, bool, error) {
 	var turn FileTextBacklogTurn
-	switch err := s.Pool.QueryRow(ctx, takeFileTextBacklogTurnQuery, FileTextBacklogTurnHold.Seconds(), since).Scan(&turn.heldUntil); {
+	switch err := s.Pool.QueryRow(ctx, takeFileTextBacklogTurnQuery, FileTextBacklogTurnHold.Seconds()).Scan(&turn.heldUntil); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return FileTextBacklogTurn{}, false, nil
 	case err != nil:

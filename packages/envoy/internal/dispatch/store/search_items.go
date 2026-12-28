@@ -74,13 +74,14 @@ func documentNameExtension(name string) (stem, extension string) {
 
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
-	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
+	// filter is the predicate every row of the source meets, "" where the joins alone decide.
 	// key is the source's primary key, which the worker reads by, and keyType the type its values
 	// compare as: text for an issue's key, uuid for the others.
 	kind         string
 	selected     string
 	filter       string
 	key, keyType string
+	fileText     bool
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
@@ -88,7 +89,7 @@ type searchItemSource struct {
 	byIDsQuery string
 }
 
-func newSearchItemSources(form versions.Form, fileText bool) []searchItemSource {
+func newSearchItemSources(form versions.Form) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{
 			kind: "issue",
@@ -102,7 +103,40 @@ func newSearchItemSources(form versions.Form, fileText bool) []searchItemSource 
 			key: "i.key", keyType: "text",
 			nameParts: SearchNameOfIssue,
 		},
-		searchDocumentSource(form, fileText),
+		{
+			kind: "document",
+			selected: `
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+		       a.name, a.slug,
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
+		       coalesce(d.search, ''::tsvector)::text
+		  from artifacts a
+		  join projects p on p.key = a.project_key
+		  join document_search d on d.artifact_id = a.id
+		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
+			filter: `a.kind = 'doc'`,
+			key:    "a.id", keyType: "uuid",
+			nameParts: SearchNameOfDocument,
+		},
+		{
+			kind: "document",
+			selected: `
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
+		       a.name, a.slug,
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       search_vector('', t.text)::text
+		  from artifacts a
+		  join projects p on p.key = a.project_key
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
+		  -- A left join, since Postgres copies a cross join's expression into both columns that
+		  -- read it and so converts the text twice.
+		  left join lateral (select search_document_text(f.text) as text) t on true`,
+			filter: `a.kind = 'file'`,
+			key:    "a.id", keyType: "uuid",
+			fileText:  true,
+			nameParts: SearchNameOfDocument,
+		},
 		{
 			kind: "comment",
 			selected: `
@@ -144,51 +178,16 @@ func newSearchItemSources(form versions.Form, fileText bool) []searchItemSource 
 	})
 }
 
-func searchDocumentSource(form versions.Form, fileText bool) searchItemSource {
-	source := searchItemSource{kind: "document", key: "a.id", keyType: "uuid", nameParts: SearchNameOfDocument}
-	if !fileText {
-		source.selected = `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
-		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       coalesce(d.search, ''::tsvector)::text
-		  from artifacts a
-		  join projects p on p.key = a.project_key
-		  join document_search d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`
-		source.filter = `a.kind = 'doc'`
-		return source
-	}
-	source.selected = `
-		select a.id::text, a.project_key, a.issue_key, a.created_by::text, coalesce(d.created_at, fv.created_at), 'artifact', a.ref_key,
-		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || coalesce(ft.text, search_document_text(coalesce(` + form.TextOf("v") + `, ''))),
-		       coalesce(d.search, search_vector('', coalesce(ft.text, search_document_text(''))), ''::tsvector)::text
-		  from artifacts a
-		  join projects p on p.key = a.project_key
-		  left join document_search d on a.kind = 'doc' and d.artifact_id = a.id
-		  left join artifact_versions v on v.artifact_id = a.id and v.number = d.number
-		  left join file_text f on a.kind = 'file' and f.artifact_id = a.id and f.state = 'text'
-		  left join artifact_versions fv on fv.artifact_id = a.id and fv.number = f.number
-		  left join lateral (select search_document_text(f.text) as text where f.text is not null) ft on true`
-	source.filter = `(a.kind = 'doc' and d.artifact_id is not null or a.kind = 'file' and f.artifact_id is not null)`
-	return source
-}
-
 var (
-	searchItemSources              = newSearchItemSources(versions.HeadForm, true)
-	searchItemSourcesNoFileText    = newSearchItemSources(versions.HeadForm, false)
-	searchItemSourcesNoVersionForm = newSearchItemSources(versions.BaseForm, false)
+	searchItemSources     = newSearchItemSources(versions.HeadForm)
+	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
 )
 
-func searchItemSourcesOf(form versions.Form, fileText bool) []searchItemSource {
-	switch {
-	case !form.HasTextForm():
-		return searchItemSourcesNoVersionForm
-	case !fileText:
-		return searchItemSourcesNoFileText
+func searchItemSourcesOf(form versions.Form) []searchItemSource {
+	if form.HasTextForm() {
+		return searchItemSources
 	}
-	return searchItemSources
+	return baseSearchItemSources
 }
 
 func (source searchItemSource) where(predicate string) string {

@@ -200,7 +200,7 @@ func (e *fileTextExtractor) oweItemsAfterRoll(ctx context.Context) (uniform bool
 }
 
 func (e *fileTextExtractor) backlogBatch(ctx context.Context, since time.Time) (store.FileTextBatchResult, error) {
-	turn, took, err := e.database.TakeFileTextBacklogTurn(ctx, since)
+	turn, took, err := e.database.TakeFileTextBacklogTurn(ctx)
 	if err != nil || !took {
 		return store.FileTextBatchResult{}, err
 	}

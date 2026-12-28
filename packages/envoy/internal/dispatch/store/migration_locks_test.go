@@ -555,8 +555,8 @@ func olderFixtureKeeps(m pgmigrate.Migration, older, olderBodies map[string]stri
 
 // migrationBodyChecksum removes only initial blank lines and ordinary whole-line -- comments.
 // It retains pgmigrate: directives and every byte after the preamble, including internal comments
-// and quoted contents. WithoutComments and Statements treat outer dollar quotes as SQL bodies
-// and can erase literal differences, so neither is suitable here. The companion fixture's header
+// and quoted contents. WithoutComments treats outer dollar quotes as SQL bodies and can erase
+// literal differences, so it is not suitable here. The companion fixture's header
 // records the same algorithm for regeneration from the verified historical files.
 func migrationBodyChecksum(text string) string {
 	const sqlSpace = " \t\r\v\f"

@@ -139,8 +139,11 @@ func callOnly(statement string) (string, bool) {
 		return "", false
 	}
 	depth := 0
-	for _, char := range match[2] {
-		switch char {
+	for arguments := match[2]; arguments != ""; {
+		quote := dollarQuote.FindString(arguments)
+		switch arguments[0] {
+		case '\'':
+			quote = "'"
 		case '(':
 			depth++
 		case ')':
@@ -149,6 +152,15 @@ func callOnly(statement string) (string, bool) {
 				return "", false
 			}
 		}
+		if quote == "" {
+			arguments = arguments[1:]
+			continue
+		}
+		_, after, closed := strings.Cut(arguments[len(quote):], quote)
+		if !closed {
+			return "", false
+		}
+		arguments = after
 	}
 	return match[1], depth == 0
 }

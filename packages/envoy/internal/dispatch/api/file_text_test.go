@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -560,17 +559,7 @@ func TestTheFileTextExtractorWritesTheTextOfAVersionThePreviousBuildInserted(t *
 			issue := fileIssue(t, handler)
 			file, _ := uploadFileVersion(t, handler, issue, "audit.sql", "application/x-sql", []byte("-- version one\n"))
 			startSearchItemsWorker(t, database)
-			wakes := fileTextWakesOf(t, database)
-			ctx, cancel := context.WithCancel(context.Background())
-			stopped := make(chan struct{})
-			go func() {
-				defer close(stopped)
-				RunFileTextExtractor(ctx, database, deps.Files, "", wakes)
-			}()
-			testcleanup.Add(t, func() {
-				cancel()
-				<-stopped
-			})
+			startFileTextExtractor(t, database, deps.Files)
 			const phrase = "-- whose project label differs from its owner\n"
 			insertFileVersionAsThePreviousBuild(t, database, memory, file, 2, []byte(phrase))
 			testwait.Until(t, "the extractor's write of version 2's text", func() (fileTextState, bool) {

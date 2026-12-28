@@ -310,20 +310,57 @@ func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
 	}
 }
 
-// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken only where
-// the lane has work, a file owed its search item or a row its batch can claim, and with none it is
-// not taken and its row is not written; it is taken by one lane at a time, and while it is held, or
-// until the pause its end set has passed, no lane takes it; a turn ended with no pause is taken
-// again at once; and the end of a turn whose hold another lane has since taken writes nothing.
+// TestTheNewestFileOwedItsItemIsQueuedFirst: of the text files owed their search item, the one whose
+// latest version is the newest is queued first, wherever its id falls and whenever it was owed, so
+// a file uploaded during a roll does not wait behind the files stored before it. A file deleted
+// since it was owed, which has no file_text row, comes last.
+//
+// Negative control: a take with no order queues the files as they were owed.
+func TestTheNewestFileOwedItsItemIsQueuedFirst(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	const (
+		gone  = "00000000-0000-4000-8000-000000000001"
+		older = "00000000-0000-4000-8000-000000000002"
+		newer = "00000000-0000-4000-8000-000000000003"
+	)
+	for id, name := range map[string]string{older: "older.log", newer: "newer.log"} {
+		seedFileTextFileWithID(t, store, id, name)
+		storeFileVersion(t, store, nil, id, 1, []byte(name+"\n"), true)
+	}
+	if claimed := extractFileTexts(t, store, nil); claimed != 2 {
+		t.Fatalf("the extractor's batch claimed %d rows, want both files", claimed)
+	}
+	seedSearchItemsExec(t, store, "the older file's age", `update file_text set owed_at = now() - interval '27 days' where artifact_id = $1`, older)
+	for _, id := range []string{gone, older, newer} {
+		seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
+	}
+
+	var queued []string
+	for range 4 {
+		result, err := store.QueueOwedFileSearchItem(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		queued = append(queued, result.Wrote...)
+	}
+	if want := []string{newer, older, gone}; !slices.Equal(queued, want) {
+		t.Errorf("QueueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
+	}
+}
+
+// TestTheBacklogTurnIsOneAtATime: the turn every process's backlog lane shares is taken by one lane
+// at a time, and while it is held, or until the pause its end set has passed, no lane takes it or
+// writes its row; a turn ended with no pause is taken again at once; and the end of a turn whose
+// hold another lane has since taken writes nothing.
 func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	seedFileTextIssue(t, store)
-	since := time.Now().Add(time.Hour)
 	take := func(what string, want bool) FileTextBacklogTurn {
 		t.Helper()
-		turn, took, err := store.TakeFileTextBacklogTurn(ctx, since)
+		turn, took, err := store.TakeFileTextBacklogTurn(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,16 +384,12 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 		return xmin
 	}
 
-	before := rowVersion()
-	take("a lane with no work", false)
-	if after := rowVersion(); after != before {
-		t.Errorf("a lane with no work wrote the turn's row (xmin %s, then %s), want no write", before, after)
-	}
-
-	file := seedFileTextArtifact(t, store, "file", "owed.log")
-	storeFileVersion(t, store, nil, file, 1, []byte("a version owed before the lane's start\n"), true)
 	first := take("the first lane", true)
+	held := rowVersion()
 	take("another lane while the first holds it", false)
+	if after := rowVersion(); after != held {
+		t.Errorf("a lane that did not take the turn wrote its row (xmin %s, then %s), want no write", held, after)
+	}
 	end(first, 0)
 	second := take("a lane once the turn ended with no pause", true)
 	end(second, time.Hour)
@@ -365,10 +398,10 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	seedSearchItemsExec(t, store, "the pause's end", `update file_text_backlog_turn set next_at = now()`)
 	late := take("a lane after the pause", true)
 	seedSearchItemsExec(t, store, "the late lane's hold passing", `update file_text_backlog_turn set next_at = now()`)
-	held := take("a lane once the late lane's hold passed", true)
+	last := take("a lane once the late lane's hold passed", true)
 	end(late, 0)
 	take("a lane while the second still holds the turn, after the late lane's end", false)
-	end(held, 0)
+	end(last, 0)
 	take("a lane once the holder ended its turn", true)
 }
 
@@ -392,9 +425,9 @@ func openerOf(objects files.Store) FileObjectOpener {
 // owed the text of their latest version by the migration, and the extractor writes it, and
 // writes not_text for a binary file; an image and a document are owed nothing. The search queue's
 // migration, which runs after a release with the extractor may have written that text, queues
-// none of their items, so no person's write waits behind them, and owes each text file its item
-// in file_text_search_owed; queued one at a time (QueueOwedFileSearchItem), both text files reach
-// the search table and the binary file does not. After the migrations, a version the previous
+// none of their items, so no person's write waits behind them. OweFileSearchItemsMissing then owes
+// each text file its item in file_text_search_owed; queued one at a time (QueueOwedFileSearchItem),
+// both text files reach the search table and the binary file does not. After the migrations, a version the previous
 // build inserts, writing no file text, is owed by the trigger, and the extractor's next batch
 // writes its text, which the search table then holds.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {

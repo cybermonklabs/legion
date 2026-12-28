@@ -50,7 +50,8 @@ func deleteSearchFile(id string) []searchItemsStatement {
 // search_items within 2 s at that kind's own 95th percentile, over at least 40 writes of it: an
 // issue, a document, a comment, an ask, a message, a file through this build's upload route, and a
 // file version of the release before, whose text the extractor writes. A file's deletions are
-// counted apart. It is a service level read on a quiet machine, so it runs only where
+// counted apart. An upload's time starts at its request, and every other write's at its commit. It is
+// a service level read on a quiet machine, so it runs only where
 // DISPATCH_BENCH_TIMING is set (benchtime.Timing).
 //
 // Negative control: an extractor that takes its rows every 5 s (fileTextFreshGap) fails the versions
@@ -226,8 +227,8 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 	giveUpAt, bounded := testwait.GiveUpAt(t)
 	run := searchItemsLatencyItems(20 * searchItemsLatencyKinds)
 	type pending struct {
-		item      searchItemsLatencyItem
-		committed time.Time
+		item searchItemsLatencyItem
+		sent time.Time
 	}
 	latencies := map[string][]time.Duration{}
 	for _, stage := range []struct {
@@ -266,7 +267,7 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 					searchItemsCommit(t, server.database, fmt.Sprintf("the %s of %s %s", stage.name, item.key.kind, item.key.id), stage.write(*item))
 					sent = time.Now()
 				}
-				waiting = append(waiting, pending{item: *item, committed: sent})
+				waiting = append(waiting, pending{item: *item, sent: sent})
 			}
 			<-reads.C
 			ids := make([]string, 0, len(waiting))
@@ -284,10 +285,10 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 					if stage.name == "deletion" && (write.item.upload != "" || kind == "a file version of the release before") {
 						kind = "a file's deletion"
 					}
-					latencies[kind] = append(latencies[kind], read.Sub(write.committed))
+					latencies[kind] = append(latencies[kind], read.Sub(write.sent))
 				case bounded && read.After(giveUpAt):
-					t.Fatalf("the %s of %s %s is not in search_items %v after its commit, and the test binary's deadline is near",
-						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.committed).Round(time.Millisecond))
+					t.Fatalf("the %s of %s %s is not in search_items %v after it was sent, and the test binary's deadline is near",
+						stage.name, write.item.key.kind, write.item.key.id, read.Sub(write.sent).Round(time.Millisecond))
 				default:
 					kept = append(kept, write)
 				}
@@ -296,10 +297,13 @@ func followWritesWithinTheLatency(t *testing.T, server searchLatencyRun, every t
 		}
 	}
 	for _, kind := range slices.Sorted(maps.Keys(latencies)) {
-		of := latencies[kind]
+		of, from := latencies[kind], "its commit"
+		if kind == "an upload" {
+			from = "its request"
+		}
 		slices.Sort(of)
 		p95 := of[int(math.Ceil(0.95*float64(len(of))))-1]
-		t.Logf("%s: %d writes from commit to search_items, p50 %v, p95 %v, max %v", kind, len(of), of[len(of)/2].Round(time.Millisecond), p95.Round(time.Millisecond), of[len(of)-1].Round(time.Millisecond))
+		t.Logf("%s: %d writes, each from %s to search_items, p50 %v, p95 %v, max %v", kind, len(of), from, of[len(of)/2].Round(time.Millisecond), p95.Round(time.Millisecond), of[len(of)-1].Round(time.Millisecond))
 		if len(of) < 40 {
 			t.Errorf("%s: %d writes timed, fewer than the 40 its 95th percentile is read over", kind, len(of))
 		}

@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // export_test.go lends the external test package store_test the parts of this package's tests
 // its rows read. store_test holds the tests that import packages which import this one, such as
@@ -23,13 +26,14 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 
-// SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
+// SearchItemKindsForTest is each kind of the search item sources, the kinds Go writes to
+// search_items: documents have two sources, one after the other.
 func SearchItemKindsForTest() []string {
 	kinds := make([]string, len(searchItemSources))
 	for i, source := range searchItemSources {
 		kinds[i] = source.kind
 	}
-	return kinds
+	return slices.Compact(kinds)
 }
 
 // GitHubTokenInSealedFormForTest reports whether value is in the sealed form a stored GitHub token
