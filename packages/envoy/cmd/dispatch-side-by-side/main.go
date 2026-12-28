@@ -325,6 +325,10 @@ func newBoth(ctx context.Context, opts options) (*both, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to the database server: %w", err)
 	}
+	if err := checkDumpClient(ctx, admin); err != nil {
+		_ = admin.Close(ctx)
+		return nil, err
+	}
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		return nil, err
@@ -408,7 +412,7 @@ func recordingPlace(dir string) string {
 func (b *both) cloneWorld(ctx context.Context, k int, world sidebyside.World) error {
 	names := [2]string{fmt.Sprintf("side_by_side_%s_%d_base", b.run, k), fmt.Sprintf("side_by_side_%s_%d_head", b.run, k)}
 	b.clones = append(b.clones, names[base], names[head])
-	if err := cloneSeed(ctx, b.admin, world.Database, names[base], names[head]); err != nil {
+	if err := cloneSeed(ctx, b.admin, b.server, world.Database, names[base], names[head]); err != nil {
 		return err
 	}
 	var addresses [2]string

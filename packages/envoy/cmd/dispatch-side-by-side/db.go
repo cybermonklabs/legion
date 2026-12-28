@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"slices"
-	"time"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
@@ -29,35 +29,109 @@ func databaseURL(server, name string) (string, error) {
 	return parsed.String(), nil
 }
 
-// cloneSeed makes each of clones a file copy of seed. The recorder's servers still hold sessions
-// on seed, so it closes seed to new connections, ends those sessions, copies it and opens it again.
-func cloneSeed(ctx context.Context, admin *pgx.Conn, seed string, clones ...string) error {
-	quoted := pgx.Identifier{seed}.Sanitize()
-	if _, err := admin.Exec(ctx, "alter database "+quoted+" with allow_connections false"); err != nil {
-		return fmt.Errorf("close the seed %s to connections: %w", seed, err)
+// cloneSeed makes each of clones a copy of seed, the database of a recorder's world on the server
+// server names. A database copy needs a source no session is on, and the recorder's servers stay on
+// seed, so the run restores a dump of seed into a template of its own and copies that. The template
+// starts from template1, which holds the extensions the server's administrator installed, since the
+// run's login may not create them.
+func cloneSeed(ctx context.Context, admin *pgx.Conn, server, seed string, clones ...string) error {
+	template := clones[0] + "_seed"
+	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{template}.Sanitize()+" template template1"); err != nil {
+		return fmt.Errorf("make the template of the seed %s: %w", seed, err)
 	}
-	defer func() {
-		_, _ = admin.Exec(context.WithoutCancel(ctx), "alter database "+quoted+" with allow_connections true")
-	}()
+	defer func() { _ = dropDatabase(context.WithoutCancel(ctx), admin, template) }()
+	from, err := databaseURL(server, seed)
+	if err != nil {
+		return err
+	}
+	to, err := databaseURL(server, template)
+	if err != nil {
+		return err
+	}
+	installed, err := extensionsOf(ctx, to)
+	if err != nil {
+		return fmt.Errorf("read the extensions of the template of %s: %w", seed, err)
+	}
+	if err := dumpInto(ctx, from, to, installed); err != nil {
+		return fmt.Errorf("copy the seed %s: %w", seed, err)
+	}
 	for _, clone := range clones {
-		for attempt := 0; ; attempt++ {
-			if _, err := admin.Exec(ctx, `select pg_terminate_backend(pid) from pg_stat_activity where datname = $1 and pid <> pg_backend_pid()`, seed); err != nil {
-				return fmt.Errorf("end the sessions on the seed %s: %w", seed, err)
-			}
-			_, err := admin.Exec(ctx, "create database "+pgx.Identifier{clone}.Sanitize()+" template "+quoted+" strategy file_copy")
-			var refusal *pgconn.PgError
-			if err != nil && errors.As(err, &refusal) && refusal.Code == "55006" && attempt < 20 {
-				time.Sleep(250 * time.Millisecond)
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("copy the seed %s to %s: %w", seed, clone, err)
-			}
-			break
+		if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{clone}.Sanitize()+" template "+pgx.Identifier{template}.Sanitize()+" strategy file_copy"); err != nil {
+			return fmt.Errorf("copy the seed %s to %s: %w", seed, clone, err)
 		}
 		if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{clone}.Sanitize()+" set jit = off"); err != nil {
 			return fmt.Errorf("turn JIT off on %s: %w", clone, err)
 		}
+	}
+	return nil
+}
+
+// extensionsOf lists the extensions of the database at address.
+func extensionsOf(ctx context.Context, address string) ([]string, error) {
+	conn, err := pgx.Connect(ctx, address)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	rows, err := conn.Query(ctx, `select extname from pg_extension order by extname`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// dumpInto restores a dump of the database at from into the empty database at to, leaving out the
+// extensions to already holds: only an extension's owner may comment on it, as a dump does.
+func dumpInto(ctx context.Context, from, to string, installed []string) error {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	var dumpOut, restoreOut bytes.Buffer
+	arguments := []string{"--format=custom", "--no-owner", "--no-acl", "--dbname=" + from}
+	for _, extension := range installed {
+		arguments = append(arguments, "--exclude-extension="+extension)
+	}
+	dump := exec.CommandContext(ctx, "pg_dump", arguments...)
+	dump.Stdout, dump.Stderr = writer, &dumpOut
+	restore := exec.CommandContext(ctx, "pg_restore", "--no-owner", "--no-acl", "--exit-on-error", "--dbname="+to)
+	restore.Stdin, restore.Stderr = reader, &restoreOut
+	if err := restore.Start(); err != nil {
+		_ = reader.Close()
+		_ = writer.Close()
+		return fmt.Errorf("start pg_restore: %w", err)
+	}
+	_ = reader.Close()
+	dumpErr := dump.Run()
+	_ = writer.Close()
+	restoreErr := restore.Wait()
+	if dumpErr != nil {
+		return fmt.Errorf("pg_dump: %w: %s", dumpErr, bytes.TrimSpace(dumpOut.Bytes()))
+	}
+	if restoreErr != nil {
+		return fmt.Errorf("pg_restore: %w: %s", restoreErr, bytes.TrimSpace(restoreOut.Bytes()))
+	}
+	return nil
+}
+
+// checkDumpClient refuses a pg_dump older than the database server, which cannot read its catalog,
+// or older than 17, which has no --exclude-extension.
+func checkDumpClient(ctx context.Context, admin *pgx.Conn) error {
+	out, err := exec.CommandContext(ctx, "pg_dump", "--version").Output()
+	if err != nil {
+		return fmt.Errorf("run pg_dump --version: %w", err)
+	}
+	found := regexp.MustCompile(`(\d+)\.\d+`).FindSubmatch(out)
+	if found == nil {
+		return fmt.Errorf("pg_dump --version answered %q, which names no version", bytes.TrimSpace(out))
+	}
+	client, _ := strconv.Atoi(string(found[1]))
+	var serverNum int
+	if err := admin.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&serverNum); err != nil {
+		return fmt.Errorf("read the database server's version: %w", err)
+	}
+	if client < max(serverNum/10000, 17) {
+		return fmt.Errorf("pg_dump %d is older than the database server, %d, or than 17", client, serverNum/10000)
 	}
 	return nil
 }
