@@ -247,7 +247,7 @@ type busyRefusals struct {
 // caller gives back the socket's place first, since the close can wait for the page's answer.
 func (s *Service) refuseBusy(w http.ResponseWriter, r *http.Request, room string, stored int64) {
 	s.recordRefusal(room, roomCharge(stored))
-	closeRefusedSocket(w, r, contracts.DocumentBusyCloseCode, contracts.DocumentBusyCloseReason, s.srv.CloseFrameTimeout)
+	s.closeRefusedSocket(w, r, contracts.DocumentBusyCloseCode, contracts.DocumentBusyCloseReason)
 }
 
 func (s *Service) recordRefusal(room string, charge int64) {
