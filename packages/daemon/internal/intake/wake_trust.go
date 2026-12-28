@@ -191,6 +191,11 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 	}
 }
 
+// projectWakeRetryBound bounds one retry of the project durable. A retry is no message's work, so a
+// message's ack wait does not bound it: its trust transaction, name record and broker calls may
+// wait as long as boot's do.
+const projectWakeRetryBound = 30 * time.Second
+
 func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) {
 	if c.waitingForWakeTrustMount {
 		if _, err := os.Stat(c.spec.WakeTrustFile); errors.Is(err, os.ErrNotExist) {
@@ -198,7 +203,7 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) 
 		}
 		c.waitingForWakeTrustMount = false
 	}
-	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), c.spec.AckWait)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), projectWakeRetryBound)
 	defer cancel()
 	stream, err := c.js.Stream(work, notificationStream)
 	if err != nil {
