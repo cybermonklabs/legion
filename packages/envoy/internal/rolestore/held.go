@@ -37,11 +37,11 @@ func (h *heldLeases) end() {
 }
 
 // All asks the leader how far the bucket is, so an answer has every write that was confirmed before the
-// call. A watch that ended on a connection that still works is started again, and the next call has its
-// copy. A role whose value is spoiled is read by itself, which repairs it. If that fails, its value stays
-// as it is, so that one role does not hide the others.
+// call. A watch that ended, or that follows nothing, on a connection that still works is started again, and
+// the next call has its copy. A role whose value is spoiled is read by itself, which repairs it. If that
+// fails, its value stays as it is, so that one role does not hide the others.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
-	if h.watcher.Err() != nil {
+	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
 			return nil, err
 		}

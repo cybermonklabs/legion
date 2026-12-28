@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -287,4 +289,30 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	if landed, err := leases.Write(testwait.Context(t), "ACME.tester", storetest.Record("held"), 0); err == nil || landed || relay.Sent() != 1 {
 		t.Errorf("a write that was lost is %t (%v) after it was sent %d times", landed, err, relay.Sent())
 	}
+}
+
+// One wrong answer ends the read of the copy, and leaves no error behind.
+func TestTheCopyOfTheLeasesIsReadAgain(t *testing.T) {
+	r := start(t)
+	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", storetest.Record("held"))
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+leasesStream)
+	var logs logtest.Buffer
+	stores := r.openWith(t, testnats.Connect(t, relay.URL()), nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	whole := func() {
+		t.Helper()
+		started := time.Now()
+		if err := testwait.Until(t, "the copy to be whole", func() (error, bool) {
+			all, err := stores.Held.All(testwait.Context(t))
+			if err == nil && all["ACME.reviewer"] == nil {
+				t.Fatalf("the copy says that it is whole, and has %q", all)
+			}
+			return err, err == nil || time.Since(started) > time.Minute
+		}); err != nil {
+			t.Fatalf("after a minute: %v", err)
+		}
+	}
+	whole()
+	relay.Misdirect(0, 1, "$JS.API.STREAM.INFO.nothing")
+	logtest.AwaitLogged(t, &logs, "the watch to hear that its bucket is gone", "bucket was deleted under its watcher")
+	whole()
 }

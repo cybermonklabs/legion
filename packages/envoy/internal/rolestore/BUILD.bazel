@@ -4,6 +4,7 @@ _PARTS = {
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_records_test": "TestRecordsOfOthers",
+    "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
 }
 
