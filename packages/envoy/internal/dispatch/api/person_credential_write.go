@@ -210,7 +210,7 @@ func recheckCredentialRouteScopes(r *http.Request, current []string) error {
 		return errors.New("no decoded request for the personal token's credential authority")
 	}
 	for _, rule := range route.Authorities {
-		if !rule.holdsFor(decoded) {
+		if !holdsFor(rule, decoded) {
 			continue
 		}
 		for _, scope := range rule.Scopes {

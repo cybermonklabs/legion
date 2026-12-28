@@ -88,7 +88,7 @@ func ageConfirmation(t *testing.T, database *store.Store, email string, age time
 	}
 }
 
-func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
+func TestEndJudgedWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
 	ctx := context.Background()
@@ -108,7 +108,7 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ended, err := people.EndSubject(ctx, ada, "subject-ada", read.TokenRead, auth.EndHold)
+	ended, err := people.EndJudged(ctx, ada, read, auth.EndHold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,7 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	}
 
 	ageConfirmation(t, database, ada, 90*time.Minute)
-	wrote, err := people.ConfirmSubject(ctx, ada, "subject-ada", read.TokenRead, "refresh-stale", "stale.example")
+	wrote, err := people.ConfirmJudged(ctx, ada, read, "refresh-stale", "stale.example")
 	if err != nil || wrote {
 		t.Fatalf("a confirmation of the token read before ada signed in again: wrote %t, err %v; want nothing written", wrote, err)
 	}
@@ -136,7 +136,7 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 
 	current := readMembership(t, people, ada)
 	before := databaseNow(t, database.Pool)
-	wrote, err = people.ConfirmSubject(ctx, ada, "subject-ada", current.TokenRead, "refresh-3", "example.org")
+	wrote, err = people.ConfirmJudged(ctx, ada, current, "refresh-3", "example.org")
 	if err != nil || !wrote {
 		t.Fatalf("a confirmation of the token the row holds: wrote %t, err %v; want it written", wrote, err)
 	}
@@ -145,7 +145,7 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	if got.RefreshToken != "refresh-3" || got.HostedDomain != "example.org" || !confirmedBetween(got, 0, before, after) {
 		t.Fatalf("ada after the confirmation = %#v, want refresh-3 confirmed now with example.org", got)
 	}
-	if ended, err := people.EndSubject(ctx, ada, "subject-ada", got.TokenRead, auth.EndHold); err != nil || !ended {
+	if ended, err := people.EndJudged(ctx, ada, got, auth.EndHold); err != nil || !ended {
 		t.Fatalf("Google's refusal of the token the row holds: ended %t, err %v; want ada held", ended, err)
 	}
 	if row := readPeopleRow(t, database, ada); !row.held() {
@@ -153,7 +153,7 @@ func TestEndSubjectWritesOnlyForTheTokenTheRefreshRead(t *testing.T) {
 	}
 }
 
-func TestEndSubjectEndsInEachMode(t *testing.T) {
+func TestEndJudgedEndsInEachMode(t *testing.T) {
 	t.Parallel()
 	requirePeopleDatabase(t)
 	ctx := context.Background()
@@ -178,7 +178,7 @@ func TestEndSubjectEndsInEachMode(t *testing.T) {
 		read := readMembership(t, people, tc.email)
 		stored := readPeopleRow(t, database, tc.email).RefreshToken
 		before := databaseNow(t, database.Pool)
-		ended, err := people.EndSubject(ctx, tc.email, "subject-1", read.TokenRead, tc.mode)
+		ended, err := people.EndJudged(ctx, tc.email, read, tc.mode)
 		after := databaseNow(t, database.Pool)
 		if err != nil || !ended {
 			t.Fatalf("%s: ended %t, err %v; want ended", tc.name, ended, err)
@@ -280,7 +280,7 @@ func TestASignInRecordsItsHostedDomainAndReleasesAHold(t *testing.T) {
 	if row := readPeopleRow(t, database, ada); row.HostedDomain == nil || *row.HostedDomain != "example.com" {
 		t.Fatalf("hosted_domain after a verified sign-in with hd example.com = %v", row.HostedDomain)
 	}
-	if ended, err := people.EndSubject(ctx, ada, "subject-ada", readMembership(t, people, ada).TokenRead, auth.EndHold); err != nil || !ended {
+	if ended, err := people.EndJudged(ctx, ada, readMembership(t, people, ada), auth.EndHold); err != nil || !ended {
 		t.Fatalf("hold ada: ended %t, err %v", ended, err)
 	}
 	if !readMembership(t, people, ada).Held {
@@ -391,7 +391,7 @@ func TestASignInOfAnotherAccountAsksWhileItHoldsTheRow(t *testing.T) {
 		t.Fatalf("B's sign-in left the generation at %d, want %d: A's browser sessions end", got, generation+1)
 	}
 
-	if ended, err := people.EndSubject(ctx, address, "subject-b", membership.TokenRead, auth.EndHold); err != nil || !ended {
+	if ended, err := people.EndJudged(ctx, address, membership, auth.EndHold); err != nil || !ended {
 		t.Fatalf("Google refuses B: ended %t, err %v", ended, err)
 	}
 	if row := readPeopleRow(t, database, address); !row.held() || row.HeldEarlierSub == nil || *row.HeldEarlierSub != "subject-a" {
@@ -797,11 +797,11 @@ func TestBootPeopleCountsEachRowAndTheDomainsFullMembersRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	signInSubject(t, people, "held@example.com", "subject-7", "refresh", "", nil)
-	if ended, err := people.EndSubject(ctx, "held@example.com", "subject-7", readMembership(t, people, "held@example.com").TokenRead, auth.EndHold); err != nil || !ended {
+	if ended, err := people.EndJudged(ctx, "held@example.com", readMembership(t, people, "held@example.com"), auth.EndHold); err != nil || !ended {
 		t.Fatalf("hold: ended %t, err %v", ended, err)
 	}
 	signInSubject(t, people, "forgotten@example.com", "subject-8", "refresh", "", nil)
-	if ended, err := people.EndSubject(ctx, "forgotten@example.com", "subject-8", readMembership(t, people, "forgotten@example.com").TokenRead, auth.EndForget); err != nil || !ended {
+	if ended, err := people.EndJudged(ctx, "forgotten@example.com", readMembership(t, people, "forgotten@example.com"), auth.EndForget); err != nil || !ended {
 		t.Fatalf("forget: ended %t, err %v", ended, err)
 	}
 	signInSubject(t, people, "another-account@example.com", "subject-9", "refresh", "a.example", nil)

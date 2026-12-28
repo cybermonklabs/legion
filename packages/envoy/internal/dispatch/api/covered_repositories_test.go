@@ -129,7 +129,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
 		response := rig.serve(caller.presenting(t, http.MethodGet, target, token, nil))
-		refusal := decodeBody[queryKeyUnknownBody](t, response)
+		refusal := decodeBody[QueryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
 			t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",

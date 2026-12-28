@@ -236,10 +236,14 @@ func (s *server) goingMembershipStands(ctx context.Context, q queryer, login str
 		return nil
 	}
 	err := check(people.Membership, ctx, q, login)
-	if errors.Is(err, identity.ErrNoIdentity) {
+	switch {
+	case errors.Is(err, identity.ErrSignInReplaced):
+		return identity.ErrSignInUnavailable
+	case errors.Is(err, identity.ErrNoIdentity):
 		return goingGrantEnded{Reason: goingGrantMembershipEnded}
+	default:
+		return err
 	}
-	return err
 }
 
 func (s *server) goingHoldStands(ctx context.Context, q queryer, login string, check goingHoldCheck) error {
