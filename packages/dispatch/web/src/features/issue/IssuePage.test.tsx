@@ -21,7 +21,7 @@ import {
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { heldNotDisabled } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
@@ -3513,6 +3513,47 @@ test("Priority keeps the focus, and the page, when the read after it gets no ans
     restore();
   }
 });
+
+test.each([
+  ["Issue title", "Edit title", "Review the plan"],
+  ["Message route", "Messages default to no route", "role:reviewer"],
+  ["Due date of CORE-1", undefined, "2027-03-04"],
+] as const)(
+  "%s hands the focus to the error's Back to inbox when Dispatch refuses the read after it",
+  async (field, opener, typed) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const restore = stubIssuePage(issue);
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      api.getIssue = () => Promise.reject(new ApiError(404, { error: "Issue not found" }));
+      if (opener !== undefined) {
+        throw new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+      }
+      return issue;
+    });
+    const view = renderIssuePage("/issues/CORE-1/conversation");
+    try {
+      await openIssueDetails(user);
+      if (opener !== undefined) {
+        const button = await screen.findByRole("button", { name: opener });
+        act(() => button.focus());
+        await user.keyboard("{Enter}");
+      }
+      const box = await screen.findByLabelText(field);
+      act(() => box.focus());
+      await user.keyboard(`${typed}{Enter}`);
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      view.unmount();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
 
 test("a refused read takes the issue's name off the tab until a read succeeds, and a read with no answer keeps it", async () => {
   const restore = stubIssuePage(issue);

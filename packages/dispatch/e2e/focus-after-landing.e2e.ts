@@ -309,6 +309,103 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   await expectFocusOnACardOf(page, todo);
 });
 
+async function pickP3OnTheBoard(page: Page, others: number) {
+  const key = `PAGE-${others + 1}`;
+  await createProject({ key: "PAGE", name: "Board pages" });
+  await sql(`
+    insert into issues (key, project_key, number, title, status, created_by, rank, priority)
+    select 'PAGE-' || n, 'PAGE', n, 'Card ' || n, 'todo', '{"kind":"user","id":"alice"}',
+           lpad(n::text, 7, '0'), case when n > ${others} then 0 else 3 end
+      from generate_series(1, ${others + 1}) n
+  `);
+  await page.addInitScript(() =>
+    localStorage.setItem("dispatch.project.issue-view:alice", "board")
+  );
+  await page.goto("/projects/PAGE/issues");
+  await page.getByRole("button", { name: "Show lanes" }).click();
+  const lane = (name: string) => page.getByRole("region", { exact: true, name: `${name} lane` });
+  const priorityIn = (name: string) => listTrigger(lane(name), `Priority of ${key}`);
+  const picked = priorityIn("P0");
+  await expect(lane("P3").getByRole("article"), "the lanes are drawn").toHaveCount(others);
+  return {
+    card: lane("P3")
+      .getByRole("article")
+      .filter({ has: priorityIn("P3") }),
+    pick: async () => {
+      await picked.focus();
+      await page.keyboard.press("Enter");
+      await expect(listOf(picked)).toBeVisible();
+      await page.keyboard.type("P3");
+      await page.keyboard.press("Enter");
+    },
+    picked,
+    priority: priorityIn("P3"),
+  };
+}
+
+for (const [goes, keys, control] of [
+  ["stays on the card's Priority button", [], "Priority button"],
+  ["goes to the card's link", ["Shift+Tab"], "link"],
+] as const) {
+  test(`a reader who ${goes} after a Priority pick has the focus there once the card is drawn in its new lane`, async ({
+    page,
+  }) => {
+    const board = await pickP3OnTheBoard(page, 5);
+    const holdLane = (priority: string) =>
+      holdRequests(
+        page,
+        "GET",
+        /\/api\/v2\/projects\/PAGE\/issues\?/,
+        (request) => new URL(request.url()).searchParams.get("priority") === priority
+      );
+    const joined = await holdLane("3");
+    const left = await holdLane("0");
+    try {
+      await board.pick();
+      await expect
+        .poll(() => Math.min(joined.count(), left.count()), { message: "both lanes are read" })
+        .toBeGreaterThan(0);
+      await expect(board.picked, "the pick keeps the focus on the card").toBeFocused();
+      for (const key of keys) await page.keyboard.press(key);
+      await left.release();
+      await expect(board.picked, "no lane draws the card").toHaveCount(0);
+    } finally {
+      await left.release();
+      await joined.release();
+    }
+    await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
+    await expectHandoff(
+      control === "link" ? board.card.getByRole("link").first() : board.priority,
+      `the moved card's ${control}`
+    );
+  });
+}
+
+test("a Priority pick that moves its card below the window scrolls the card's Priority button into sight", async ({
+  page,
+}) => {
+  const board = await pickP3OnTheBoard(page, 40);
+  await board.pick();
+  await expect(board.priority, "the lane it joins draws the card").toHaveCount(1);
+  await expectHandoff(board.priority, "the moved card's Priority button");
+  await expect(board.priority).toBeInViewport();
+});
+
+test("a Priority pick that Dispatch refuses gives the focus back to the card's Priority button", async ({
+  page,
+}) => {
+  const board = await pickP3OnTheBoard(page, 5);
+  await page.route("**/api/v1/issues/PAGE-6", (route) =>
+    route.request().method() === "PATCH"
+      ? route.fulfill({ json: { code: "FORBIDDEN", error: "not your project" }, status: 403 })
+      : route.fallback()
+  );
+  await board.pick();
+  await expect(page.getByRole("alert").filter({ hasText: "not your project" })).toBeVisible();
+  await afterPress(page);
+  await expectHandoff(board.picked, "the card's Priority button in its old lane");
+});
+
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],

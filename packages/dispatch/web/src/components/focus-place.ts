@@ -951,6 +951,20 @@ export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   };
 }
 
+/**
+ * Whether a click on `control` is the one that the browser makes on a form's submit button when the
+ * reader presses Enter in a box of the form: the press is the box's own, which has the focus.
+ */
+export function isClickOfArmedField(control: Element, detail: number): boolean {
+  const focused = document.activeElement;
+  return (
+    detail === 0 &&
+    focused !== control &&
+    control.closest("form")?.contains(focused) === true &&
+    pressIsArmedOwn(focused)
+  );
+}
+
 export function armOnPress(event: SyntheticEvent, rows?: () => readonly Element[]): void {
   const pressed = event.nativeEvent;
   if (pressed instanceof KeyboardEvent) {
@@ -961,7 +975,9 @@ export function armOnPress(event: SyntheticEvent, rows?: () => readonly Element[
     }
     return;
   }
-  if (isPress(pressed)) armHandOff(pressed.target, event.currentTarget, rows);
+  if (!isPress(pressed)) return;
+  if (pressed instanceof MouseEvent && isClickOfArmedField(pressed.target, pressed.detail)) return;
+  armHandOff(pressed.target, event.currentTarget, rows);
 }
 
 export const ARM_ON_PRESS = {
@@ -1539,15 +1555,30 @@ export function causedByReader(element: Element): boolean {
   return press !== null && !leftPress(press) && ownsElement(press, element);
 }
 
+function pressOfLostFocus(): ArmedPress | null {
+  const lost = armed?.note?.element;
+  if (lost === undefined || lost.isConnected || !focusLost()) return null;
+  return causedByReader(lost) ? armed : null;
+}
+
 /**
  * The `ref` of the control of an error that takes the place of what a page drew. Where the control
  * that had the focus went with the page, and the reader's press on it lasts, the focus goes here.
  */
 export function takeFocusOfReplaced(control: HTMLElement | null): void {
-  const press = armed;
-  const lost = press?.note?.element;
-  if (control === null || press === null || lost === undefined || lost.isConnected) return;
-  if (focusLost() && causedByReader(lost) && landWhole(control)) press.follow(control);
+  const press = pressOfLostFocus();
+  if (control !== null && press !== null && landWhole(control)) press.follow(control);
+}
+
+/**
+ * Focuses `control`, which a field draws in the place of the control that had the focus. The
+ * reader's press on that control goes on here. Call it in the commit that draws `control`: later,
+ * the press has given the focus to a neighbour.
+ */
+export function focusDrawnAgain(control: HTMLElement | null, options?: FocusOptions): void {
+  const press = pressOfLostFocus();
+  control?.focus(options);
+  if (control !== null) press?.follow(control);
 }
 
 export function pressMadeIn(place: Element): boolean {

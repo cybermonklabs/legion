@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
@@ -26,8 +27,11 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
+import { PageError } from "../../components/PageError";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -2538,3 +2542,94 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
     }
   });
 }
+
+async function approveOnIssuePage(user: ReturnType<typeof userEvent.setup>) {
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  const issueRead = Promise.withResolvers<string>();
+  const readIssue = jest.fn(() => issueRead.promise).mockResolvedValueOnce("CORE-1");
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const issueKey = ["issue", "CORE-1"];
+  function IssuePage(): ReactNode {
+    const issue = usePageRead(issueKey, useQuery({ queryFn: readIssue, queryKey: issueKey }));
+    const document = useQuery({
+      queryFn: () => api.getArtifact(awaiting.id),
+      queryKey: ["artifact", awaiting.id],
+    });
+    if (issue.replaced) return <PageError message="Could not load this issue." reads={[issue]} />;
+    if (document.data === undefined) return null;
+    return (
+      <>
+        <RefreshFailed reads={[issue]} what="this issue" />
+        <ApprovalChip artifact={document.data} read={["artifact", awaiting.id]} variant="header" />
+      </>
+    );
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <main>
+          <NoTooltips>
+            <IssuePage />
+          </NoTooltips>
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const restore = () => {
+    view.unmount();
+    client.clear();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
+  };
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  act(() => approve.focus());
+  read.mockResolvedValue(approved);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(approve).not.toBeInTheDocument());
+  await afterFrameAndTasks();
+  expect(readIssue).toHaveBeenCalledTimes(2);
+  return { issueRead, restore };
+}
+
+test("Approve gives the focus to the approval while the issue's own read is out, and to the error's Retry when Dispatch refuses it", async () => {
+  const { issueRead, restore } = await approveOnIssuePage(userEvent.setup());
+  try {
+    expect(screen.getByRole("button", { name: "Approved v3" })).toHaveFocus();
+    await act(async () => issueRead.reject(refusal()));
+    await afterFrameAndTasks();
+    expectReplaced("Could not load this issue.");
+  } finally {
+    restore();
+  }
+});
+
+test("Approve keeps the focus on the approval, and the page, when the issue's own read gets no answer", async () => {
+  const { issueRead, restore } = await approveOnIssuePage(userEvent.setup());
+  try {
+    await act(async () => issueRead.reject(noAnswer()));
+    await afterFrameAndTasks();
+    expectKept("this issue", screen.getByRole("button", { name: "Approved v3" }), "Approved v3");
+  } finally {
+    restore();
+  }
+});
+
+test("a reader who tabs on from the approval while the issue's own read is out stays where they went", async () => {
+  const user = userEvent.setup();
+  const { issueRead, restore } = await approveOnIssuePage(user);
+  try {
+    await user.tab();
+    const next = screen.getByRole("button", { name: "Request changes" });
+    expect(next).toHaveFocus();
+    await act(async () => issueRead.resolve("CORE-1"));
+    await afterFrameAndTasks();
+    expect(next).toHaveFocus();
+  } finally {
+    restore();
+  }
+});

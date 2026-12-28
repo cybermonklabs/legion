@@ -1,5 +1,7 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { armAcceptedPress, focusDrawnAgain } from "../../components/focus-place";
+import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -120,7 +122,7 @@ export function DueDateControl({
   const place = useRef<HTMLSpanElement>(null);
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const drewText = wasText.current;
     wasText.current = showsText;
     if (drewText && showsText) {
@@ -128,7 +130,7 @@ export function DueDateControl({
       return;
     }
     if (!focusHeld.current || !focusOnDocument()) return;
-    (showsText ? textControl : box).current?.focus();
+    focusDrawnAgain((showsText ? textControl : box).current);
   }, [showsText]);
   const leavesPlace = (next: EventTarget | null) =>
     page === null ||
@@ -208,6 +210,7 @@ export function DueDateControl({
               }}
               ref={box}
               type="date"
+              {...heldField(false)}
               value={draft ?? dueDate ?? ""}
             />
             {dueDate === null ? null : (
@@ -225,12 +228,6 @@ export function DueDateControl({
                         }
                       }
                 }
-                onClick={() => {
-                  if (page !== null) box.current?.focus();
-                  setDraft(null);
-                  write.submit(null);
-                  setOpened(false);
-                }}
                 onFocus={
                   page === null
                     ? undefined
@@ -239,6 +236,14 @@ export function DueDateControl({
                       }
                 }
                 onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  const stays = page === null ? null : box.current;
+                  stays?.focus();
+                  armAcceptedPress(stays ?? event.currentTarget);
+                  setDraft(null);
+                  write.submit(null);
+                  setOpened(false);
+                }}
                 type="button"
               >
                 <span aria-hidden="true">×</span>

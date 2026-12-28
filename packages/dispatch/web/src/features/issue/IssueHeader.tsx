@@ -23,7 +23,13 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  armAcceptedPress,
+  focusDrawnAgain,
+  focusOnMount,
+  useFocusPlace,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
@@ -536,6 +542,7 @@ export function IssueHeader({
                   }
                   if (event.key === "Enter") {
                     event.preventDefault();
+                    armAcceptedPress(event.currentTarget);
                     returningTitleFocus.current = true;
                     saveTitle();
                   }
@@ -560,7 +567,7 @@ export function IssueHeader({
                     onClick={() => setEditingTitle(true)}
                     ref={(node) => {
                       if (node === null || !returningTitleFocus.current) return;
-                      node.focus();
+                      focusDrawnAgain(node);
                       returningTitleFocus.current = false;
                     }}
                     type="button"

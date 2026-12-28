@@ -17,7 +17,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
@@ -1046,6 +1046,22 @@ test.each([
     expect(document.activeElement).toBe(opener);
   }
 );
+
+test("Enter in the New priority form hands the focus to the error's Retry when Dispatch refuses the read after it", async () => {
+  const user = userEvent.setup();
+  restores.push(emulateChromiumFocusFixup());
+  const { create, priorities } = page(FIFTEEN);
+  await screen.findByRole("row", { name: "#1 Legion works reliably first" });
+  priorities.mockRejectedValue(refusal());
+  act(() => screen.getByRole("button", { name: "New priority" }).focus());
+  await user.keyboard("{Enter}");
+  act(() => screen.getByRole("textbox", { name: "Title of the new priority" }).focus());
+  await user.keyboard("Spend ruthlessly{Enter}");
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not load the priorities.");
+  await afterFrameAndTasks();
+  expectReplaced("Could not load the priorities.");
+});
 
 test("a blank title keeps the New priority form open and the focus in its title box", async () => {
   const user = userEvent.setup();

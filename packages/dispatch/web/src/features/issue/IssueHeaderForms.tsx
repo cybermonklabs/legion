@@ -1,6 +1,6 @@
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -96,7 +96,7 @@ export function IssueRouteForm({
     if (drafts.requestRouteSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form {...ARM_ON_PRESS} className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <input
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
@@ -150,7 +150,7 @@ export function IssueParentForm({
     if (drafts.requestParentSubmit()) onSaved();
   };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
+    <form {...ARM_ON_PRESS} className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>

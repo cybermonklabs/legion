@@ -3,7 +3,13 @@ import { type ReactNode, type Ref, type RefObject, useLayoutEffect, useRef, useS
 import type { BarActionProps } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import { barActionOrMoreIn, controlPadding } from "../../components/control-names";
-import { ACTION_BOUND_MS, landWhole } from "../../components/focus-place";
+import {
+  ACTION_BOUND_MS,
+  ARM_ON_PRESS,
+  keepFocusThroughRedraw,
+  landWhole,
+  pressOfWrite,
+} from "../../components/focus-place";
 import { surfaceMutedHoverBg } from "../../theme/classes";
 import {
   borderDefault,
@@ -42,6 +48,7 @@ function NewPriorityForm({
   const [title, setTitle] = useState(() => keptTitle.current);
   return (
     <form
+      {...ARM_ON_PRESS}
       aria-label={NEW_PRIORITY_LABEL}
       className="flex basis-full flex-wrap items-center gap-2"
       onSubmit={(event) => {
@@ -95,7 +102,7 @@ export function useNewPriority({
     keptTitle.current = "";
     setAdding(false);
     const button = opener();
-    if (button !== null) landWhole(button);
+    if (button !== null && landWhole(button)) keepFocusThroughRedraw(pressOfWrite(), button);
   };
   return {
     action: {

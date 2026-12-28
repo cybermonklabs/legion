@@ -48,9 +48,10 @@ export function useItemLanding(
     enabled: route.kind === "message" && id !== undefined,
   });
   const kind = isItemRoute(route) ? route.kind : "comment";
+  const itemQuery = { ask, comment, message }[kind];
   const itemRead = usePageRead(
     { ask: askRead, comment: commentRead, message: messageRead }[kind].queryKey,
-    { ask, comment, message }[kind]
+    itemQuery
   );
 
   if (!isItemRoute(route)) {
@@ -102,6 +103,9 @@ export function useItemLanding(
             item: message.data?.message,
           };
   const { artifactID, blockID, item } = resolved;
+  if (itemRead.kind === "loading" || (itemRead.kind === "failed" && itemQuery.isPending)) {
+    return { kind: "pending" };
+  }
   if (itemRead.replaced) {
     const { error, fetchStatus, refetch } = itemRead;
     const dead = error instanceof ApiError && (error.status === 404 || error.status === 400);
@@ -112,9 +116,6 @@ export function useItemLanding(
           retry: () => void refetch(),
           retrying: fetchStatus === "fetching",
         };
-  }
-  if (itemRead.kind === "loading") {
-    return { kind: "pending" };
   }
 
   if (item === undefined) {

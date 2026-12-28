@@ -14,15 +14,13 @@ import {
   armAcceptedPress,
   armHeldControl,
   holdHandOff,
-  pressIsArmedOwn,
+  isClickOfArmedField,
   type WritePress,
 } from "./focus-place";
 
 function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;
-  const focused = document.activeElement;
-  if (detail === 0 && focused !== currentTarget && pressIsArmedOwn(focused)) return;
-  arm(currentTarget);
+  if (!isClickOfArmedField(currentTarget, detail)) arm(currentTarget);
 }
 
 export function armHeldClick(event: MouseEvent<HTMLElement>): void {

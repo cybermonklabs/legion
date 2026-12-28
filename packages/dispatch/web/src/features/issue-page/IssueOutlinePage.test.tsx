@@ -1,9 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { focusedName } from "../../__tests__/held-press";
 import { signedInHolding } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer } from "../../__tests__/kept-page";
@@ -13,10 +15,13 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
+import { Margin } from "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { blockedByControlName } from "./details-names";
 import { IssueOutlinePage } from "./IssueOutlinePage";
+import { MarginSlotProvider, useMarginDrawerState } from "./margin-slot";
 import { AppProviders, stubReads, stubViewRowReads } from "./slots/stage-fixtures";
 
 beforeAll(async () => {
@@ -25,8 +30,20 @@ beforeAll(async () => {
 
 const issue: IssueDetails = { ...issueDetails(), artifacts: [], title: "Hang the lanterns" };
 
-function openOutlinePage() {
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+function BesideDetails({ children }: { readonly children: ReactNode }): ReactNode {
+  const drawer = useMarginDrawerState("CORE-1");
+  const { setOpen } = drawer;
+  useEffect(() => setOpen(true, "reader"), [setOpen]);
+  return (
+    <MarginSlotProvider drawer={drawer} drawsSlot>
+      {children}
+      <Margin />
+    </MarginSlotProvider>
+  );
+}
+
+function openOutlinePage({ details = false, of = issue } = {}) {
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(of);
   const restoreReads = stubViewRowReads([
     ...stubReads(),
     getIssue,
@@ -44,14 +61,21 @@ function openOutlinePage() {
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "getReferences").mockResolvedValue({
+      edges: [],
+      node: graphNode({ id: "CORE-1", kind: "issue" }),
+    }),
   ]);
   const queryClient = signedInHolding();
+  const page = (
+    <main>
+      <IssueOutlinePage />
+    </main>
+  );
   const view = render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <AppProviders client={queryClient}>
-        <main>
-          <IssueOutlinePage />
-        </main>
+        {details ? <BesideDetails>{page}</BesideDetails> : page}
       </AppProviders>
     </MemoryRouter>
   );
@@ -111,6 +135,63 @@ test.each([404, 403])(
       const landing = await screen.findByRole("link", { name: "Back to inbox" });
       await afterFrameAndTasks();
       expect(priority).not.toBeInTheDocument();
+      expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
+const savedBefore = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+const ANSWERED_FROM_THE_REPLY: ReadonlySet<string> = new Set([
+  "Issue title",
+  "Issues CORE-1 waits on",
+]);
+const DATED = "2027-03-04";
+const CLEAR_DATE = "Clear the due date of CORE-1";
+const CLEAR_REPOSITORY = "Clear the repository of CORE-1";
+
+test.each([
+  ["Issue title", "Edit title", "Hang more lanterns", 404, {}],
+  ["Issues CORE-1 waits on", blockedByControlName("CORE-1", 0), "CORE-9", 403, {}],
+  ["Due date of CORE-1", "None, Due date of CORE-1", DATED, 403, {}],
+  ["Repository of CORE-1", "None, Repository of CORE-1", "acme/gadgets", 404, {}],
+  ["Due date of CORE-1", `${DATED}, Due date of CORE-1`, CLEAR_DATE, 404, { due_date: DATED }],
+  [
+    "Repository of CORE-1",
+    "acme/gadgets, Repository of CORE-1",
+    CLEAR_REPOSITORY,
+    403,
+    { repo: "acme/gadgets", resolved_repo: "acme/gadgets" },
+  ],
+] as const)(
+  "%s, opened from %s, then %s, hands the focus to the error's Back to inbox when Dispatch answers the read after it with %i",
+  async (field, opener, pressed, status, stored) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage({ details: true, of: { ...issue, ...stored } });
+    const patchIssue = answerIssuePatches().mockImplementation(async () => {
+      page.getIssue.mockRejectedValue(new ApiError(status, { error: "not yours" }));
+      if (ANSWERED_FROM_THE_REPLY.has(field)) throw savedBefore;
+      return issue;
+    });
+    try {
+      const text = await screen.findByRole("button", { name: opener });
+      act(() => text.focus());
+      await user.keyboard("{Enter}");
+      const box = screen.getByLabelText(field);
+      expect(focusedName(box, field)).toBe(field);
+      if (pressed.startsWith("Clear")) {
+        act(() => screen.getByRole("button", { name: pressed }).focus());
+        await user.keyboard("{Enter}");
+      } else {
+        await user.keyboard(`${pressed}{Enter}`);
+      }
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      const landing = await screen.findByRole("link", { name: "Back to inbox" });
+      await afterFrameAndTasks();
       expect(focusedName(landing, "Back to inbox")).toBe("Back to inbox");
     } finally {
       page.restore();

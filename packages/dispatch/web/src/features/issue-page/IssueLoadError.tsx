@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
+import { takeFocusOfReplaced } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import {
   linkHoverText,
@@ -45,6 +46,7 @@ export function IssueLoadError({
       )}
       <Link
         className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
+        ref={takeFocusOfReplaced}
         to="/"
       >
         Back to inbox

@@ -11,7 +11,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
@@ -480,6 +480,21 @@ test("Owner keeps the focus, and the page, when the read after it gets no answer
   await afterFrameAndTasks();
   const name = "Owner LINUX controller";
   expectKept("this priority", screen.getByRole("button", { name }), name);
+});
+
+test("the title hands the focus to the error's Retry when Dispatch refuses the read after its save", async () => {
+  const user = userEvent.setup({ delay: null });
+  restores.push(emulateChromiumFocusFixup());
+  const { description, patch, priorities } = page();
+  const heading = await waitFor(titleHeading);
+  await description();
+  priorities.mockRejectedValue(refusal());
+  act(() => heading.focus());
+  await user.keyboard(" and quickly{Enter}");
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  await screen.findByText("Could not load the priority.");
+  await afterFrameAndTasks();
+  expectReplaced("Could not load the priority.");
 });
 
 test("a change made while an earlier change to the priority is out waits for it", async () => {

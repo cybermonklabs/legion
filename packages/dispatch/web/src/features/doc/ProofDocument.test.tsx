@@ -753,10 +753,10 @@ test("ProofDocument shows the version failure, not a diff, when showDiff is true
 
   try {
     await sync();
-    const version = await within(view.container).findByTestId("version-view");
     expect(
-      await within(version).findByText("Could not load this document version.")
+      await within(view.container).findByText(`Could not load version 1 of ${artifact.name}.`)
     ).toBeInTheDocument();
+    expect(within(view.container).queryByTestId("version-view")).not.toBeInTheDocument();
     expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
     expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
     expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
