@@ -1544,7 +1544,9 @@ agent. The deployment must grant:
 
 - the broker's own Google identity `roles/iam.serviceAccountTokenCreator` on that account;
 - that account, on the cluster, `create` on `tokenreviews.authentication.k8s.io`, which is
-  cluster-scoped, and `get` on `pods` in each roster namespace, and nothing else;
+  cluster-scoped, `get` on `pods` in each roster namespace, and `get` on
+  `sandboxes.agents.x-k8s.io` in each namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, and
+  nothing else;
 - that account whatever the cluster's provider needs before a Google account reaches the API
   server at all: on GKE, `container.clusters.get`, which `roles/container.clusterViewer` holds,
   for example.
@@ -1568,6 +1570,25 @@ and no other pod, of any person, can take that session. Its grants are bound to 
 replacement pod, a StatefulSet's included, is a new session and asks the person again for each
 human-tier secret, and the same pod enrolling again names the same session and takes its grants
 back. A session name the pod states is refused `403 POD_SELF_ENROLL_NO_SESSION`.
+
+In a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, the enrolment also reads the pod's
+controller Sandbox, as the token exchange does: a pod created after the namespace's cutoff, whose one
+controller is a live Sandbox of the UID the pod names, on which the session watch recorded an Oh My
+Pi session id in `agent-session/recorded-omp-session`, enrols under that session id, and its grants
+follow its person, as the person's own session's grants do. The watch writes a moved session's id
+on its Sandbox only after Dispatch consumed that session's own move reservation, and admission lets
+only the watch write it. So a session moved from the person's dev box into a pod takes the live
+grants the box session held, and a replacement pod of the same Sandbox takes the live grants of the
+pod before it, each with no second approval. A Sandbox the cluster does not answer for refuses the
+enrolment `503 CLUSTER_UNAVAILABLE`, as a pod read does, so an outage never enrols a recorded pod
+under `pod/<UID>`. The broker reads the record at the enrolment alone and never renames an
+enrollment: a pod that enrolled before the watch wrote the record keeps `pod/<UID>` until a new
+enrollment of it is made, after the earlier one has ended. A dev box or sign-in session that names
+the session takes nothing from a pod of it whose enrollment is still live: only another pod of the
+session does, and a box takes the pod's grants only once the pod's enrollment has ended. Another
+person's pod recorded under that session takes none of its grants, since its grants follow its own
+person, and while the first person holds the session's name its enrolment is refused
+`403 SESSION_HELD`.
 
 Each renewal must carry the pod's token and asks the cluster again, so a deleted pod's enrollment
 lapses one lease later at most. A cluster that does not answer refuses the login, the enrolment or
@@ -1723,8 +1744,7 @@ included, and never a session a request names. No other token the exchange mints
 `BROKER_EXCHANGE_READ_ACCOUNTS=system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session`.
 The token of such an entry, traded with no scope, holds the OAuth scope `read` alone and the project
 scope `none`, names that service and that session, and names no person and no project.
-Dispatch serves it on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting
@@ -1830,7 +1850,7 @@ the traded token: a `GET`, or with `--method POST`, `PUT`, `PATCH` or `DELETE` a
 refuses `github-actions` (exit 2), as it refuses `kubernetes`, since the broker mints no launcher
 credential for a workflow run.
 
-No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), except when trading a job entry or the actor pilot.
+No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), but for the trades that [Read-only trades](/legion/broker/concepts/#read-only-trades) names.
 Its token keeps the identity the same trade would have had
 and writes nothing ([Concepts](/legion/broker/concepts/#sessions-and-enrollment)). Such a trade may name a cut
 (`as_of`), an RFC 3339 time with at most six fractional digits, no later than the trade. The broker
@@ -5218,7 +5238,7 @@ file of that version in its own image:
 
 A start that stops applies nothing, logs `broker: fatal` and exits 1. On a database a broker
 before this check created, the start first adds the identity columns in a transaction of its own,
-and that catalog change stands even when the rows are then refused: the columns are nullable and
+and checks again in each batch in case an older broker created the table in between. That catalog change stands even when the rows are then refused: the columns are nullable and
 the release before ignores them.
 
 The refusal names the version, what the database records and what the image's file is:

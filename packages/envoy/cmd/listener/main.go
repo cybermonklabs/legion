@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/census"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -917,14 +916,11 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 	return bus.InactiveThresholdFor(max(goneHorizon, sessions.TTL()), reapInterval, sweepInterval)
 }
 
-func listenerUnreadableSeries(github, absenceCensus bool) []bus.UnreadableSeries {
+func listenerUnreadableSeries(github bool) []bus.UnreadableSeries {
 	series := slices.Concat(bus.ClientUnreadableSeries("listener"), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
 		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
 	if github {
 		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
-	}
-	if absenceCensus {
-		series = append(series, census.UnreadableSeries()...)
 	}
 	return series
 }
@@ -1071,14 +1067,8 @@ func main() {
 	var deps, v1Deps atomic.Pointer[listenerDeps]
 
 	met := metrics.New()
-	censusConfig, err := absenceCensusSetting(os.Getenv(absenceCensusEnv))
-	if err != nil {
-		log.Fatal(err)
-	}
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil, censusConfig.Enabled)...)
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil)...)
 	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
-	absence := census.New(met, logger.Slog(), censusConfig, append(absenceCensusTestOptions(), census.WithUnreadableSubjects(unreadableSubjects))...)
-	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
@@ -1371,7 +1361,6 @@ func main() {
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
-		session.WithKnownSessionCensusView(censusConfig.Enabled),
 		session.WithKnownSessionUnreadableSubjects(unreadableSubjects),
 	)
 	if knownErr != nil {
@@ -1396,9 +1385,6 @@ func main() {
 	client.AddDisconnectHook(known.Disconnected)
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
-	censusCtx, stopCensus := context.WithCancel(context.Background())
-	go absence.Run(censusCtx, sessions, known)
-	client.AddDrainHook(func(context.Context) { stopCensus() })
 
 	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
 

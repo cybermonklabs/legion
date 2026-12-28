@@ -99,19 +99,16 @@ func TestTheListenerExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testi
 		`stream="KV_envoy_ci_state",writer="ci_pending_jobs"`,
 		`stream="KV_envoy_merge_state",writer="merge_state"`,
 	}
-	absenceCensus := []string{`stream="KV_envoy_known_sessions",writer="census_clock"`}
 	for _, row := range []struct {
-		name                  string
-		github, absenceCensus bool
-		want                  []string
+		name   string
+		github bool
+		want   []string
 	}{
-		{"a listener with no GitHub route and no census", false, false, always},
-		{"a listener with a GitHub route", true, false, slices.Concat(always, github)},
-		{"a listener that runs the census", false, true, slices.Concat(always, absenceCensus)},
-		{"a listener with a GitHub route that runs the census", true, true, slices.Concat(always, github, absenceCensus)},
+		{"a listener with no GitHub route", false, always},
+		{"a listener with a GitHub route", true, slices.Concat(always, github)},
 	} {
 		registry := metrics.New()
-		bus.RegisterUnreadableSubjects(registry, listenerUnreadableSeries(row.github, row.absenceCensus)...)
+		bus.RegisterUnreadableSubjects(registry, listenerUnreadableSeries(row.github)...)
 		var exported []string
 		for line := range strings.Lines(string(registry.Text("envoy_unreadable_subject_total"))) {
 			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {

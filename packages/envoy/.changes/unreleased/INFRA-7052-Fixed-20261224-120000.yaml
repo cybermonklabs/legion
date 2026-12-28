@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   The first write of each of these records now goes through the expected-empty guard
   (`bus.CreateIfAbsent`): the takeover record's resend, the kept-role cursor, the direct Send
-  receipts, the session registry, the known-session record, the census clock, the interest head,
+  receipts, the session registry, the known-session record, the interest head,
   the Legion agent key, the CI state, the CI read request, the CI pending jobs, the webhook
   redelivery state, the consumer-name record and the merge-state record. Each is written only where
   the stream's leader finds its key empty or holding a delete marker. Where the leader lists the key
