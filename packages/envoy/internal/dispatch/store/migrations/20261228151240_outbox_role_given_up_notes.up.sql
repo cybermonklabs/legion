@@ -65,7 +65,7 @@ begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, holder, id, keep_for,
+  grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, id, keep_for,
     message_id, next_attempt_at, noted_at, posted_at, reason, replaced_stream, role, stream_id,
     through_at, through_sequence) on public.outbox_role_given_up_notes to dispatch_reader;
 end
