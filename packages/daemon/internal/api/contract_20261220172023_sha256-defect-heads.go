@@ -7,7 +7,7 @@ package api
 // defects table's check to match); any other length and upper case are still `400
 // DEFECT_HEAD_REQUIRED`. pi-shared's report_defect sends a 64-digit head from this entry on, and
 // refuses it below, where the daemon would answer that 400. Why: Legion records the pull requests
-// an issue links in a SHA-256 repository (theorem-labs/verified-software-internal), and a role can
+// an issue links in a SHA-256 repository, and a role can
 // see a defect at one of their heads. No other route, request, key or value moves in this entry.
 // Review assignment and submission take 64-digit heads from sha256-review-heads. The workspace-work
 // frame's mergedHeads takes either format, including origin-held commits; commit-id-formats

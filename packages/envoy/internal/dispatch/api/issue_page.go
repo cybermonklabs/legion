@@ -51,12 +51,6 @@ func parseIssuePage(query url.Values) (*issuePage, error) {
 	return page, nil
 }
 
-func (p issuePage) of(issues []displaymodel.IssueSummary) displaymodel.IssueSummaryPage {
-	start := min(p.offset, len(issues))
-	end := min(start+p.limit, len(issues))
-	return p.holding(issues[start:end], len(issues))
-}
-
 func (p issuePage) holding(issues []displaymodel.IssueSummary, total int) displaymodel.IssueSummaryPage {
 	return displaymodel.IssueSummaryPage{Issues: issues, Total: total, Limit: p.limit, Offset: p.offset}
 }
