@@ -200,10 +200,15 @@ type present struct {
 	noLease       bool
 	unsure        bool
 	barred        bool
+	shut          bool
 	toldToClaim   bool
 	claimedAsTold time.Time
 	lost          bool
 	askMode       string
+	askBarred     bool
+	askAt         time.Time
+	wordAt        time.Time
+	twiceAt       time.Time
 	claimMode     string
 	askSent       bool
 	heldSinceAsk  bool
@@ -472,9 +477,10 @@ func (o *Outside) letGo(l string, handBack bool) {
 
 func (w *world) givesUp(l string, handBack bool) {
 	w.moves(l)
+	w.hostSpeaks(l)
 	if handBack {
 		w.of[l].asks++
-		w.of[l].barred = false
+		w.of[l].barred, w.of[l].shut = false, false
 	}
 	if w.of[l].wanted {
 		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
@@ -482,6 +488,14 @@ func (w *world) givesUp(l string, handBack bool) {
 	w.of[l].handsBack, w.of[l].modeAt = handBack, time.Now()
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
 	w.judgeGoes(l)
+}
+
+func (w *world) hostSpeaks(l string) {
+	r, now := w.of[l], time.Now()
+	if r.wordAt.Equal(now) {
+		r.twiceAt = now
+	}
+	r.wordAt = now
 }
 
 func (w *world) breakConnection() {

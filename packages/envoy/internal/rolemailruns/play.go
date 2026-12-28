@@ -181,6 +181,7 @@ func (w *world) step(s Step) {
 		}
 	case "host_claim":
 		w.moves(l)
+		w.hostSpeaks(l)
 		w.asks(l, native.RoleClaimModeSoft)
 		w.of[l].asks++
 		w.of[l].barred = false
@@ -214,7 +215,7 @@ func (w *world) step(s Step) {
 		w.wantsBeat()
 		w.movesAll()
 		for _, r := range w.of {
-			r.barred, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, true, false
+			r.barred, r.shut, r.mayBar, r.mayHearAgain, r.toldToClaim = false, false, false, true, false
 		}
 		w.giveUpOpen()
 		after = func() { client.Rights(s.Rights) }
