@@ -12,8 +12,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -243,7 +243,7 @@ func newUnownedRelayRigWithProxiedPullClock(t *testing.T, pulls *clocktest.Fake)
 	t.Helper()
 	url := testnats.URL(t)
 	link := testnats.StartProxy(t, url)
-	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, []bus.ConnectOption{bus.WithPullClock(pulls)})
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, link.URL(), nil, []bus.ConnectOption{bus.WithPullClock(pulls), bus.WithPullExpires(pacedPullExpires)})
 	rig := relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock, rig.relays.receiptWait = fake, 10*time.Minute

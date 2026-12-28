@@ -77,7 +77,12 @@ func testDSN(t *testing.T) string {
 	if clone, ok := testClones.Load(t); ok {
 		return clone.(string)
 	}
-	clone := testpg.Clone(t, "legion_daemon_run")
+	var clone string
+	if fixture := os.Getenv("LEGION_E2E_PARENT_WAITS_TEMPLATE"); fixture != "" {
+		clone = testpg.ClonePrepared(t, "legion_daemon_run", fixture)
+	} else {
+		clone = testpg.Clone(t, "legion_daemon_run")
+	}
 	testClones.Store(t, clone)
 	t.Cleanup(func() { testClones.Delete(t) })
 	return clone
@@ -977,7 +982,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	records := record.NewStore()
 	root := runningRoot(issue, phase.Implementing)
 	const entry = 1
-	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
+	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "end_session", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1250,6 +1255,8 @@ type daemon struct {
 	client    *http.Client
 	base      string
 	stopped   atomic.Bool
+	storeOnce sync.Once
+	st        *store.Store
 }
 
 const testOwedPassRest = 10 * time.Millisecond
@@ -1439,6 +1446,9 @@ func (d *daemon) requestWithBearer(ctx context.Context, method, path string, bod
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
+	if strings.HasPrefix(path, "/legion/v1/operator/") {
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
+	}
 	response, err := d.client.Do(req)
 	if err != nil {
 		d.t.Fatalf("%s %s: %v", method, path, err)
@@ -1570,12 +1580,42 @@ func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	return listedClaim(d.t, list.Claims, token)
 }
 
+func claimHeldIn(served api.OperatorClaim, want supervise.ClaimState, stored func() supervise.ClaimState) bool {
+	if served.State != string(api.ClaimWordOf(want)) || served.InTurn != api.InTurn(want) {
+		return false
+	}
+	return stored == nil || stored() == want
+}
+
+func (d *daemon) stored(token claim.Token) func() supervise.ClaimState {
+	return func() supervise.ClaimState {
+		d.t.Helper()
+		return storedClaimState(d.t, d.storePool(), token)
+	}
+}
+
+func (d *daemon) storePool() *store.Pool {
+	d.t.Helper()
+	d.storeOnce.Do(func() {
+		st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+		if err != nil {
+			d.t.Fatalf("open a store on the daemon's database: %v", err)
+		}
+		d.t.Cleanup(st.Close)
+		d.st = st
+	})
+	if d.st == nil {
+		d.t.Fatal("the store on the daemon's database did not open")
+	}
+	return d.st.Pool()
+}
+
 func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-legion-legion-3-reviewer"
 	claims := []api.OperatorClaim{
-		{Token: token, State: string(supervise.StateWorking), Session: "kept-session"},
-		{Token: "legion-legion-legion-4-planner", State: string(supervise.StateRetired)},
+		{Token: token, State: string(api.ClaimWordOf(supervise.StateWorking)), InTurn: true, Session: "kept-session"},
+		{Token: "legion-legion-legion-4-planner", State: string(api.ClaimWordOf(supervise.StateQueued))},
 	}
 	for _, single := range []bool{true, false} {
 		t.Run(strconv.FormatBool(single), func(t *testing.T) {
@@ -1600,11 +1640,11 @@ func TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll(t *testing.T) {
 			defer server.Close()
 			d := &daemon{t: t, client: server.Client(), base: server.URL}
 			if single {
-				if got := d.claim(token); got.Token != token || got.State != "working" || got.Session != "kept-session" {
+				if got := d.claim(token); got.Token != token || !claimHeldIn(got, supervise.StateWorking, nil) || got.Session != "kept-session" {
 					t.Fatalf("single claim = %+v, want the requested working claim on its kept session", got)
 				}
-			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || got[1].State != "retired" {
-				t.Fatalf("inventory = %+v, want both working and retired claims", got)
+			} else if got := d.claims(); len(got) != 2 || got[0].Token != token || !claimHeldIn(got[1], supervise.StateQueued, nil) {
+				t.Fatalf("inventory = %+v, want both working and queued claims", got)
 			}
 		})
 	}
@@ -2061,7 +2101,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			}
 		})
 	})
-	github := workflowBranchGitHub(t, branchCreated)
+	github := workflowBranchGitHub(t, branchExists)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -2081,53 +2121,50 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		case <-time.After(15 * time.Second):
 			t.Error("daemon did not stop")
 		}
+		if got := github.created(); len(got) != 0 {
+			t.Errorf("GitHub saw ref creation requests %+v, want none while admitting %s", got, key)
+		}
 	})
 
 	awaitHealthz(t, cfg, done)
-	var active []string
-	deadline := time.Now().Add(60 * time.Second)
-	for {
+	testwait.Until(t, "admission to hold "+key+", moved to todo while boot listed Dispatch", func() ([]string, bool) {
 		var state struct {
 			Admission struct {
 				Active []string `json:"active"`
 			} `json:"admission"`
 		}
-		if response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state"); err == nil {
-			err = json.NewDecoder(response.Body).Decode(&state)
-			response.Body.Close()
-			if err == nil && response.StatusCode == http.StatusOK {
-				active = state.Admission.Active
-				if slices.Contains(active, key) {
-					break
-				}
-			}
+		response, err := operatorGet(context.Background(), pollClient, "http://127.0.0.1:"+strconv.Itoa(cfg.Port)+"/legion/v1/state")
+		if err != nil {
+			return nil, false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("admission is %v, want %s, moved to todo while boot listed Dispatch", active, key)
+		defer response.Body.Close()
+		if err := json.NewDecoder(response.Body).Decode(&state); err != nil || response.StatusCode != http.StatusOK {
+			return nil, false
 		}
-		time.Sleep(50 * time.Millisecond)
+		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
+	})
+	readsMu.Lock()
+	read := slices.Clone(reads)
+	readsMu.Unlock()
+	if !slices.Equal(read, []string{"9015"}) {
+		t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
 	}
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		if creates := github.created(); len(creates) > 0 {
-			if want := "refs/heads/legion/" + key; creates[0].ref != want {
-				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
-			}
-			readsMu.Lock()
-			read := slices.Clone(reads)
-			readsMu.Unlock()
-			if !slices.Equal(read, []string{"9015"}) {
-				t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
-			}
-			admitted := issueInStore(t, cfg.PostgresDSN, key)
-			if admitted == nil || admitted.Title != viewTitle {
-				t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the GitHub stand-in saw no create of %s's branch", key)
-		}
-		time.Sleep(50 * time.Millisecond)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's store: %v", err)
+	}
+	defer st.Close()
+	var title string
+	var queuedBranch bool
+	if err := st.Pool().QueryRow(ctx, `select title, exists (select 1 from outbox where issue = $1 and kind = 'issue_branch')
+		from issues where key = $1`, key).Scan(&title, &queuedBranch); err != nil {
+		t.Fatalf("read the admitted record of %s: %v", key, err)
+	}
+	if title != viewTitle {
+		t.Errorf("the admitted record of %s has title %q, want %q from Dispatch's view", key, title, viewTitle)
+	}
+	if queuedBranch {
+		t.Errorf("admission queued a branch write for %s, want none", key)
 	}
 }
 
@@ -2432,9 +2469,6 @@ func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
 	}
 }
 
-// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
-// identity of its own at the secrets broker in place of the shared token file; a deployment without
-// it tells the runtime nothing of a broker.
 func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
@@ -2447,10 +2481,6 @@ func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	}
 }
 
-// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
-// `legion config check` refuses a runtime.tmux.pane_env that names one, with the sentence it gives
-// every other name the runtime sets. Without the setting the runtime sets none of them, and the same
-// pane_env passes.
 func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

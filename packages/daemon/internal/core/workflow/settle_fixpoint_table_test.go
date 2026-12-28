@@ -93,7 +93,6 @@ func TestSettleFixpointTable(t *testing.T) {
 				Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt", Verdict: VerdictPass}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
 			name: "attestation_releasable",
@@ -106,7 +105,6 @@ func TestSettleFixpointTable(t *testing.T) {
 					Verdict: VerdictFail}})),
 			task:  2,
 			state: TaskRunning,
-			wait:  WaitJoin,
 		},
 		{
 			name:  "holds_removal_finish_owed",

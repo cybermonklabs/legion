@@ -216,7 +216,7 @@ async function enrolledBoxKey(env: BrokerEnvironment): Promise<DpopKey | undefin
   const key = pem === undefined ? undefined : await importDpopKey(pem, ROLE_KEY_NAMED, SettingError);
   const unfinished = await unfinishedEnrollment(dir, pem !== undefined, sawMarker);
   if (unfinished !== "") {
-    throw new Error(
+    throw new SettingError(
       `${ROLE_KEY_NAMED} is not enrolled: the directory holds ${unfinished}, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it`
     );
   }
@@ -228,7 +228,7 @@ function enrollWaitMs(env: BrokerEnvironment): number {
   if (raw === "") return ENROLL_WAIT_MS;
   const ms = goDurationMs(raw);
   if (ms === undefined || ms < 0) {
-    throw new Error(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
+    throw new SettingError(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
   }
   return ms;
 }
@@ -278,7 +278,7 @@ async function launcherKey(
     const missing = fresh ? await missingSessionFiles(dir) : "";
     if (missing === "") return { pem: await readKeyFile(dir), sawMarker };
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new SettingError(
         `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
     }
@@ -337,7 +337,9 @@ async function readEnrollmentFile(dir: string): Promise<string | undefined> {
   } catch (error) {
     const code = readErrorCode(error);
     if (code === "ENOENT") return undefined;
-    throw new Error(`read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`);
+    throw new SettingError(
+      `read the ${ENROLLMENT_FILE} in the directory ${KEY_DIR_VAR} names: ${code}`
+    );
   }
 }
 

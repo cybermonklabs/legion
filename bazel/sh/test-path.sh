@@ -22,7 +22,6 @@ if [[ $incoming_path == /__legion_ci__:* ]]; then
   for tool in actionlint bazel bun bunx changie claude codex crane gh go gofmt helm jj lake lean \
     node npm npx omp patch pg_dump pg_restore pg_ctl pg_isready initdb postgres psql \
     pulumi quint shellcheck squawk tar tmux uv watchman yq; do
-    # A name absent from the platform already fails without a stub.
     if PATH="$host_path" command -v "$tool" >/dev/null; then
       ln -s "$refuse" "$blocked/$tool"
     fi

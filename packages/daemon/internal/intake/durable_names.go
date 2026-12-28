@@ -443,8 +443,6 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 	return consumer.CachedInfo(), nil
 }
 
-// Delete refuses: the daemon's grant has no consumer delete (natsgrant.Daemon), so the request
-// would draw no answer. A retired daemon name is the operator's cleanup's to delete.
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
 }

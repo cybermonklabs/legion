@@ -80,7 +80,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		}
 		mustTaskWrite(t, recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
 		mustTaskWrite(t, records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "m"), "its owner stopped it"))
-		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
+		_, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
 		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))

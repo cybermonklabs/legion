@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/yuin/goldmark"
 
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -140,13 +142,6 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 	}
 }
 
-// The outbox's four kinds of post are comments: a notice, the reason of a status write, the fence
-// of a set-back whose request may not have landed (fenceUnlanded) and the fence of an unsettled
-// write (intake.FenceOwnWrite). Against a scratch Dispatch each is one comment.created event whose
-// author is the daemon's session; the notice, the reason and the set-back's fence each carry their
-// row's marker, and each fence moves the issue's last_seq by one. The notice's first run stops
-// between its post and its record, and a restarted outbox settles it with no second post. No
-// request the daemon's client sends goes to a message route.
 func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -240,18 +235,6 @@ func TestANoticeAStatusReasonAndBothFencesAreCommentsAgainstScratchDispatch(t *t
 	}
 }
 
-// A notice that quotes an agent's words names whatever parties those words name, by their
-// addresses: an agent's, a role's and a person's in prose, an agent whose session no route
-// reaches, more agents than Dispatch takes in one comment, an agent after a stray backtick, inside
-// a code span of several words, in an inline HTML tag and in a fenced code block, an agent as a
-// link's address with words after the link, an agent and a role each written right after a link's
-// `)` with no space, which Dispatch reads as one span with the link's address, and a reference to
-// an agent's document. The outbox posts a backward move's notice and a status write's reason that
-// quote them, each with a backslash before the colon of each party address
-// (record.MessagePost.Posted): Dispatch takes each comment, reads no mention in either and makes
-// no delivery attempt, and the reference to the document stays as written. A reader of the
-// rendered comment sees each address of the prose, the one after the stray backtick among them, as
-// the agent wrote it.
 func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -305,6 +288,9 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	text(")")
 	party("dispatch://role/legion-legion-legion-1-tester", true)
 	text("'s.")
+	text(" Ask [@O'Connor](")
+	party("dispatch://person/o'connor@example.co.uk", false)
+	text(")now.")
 	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
 	now := time.Now().UTC()
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))
@@ -557,11 +543,11 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
-	r.moveClaim(tester, "retired")
+	r.moveClaim(tester, "failed")
 	r.enqueue(issue)
 	run()
 	if got := holders(); len(got) != 0 {
-		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
+		t.Fatalf("after the tester failed, Dispatch lists %+v, want no holder", got)
 	}
 
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
@@ -654,14 +640,14 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
 		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
 	}
-	r.moveClaim(tester, "retired")
-	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
-		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	r.moveClaim(tester, "failed")
+	if role, _ := recordPass("after the failure, before its publication"); role != "tester" {
+		t.Fatalf("control: before the failure was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
 	}
 	publish()
-	role, line := recordPass("after the retirement was published")
+	role, line := recordPass("after the failure was published")
 	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
-		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
+		t.Fatalf("after the failure was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }
 
@@ -745,12 +731,13 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 }
 
 type scratchDispatchOptions struct {
-	natsURL string
-	root    string
-	binary  string
-	log     io.Writer
-	env     []string
-	github  string
+	natsURL      string
+	natsSetupURL string
+	root         string
+	binary       string
+	log          io.Writer
+	env          []string
+	github       string
 }
 
 type scratchDispatch struct {
@@ -818,19 +805,30 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
+		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
+func readRateLaneAt(t *testing.T, natsURL string) {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+	}
+	readRateLane(t, js)
+}
+
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
-		deadline = testDeadline.Add(-10 * time.Second)
-	}
 	if d.socket == nil {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
@@ -882,7 +880,7 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil

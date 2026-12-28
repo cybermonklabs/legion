@@ -24,7 +24,7 @@ func TestSuspendStopsOnlyTheRecordedRoleProcess(t *testing.T) {
 	root := g.spawn(rootSpec(t))
 	loc := g.spawn(workerSpec(t))
 	g.clearActions()
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	name := SandboxName(workerToken)
@@ -69,7 +69,7 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 	t.Run("a newer generation of the role is left alone", func(t *testing.T) {
 		g := newRig(t, nil)
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		spec := workerSpec(t)
@@ -77,17 +77,17 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		newer := g.spawn(spec)
 		g.clearActions()
 		stops := stopsOf(g)
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatalf("a stale locator is stopped, not an error: %v", err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != stops {
-			t.Fatalf("a stale Suspend wrote %v and sent %d stops", writes, stopsOf(g)-stops)
+			t.Fatalf("a stale Stop wrote %v and sent %d stops", writes, stopsOf(g)-stops)
 		}
 		if newer.Sandbox.PodUID != old.Sandbox.PodUID {
 			t.Fatalf("the newer generation ran in pod %s, want the same issue pod %s", newer.Sandbox.PodUID, old.Sandbox.PodUID)
 		}
 		if obs, err := g.r.Probe(g.ctx, newer); err != nil || obs.Kind != runtime.Alive {
-			t.Fatalf("the newer generation after the stale Suspend: %s, %v", obs.Kind, err)
+			t.Fatalf("the newer generation after the stale Stop: %s, %v", obs.Kind, err)
 		}
 	})
 	t.Run("a pod the controller recreated is not the recorded process", func(t *testing.T) {
@@ -95,11 +95,11 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		g.recreatePod(name, loc.Sandbox.PodUID)
 		g.clearActions()
-		if err := g.r.Suspend(g.ctx, loc); err != nil {
+		if err := g.r.Stop(g.ctx, loc); err != nil {
 			t.Fatal(err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != 0 {
-			t.Fatalf("Suspend of the replaced pod's process wrote %v and sent %d stops", writes, stopsOf(g))
+			t.Fatalf("Stop of the replaced pod's process wrote %v and sent %d stops", writes, stopsOf(g))
 		}
 	})
 	t.Run("no pod", func(t *testing.T) {
@@ -111,11 +111,11 @@ func TestSuspendWithAStaleLocator(t *testing.T) {
 		}
 		g.eventually("the store to lose the pod", func() bool { return g.r.storedPod(name) == nil })
 		g.clearActions()
-		if err := g.r.Suspend(g.ctx, loc); err != nil {
+		if err := g.r.Stop(g.ctx, loc); err != nil {
 			t.Fatal(err)
 		}
 		if writes := g.writes(); len(writes) > 0 || stopsOf(g) != 0 {
-			t.Fatalf("Suspend with no pod wrote %v and sent %d stops", writes, stopsOf(g))
+			t.Fatalf("Stop with no pod wrote %v and sent %d stops", writes, stopsOf(g))
 		}
 	})
 }
@@ -136,7 +136,7 @@ func TestReleaseNeverDeletesTheIssueSandbox(t *testing.T) {
 			g.issueLaunchers(workerToken)
 			loc := g.spawn(workerSpec(t))
 			if label != "current" {
-				if err := g.r.Suspend(g.ctx, loc); err != nil {
+				if err := g.r.Stop(g.ctx, loc); err != nil {
 					t.Fatal(err)
 				}
 			}

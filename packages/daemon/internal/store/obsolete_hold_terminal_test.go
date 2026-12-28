@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Omitting the holds migration leaves both terminal tasks held. The migration releases each at
-// its place, the retro before its merge and the merge whose retro walks beside it, with an
-// ordinary start: the core's start for its agent (plan_tasks.agent_wait_effect, the open start
-// obligation <issue>/<task>/<place>/<role>/agent-wait and its three points), dated from the
-// issue's hold where one stands. It writes no wait on the children, creates no run, entry or
-// delivery, moves neither historical fence (moved_at, children_waited_at) and leaves a real child
-// wait as it stands.
 func TestObsoleteHoldMigrationStartsUnenteredTerminalPlaces(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

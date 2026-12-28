@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// The words decide an explicit block request: each kind is named by its own words,
-// a plain question names none, and the words other kinds of question use - the command bar, a
-// line of work - name no chart.
 func TestKindsNamedReadsTheTypedWords(t *testing.T) {
 	for _, test := range []struct {
 		words string
@@ -65,11 +62,6 @@ func openIssues(t *testing.T, more ...map[string]any) []going.Result {
 	return []going.Result{issueList(t, 4, "DEMO", demo), issueList(t, 5, "OPS", ops)}
 }
 
-// TestAFiltersValueMayBeANumber: a filter's value picks the rows the chain reads and is never
-// drawn, so a number there is no number of the model's that a block shows, and is, is_not and has
-// take a number too. A number
-// anywhere a block could show it - its title, a group's or a count's as, any field other than a
-// filter's condition - is still refused.
 func TestAFiltersValueMayBeANumber(t *testing.T) {
 	const chart = `{"kind":"chart","title":"Open P0 and P1 issues by project","steps":[{"step":4,"call":1,"rows":""},{"step":5,"call":1,"rows":""}],` +
 		`"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"filter","field":"priority","in":[0,1]},{"op":"group","field":"project"},{"op":"count"}],"x":"project","y":"count"}`
@@ -107,11 +99,6 @@ func TestAFiltersValueMayBeANumber(t *testing.T) {
 	}
 }
 
-// TestAChartOrATableTakesTheColumnsItsChainMakes: a chart that names no x takes the column of its
-// chain's group, and one that names no y the one column a count, sum, mean, min or max writes; a
-// table that
-// names no columns takes the group's and then those, in the chain's order. A chain that leaves
-// either open - no group, or two counts - is refused, naming the columns its answer holds.
 func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	const chain = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"priority"},{"op":"count","as":"issues"},{"op":"sort","field":"priority"}]`
 	const steps = `"steps":[{"step":4,"call":1,"rows":""},{"step":5,"call":1,"rows":""}]`
@@ -160,13 +147,6 @@ func TestAChartOrATableTakesTheColumnsItsChainMakes(t *testing.T) {
 	}
 }
 
-// TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt: every issue read answers,
-// beside an issue's own priority, the priority it works at and the issue that comes from
-// (resolved_priority, priority_from), and every surface draws, filters, groups and orders an issue
-// by the first. A chain does too: a chart grouped by priority counts DEMO-2, which has none of its
-// own and takes P0 from DEMO-1, under P0, a filter of priority 0 keeps it, and a sort puts it
-// beside DEMO-1. A table of a run's results that draws priority keeps both beside it, though its
-// columns name only key and priority, so the web draws DEMO-2's as "P0 · from DEMO-1".
 func TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt(t *testing.T) {
 	issues := issueList(t, 2, "DEMO", []map[string]any{
 		{"key": "DEMO-4", "status": "todo", "priority": nil, "resolved_priority": nil, "priority_from": nil},
@@ -202,8 +182,6 @@ func TestAnInheritedPriorityIsCountedAndDrawnAsTheOneItsIssueWorksAt(t *testing.
 	}
 }
 
-// TestAOnePointChartIsToldWhatToDrawInstead: the
-// refusal says to draw a metric or a table for one point; the minimum of two points stays (R3).
 func TestAOnePointChartIsToldWhatToDrawInstead(t *testing.T) {
 	results := openIssues(t)
 	results[0] = issueList(t, 4, "DEMO", issuesOf("DEMO", 3, "todo", 2))
@@ -219,13 +197,6 @@ var eachStatus = []struct {
 	demo, ops int
 }{{"backlog", 6, 4}, {"done", 11, 10}, {"in_progress", 10, 5}, {"needs_review", 2, 1}, {"testing", 2, 1}, {"todo", 8, 8}, {"triage", 3, 2}}
 
-// TestTheChartTasksChainsDrawTheirRows: the chains the system prompt gives for the words of
-// chart-17, "P0 and P1 open issues per project", and of chart-19, "how many issues in each status
-// across DEMO and OPS", draw the rows going/eval/tasks.json grades them by: chart-17 counts
-// DEMO-10, open with no priority of its own under DEMO-1 at P1, among DEMO's P1 issues. A
-// count split by two fields, each status per project, is a table with a column for each and one
-// row for each pair of values; a chart of two groups is refused, saying to
-// draw a table.
 func TestTheChartTasksChainsDrawTheirRows(t *testing.T) {
 	const openP0AndP1 = `"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"filter","field":"priority","in":[0,1]},{"op":"group","field":"project"}%s,{"op":"count","as":"issues"}]`
 	demo10 := map[string]any{"project": "DEMO", "status": "triage", "priority": nil, "resolved_priority": 1, "priority_from": "DEMO-1"}
@@ -267,8 +238,6 @@ func TestTheChartTasksChainsDrawTheirRows(t *testing.T) {
 	}
 }
 
-// TestRowsNamedOnAListResultIsToldToLeaveRowsOut: the refusal says the result is the list and to
-// leave rows out, whatever rows names; the same spec with rows left out draws the list.
 func TestRowsNamedOnAListResultIsToldToLeaveRowsOut(t *testing.T) {
 	const spec = `{"kind":"chart","title":"Open issues by project","steps":[{"step":4,"call":1%s},{"step":5,"call":1%s}],` +
 		`"chain":[{"op":"filter","field":"status","is_not":"done"},{"op":"group","field":"project"},{"op":"count","as":"issues"}],"x":"project","y":"issues"}`
@@ -285,10 +254,6 @@ func TestRowsNamedOnAListResultIsToldToLeaveRowsOut(t *testing.T) {
 	}
 }
 
-// TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes: a chain that groups or counts answers only
-// the columns it writes, a group's named as, else per, else field. The spec is
-// refused naming the columns the chain's answer holds and the column the group writes, and the
-// spec that draws that column draws its rows.
 func TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes(t *testing.T) {
 	const weekly = `{"kind":"chart","title":"Issues closed each week","steps":[{"step":2,"call":1}],` +
 		`"chain":[{"op":"filter","field":"closed_at","present":true},{"op":"group","field":"closed_at","per":"week"},{"op":"count","as":"closed"}],"x":"%s","y":"closed"}`

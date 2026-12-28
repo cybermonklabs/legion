@@ -229,15 +229,6 @@ func givenAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, giver string
 	})
 }
 
-// A first step passes over an earlier owner's plan whose work sits only on task ids its owner's
-// plan keeps (selectFirstPlan): the root's present owner gave a plan of task a at generation
-// 0, and a former owner, no architect of the tree now, gave a plan of task a at the root's
-// generation, whose task holds the root's pull request #42 on the issue's branch. The first step
-// deletes the former owner's rows and carries the present owner's plan, and #42 stays the work of
-// task a. The control: the former owner's task is z, which the owner's plan leaves out, so the first
-// step keeps the former owner's plan for its work. The fault it catches is a first step that
-// neither passes over nor keeps such a plan: its rows stay, and the carry of the owner's plan fails,
-// since the generation holds a plan already.
 func TestAFirstStepPassesOverAnEarlierOwnersPlanWhoseWorkItsOwnPlanKeeps(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -275,16 +266,6 @@ func TestAFirstStepPassesOverAnEarlierOwnersPlanWhoseWorkItsOwnPlanKeeps(t *test
 	}
 }
 
-// A first step that keeps an earlier plan for its work (selectFirstPlan) passes over no other
-// earlier plan whose tasks hold work, even work its owner's plan would keep, since the plan it walks
-// is the kept one. The root stands at generation 3. A former owner, no architect of the tree now,
-// gave a plan of task b at generation 1 and one of task a at generation 2, each with a run of step 1
-// that did not merge; the present owner gave a plan of task b at generation 0. The first step keeps
-// generation 2's plan, since the owner's plan leaves out a's work, and carries it, and generation 1's
-// rows stay, so b's work stays an earlier task's (issueWork.earlier). The control: with no run
-// of b, generation 1's plan holds no work and is passed over. The fault it catches is a first step
-// that passes over each plan whose work its owner's plan keeps, also where it walks another plan:
-// generation 1's rows go, and b's work leaves the record of earlier tasks.
 func TestAFirstStepThatKeepsAnEarlierPlanPassesOverNoOtherWithWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

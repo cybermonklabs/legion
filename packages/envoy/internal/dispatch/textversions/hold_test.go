@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -739,7 +739,7 @@ func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
 	}
-	leases, err := ReserveLeases(callers)
+	leases, err := callers.ForAll(LeaseCallers()...)
 	if err != nil {
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}

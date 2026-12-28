@@ -22,8 +22,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -310,6 +310,15 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 		}
 	}
 	return intents
+}
+
+func ageIntent(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
+	`, id); err != nil {
+		t.Fatalf("move the commit of the delivery intent %s a day back: %v", id, err)
+	}
 }
 
 // intentByID is the delivery intent id as the database holds it now.

@@ -75,16 +75,21 @@ session is no longer the open session.
 
 A session pod's launch names the role its session holds in `ENVOY_SESSION_ROLE`, and that
 session in `ENVOY_SESSION_ROLE_SESSION`: the id the pod starts the agent with (`omp
---session-id`). The deployment repository's sessions workload sets both once t-e-32 lands (it sets
-`AGENT_SESSION_ROLE` today). While the named session's own records name no other role, every
-pass that registers it — its start, each session event and each heartbeat — claims that role for
-it outright, last-claim-wins, under the session's own credential, which the listener holds to
-that very session. A holder that is another session is stale or wrong, such as an evicted pod's
-session the registry still lists as live for some minutes, so the role comes back to the live
-session at its next registration. The claim writes its transcript record once: a later claim the
-newest record already names writes none. A move the model makes with `envoy_role_set` is a
-record of its own, which no pass undoes. Without the variables no pass claims a role the
-session's records do not name.
+--session-id`). The deployment repository's sessions workload sets both. Unless the named
+session's newest record is its own move to another role, made while it ran under that role, every
+pass that registers the session — its start, each session event and each heartbeat — claims that
+role for it outright, last-claim-wins, under the session's own credential, which the listener holds
+to that very session. Any other record does not outrank the launch: a session moved into a pod
+(`theorem-session launch --move ... --role <role>`) whose transcript's newest record names another
+role, or a release, claims the launch's role, and so does a fork launched into the role whose
+copied branch records its parent's move. A holder that is another session is stale or wrong, such
+as an evicted pod's session the registry still lists as live for some minutes, so the role comes
+back to the live session at its next registration. The claim writes its transcript record once: a
+later claim the newest record already names writes none. A move the model makes with
+`envoy_role_set` is a record of its own, which names the session and the launch's role
+(`launch_role`), and no pass undoes it: a restart, or a relaunch of the same session under the
+same role, keeps it. A record another process wrote on the same transcript leaves this process's
+own move standing. Without the variables no pass claims a role the session's records do not name.
 
 The role is that one session's alone, and each pass compares the session open then. Nothing
 takes the variables out of the environment, so every process the agent starts in the pod gets
@@ -153,9 +158,9 @@ two. A claim refused naming this same
 session id (another process's claim, standing until its live window ends) keeps them open, so a
 post sent meanwhile is shown once the claim lands; a claim refused naming another holder closes
 them. Once after a resume, the pass reads the session's row and takes out every role topic nothing
-follows, reading again on a later pass if the read fails. A resumed daemon-launched controller,
-which unregisters every Slack topic an earlier session registered, keeps the role's by the same
-rule.
+follows, reading again on a later pass if the read fails. A resumed Legion controller, which
+unregisters every GitHub topic and every Slack channel's mention topic an earlier session registered
+and its transcript does not remember as its own, keeps the role's by the same rule.
 
 A role name is read as the listener reads a claim's. If both spellings of a role are configured,
 their topics are combined. Each topic must be one the notification stream stores and no subject
@@ -274,6 +279,11 @@ accept makes a turn, and the turn runs the stored body that answer carries, neve
 text. Other messages stay cards unless the recipient check stops an accept for a command
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
+
+A post of the session's direct conversation can also be a comment, in a `comment.created` frame that names the session in `direct_session_id`, or that names no issue and no document.
+It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`.
+While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.
+Every other comment stays a card.
 
 If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
 from the original session. The message can still appear as a card when that session resumes,
@@ -524,9 +534,14 @@ the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
-`--timeout 50000` and the row-deadline preload, all but the long-session case
-(`extensions/live-stop-long-session-omp.test.ts`), which sends for 90 s and runs alone under
-`--timeout 266000` (`bun run test:omp-long`):
+`--timeout 50000` and the row-deadline preload.
+The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
+the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
+`bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
+It is a plain script (`test/live-stop-long-session-full.ts`), not a test file: it runs the same case
+and checks, and exits 0 on a pass, 1 on a failure, and 2 when either variable is unset. Its waits
+and its own timer share one deadline, 266 s: a wait running at that deadline usually ends the case
+first, as a failure (exit 1), and the timer's exit 124 ends a run stuck outside any wait.
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
@@ -537,8 +552,15 @@ Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for 
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
 starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Every such target is `small` but the long-session
-case's, `bun_test_live_stop_long_session_omp`, which is `medium` with its own `--timeout 266000`.
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
+Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh My Pi's unpacked
+natives and its parse of the plugin's sources, which a first start would otherwise make inside the
+test's time.
+Oh My Pi stores the parsed files in the order its parses end, so the build sorts them: two builds of
+the same sources on processors of one kind (with or without AVX2) give the same bytes, and Bazel can
+reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives and to load the
+plugin, and kills either start after 300 s. The load took 23 s in a busy pod and the unpacking less,
+so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:
@@ -560,9 +582,10 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
+`dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
 `spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
@@ -597,6 +620,9 @@ GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
 
+The notices use Bun's recorded build inputs, not comments in the emitted JavaScript.
+The packaging check compares the notices with metadata captured from the same build inside the pack's Bash lifecycle, without requiring Node, and verifies that the captured bundles match the tarball.
+
 The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
 My Pi, which a person's own install may run. Each host serves an extension its own modules for
 `@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
@@ -623,6 +649,11 @@ The probe writes the file while the host loads it; with an empty `HOME` the run 
 would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
 the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
 binary they came from.
+
+The prepack and `bun run build` build `extensions/envoy.ts` with the same flags, its whitespace
+minified (`--minify-whitespace`) and no source map: every identifier, function name and literal
+stays, so a stack trace from the plugin still names each function, but its line and column point
+into the minified `dist/envoy.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
 
 ## The `dispatch` command
 
@@ -744,7 +775,10 @@ opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes
 follower of that ask (its answer and replies reach the session directly, server-side), and the
 command prints `Following ask <id> on <owner>: …` after its result the first time the session
 follows that ask. Writing a comment in a thread makes the session a follower of that thread in
-the same way: its later replies, and their edits and deletes, reach the session. The thread's
+the same way: its later replies, and their edits and deletes, reach the session. The command says
+`You now follow this thread`, with the `dispatch unfollow --comment <id>` that leaves it, on the
+write that first makes the session follow, and a copy sent to it for following the thread carries
+`why` with that command. The thread's
 resolution and reopening reach the author of its first comment, and a person's also reach the
 issue's claim holder and the session the issue is routed to. `dispatch unfollow --comment <id>`
 stops what reached the session as the thread's follower, including what reached it as a writer of

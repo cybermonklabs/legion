@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start that carries an owner step's text names that step's exact run
-// (record.SuperviseRequest.OwnerStep, the boot's start for an architect on an older plugin), and
-// the outbox fences it on that run as it fences an owner-step notice (ownerStepRuns). Acceptance
-// run 1 of LEGION-208 has ended and run 2 of the same generation is open: a start naming run 1 is
-// finished without acting, although a run of the architect still stands at accepting, which is all
-// the phase fence asks; the reader answers run 2 as running and run 1 as not.
 func TestAnOwnerStepStartOfAnEndedAcceptanceIsFinishedUnsent(t *testing.T) {
 	t.Parallel()
 	c := newEndCase(t, endAtOwn, "", 2)
@@ -43,16 +37,6 @@ func TestAnOwnerStepStartOfAnEndedAcceptanceIsFinishedUnsent(t *testing.T) {
 	}
 }
 
-// The task the boot's owner-step start leaves on the architect's claim keeps the run it was
-// queued for (supervise.Delivery.OwnerStep), and the send judges it by that run as the start and an
-// owner-step notice are judged (workflowRuntime.stepStands, ownerStepRunsIn). Acceptance run 1 of
-// LEGION-208 has ended and run 2 of the same generation is open, both under the issue's own
-// architect: a held task of run 1 does not stand, though the architect's step stands at accepting,
-// which is all the phase fence asks; one of run 2 stands; and a task of accepting that names no run
-// stands as the phase fence alone judges it.
-//
-// Its control (prs2-plant-held-run-dropped.patch): the run check of stepStands taken out, under
-// which the held task of run 1 stands too.
 func TestAHeldOwnerStepTaskStandsOnlyWhileItsRunIsOpen(t *testing.T) {
 	t.Parallel()
 	c := newEndCase(t, endAtOwn, "", 2)

@@ -21,23 +21,19 @@ func refusedBy(err error, code, constraint string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == code && pgErr.ConstraintName == constraint
 }
 
-func laneKindsThroughOutboxKinds() []record.OutboxKind {
-	later := []record.OutboxKind{record.OutboxKindAgentMessage, record.OutboxKindCapPrompt,
-		record.OutboxKindTaskPullRequestsClose, record.OutboxKindTaskCopyRemove, record.OutboxKindWaitDue,
-		record.OutboxKindPullRequestLinkRead, record.OutboxKindPullRequestBranchRead,
-		record.OutboxKindForwardMergeRead, record.OutboxKindCoreOutage, record.OutboxKindCorePoint,
-		record.OutboxKindGatewayClass, record.OutboxKindWorkerEvent, record.OutboxKindAttestationRecord}
-	kinds := []record.OutboxKind{historicalMergeForwardKind}
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			if !slices.Contains(later, kind) {
-				kinds = append(kinds, kind)
-			}
-		}
-	}
-	return kinds
+var kindsBeforeTaskCopies = []string{
+	"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
+	"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",
+	"check_look", "check_bound", "role_message", "phase_ended", "issue_bundle", "issue_release",
+	"gated_steps_publish", "claim_release", "hook_prompt", "design_gates_publish", "update_ask",
+	"merge_queue_read", "merge_queue_removal", "role_holders_publish", "step_record", "plan_record",
+	"conflict_confirm", "merge_forward", "design_changes", "pending_basis_seed", "reparent_seed",
+	"state_change", "state_admission", "state_boot", "retro_bound", "project_controller_publish",
+	"close_read", "close_wait_publish", "merge_read",
 }
 
+// Check the kind constraints at each historical boundary: a later migration could
+// re-admit a kind TaskCopies accidentally left out and hide the failure.
 func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,22 +65,16 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		}
 	}
 	queue := func(kind string) error {
-		return exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('` + kind + `', 'LEGION-208', '{}', 0, now(), '')`)
+		_, err := store.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
+		return err
 	}
-	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
+	if err := queue("task_branch"); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
-	kinds := laneKindsThroughOutboxKinds()
-	var before []string
-	for _, kind := range kinds {
-		if err := queue(string(kind)); err == nil {
-			before = append(before, string(kind))
-		}
-	}
-	for _, kind := range kinds {
-		if kind != record.OutboxKindTaskBranch && !slices.Contains(before, string(kind)) {
-			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
+	for _, kind := range kindsBeforeTaskCopies {
+		if err := queue(kind); err != nil {
+			t.Fatalf("queue a %s row before the migration: %v, want the predecessor to admit it", kind, err)
 		}
 	}
 	if err := exec("delete from outbox"); err != nil {
@@ -92,7 +82,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	}
 
 	migrateThrough(t, store, migrations.TaskCopies)
-	admitted := append(before, string(record.OutboxKindTaskBranch))
+	admitted := append(slices.Clone(kindsBeforeTaskCopies), "task_branch")
 	for _, kind := range admitted {
 		if err := queue(kind); err != nil {
 			t.Fatalf("queue a %s row migrated through %d and no later migration: %v, want the check it writes to admit every kind the check before it admitted, and task_branch",
@@ -105,6 +95,16 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	migrateThrough(t, store, migrations.OutboxKinds)
 	if err := queue("nope"); !refusedForItsKind(err) {
 		t.Fatalf("queueing a row of a kind that is none = %v, want the foreign key of the outbox kinds to refuse it (23503)", err)
+	}
+
+	migrateThrough(t, store, dropOutboxKindsVersion)
+	for _, kind := range admitted {
+		if err := queue(kind); err != nil {
+			t.Errorf("queue a %s row after the kind catalog was retired: %v", kind, err)
+		}
+	}
+	if err := exec("delete from outbox"); err != nil {
+		t.Fatalf("clear the kind probes before migrating the task records: %v", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {
@@ -133,11 +133,6 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	if err := store.Pool().QueryRow(ctx, `select join_conflicts from plan_tasks
 		where issue = 'LEGION-208' and generation = 1 and task = 'b'`).Scan(&conflicts); err != nil || conflicts == nil {
 		t.Fatalf("task b's join_conflicts after the migration = %#v, %v; want '{}', not null", conflicts, err)
-	}
-	for _, kind := range admitted {
-		if err := queue(kind); err != nil {
-			t.Errorf("queue a %s row after the migration: %v", kind, err)
-		}
 	}
 	const names = `select row(issue, generation, branch, one_task)::text from plan_branches order by issue, generation, branch`
 	if got, want := rowsAsText(t, store, names), []string{`(LEGION-208,1,legion/LEGION-208,t)`}; !slices.Equal(got, want) {
@@ -212,7 +207,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind)
 		return err
 	}
-	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
+	if err := queue("task_branch"); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
 	for _, kind := range admittedOutboxKinds(t, store) {
@@ -221,9 +216,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back, over a row of each kind: %v", err)
-	}
+	migrateThrough(t, store, migrations.TaskCopies)
 	if got := rowsAsText(t, store, `select count(*)::text from schema_version where version = $1`, migrations.TaskCopies); !slices.Equal(got, []string{"1"}) {
 		t.Fatalf("the version row after the roll forward = %v, want it recorded again", got)
 	}
@@ -236,7 +229,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		t.Fatalf("the names given after the roll forward (issue, generation, branch, one_task) = %v, want %v: the table again,"+
 			" with the issue's branch given to the generation of task b as to the one task of a plan of one, and no other name", got, want)
 	}
-	if err := queue(string(record.OutboxKindTaskBranch)); err != nil {
+	if err := queue("task_branch"); err != nil {
 		t.Fatalf("queue a task_branch row after the roll forward: %v", err)
 	}
 }

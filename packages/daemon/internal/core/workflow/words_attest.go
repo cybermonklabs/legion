@@ -20,7 +20,11 @@ const (
 		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
 		"Then call `legion` with `op: handoff_complete`. " +
 		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
-	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	rejoinReason = "Check that the recorded pull request's head contains every pinned input commit. " +
+		"If the pull request or any input commit is missing, ask the architect to have the built-in `implementer` prepare the pull request. " +
+		"Ask the architect to add that step if the plan lacks it. " +
+		"Do not change the branch."
+	readOnlyRecheckReason = "Read the newly pinned input again in the issue's working copy."
 )
 
 func failedTaskInvalidWords(id, task string) string {
@@ -88,6 +92,11 @@ func mergedDefectWords(issue, task string, place int64, role, failed, summary, r
 func failureOnMainWords(pull, head, task string, failed []string) string {
 	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
 		"Complete this step with its failure, naming those tasks: Legion records a defect of the issue for each, which the issue's next change carries, and the step goes on as after a pass.", pull, head, task, failed)
+}
+
+func ownWorkOnMainWords(pull, head, task string) string {
+	return fmt.Sprintf("A review of %s at head %s requested changes in task %s's step, and every task that step fails, %v, counts as merged, so no return can take that work back. Nothing was sent back. "+
+		"Complete this step: Legion records a defect of the issue, which the issue's next change carries, and the step goes on as after a pass. Send no failed_tasks unless this step reads another task's work and that work failed.", pull, head, task, []string{task})
 }
 
 func linkedUndecidedWords(pull, head, task string) string {

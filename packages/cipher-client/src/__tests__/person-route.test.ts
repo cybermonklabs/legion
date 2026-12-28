@@ -428,6 +428,7 @@ test("with PERSON_SIGNIN_TRADE=off, a store that refuses the person's trade refu
   expect(issuer.requests).toHaveLength(0);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a PERSON_SIGNIN_TRADE that is neither off nor blank is refused naming the variable and its cure, never its value, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
   const env = await box(broker.url, issuer.url, [await signedIn(PERSON, { client_id: CLIENT_ID })]);

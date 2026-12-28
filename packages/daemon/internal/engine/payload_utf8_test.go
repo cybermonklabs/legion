@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Go's JSON scanner accepts an invalid UTF-8 byte in a quoted string, while the database layer
-// replaces that byte. Reject it rather than silently delivering a different payload.
 func TestInvalidUTF8PayloadIsRefusedBeforeWrite(t *testing.T) {
 	t.Parallel()
 	payload := []byte{'"', 0xff, '"'}

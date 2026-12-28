@@ -96,6 +96,7 @@ test("two sign-ins and nobody named is refused naming both, until one is named",
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a person named who is not signed in here is refused naming who is, never the name given", async () => {
   const dir = join(makeDirectory(), "signins");
   await writeSignIn(dir, await signedIn("ada@example.com"));

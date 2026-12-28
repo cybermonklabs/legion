@@ -395,22 +395,6 @@ func directPost(session, owner, id string, eventID int64, attempt int, body stri
 	return h, "/api/v2/comments/" + id + "/direct-replies"
 }
 
-// A stopped agent's answer to a post of its direct conversation is stored as the reply of the
-// post's delivery attempt at Dispatch's direct-reply route (POST
-// /api/v2/comments/{id}/direct-replies), once, as the agent's session, with the delivery's attempt
-// and target and no other member: a person's direct post, a broadcast copy, an Ask Rewrite side
-// question, a carried direct post, and a carried post to the agent's role that no session owns
-// yet, whose payload names no session, issue or document. The two carried frames both have event
-// id 0 and sequence 0, and each is a question of its own. The rig's Dispatch serves that route as
-// release 1 does (201 with the reply it stored, 200 with that first reply on a repeat) beside the
-// comment and message reply routes, and answers the router's 404 to every other path. A mention
-// on a document comment, which names its document and no issue or session, is answered at the
-// comment reply route, and a message at the message reply route. A Define side question's frame,
-// which lists no delivery attempt, is answered nowhere and records no question. A person's direct
-// post handed off again at the same attempt, under a new envelope id, is no new question: Dispatch
-// gets one post at that attempt and the model runs once for it. The same post at attempt 2, which a
-// Retry delivers with the same stored event, is a question of its own, answered as the reply of
-// attempt 2. Nothing is passed on.
 func TestADirectPostABroadcastCopyAndASideQuestionAreAnsweredAtTheDirectReplyRoute(t *testing.T) {
 	r := newRig(t)
 	r.conversation("ses_tester", testerToken, 0)
@@ -896,19 +880,59 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
 		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
 	}
+	forwards := func() []string {
+		var keys []string
+		for _, published := range r.listener.posts() {
+			if published.Path == "/v1/messages/publish" {
+				keys = append(keys, fmt.Sprint(published.Body["dedupe_key"]))
+			}
+		}
+		return keys
+	}
 	if got := notices(); len(got) != 0 {
 		t.Fatalf("worker lane = %+v while the forward is held; want no notice for a message the listener did not take", got)
 	}
-	r.held = false
+	refused := forwards()
+	r.held, r.busDown = false, true
+	r.drain()
+	if q := r.only(); q.ForwardDelivered {
+		t.Fatalf("UNKNOWN: the forward was delivered while the listener's bus did not answer, so the 503 tests nothing")
+	}
+	r.busDown = false
 	r.drain()
 	q := r.only()
 	if !q.ForwardDelivered || len(r.dispatch.posts()) != 0 {
 		t.Fatalf("question = %s, delivered %t; want delivered to the agent alone", q.State, q.ForwardDelivered)
 	}
+	keys := forwards()
+	if len(refused) == 0 || len(keys) < len(refused)+2 {
+		t.Fatalf("forwards under %v, %d of them refused; want the refused ones, then at least one the 503 met and the delivered one", keys, len(refused))
+	}
+	base := "legion-answer:" + r.only().ID
+	for i, key := range keys {
+		want := fmt.Sprintf("%s:r%d", base, min(i, len(refused)))
+		if i == 0 {
+			want = base
+		}
+		if key != want {
+			t.Fatalf("forwards under %v; want the first under %s, each after a refusal under the count of the refusals before it, and each after the 503 under the key the 503 met", keys, base)
+		}
+	}
+	delivered := keys[len(keys)-1]
+	for _, tc := range []struct {
+		key string
+		own bool
+	}{{delivered, true}, {strings.TrimPrefix(delivered, "legion-"), false}} {
+		verdict, err := Classify(r.ctx, envoyHandoff(notify.RoleTopicPrefix+string(testerToken), "ses_tester", "evt-forward", tc.key, "A question for the tester"),
+			store.AgentConversation{Session: "ses_tester"}, reads{})
+		if err != nil || (verdict.Because == "the loop's own answer") != tc.own || (tc.own && verdict.Question != nil) {
+			t.Fatalf("a hand-off under %s is classified %+v (%v); want the loop's own forward: %t", tc.key, verdict, err, tc.own)
+		}
+	}
 	publishes := r.listener.posts()
-	delivered := publishes[len(publishes)-1]
+	last := publishes[len(publishes)-1]
 	want := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(claim.RoleTester), Session: "ses_tester",
-		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, delivered))}
+		Notice: "agent-question", Reason: "question forwarded", TextSHA256: workerevent.TextDigest(forwardedText(t, last))}
 	if got := notices(); len(got) != 1 || got[0] != want {
 		t.Fatalf("worker lane = %+v; want the one notice %+v of the delivered forward", got, want)
 	}
@@ -1559,13 +1583,6 @@ func waited(r *rig) []time.Duration {
 	return slices.Clone(r.waits)
 }
 
-// An answer that meets a Dispatch process serving no route for it (dispatch.NoRoute: the router's
-// 404, NO_ROUTE under /api/v2) is a wait, not a refusal: while a release of Dispatch rolls out, an
-// older build answers too, and the build before release 1 serves no direct-reply route. Met with
-// no route once, the answer to a post of the agent's direct conversation is sent again after one
-// wait and stored by the process that serves the route: two sends, the question posted and nothing
-// passed on. The wait is the first of the schedule, 1 second jittered by a quarter at most, on the
-// rig's clock and random source, whose factor is pinned at each end of its range.
 func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
 	for _, end := range jitterEnds {
 		t.Run(end.name, func(t *testing.T) {
@@ -1589,17 +1606,6 @@ func TestAnAnswerThatMeetsNoRouteOnceIsStoredOnce(t *testing.T) {
 	}
 }
 
-// An answer that meets a Dispatch process serving no route for it at every send is sent four
-// times, after waits of 1, 2 and 4 seconds each jittered by a quarter at most (the factor pinned at
-// each end of its range), and is then not posted: the question is passed on to the controller as
-// post_no_route and ends. So it goes at each route the loop posts an answer at: a post of the
-// agent's direct conversation at the direct-reply route, a comment mentioning the agent at the
-// comment reply route, a message at the message reply route, and a reply on the agent's ask and a
-// reply in its comment thread at the issue's comments. The loop logs each wait with its send and
-// its length, and the question it passes on with its sends. For an agent whose claim the daemon
-// released, the same answer gives the question to the agent through its wake, and nothing reaches
-// the controller. In both claim states the question holds no later question of its conversation:
-// a comment mentioning the agent on its issue, asked after it, is answered and stored.
 func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
 	schedule := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 	direct, directRoute := noRouteAsked("c-1")
@@ -1690,17 +1696,6 @@ func TestAnAnswerThatMeetsNoRouteThroughTheScheduleIsPassedOn(t *testing.T) {
 	}
 }
 
-// The direct-reply route's refusals are read by its own finality, and each 403 REPLY_FORBIDDEN is
-// final. A refusal Dispatch answers the same however often it is asked, 404 COMMENT_NOT_FOUND, 400
-// COMMENT_NOT_DIRECT, 403 ACTOR_SESSION_MISMATCH, 403 DELEGATION_ONLY_TOKEN, an input refusal, 409
-// DEFINITION_ANSWER_LATE, and 403 REPLY_FORBIDDEN to an attempt to the agent's own session, to an
-// attempt to its role and to a copy the listener gave it from a session it replaced (the hand-off
-// names session B, the attempt session A), takes one send, with no wait, and passes the question on
-// as post_refused: a question held open would be tried at every sweep and hold each later question
-// of its conversation. An answer Dispatch could take later, a 401, a 408, a 429, 409 KEY_IN_FLIGHT,
-// 409 KEY_COMMITTED, a 400 or a 403 with no code, 503 ENVOY_UNAVAILABLE and a 500 with a code, keeps
-// the question, appended, for the next pass, with no wait and nothing passed on, and the next pass
-// posts it once Dispatch takes it.
 func TestTheDirectReplyRoutesRefusalsAreReadAsTheSpecSays(t *testing.T) {
 	type asked struct {
 		handoff                intake.Handoff
@@ -1799,9 +1794,6 @@ func TestTheDirectReplyRoutesRefusalsAreReadAsTheSpecSays(t *testing.T) {
 	}
 }
 
-// The loop waits on Dispatch's clients' own schedule for a request a process served no route for:
-// noRouteRetryDelays is NO_ROUTE_RETRY_DELAYS_MS as packages/contracts declares it, which no
-// package the daemon may import exports.
 func TestTheNoRouteScheduleIsTheClientsSchedule(t *testing.T) {
 	source, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "src", "dispatch-api-constants.ts"))
 	if err != nil {

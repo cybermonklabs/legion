@@ -178,6 +178,91 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 	if got := legionIDs(t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents/roles/legion-infra-infra-449-reviewer", "")); !slices.Equal(got, []string{"ses-other"}) {
 		t.Fatalf("INFRA-449's reviewers = %v", got)
 	}
+
+	const mixed = `{"entries":[
+		{
+			"session_id":"ses-history",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"tester",
+			"role_token":"legion-sjawharlegion-legion-7-tester",
+			"title":"Legion tester · LEGION-7",
+			"harness":"omp",
+			"started_at":"2026-10-20T09:00:00.000Z"
+		},
+		{
+			"session_id":"ses-claude",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"reviewer",
+			"role_token":"legion-sjawharlegion-legion-7-reviewer",
+			"title":"Legion reviewer · LEGION-7",
+			"harness":"claude",
+			"started_at":"2026-10-20T09:05:00.000Z"
+		},
+		{
+			"session_id":"019a2e51-f158-78d3-8cce-c93ee37ddc8e",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"implementer",
+			"role_token":"legion-sjawharlegion-legion-7-implementer-2",
+			"title":"Legion implementer · LEGION-7",
+			"harness":"codex",
+			"started_at":"2026-10-26T12:00:00.000Z"
+		}
+	]}`
+
+	t.Run("refuses_unsupported_harness_without_writes", func(t *testing.T) {
+		lastSequence := func() uint64 {
+			t.Helper()
+			info, err := l.deps.client.JS().StreamInfo("KV_"+bus.LegionAgentBucket, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the legion agent registry stream: %v", err)
+			}
+			return info.State.LastSeq
+		}
+		before := lastSequence()
+		if before == 0 {
+			t.Fatal("the registry stream has no sequence after the accepted batch")
+		}
+		bad := strings.Replace(mixed, `"harness":"codex"`, `"harness":"unsupported-harness"`, 1)
+		body := l.want(t, http.StatusBadRequest, http.MethodPut, "/v1/legion/agents", bad)
+		refusal := decodeLegion[struct{ Error string }](t, body)
+		if !strings.Contains(refusal.Error, "entries[2]:") || !strings.Contains(refusal.Error, `harness "unsupported-harness"`) {
+			t.Errorf("batch refusal = %s, want it to identify entries[2] and its unsupported harness", body)
+		}
+		if after := lastSequence(); after != before {
+			t.Fatalf("the refused batch advanced the registry stream from %d to %d", before, after)
+		}
+	})
+
+	t.Run("preserves_mixed_harness_entries", func(t *testing.T) {
+		type batch struct{ Entries []legionAnswer }
+		want := decodeLegion[batch](t, mixed)
+		stored := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents", mixed))
+		if len(stored.Entries) != len(want.Entries) {
+			t.Fatalf("batch answer = %#v, want %d entries", stored.Entries, len(want.Entries))
+		}
+
+		listed := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=LEGION-7", ""))
+		if len(listed.Entries) != len(want.Entries) {
+			t.Fatalf("LEGION-7 registry = %#v, want %d entries", listed.Entries, len(want.Entries))
+		}
+		bySession := make(map[string]legionAnswer, len(listed.Entries))
+		for _, entry := range listed.Entries {
+			bySession[entry.SessionID] = entry
+		}
+		for i, expected := range want.Entries {
+			entry := stored.Entries[i]
+			expected.RecordedAt = entry.RecordedAt
+			if entry.RecordedAt == "" || entry != expected {
+				t.Fatalf("batch entry %d = %#v, want %#v with a recording time", i, entry, expected)
+			}
+			if got := bySession[entry.SessionID]; got != entry {
+				t.Fatalf("registry entry for %s = %#v, want the batch answer %#v", entry.SessionID, got, entry)
+			}
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -220,14 +305,14 @@ func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 		{"a session id with a dot", http.MethodGet, "/v1/legion/agents/sessions/ses.bad", "", http.StatusBadRequest, "session_id"},
 		{"a session id outside the key alphabet", http.MethodGet, "/v1/legion/agents/sessions/ses:bad", "", http.StatusBadRequest, "session_id"},
 		{"no session id", http.MethodGet, "/v1/legion/agents/sessions/", "", http.StatusBadRequest, "session_id is required"},
-		{"a token that is not a role's", http.MethodGet, "/v1/legion/agents/roles/legion-infra-controller", "", http.StatusBadRequest, "role_token"},
+		{"a token that is not a role's", http.MethodGet, "/v1/legion/agents/roles/legion-In.fra-controller", "", http.StatusBadRequest, "role_token"},
 		{"no token", http.MethodGet, "/v1/legion/agents/roles/", "", http.StatusBadRequest, "role_token is required"},
 		{"no issue", http.MethodGet, "/v1/legion/agents", "", http.StatusBadRequest, "issue is required"},
 		{"a lower-case issue", http.MethodGet, "/v1/legion/agents?issue=infra-448", "", http.StatusBadRequest, "issue"},
 		{"an issue with a wildcard", http.MethodGet, "/v1/legion/agents?issue=INFRA-448.%3E", "", http.StatusBadRequest, "issue"},
 		{"a path naming another session", http.MethodPut, "/v1/legion/agents/sessions/ses-other", good, http.StatusBadRequest, `is not the path's`},
 		{"a path id the registry refuses", http.MethodPut, "/v1/legion/agents/sessions/ses.bad", good, http.StatusBadRequest, "session_id"},
-		{"the controller's role, which no issue holds", http.MethodPut, "/v1/legion/agents/sessions/ses-bad", badRole, http.StatusBadRequest, "role"},
+		{"the controller's role on an issue", http.MethodPut, "/v1/legion/agents/sessions/ses-bad", badRole, http.StatusBadRequest, "issue"},
 		{"a token built from another project", http.MethodPut, "/v1/legion/agents/sessions/ses-good", wrongProject, http.StatusBadRequest, "role_token"},
 		{"a body that is not JSON", http.MethodPut, "/v1/legion/agents/sessions/ses-good", "{", http.StatusBadRequest, "invalid json"},
 		{"a batch with a bad member", http.MethodPut, "/v1/legion/agents", `{"entries":[` + good + `,` + badRole + `]}`, http.StatusBadRequest, "entries[1]"},

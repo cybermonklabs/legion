@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// HoldsSeed finds an nkey seed of any type, in every spelling a reader or a decoder takes for the
-// same seed: whole or inside a longer value or base32 run, in either case, percent-encoded up to
-// three times, padded, with its last character's unused bits changed (nkeys v0.4 reads that
-// spelling), with '.', '-', '_' or whitespace inside it (nkeys v0.4 reads line breaks; DNS labels
-// and groups split on the others). A value that is no seed is not found, and neither is any clean
-// value of the same shapes.
 func TestHoldsSeed(t *testing.T) {
 	t.Parallel()
 	const seed = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
@@ -275,14 +269,6 @@ const (
 	costLarge = 1 << 20
 )
 
-// HoldsSeed's cost is linear in its input: its work on an input 16 times as long grows about 16
-// times, under costBound, where a quadratic cost grows about 256 times. The work is what HoldsSeed
-// counts for one call (natscred.HoldsSeedWork): the steps of its scans, their checksums and its
-// decodings. A count needs no clock, so neither a slower or
-// loaded runner nor this package's other parallel rows change it, as they change any measure of
-// time. The reads run on a goroutine the row waits for with testwait.Receive, whose one bound is
-// the test binary's deadline less its margin, so a quadratic cost, which would take hours at
-// 1 MiB, fails by this row's name rather than at the package's timeout.
 func TestHoldsSeedCostIsLinear(t *testing.T) {
 	t.Parallel()
 	small, large := costInputs(costLarge/costScale), costInputs(costLarge)
