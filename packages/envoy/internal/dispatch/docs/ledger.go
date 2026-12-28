@@ -825,7 +825,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
+	err = l.service.commitConsuming(ctx, l.tx, captures, len(captures)+len(l.inFlight) > 0, func(error) {
 		l.endRebuilds()
 	})
 	if err == nil {
@@ -914,7 +914,25 @@ func flushCapture(flush *RoomFlush) roomCapture {
 	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
 }
 
-func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, ended func(error)) error {
+const documentCommitTimeout = 10 * time.Second
+
+// ErrCommitUnanswered is a document write whose COMMIT got no answer within documentCommitTimeout.
+// Postgres may have stored the write: a read of the document shows whether it did.
+var ErrCommitUnanswered = fmt.Errorf("%w: the commit of the write got no answer within %s, so the write may be stored: read the document before you send it again",
+	ErrServiceUnavailable, documentCommitTimeout)
+
+func (s *Service) commitWithinLimit(ctx context.Context, tx pgx.Tx) error {
+	committing, cancel := s.clock.WithTimeoutCause(ctx, documentCommitTimeout, ErrCommitUnanswered)
+	defer cancel()
+	err := tx.Commit(committing)
+	var neverSent *store.BeforeCommitError
+	if err == nil || errors.As(err, &neverSent) || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(context.Cause(committing), ErrCommitUnanswered) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrCommitUnanswered, err)
+}
+
+func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roomCapture, waitedFor bool, ended func(error)) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -927,7 +945,11 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 			locked = append(locked, written)
 		}
 	}
-	err := tx.Commit(ctx)
+	commit := tx.Commit
+	if waitedFor {
+		commit = func(ctx context.Context) error { return s.commitWithinLimit(ctx, tx) }
+	}
+	err := commit(ctx)
 	var unlanded []*UpdateCredit
 	var dropped []*roomShadow
 	if err == nil {

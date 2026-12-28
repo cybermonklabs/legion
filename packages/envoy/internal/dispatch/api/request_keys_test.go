@@ -22,8 +22,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -859,6 +861,44 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	}
 	if !committedAt(t, database, "edit-1") {
 		t.Fatal("the document edit committed, and its key is not marked committed")
+	}
+}
+
+func TestAKeyedEditWhoseCommitGetsNoAnswerIsStoredOnce(t *testing.T) {
+	t.Parallel()
+	through, answer := storetest.LosesCommitAnswer(t, storetest.Open(t))
+	documentClock := clocktest.New(time.Now())
+	handler, database, _ := newTestServer(t, testServerOptions{store: through, documentClock: documentClock})
+	createTestIssue(t, handler, "KEYS", "First of its project")
+	specced := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "KEYS", "title": "Specced", "spec": "before\n",
+	}, "alice")
+	artifactID := decodeBody[struct {
+		PrimaryArtifactID string `json:"primary_artifact_id"`
+	}](t, specced).PrimaryArtifactID
+	edit := func() *httptest.ResponseRecorder {
+		return keyedRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+			map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": "before after"}}}, "alice", "unanswered")
+	}
+	answer.Lose("insert into doc_updates")
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- edit() }()
+	testwait.Receive(t, "the edit's commit to leave", answer.Lost())
+	documentClock.Advance(10 * time.Second)
+
+	first := awaitResponse(t, answered)
+	if code, text := refusalOf(t, first); first.Code != http.StatusServiceUnavailable || code != "DOC_SERVICE_UNAVAILABLE" || text != docs.ErrCommitUnanswered.Error() {
+		t.Errorf("the edit whose commit got no answer: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE saying that it may be stored", first.Code, first.Body.String())
+	}
+	if !committedAt(t, database, "unanswered") {
+		t.Error("Postgres took the edit's commit, and its key is not marked committed")
+	}
+	again := edit()
+	if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
+		t.Errorf("the repeat under the same key: status=%d body=%s, want 409 %s", again.Code, again.Body.String(), contracts.IdempotencyKeyCommitted)
+	}
+	if stored := documentMarkdown(t, handler, artifactID); strings.Count(stored, "after") != 1 {
+		t.Errorf("the document after the repeat is %q, want the edit in it once", stored)
 	}
 }
 
