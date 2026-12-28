@@ -857,7 +857,8 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
   (today Listener, ListenerHost, Dispatch, and Host, which retires) can choose those bytes, by
-  writing a key of a bucket they write and direct-getting it with that reply; Measure can copy a
+  writing a key of a bucket they write and direct-getting it with that reply, as CatchupStore can
+  with `_read_service`, the one key of the presence bucket it reads; Measure can copy a
   listener lease message, with its headers, onto any captured subject; Daemon can have a
   notification it may pull stored, under the notification's own subject, in any stream that
   captures the pull's reply subject. OSSVFind can do the same with a notification its durable
@@ -1074,19 +1075,23 @@ either entry, as an entry of an unknown kind.
 ### Read service grants
 
 The read service answers the heartbeats of the sessions and stores their presences.
-Its one account has two entries, `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`, and one token signs in as both: the CONNECT user of each connection, `catchup-store` or `catchup-answer`, selects its entry and its grant.
-So the login that answers the sessions holds no right on a store, and the login that writes answers nobody.
+Its one account, a Kubernetes ServiceAccount, has two entries, `catchup-store/-/*=<account>` and `catchup-answer/-/*=<account>`, and one token signs in as both: the CONNECT user of each connection, `catchup-store` or `catchup-answer`, selects its entry and its grant.
+So the login that answers the sessions holds no right on a store, and the login that writes publishes on no session's address itself.
 The auth service ends each connection 600 seconds after its sign-in at the latest (`natsgrant.MailLoginLife`), and the same token signs in again.
 
 - `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
   It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
+  The server sends the answer to a request to whatever reply address the request names.
+  On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
 
 - `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
-  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and `_R_.>`, where the server takes the answer to a request that another account imports.
+  It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and nothing else, so the service works out the address of each answer itself.
 
 No static user that Envoy itself makes holds either grant.
 
-To go back to a release from before these kinds, stop the read service and take both entries out of `BROKER_NATS_SERVICES` before the auth service goes back: an earlier release refuses to start on either.
+An auth service from before these kinds refuses to start on either entry.
+To admit the read service, first bring the auth service to a release with these kinds, then add both entries to `BROKER_NATS_SERVICES`.
+To go back, stop the read service and take both entries out before the auth service goes back.
 
 ### Topology provisioning grant
 

@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
@@ -26,7 +28,7 @@ const (
 
 	catchupHeartbeat   = "envoy.catchup.v1.heartbeat.session.ses_a.context-a"
 	catchupReply       = "_INBOX_envoy.session.ses_a.context-a.catchup.reply"
-	catchupImportReply = natsgrant.ImportReplyPrefix + "example.reply"
+	catchupImportReply = "_R_.x"
 
 	presenceKey    = "$KV.envoy_presence.ses_a.a1"
 	readServiceKey = "$KV.envoy_presence._read_service"
@@ -93,9 +95,14 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 		ServiceToken: serviceTokens(map[string]platformToken{
 			catchupAccount: token(catchupAccount), listenerAccount: token(listenerAccount),
 			daemonAccount: token(daemonAccount), foreign: token(foreign),
+			measureAccount: {account: measureAccount, google: true, issued: now, expiry: now.Add(time.Hour)},
 		}),
 	}
 	both := catchupServices(t)
+	onGoogle := catchupLogins(t)
+	for i := range onGoogle {
+		onGoogle[i].Account = identity.Account{Kind: google.Kind, Address: measureAccount}
+	}
 	storeAlone, err := config.ParseNATSServices("catchup-store/-/*="+catchupAccount, boot.Settings{})
 	require.NoError(t, err)
 	refused := func(services []config.NATSService, account, user, label, reason string) {
@@ -111,6 +118,7 @@ func TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther(t *testing.T) {
 		for _, account := range []string{listenerAccount, daemonAccount, foreign} {
 			refused(both, account, user, labelServiceNotListed, "service not listed: "+account+" as user "+user)
 		}
+		refused(onGoogle, measureAccount, user, labelServiceNotListed, "service not listed: "+measureAccount+" as user "+user)
 	}
 	refused(both, catchupAccount, "service", labelServiceNotListed, "service not listed: "+catchupAccount)
 	for _, user := range []string{"stepdown", "capture-read", "hold-census"} {
@@ -211,7 +219,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		"$JS.ACK." + presenceStream + ".reader.1.1.1.1.0",
 		"notifications.agent.ses_a", "notifications.envoy.notice.ses_a",
 		"_INBOX.other.reply", "_INBOX_envoy.session.ses_a.context-a.reply", "_INBOX_envoy.session.ses_a.context-a.roles.reply",
-		natsgrant.CatchupStoreInbox + ".reply", catchupHeartbeat,
+		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
 	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, "envoy.catchup.v1.read.session.*.*", catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply"}
 	for _, row := range []struct {
@@ -237,7 +245,6 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 			require.NoError(t, hub.admin.PublishRequest(catchupHeartbeat, catchupReply, []byte("heartbeat")))
 			require.Equal(t, "answer", string(testwait.Receive(t, "the answer to a heartbeat", answers).Data))
 			require.NoError(t, login.LastError())
-			require.True(t, hub.publishes(t, login, catchupImportReply), "an answer to an imported heartbeat")
 
 			for _, subject := range refusedPublishes {
 				require.Equal(t, row.reaches, hub.publishes(t, login, subject), "a publish on %s", subject)
@@ -253,7 +260,7 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 	}
 }
 
-func TestTheStorageLoginWritesPresencesAndAnswersNoSession(t *testing.T) {
+func TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress(t *testing.T) {
 	t.Parallel()
 	refusedPublishes := []string{
 		catchupReply, catchupImportReply, "_INBOX_envoy.session.ses_a.context-a.roles.reply", "_INBOX.other.reply", catchupHeartbeat,
@@ -321,12 +328,15 @@ func TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain(t 
 	}, Decide)
 
 	daemon := connectService(t, url, hourLong(daemonAccount), "")
+	logins := map[string]*operatorConn{}
+	began := time.Now()
 	for user, credential := range map[string]func(natscred.TokenReader) (nats.Option, natscred.Keeper){
 		"catchup-store": natscred.CatchupStore, "catchup-answer": natscred.CatchupAnswer,
 	} {
 		option, _ := credential(hourLong(catchupAccount))
-		began := time.Now()
-		login := connectWith(t, url, option, "")
+		logins[user] = connectWith(t, url, option, "")
+	}
+	for user, login := range logins {
 		testwait.Receive(t, "the end of "+user+"'s connection", login.disconnected)
 		require.Less(t, time.Since(began), time.Minute, "%s's connection outlived its login", user)
 		testwait.Receive(t, user+"'s next connection", login.reconnected)

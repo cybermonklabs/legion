@@ -56,7 +56,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
-	return kind == NATSProofFrontier || kind == NATSCaptureRead
+	return kind == NATSProofFrontier || kind == NATSCaptureRead || kind == NATSCatchupStore || kind == NATSCatchupAnswer
 }
 
 func onlyOne(kind NATSServiceKind) bool {

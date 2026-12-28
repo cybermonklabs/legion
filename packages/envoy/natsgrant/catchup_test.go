@@ -22,7 +22,7 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		Subscribe: []string{"_INBOX_envoy._catchup_store.>"},
 	}, natsgrant.CatchupStore(), "CatchupStore()")
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX_envoy.session.*.*.catchup.>", "_R_.>"},
+		Publish:   []string{"_INBOX_envoy.session.*.*.catchup.>"},
 		Subscribe: []string{"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup"},
 	}, natsgrant.CatchupAnswer(), "CatchupAnswer()")
 }
@@ -51,7 +51,7 @@ func TestNoAnswerOfTheReadServiceReachesAStore(t *testing.T) {
 	}
 }
 
-func TestTheReadServicesStorageGrantAnswersNobody(t *testing.T) {
+func TestTheReadServicesStorageGrantPublishesOnNoReplyAddress(t *testing.T) {
 	t.Parallel()
 	grant := natsgrant.CatchupStore()
 	for _, answers := range []string{"_INBOX.>", "_INBOX_envoy.>", "_R_.>", "envoy.>"} {

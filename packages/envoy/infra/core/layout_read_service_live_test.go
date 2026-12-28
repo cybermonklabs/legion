@@ -33,25 +33,37 @@ func heartbeatSender(t *testing.T, account string) *rigStatic {
 	}}
 }
 
-func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
+func takesAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
 	t.Helper()
 	ctx := rigContext(t)
-	_, err := answering.QueueSubscribe(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue, func(m *natsgo.Msg) {
-		_ = m.Respond([]byte("answer to " + string(m.Data)))
-	})
+	heartbeats, err := answering.QueueSubscribeSync(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue)
 	require.NoError(t, err)
 	require.NoError(t, answering.FlushWithContext(ctx))
 
 	heartbeat, replies := heartbeatAddresses(t)
-	answers, err := sender.SubscribeSync(replies + ">")
-	require.NoError(t, err)
 	require.NoError(t, sender.PublishRequest(heartbeat, replies+"1", []byte("a heartbeat")))
 	require.NoError(t, sender.FlushWithContext(ctx))
 	require.NoError(t, sender.LastError(), "the server refused the sender")
-	answer, err := answers.NextMsgWithContext(ctx)
+	taken, err := heartbeats.NextMsgWithContext(ctx)
 	require.Empty(t, answering.errs.String(), "the server refused the answering login")
+	require.NoError(t, err, "the answering login took no heartbeat")
+	require.Equal(t, heartbeat, taken.Subject)
+	require.Equal(t, "a heartbeat", string(taken.Data))
+}
+
+func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
+	t.Helper()
+	ctx := rigContext(t)
+	_, replies := heartbeatAddresses(t)
+	answers, err := sender.SubscribeSync(replies + ">")
+	require.NoError(t, err)
+	takesAHeartbeat(t, sender, answering)
+	require.NoError(t, answering.Publish(replies+"1", []byte("an answer")))
+	require.NoError(t, answering.FlushWithContext(ctx))
+	require.NoError(t, answering.LastError(), "the server refused the answer")
+	answer, err := answers.NextMsgWithContext(ctx)
 	require.NoError(t, err, "the sender heard no answer")
-	require.Equal(t, "answer to a heartbeat", string(answer.Data))
+	require.Equal(t, "an answer", string(answer.Data))
 }
 
 func storesAPresence(t *testing.T, store, storage *natsgo.Conn) {
@@ -79,7 +91,7 @@ func TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout(t *te
 			require.NoError(t, err)
 			occupant := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
 			require.Equal(t, r.l.Place(occupant), r.s.account(t, answering.Conn))
-			answersAHeartbeat(t, static(t, r.s.url, sender.name, sender.seed).Conn, answering)
+			takesAHeartbeat(t, static(t, r.s.url, sender.name, sender.seed).Conn, answering)
 		})
 	}
 }

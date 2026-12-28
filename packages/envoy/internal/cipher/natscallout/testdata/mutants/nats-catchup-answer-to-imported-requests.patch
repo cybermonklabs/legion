@@ -1,0 +1,16 @@
+# nats-catchup-answer-to-imported-requests: the answering login's grant also publishes the server's own reply addresses, by which an answer goes wherever a caller from another account said.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -42,7 +42,7 @@
+ // of this kind takes a second copy of one. It makes no request, so it has no inbox.
+ func CatchupAnswer() Permissions {
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", "_R_.>"},
+ 		Subscribe: []string{CatchupHeartbeats + " " + CatchupQueue},
+ 	})
+ }

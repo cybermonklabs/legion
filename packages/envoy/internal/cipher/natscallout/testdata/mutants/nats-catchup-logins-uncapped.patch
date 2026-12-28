@@ -6,12 +6,12 @@
 # must fail: TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -507,7 +507,7 @@
- 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
+@@ -219,7 +219,7 @@
+ func longestLogin(kind config.NATSServiceKind) time.Duration {
+ 	switch kind {
+ 	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+-		return natsgrant.MailLoginLife
++		return longestServiceToken
+ 	default:
+ 		return longestServiceToken
  	}
- 	expires := caller.Expiry
--	if longest := began.Add(natsgrant.MailLoginLife); (entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer) && expires.After(longest) {
-+	if longest := began.Add(longestServiceToken); (entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer) && expires.After(longest) {
- 		expires = longest
- 	}
- 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)

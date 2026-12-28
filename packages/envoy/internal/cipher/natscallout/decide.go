@@ -216,6 +216,15 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 	}
 }
 
+func longestLogin(kind config.NATSServiceKind) time.Duration {
+	switch kind {
+	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+		return natsgrant.MailLoginLife
+	default:
+		return longestServiceToken
+	}
+}
+
 const operatorLife = 10 * time.Minute
 
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
@@ -507,7 +516,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
 	expires := caller.Expiry
-	if longest := began.Add(natsgrant.MailLoginLife); (entry.Kind == config.NATSCatchupStore || entry.Kind == config.NATSCatchupAnswer) && expires.After(longest) {
+	if longest := began.Add(longestLogin(entry.Kind)); expires.After(longest) {
 		expires = longest
 	}
 	decision, err := decideServiceEntry(ctx, deps, *entry, req.User, layout, expires)

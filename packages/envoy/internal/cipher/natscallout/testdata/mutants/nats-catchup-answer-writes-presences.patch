@@ -6,11 +6,12 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -47,6 +47,7 @@
- 		Publish: []string{
- 			native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",
- 			ImportReplyPrefix + ">",
-+			kvSubjects + native.PresenceBucket + ".>",
- 		},
+@@ -42,7 +42,7 @@
+ // of this kind takes a second copy of one. It makes no request, so it has no inbox.
+ func CatchupAnswer() Permissions {
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>"},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", kvSubjects + native.PresenceBucket + ".>"},
  		Subscribe: []string{CatchupHeartbeats + " " + CatchupQueue},
  	})
+ }

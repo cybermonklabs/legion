@@ -275,6 +275,7 @@ func TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount(t *testing
 			user + "/host-a/*=" + account:                             "names a machine id, which a " + user + "'s grant does not take",
 			user + "/-/-=" + account:                                  "scopes the read service to exchange projects",
 			user + "/-/PRIV=" + account:                               "must be <kind>/<machine id or ->/<scope>=<account>",
+			user + "/-/*=google:" + measureAccount:                    "must name a Kubernetes ServiceAccount",
 			user + "/-/*=" + account + " " + user + "/-/*=" + account: "both entries are asked for by the user \"" + user + "\"",
 		} {
 			_, err := ParseNATSServices(entry, noIssuers)
