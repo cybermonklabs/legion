@@ -130,6 +130,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"delivery.resume":           fieldNoChange,
 	"delivery.resume.stream_id": fieldNoChange,
 	"delivery.resume.seq":       fieldNoChange,
+	"delivery.wants_floor":      fieldNoChange,
 }
 
 func (d *listenerDeps) registrationMemorySize() int {

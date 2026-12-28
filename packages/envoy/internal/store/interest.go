@@ -150,8 +150,10 @@ type InterestPlan struct {
 	// included. A plan with none leaves the merge as it is. A row or a known-session record that
 	// still holds one, until the session's next registration, counts the session as no recipient
 	// for it (cmd/listener's recipientCounts).
-	LeftOut    []string
-	Revision   uint64
-	WasStopped bool
-	read       interestRead
+	LeftOut  []string
+	Revision uint64
+	// Stored reports that the bucket held a row of the session, one marked stopped or that this build
+	// cannot decode included. Revision does not say so: a removed row's marker has a revision too.
+	Stored bool
+	read   interestRead
 }

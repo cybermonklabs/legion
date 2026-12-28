@@ -156,6 +156,32 @@ func (m *sessionDelivery) heldUncaptured(sessionID string, requested []string, p
 	return uncaptured
 }
 
+func (d *listenerDeps) answerFloor(ctx context.Context, body listenerwire.SubscribeRequest, registered registeredSession, answer *listenerwire.SubscribeResponse) {
+	if !subscribeDelivery(body).WantsFloor || answer.Delivery == nil {
+		return
+	}
+	floor := registered.delivery.ackFloor
+	if registered.unchanged {
+		m := d.consumers
+		readCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
+		defer cancel()
+		streamID, _, settled, found, err := m.consumers.SettledPosition(readCtx, body.SessionID)
+		if err != nil {
+			m.logger.Warn("listener could not read the floor that a heartbeat asked for; it is answered without one",
+				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
+		}
+		if err != nil || !found || streamID != answer.Delivery.StreamID {
+			return
+		}
+		floor = settled
+	} else if registered.delivery.creating {
+		return
+	}
+	delivery := *answer.Delivery
+	delivery.AckFloor = &floor
+	answer.Delivery = &delivery
+}
+
 func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, projects []string, brokerToken bool, principal, machineID string, generation uint64, registered registeredSession, uncaptured map[string]struct{}) {
 	if !d.consumers.bindingHeld() {
 		return

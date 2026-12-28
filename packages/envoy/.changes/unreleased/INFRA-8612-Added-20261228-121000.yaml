@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A registration that sends `delivery.wants_floor` is answered `delivery.ack_floor`: the stream
+  sequence at or below which the listener owes the session no message. It stays below a message that
+  the session gave back. An answer without the field means that the floor is not known.
+time: 2026-12-28T12:10:00Z
+custom:
+  Issue: INFRA-8612

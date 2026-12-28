@@ -129,6 +129,7 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 // access facts, and Open the sets whose next message is still to be found. Settled are saved positions, which settle
 // the messages they span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind.
 // One of the stream's front counts as the session's position against the stream's first sequence, and settles nothing.
+// ConfirmedLosses are the losses of confirmed notices that a search from the place of an open set can still find.
 // Notices are those still to be confirmed.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
@@ -139,6 +140,7 @@ type KnownExpiry struct {
 	Open            []ExpiryOpenSet   `json:"open,omitempty"`
 	Settled         []ExpirySettled   `json:"settled,omitempty"`
 	Confirmed       []ExpiryKey       `json:"confirmed,omitempty"`
+	ConfirmedLosses []ExpiryKey       `json:"confirmed_losses,omitempty"`
 	Notices         []ExpiryKey       `json:"notices,omitempty"`
 	Reports         []ExpiryReport    `json:"reports,omitempty"`
 }

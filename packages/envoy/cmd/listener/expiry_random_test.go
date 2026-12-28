@@ -30,7 +30,7 @@ const (
 	expiryRandomMailed   = 3
 )
 
-var expiryRandomSeeds = []uint64{9, 10, 24, 32, 51, 55, 192, 239}
+var expiryRandomSeeds = []uint64{4, 9, 10, 24, 32, 51, 55, 192, 239}
 
 type randomMail struct {
 	sequence uint64
@@ -71,6 +71,7 @@ type randomListener struct {
 type randomSchedule struct {
 	t         *testing.T
 	rng       *rand.Rand
+	reaper    *rand.Rand
 	conn      *natsgo.Conn
 	js        natsgo.JetStreamContext
 	bucket    natsgo.KeyValue
@@ -94,7 +95,7 @@ func (s *randomSchedule) failHost(host *randomHost, format string, args ...any) 
 
 func newRandomSchedule(t *testing.T, seed uint64) *randomSchedule {
 	t.Helper()
-	s := &randomSchedule{t: t, rng: rand.New(rand.NewPCG(seed, 0)), now: time.Now().Add(walkedAge)}
+	s := &randomSchedule{t: t, rng: rand.New(rand.NewPCG(seed, 0)), reaper: rand.New(rand.NewPCG(seed, 1)), now: time.Now().Add(walkedAge)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the schedule of seed %d:\n%s", seed, strings.Join(s.steps, "\n"))
@@ -413,9 +414,12 @@ func (s *randomSchedule) read(listener *randomListener) {
 				}
 			}
 		}
-		through := finishes[host.id]
+		through, finished := finishes[host.id], map[uint64]bool{}
+		for _, mail := range host.mail {
+			finished[mail.sequence] = mail.settled
+		}
 		standIns[host.id] = startSessionStandIn(s.t, listener.rig.url, host.id, func(frame relayedFrame) []string {
-			if frame.seq <= through {
+			if frame.seq <= through || finished[frame.seq] {
 				return answerDone(frame)
 			}
 			return []string{bus.RelayReplyReceived}
@@ -478,6 +482,13 @@ func (s *randomSchedule) stop(listener *randomListener, host *randomHost) {
 	listener.rig.awaitNoConsumer(s.t, host.id)
 	host.live = false
 	s.caughtUp()
+	if s.reaper.IntN(2) != 0 {
+		s.logf("no reaper marks the row of %s, and its resume record is gone", host.id)
+		if err := s.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Subject: bus.SessionResumeSubject(host.id)}); err != nil {
+			s.t.Fatalf("remove the resume record of %s: %v", host.id, err)
+		}
+		return
+	}
 	reapFollowedSession(s.t, listener.rig.sessionConsumerRig, host.id)
 	follows := len(host.topics) > 0
 	row, _, err := listener.rig.harness.registry.RefreshAtLeader(testwait.Context(s.t), host.id)

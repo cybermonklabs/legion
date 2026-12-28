@@ -81,7 +81,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   An edge listener runs the retry by name and no sweep pass, and keeps no name for an observed delete, since shared listeners' passes and retries judge its sessions too.
   Before deleting a consumer the listener records its ack floor on `notifications.envoy.resume.<session id>`, a lane of the stream no consumer filter takes, so a session that comes back with no resume point of its own is created again there.
   The inactive threshold, which each listener derives at start as the record's life, one reap interval and one sweep interval, plus the margin `inactiveThresholdMargin` for the passes and retries a delete can take past its first interval (`bus.InactiveThresholdFor`, never below `bus.SessionConsumerInactiveThreshold`), is the server's backstop for a consumer no delete of the listener's removed; the server's removal records no resume floor, which only the listener's own delete records.
-  When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
+  When a session that has a stored interest row registers with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence, so it receives the retained messages on its topics (`store.InterestPlan.Stored`).
+  That holds whether or not the reaper has stopped the row, and for a row this build cannot decode: the server can remove a consumer while no listener runs, and the session can come back before the reaper's next pass.
+  The registration takes a row as missing only when the bucket's leader says so, since a copy that is behind can miss a stored row, and the consumer is created before the row's write would find that out.
+  Its plugin's delivery ledger drops the messages it had already handled.
+  A session with no stored row starts at the first message the stream holds on its own subjects, or at the stream's end.
 
 - A frame too large to publish: a frame carries the stored message's bytes under the relay's own headers, so a message stored with less room than those headers take cannot reach its session whole.
   When the session consumers' publish refuses a frame for its size (`bus.MessageTooLargeError`, from the bus's own check or from nats.go's refusal), the relay publishes a notice in the frame's place, under the frame's own headers and a reply subject of its own that maps to the frame (`noticeReply`), and goes on to the session's next message (`sessionRelays.publishFrame`, `publishTooLargeNotice` in `cmd/listener/relay_too_large.go`), so that message holds back none of the messages after it.
@@ -905,7 +909,7 @@ Done sequences are kept as sorted ranges, and two join one range only where they
 A done range goes once the consumer can no longer hand its messages back, which the record learns from the consumer's ack floor.
 Each consumer start of any of the relay's runs drops the ranges at or below the floor it read, and those of another stream.
 Within a pass, a full registration whose consumer call found the session's consumer standing hands the relay what that call read of it: when the server created it, its ack floor and the last sequence it delivered (`relayConsumerFloor`).
-A heartbeat on the unchanged path reads no consumer and hands none.
+A heartbeat on the unchanged path hands none, and reads its consumer only when it asks for the floor ("The floor an answer carries").
 So that the ranges stay bounded while heartbeats stay unchanged, the relay reads its own consumer once a stream's done ranges pass 256 (`relayDoneRangesBound`, about 4 KiB), at most once every 90 seconds (`relayFloorReadInterval`, the heartbeat), off the lock and on no registration's path, and hands that read on as a registration's would.
 A relay under the bound makes no such read.
 The relay takes that floor only for the consumer its latest start left standing, by creation time, since frames of a consumer created again since can still be queued for the pass, and keeps the first it took until a frame crosses it.
@@ -1132,6 +1136,14 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The rules are functions of the record alone (`internal/session/known_expiry_rule.go`), and the listener feeds them what it has read.
   `TestNoOrderOfEventsLosesALossOrTellsOneTwice` walks through every order of the events around two messages, with a restart, a stop, a lost access or a listener of another build, against a truth of its own.
 
+- **A loss that was confirmed while a search ran:** the search can have found the message before it left the stream, and under the facts of another build.
+  So the record keeps each confirmed loss while the sequence of an open set lies before it (`KnownExpiry.ConfirmedLosses`), and a search records no loss that is among them.
+  They are compared by stream and sequence alone, so another loss of the same facts is still told.
+  A search of the session that is recorded, however little it read, moves its sets up to the last message before the stream's first one, and with that the record drops them.
+  They can only gather while no search of the session can be recorded at all.
+  Then the record holds the last 64 of them, about 4 KB, and at worst a session hears of one of the older ones again.
+  A listener of a build without the field drops it from the record with its next write, and then the same can happen for each of them: a session can hear of a loss again, and no loss is hidden.
+
 - **How an open set finds its next message:** a search asks the stream's leader for the next message on each of the session's filters, up to 64 at once, always going on with the filters furthest behind (`sessionRelays.searchExpiry`).
   No cycle, registration, settling write or consumer's delete waits for it.
   At most four searches run at once on a listener, whatever began them (`expirySearchesAtOnce`), and the others wait their turn.
@@ -1141,7 +1153,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   No cycle has passed a message that is behind the place and that young, so the walk still comes to it; the hour is what the listener's clock can be off.
   A set closes once every filter is read through its next message, or to the end where it has none, since an older message can stand on another filter.
   The walk can have passed a message because an older one of the same facts was owed, and for the build that searches it can have other facts, so that no open set's search would look for it.
-  Behind the sequence of a set that another build opened, a search therefore also records the oldest unread message of each other set of facts, and it leaves out only what another build has recorded as owed.
+  Behind the sequence of a set that another build opened, a search therefore also records the oldest unread message of each other set of facts.
   That set keeps the other build's name, in its next owed message too, until a search has read every filter to its end.
   A try has 5 s for its reads (`expirySearchBudget`), and one that runs out moves the set's sequence on to the lowest that every filter is read through, so each try gets further and the record holds nothing more.
   Each cycle gives each open session one try, side by side with the others: the session's own listener while one runs it, and else the listener that walks.
@@ -1162,7 +1174,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **Notices with no loss behind them:** a session can be told once of a message whose `done` was lost before it was recorded, or came only after the message had left the stream.
   While the listener is still looking for a set's next message, it can tell such a gap once, and once more after each message that the session takes, for each set.
-  In a rolling deploy it can also tell a message twice: the listener that leaves is still searching, the new one gives the message other facts and tells its loss, and then the search records the same loss under the facts that it knows.
+  In the one deploy that replaces a listener which does not know the record's `confirmed_losses`, a session can also be told of a message twice, even if it has answered the message in between: two builds gave it different facts, the session confirmed its loss under the one, and a search that had found it before it left the stream then records the loss under the other.
 
 - **When an answer counts, and the second loss right at it:** an answer counts from the moment it is on the record, not from the moment the listener hears it.
   Where a set is open and the session was told of a loss of it, a message of the set that leaves the stream between the two is never told: the listener takes it as covered by that notice, though the session answered since.
@@ -1259,7 +1271,7 @@ A gap for a resume point below the stream's first sequence is told once for each
 To a client that confirms, the point counts as told only where the record keeps that notice (`sessionRelays.frontTold`): where the notice could not be kept, the answer tells no gap, and the next one does.
 The registration's own write of the session's entry records the resume point, its stream identity and sequence, whose gap the answer told.
 A later registration that sends the same resume point on the same stream, a heartbeat among them, is told no gap from it, and one with another resume point, or on another stream, is compared again.
-A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`).
+A heartbeat that the listener answers on its unchanged path reads no stream (`registerUnchanged`), unless it asks for the floor ("The floor an answer carries").
 Each listener holds the stream's identity and first sequence from the presence observer's read of the stream's state every 60 seconds ("The presence observer", `sessionDelivery.heldStream`), a read it makes apart from registrations and never on the unchanged path.
 The unchanged path compares the resume point plus 1 with that held first sequence and tells the gap once for each resume point, as the full path does, recording the told point in its one write of the session's entry (`heldResumeGap`).
 So when the stream's first sequence rises above a resume point plus 1, the point is told at the first heartbeat after the listener's next successful read: at most 150 seconds after the rise, while the reads succeed and the heartbeats come on time.
@@ -1310,6 +1322,21 @@ One is an unframed message deleted inside the stream, which moves neither the st
 The other is a removal at the stream's start that moved the reported floor of a session that sends no resume point.
 A purge stores each consumer's acknowledgement floor at the stream's first sequence less 1 (the purge's `writeStoreState` in nats-server), and the consumer's info reads that floor, so after a purge the floor plus 1 is the first sequence and the relay's start sees no gap.
 `checkAckFloor`'s correction of a consumer with nothing pending moves only the server's in-memory floor, so the info's floor stays where it was and the start still tells the gap.
+
+### The floor an answer carries
+
+A client that needs to know what the listener still owes it, as for a topic it no longer follows, sends `delivery.wants_floor` with its registration.
+The answer's `delivery.ack_floor` is then a sequence of the stream that `delivery.stream_id` names, and the listener owes the session no message at or below it (`listenerDeps.answerFloor`).
+
+- The session can give a message back and answer later ones.
+  The floor stays below the message given back until the session answers it, so a later frame proves nothing of an earlier one, and the floor does.
+- A full registration answers the floor that its own consumer call read, or the sequence before the start of a consumer it creates.
+- A heartbeat on the unchanged path reads the consumer, and the stream's identity before and after it (`bus.SessionConsumers.SettledPosition`), since a floor of one stream settles nothing on another.
+  The question moves no heartbeat to the full path, and the answer that the listener keeps from the last full registration carries no floor.
+- The field is absent when the client did not ask, when the read failed, when the session has no consumer, when its create had not landed at the answer, and when the consumer is on another stream than the answer names.
+  A failed read is logged at WARN and does not fail the heartbeat.
+  Absent means that the floor is not known, never that nothing is owed; `0` is a floor.
+- The floor is the last message settled, not the stream's end, so it does not rise while the session gets no messages.
 
 ### Consumers and restarts
 

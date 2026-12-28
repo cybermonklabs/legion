@@ -321,6 +321,8 @@ type SubscribeDelivery struct {
 	Resume       *SubscribeResume `json:"resume,omitempty"`
 	ConfirmsGap  bool             `json:"confirms_gap,omitempty"`
 	ConfirmedGap *GapKey          `json:"confirmed_gap,omitempty"`
+	// WantsFloor asks for the answer's AckFloor. A listener that does not know it ignores it.
+	WantsFloor bool `json:"wants_floor,omitempty"`
 }
 
 type SubscribeResume struct {
@@ -360,6 +362,10 @@ type DeliveryAnswer struct {
 	Gap           *bool   `json:"gap,omitempty"`
 	ConsumerStart uint64  `json:"consumer_start,omitempty"`
 	GapKey        *GapKey `json:"gap_key,omitempty"`
+	// AckFloor answers WantsFloor: the listener owes the session no message of StreamID at or below this
+	// sequence. It stays below a message that the session gave back, whatever later ones it answered.
+	// Absent says that the floor is not known, never that nothing is owed; 0 is a floor.
+	AckFloor *uint64 `json:"ack_floor,omitempty"`
 }
 
 type DeliveryRefusal struct {

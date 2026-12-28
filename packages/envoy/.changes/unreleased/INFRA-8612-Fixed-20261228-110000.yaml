@@ -4,6 +4,7 @@ body: |-
   it expires, also where the listener was upgraded in between, or its table of renamed repositories
   changed. Before, the listener could forget the second message in silence, since the new listener
   works out who may read a message in its own way.
+  It is also no longer told twice of one expired message during an upgrade, once each running listener has this change.
 time: 2026-12-28T11:00:00Z
 custom:
   Issue: INFRA-8612

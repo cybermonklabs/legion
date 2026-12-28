@@ -124,7 +124,7 @@ func (e *KnownExpiry) leftUnseen(set ExpiryOpenSet, first uint64) bool {
 // sequence through which each of the session's filters has been read, math.MaxUint64 where each was read to its end.
 // Behind mixed, the lowest place of a set that another build opened, the walk can have passed messages as covered whose
 // access facts are others now, so others holds the oldest unread message there of each access facts that is the next of
-// no set. What another build has recorded as owed is no find: its own end tells of it.
+// no set.
 type ExpirySearch struct {
 	Through  uint64
 	streamID string
@@ -132,7 +132,6 @@ type ExpirySearch struct {
 	next     []ExpiryCandidate
 	mixed    uint64
 	others   []ExpiryCandidate
-	owed     []ExpiryCandidate
 }
 
 // Search begins a try of the listener build for the sets that e has open on the stream at streamID.
@@ -145,11 +144,6 @@ func (e *KnownExpiry) Search(streamID, build string) *ExpirySearch {
 		search.sets = append(search.sets, set)
 		if set.Build != build {
 			search.mixed = min(search.mixed, set.Sequence)
-		}
-	}
-	for _, owed := range e.Owed {
-		if owed.Build != build {
-			search.owed = append(search.owed, owed)
 		}
 	}
 	search.next = make([]ExpiryCandidate, len(search.sets))
@@ -167,11 +161,6 @@ func (s *ExpirySearch) From() uint64 {
 
 // Find takes a stored message that the session has not read.
 func (s *ExpirySearch) Find(found ExpiryCandidate) {
-	if slices.ContainsFunc(s.owed, func(owed ExpiryCandidate) bool {
-		return owed.Key() == found.Key() && !owed.AccessFacts.Equal(found.AccessFacts)
-	}) {
-		return
-	}
 	for i, set := range s.sets {
 		if set.AccessFacts.Equal(found.AccessFacts) && found.Sequence > set.Sequence {
 			if s.next[i].Sequence == 0 || found.Sequence < s.next[i].Sequence {
@@ -241,7 +230,7 @@ func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bo
 			e.Owed = slices.DeleteFunc(e.Owed, func(owed ExpiryCandidate) bool {
 				return owed.Key() == next.Key() && owed.AccessFacts.Equal(next.AccessFacts)
 			})
-			if !e.Owes(next.Key()) {
+			if !e.Owes(next.Key()) && !slices.Contains(e.ConfirmedLosses, next.Key()) {
 				e.Lose(next)
 			}
 		} else if !set.Told && e.leftUnseen(set, read.First) {
@@ -285,6 +274,7 @@ func (e *KnownExpiry) EndSearch(search *ExpirySearch, read ExpiryRead) (again bo
 			}
 		}
 	}
+	e.keepConfirmedLosses()
 	return again
 }
 
@@ -472,6 +462,18 @@ func (e *KnownExpiry) Confirm(key ExpiryKey) {
 		e.keepConfirmed(told)
 	}
 	e.Reports = slices.Delete(e.Reports, at, at+1)
+	e.keepConfirmedLosses(report.Losses...)
+}
+
+const confirmedLossesKept = 64
+
+func (e *KnownExpiry) keepConfirmedLosses(confirmed ...ExpiryKey) {
+	kept := slices.DeleteFunc(append(e.ConfirmedLosses, confirmed...), func(loss ExpiryKey) bool {
+		return !slices.ContainsFunc(e.Open, func(set ExpiryOpenSet) bool {
+			return set.StreamID == loss.StreamID && set.Sequence < loss.Sequence
+		})
+	})
+	e.ConfirmedLosses = slices.Delete(kept, 0, max(len(kept)-confirmedLossesKept, 0))
 }
 
 func (e *KnownExpiry) reported(key ExpiryKey) bool {

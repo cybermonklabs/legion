@@ -48,15 +48,16 @@ func orderCandidate(set int, sequence, by uint8) ExpiryCandidate {
 }
 
 type orderRecord struct {
-	owed    [2]uint8
-	owedBy  [2]uint8
-	open    [2]uint8
-	openBy  [2]uint8
-	told    [2]bool
-	lost    [6]uint8
-	by      [6]uint8
-	reports uint8
-	settled [2]uint8
+	owed      [2]uint8
+	owedBy    [2]uint8
+	open      [2]uint8
+	openBy    [2]uint8
+	told      [2]bool
+	lost      [6]uint8
+	by        [6]uint8
+	reports   uint8
+	settled   [2]uint8
+	confirmed uint8
 }
 
 const (
@@ -99,6 +100,11 @@ func (r *orderRecord) expand() *KnownExpiry {
 		e.Lost = append(e.Lost, ExpiryCandidate{StreamID: key.StreamID, Sequence: key.Sequence, AccessFacts: orderFacts[loss/orderLossSet]})
 		if by := r.by[i]; by != 0 {
 			e.Reports[by-1].Losses = append(e.Reports[by-1].Losses, key)
+		}
+	}
+	for i := range uint8(ordersMost) {
+		if r.confirmed&(1<<i) != 0 {
+			e.ConfirmedLosses = append(e.ConfirmedLosses, orderKey(i+1))
 		}
 	}
 	if r.settled[1] != 0 {
@@ -155,6 +161,9 @@ func (w orderWalk) keep(s *orderState, e *KnownExpiry, first uint8) {
 	r.reports = uint8(len(e.Reports))
 	for _, settled := range e.Settled {
 		r.settled = [2]uint8{uint8(settled.FirstSequence), uint8(settled.Sequence)}
+	}
+	for _, confirmed := range e.ConfirmedLosses {
+		r.confirmed |= 1 << (confirmed.Sequence - 1)
 	}
 	s.record, s.causes, s.notice, s.shown, s.keys = r, causes, notice, shown, keys
 }
@@ -236,7 +245,6 @@ type orderSearch struct {
 	heard  uint8
 	place  [2]uint8
 	by     [2]uint8
-	owed   [2]uint8
 	build  uint8
 	beside bool
 	knew   uint8
@@ -270,16 +278,10 @@ func (w orderWalk) try(s *orderState, found orderFound) *ExpirySearch {
 				StreamID: ordersStream, Sequence: uint64(place) - 1, AccessFacts: orderFacts[set], Build: orderBuilds[s.search.by[set]],
 			})
 		}
-		if owed := s.search.owed[set]; owed != 0 {
-			record.Owed = append(record.Owed, orderCandidate(set, owed, 0))
-		}
 	}
 	try := record.Search(ordersStream, orderBuilds[s.search.build+1])
 	if !w.rule.marks {
 		try.mixed = 0
-	}
-	if !w.rule.skipsOwed {
-		try.owed = nil
 	}
 	for i := range w.layout {
 		if found.seen&(1<<i) != 0 {
@@ -301,7 +303,7 @@ func (w orderWalk) enough(s *orderState, found orderFound) uint8 {
 
 func (w orderWalk) next(s *orderState, found orderFound, set int) uint8 {
 	for i := int(s.search.place[set]) - 1; i < int(s.stored); i++ {
-		if found.seen&(1<<i) != 0 && w.setBy(i, s.search.build) == set && !w.skips(s, i) {
+		if found.seen&(1<<i) != 0 && w.setBy(i, s.search.build) == set {
 			return uint8(i + 1)
 		}
 	}
@@ -501,7 +503,6 @@ type orderRule struct {
 	ownKeys      bool
 	tellingReads bool
 	marks        bool
-	skipsOwed    bool
 }
 
 func orderRules() orderRule {
@@ -516,7 +517,6 @@ func orderRules() orderRule {
 		ownKeys:      true,
 		tellingReads: true,
 		marks:        true,
-		skipsOwed:    true,
 	}
 }
 
@@ -882,11 +882,6 @@ func (w orderWalk) apply(s *orderState, move orderMove) (excused [orderExcuses]b
 		from := max(uint8(s.record.expand().Search(ordersStream, orderBuilds[s.build+1]).From()), w.floor(s))
 		s.searching = true
 		s.search = orderSearch{from: from, front: max(s.front, from+1), stored: s.stored, place: s.record.open, by: s.record.openBy, build: s.build}
-		for set, by := range s.record.owedBy {
-			if by != s.build+1 {
-				s.search.owed[set] = s.record.owed[set]
-			}
-		}
 		for i, m := range s.messages {
 			if m.heard {
 				s.search.heard |= 1 << i
@@ -1047,11 +1042,6 @@ func (w orderWalk) normal(s *orderState) {
 			s.search.knew &^= 1 << i
 		}
 	}
-	for set, owed := range s.search.owed {
-		if owed < s.search.front && !pending {
-			s.search.owed[set] = 0
-		}
-	}
 }
 
 func (w orderWalk) passes(s *orderState, set int) bool {
@@ -1073,12 +1063,8 @@ func (w orderWalk) mixed(search *orderSearch) uint8 {
 	return lowest
 }
 
-func (w orderWalk) skips(s *orderState, i int) bool {
-	return w.rule.skipsOwed && s.search.owed[1-w.setBy(i, s.search.build)] == uint8(i+1)
-}
-
 func (w orderWalk) finds(s *orderState, i int) bool {
-	if !s.searching || !w.ours(i) || w.skips(s, i) {
+	if !s.searching || !w.ours(i) {
 		return false
 	}
 	place, mixed := s.search.place[w.setBy(i, s.search.build)], w.mixed(&s.search)
@@ -1242,7 +1228,6 @@ func (w orderWalk) write(s *orderState, reaches bool) (excused [orderExcuses]boo
 		try.Through = w.rule.through(orderThrough(found.read[0]), orderThrough(found.read[1]))
 		w.rule.endSearch(expiry, try, write.read())
 		w.keep(s, expiry, write.first)
-		w.toldBeside(s, &before)
 		w.searched(s, &before, write, found)
 		s.searching, s.search = false, orderSearch{}
 		return excused, ""
@@ -1335,18 +1320,6 @@ func (w orderWalk) searched(s, before *orderState, write orderWrite, found order
 	}
 }
 
-func (w orderWalk) toldBeside(s, before *orderState) {
-	for at, loss := range s.record.lost {
-		i := int(loss%orderLossAfter) - 1
-		if loss == 0 || loss&orderLossAfter != 0 || slices.Contains(before.record.lost[:], loss) {
-			continue
-		}
-		if before.search.beside && w.apart&(1<<i) != 0 && s.messages[i].notice == noticeNone {
-			s.causes[at] = causeLooking
-		}
-	}
-}
-
 func (w orderWalk) register(s *orderState, expiry *KnownExpiry, write orderWrite, reaches bool) (excused [orderExcuses]bool, fault string) {
 	confirmed := uint8(0)
 	if write.event == eventReadConfirm {
@@ -1415,7 +1388,7 @@ func (w orderWalk) show(s *orderState, report *ExpiryReport, again bool) (excuse
 		}
 		told[loss/orderLossSet] = true
 		names := loss % orderLossAfter
-		if loss&orderLossAfter != 0 || s.causes[at] == causeLooking {
+		if loss&orderLossAfter != 0 {
 			names = s.causes[at]
 		}
 		if names > ordersMost {
@@ -1423,8 +1396,6 @@ func (w orderWalk) show(s *orderState, report *ExpiryReport, again bool) (excuse
 			continue
 		}
 		switch m := &s.messages[names-1]; {
-		case m.notice == noticeNone && loss&orderLossAfter != 0 && m.judged == 3:
-			excused[excusedLooking] = true
 		case m.notice == noticeNone, m.recorded:
 		case !m.has:
 			due = true
@@ -2051,8 +2022,25 @@ var orderBuildControls = []struct {
 				}
 			}
 		}},
-	{"a search finds what another build has recorded as owed", orderBounds{builds: 1}, []uint8{orderSetA, orderSetB}, 0b10, nil,
-		func(rule *orderRule) { rule.skipsOwed = false }},
+	{"a search records a loss that the session has confirmed", orderBounds{builds: 1}, []uint8{orderSetA, orderSetA}, 0b10, nil, func(rule *orderRule) {
+		rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+			e.ConfirmedLosses = nil
+			return e.EndSearch(search, read)
+		}
+	}},
+	{"a confirmed loss hides a loss at another sequence", orderBounds{}, []uint8{orderSetA, orderSetB, orderSetA}, 0,
+		orderPassed(3, orderMove{event: eventReadPass, arg: 2}, orderMove{event: eventWalkCopy}, orderMove{event: eventAnswer, arg: 1},
+			orderMove{event: eventReadAnswer, arg: 1}, orderMove{event: eventSearch}),
+		func(rule *orderRule) {
+			rule.endSearch = func(e *KnownExpiry, search *ExpirySearch, read ExpiryRead) bool {
+				if len(e.ConfirmedLosses) > 0 {
+					for _, next := range search.next {
+						e.ConfirmedLosses = append(e.ConfirmedLosses, next.Key())
+					}
+				}
+				return e.EndSearch(search, read)
+			}
+		}},
 	{"a search looks behind each place, whichever build opened it", orderBounds{restarts: 1, stops: 1}, []uint8{orderSetA, orderSetB}, 0,
 		orderPassed(2, orderMove{event: eventReadPass, arg: 2}, orderMove{event: eventAnswer, arg: 2}, orderMove{event: eventReadAnswer, arg: 2}),
 		func(rule *orderRule) { rule.marks = false }},

@@ -97,14 +97,15 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			private := ExpiryAccessFacts{Projects: []string{"PRIV"}}
 			expiry := KnownExpiry{
 				StreamID: "stream-a", RegisteredAfter: 7,
-				Follows:   []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
-				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private}},
-				Lost:      []ExpiryCandidate{lost},
-				Open:      []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, Told: true, AccessFacts: private}},
-				Settled:   []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
-				Confirmed: []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
-				Notices:   []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
-				Reports:   []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
+				Follows:         []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
+				Owed:            []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private}},
+				Lost:            []ExpiryCandidate{lost},
+				Open:            []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, Told: true, AccessFacts: private}},
+				Settled:         []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},
+				Confirmed:       []ExpiryKey{{StreamID: FrontKeyStream("stream-a"), Sequence: 2}},
+				ConfirmedLosses: []ExpiryKey{{StreamID: "stream-a", Sequence: 49}},
+				Notices:         []ExpiryKey{{StreamID: DamagedRecordStream, Sequence: 9}},
+				Reports:         []ExpiryReport{{Key: lost.Key(), Losses: []ExpiryKey{lost.Key()}}},
 			}
 			unknown := map[string]json.RawMessage{"of_a_newer_build": json.RawMessage(`{"kept":true}`)}
 			registered := func(sessionID, principal string) KnownSession {
@@ -224,6 +225,94 @@ func TestAnAnswerCountsFromItsPlaceOnTheRecord(t *testing.T) {
 				t.Fatalf("the second message's loss is told: %t, want %t, and the record holds %+v, want no open set", told, row.told, expiry)
 			}
 		})
+	}
+}
+
+func TestASearchRecordsNoLossThatTheSessionHasConfirmed(t *testing.T) {
+	t.Parallel()
+	const stream = "stream-a"
+	message := func(sequence uint64, project, build string) ExpiryCandidate {
+		return ExpiryCandidate{StreamID: stream, Sequence: sequence, AccessFacts: ExpiryAccessFacts{Projects: []string{project}}, Build: build}
+	}
+	gone := func(through uint64) ExpiryRead {
+		return ExpiryRead{
+			StreamID: stream, First: through + 1,
+			Missing:  func(sequence uint64) bool { return sequence <= through },
+			Answered: func(uint64) bool { return false },
+		}
+	}
+	permits := func(ExpiryAccessFacts) bool { return true }
+	for _, row := range []struct {
+		name  string
+		finds uint64
+		wrote func(e *KnownExpiry)
+		told  []ExpiryKey
+	}{
+		{"the loss that was confirmed", 2, func(*KnownExpiry) {}, nil},
+		{"a later loss of the same access facts", 3, func(*KnownExpiry) {}, []ExpiryKey{{StreamID: stream, Sequence: 3}}},
+		{"the confirmed loss, once a build that does not know the field wrote the record", 2, func(e *KnownExpiry) { e.ConfirmedLosses = nil },
+			[]ExpiryKey{{StreamID: stream, Sequence: 2}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			expiry := &KnownExpiry{StreamID: stream}
+			expiry.Owe(message(1, "A", "old"))
+			expiry.Answer(ExpiryKey{StreamID: stream, Sequence: 1}, stream, 1)
+			search := expiry.Search(stream, "old")
+			search.Find(message(row.finds, "A", "old"))
+			expiry.Pass(message(2, "B", "new"))
+			expiry.Reconcile(gone(2))
+			first, _ := expiry.Report(permits, ExpiryReportKey(1))
+			if want := []ExpiryKey{{StreamID: stream, Sequence: 2}}; first == nil || !slices.Equal(first.Losses, want) {
+				t.Fatalf("UNKNOWN: the first notice is %+v, want one for %v", first, want)
+			}
+			expiry.Confirm(first.Key)
+			row.wrote(expiry)
+			expiry.EndSearch(search, gone(row.finds))
+			var told []ExpiryKey
+			if second, _ := expiry.Report(permits, ExpiryReportKey(2)); second != nil {
+				told = second.Losses
+			}
+			if !slices.Equal(told, row.told) {
+				t.Errorf("once the search of the build before ends, the session is told of %v, want %v", told, row.told)
+			}
+			if len(expiry.ConfirmedLosses) > 0 {
+				t.Errorf("the search has read past each confirmed loss, and the record still holds %v", expiry.ConfirmedLosses)
+			}
+		})
+	}
+}
+
+func TestTheConfirmedLossesOfARecordStayFewWhileNoSearchEnds(t *testing.T) {
+	t.Parallel()
+	const stream, losses = "stream-a", 1000
+	permits := func(ExpiryAccessFacts) bool { return true }
+	expiry := &KnownExpiry{StreamID: stream, Open: []ExpiryOpenSet{{StreamID: stream, Sequence: 1, AccessFacts: ExpiryAccessFacts{Projects: []string{"A"}}}}}
+	most := 0
+	for sequence := uint64(2); sequence < 2+losses; sequence++ {
+		expiry.Lose(ExpiryCandidate{StreamID: stream, Sequence: sequence})
+		report, _ := expiry.Report(permits, ExpiryReportKey(sequence))
+		if report == nil {
+			t.Fatalf("UNKNOWN: the loss of %d is not told", sequence)
+		}
+		expiry.Confirm(report.Key)
+		if last := (ExpiryKey{StreamID: stream, Sequence: sequence}); !slices.Contains(expiry.ConfirmedLosses, last) {
+			t.Fatalf("a set is open at 1, and the record %v does not hold the loss of %d, which was confirmed last", expiry.ConfirmedLosses, sequence)
+		}
+		value, err := json.Marshal(expiry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		most = max(most, len(value))
+	}
+	if held := len(expiry.ConfirmedLosses); held > confirmedLossesKept || most > 4096 {
+		t.Errorf("after %d confirmed losses the record holds %d of them, and it was up to %d bytes long; want at most %d and 4096", losses, held, most, confirmedLossesKept)
+	}
+	search := expiry.Search(stream, "")
+	search.Through = 1
+	expiry.EndSearch(search, ExpiryRead{StreamID: stream, First: 2 + losses, Missing: func(uint64) bool { return true }, Answered: func(uint64) bool { return false }})
+	if len(expiry.ConfirmedLosses) > 0 {
+		t.Errorf("a try that read nothing new has ended behind all of them, and the record still holds %v", expiry.ConfirmedLosses)
 	}
 }
 
