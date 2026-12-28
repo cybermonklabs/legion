@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -298,60 +299,67 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 	return b.String()
 }
 
+func searchHits(t *testing.T, handler http.Handler, values url.Values) []string {
+	t.Helper()
+	var hits []string
+	for _, result := range searchResponse(t, handler, values.Encode()).Results {
+		hits = append(hits, result.Kind+"/"+result.ID)
+	}
+	return hits
+}
+
 func TestIssuesWhoseTitlesHoldTheQuerysWordsLeadFullSearch(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler := newTestHandler(t)
 	const query = "quillfeather lantern rota"
-	host := createSearchIssue(t, handler, "LEADS", "Weekly crew log", "Nothing of note.")
+	host := createInteractionIssue(t, handler, "LEADS", "Weekly crew log", "Nothing of note.").Key
 	for range 6 {
 		searchComment(t, handler, host, "alice", query+", "+query+".")
 	}
-	finished := createSearchIssue(t, handler, "LEADS", "Quillfeather lantern rota", "The "+query+" of the north quay.")
-	open := createSearchIssue(t, handler, "LEADS", "Rota/lantern plan", "Who trims each quillfeather wick, by week, on the south quay.")
-	oneWord := createSearchIssue(t, handler, "LEADS", "Quillfeather ledger", "The "+query+", the "+query+" and the "+query+".")
-	if _, err := database.Pool.Exec(t.Context(), "update issues set status = 'done' where key = $1", finished); err != nil {
-		t.Fatalf("finish %s: %v", finished, err)
-	}
-	read := func(t *testing.T, q, mode string, more url.Values) []string {
-		t.Helper()
-		values := url.Values{"q": {q}, "keywords_only": {mode}}
-		for name, value := range more {
-			values[name] = value
-		}
-		var hits []string
-		for _, result := range searchResponse(t, handler, values.Encode()).Results {
-			hits = append(hits, result.Kind+"/"+result.ID)
-		}
-		return hits
-	}
+	every := createSearchIssue(t, handler, "LEADS", "Quillfeather lantern rota", "The "+query+" of the north quay.")
+	most := createSearchIssue(t, handler, "LEADS", "Rota/lantern plan", "Who trims each quillfeather wick, by week, on the south quay.")
+	first := createSearchIssue(t, handler, "LEADS", "Quillfeather ledger", "Who keeps the ledger, by week, on the west quay.")
 	for _, mode := range []string{"true", "false"} {
-		hits := read(t, query, mode, nil)
-		if len(hits) < 4 {
-			t.Fatalf("keywords_only=%s: the page is %v; want the issues and the comments", mode, hits)
+		hits := searchHits(t, handler, url.Values{"q": {query}, "keywords_only": {mode}})
+		if want := []string{"issue/" + every, "issue/" + most}; len(hits) < 4 || !slices.Equal(hits[:2], want) || !strings.HasPrefix(hits[2], "comment/") {
+			t.Fatalf("keywords_only=%s: the page is %v; want %v, whose titles hold two words of the three or more, and then a comment", mode, hits, want)
 		}
-		leads := slices.Sorted(slices.Values(hits[:2]))
-		if want := slices.Sorted(slices.Values([]string{"issue/" + finished, "issue/" + open})); !slices.Equal(leads, want) {
-			t.Errorf("keywords_only=%s: the page is %v; want it to start with %v, whose titles hold two words of the three or more", mode, hits, want)
+		excluding := searchHits(t, handler, url.Values{"q": {query + ` -zeppelin -"hot air" -balloon`}, "keywords_only": {mode}})
+		if len(excluding) == 0 || excluding[0] != "issue/"+every {
+			t.Errorf("keywords_only=%s: with three words excluded the page is %v; want %s first, since excluded words are none of the words a title should hold", mode, excluding, every)
 		}
-		if hits[2] == "issue/"+oneWord {
-			t.Errorf("keywords_only=%s: the page is %v; want %s, whose title holds one word of the three, left where its score puts it, below the comments", mode, hits, oneWord)
+		if slices.Index(hits, "issue/"+first) < 0 {
+			t.Fatalf("keywords_only=%s: the page is %v; want %s on it, whose title holds only the query's first word", mode, hits, first)
 		}
-		for offset := range 4 {
-			one := read(t, query, mode, url.Values{"limit": {"1"}, "offset": {strconv.Itoa(offset)}})
+		for offset := range len(hits) {
+			one := searchHits(t, handler, url.Values{"q": {query}, "keywords_only": {mode}, "limit": {"1"}, "offset": {strconv.Itoa(offset)}})
 			if !slices.Equal(one, hits[offset:offset+1]) {
 				t.Errorf("keywords_only=%s: the page of one hit at offset %d is %v; want %s, the whole page's hit there", mode, offset, one, hits[offset])
 			}
 		}
-		if named := read(t, oneWord+" lantern rota", mode, nil); named[0] != "issue/"+oneWord || named[1] == "issue/"+finished || named[1] == "issue/"+open {
-			t.Errorf("keywords_only=%s: a query naming %s answers %v; want that issue first and no other issue raised", mode, oneWord, named)
-		}
+	}
+}
+
+func TestAQueryThatNamesAnIssueRaisesNoOtherIssue(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	const words = "brass sextant locker rota harbour crew"
+	named := createInteractionIssue(t, handler, "NAMES", "Weekly log", "Nothing of note.").Key
+	other := createSearchIssue(t, handler, "NAMES", "Brass sextant locker rota harbour crew", "Nothing of note.")
+	query := named + " " + words
+	for range 4 {
+		searchComment(t, handler, named, "alice", query+", "+query+".")
+	}
+	hits := searchHits(t, handler, url.Values{"q": {query}})
+	if len(hits) < 3 || hits[0] != "issue/"+named || !strings.HasPrefix(hits[1], "comment/") {
+		t.Errorf("the page is %v; want %s, which the query names, and then its comment, not %s", hits, named, other)
 	}
 }
 
 func TestAnOpenIssueLeadsAFinishedOneThatMatchesAsWell(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	open := createSearchIssue(t, handler, "LIFTS", "Ropemaker survey", "Notes of the quay.")
+	open := createInteractionIssue(t, handler, "LIFTS", "Ropemaker survey", "Notes of the quay.").Key
 	finished := createSearchIssue(t, handler, "LIFTS", "Ropemaker survey", "Notes of the quay.")
 	if keys := searchIssueKeys(searchResponse(t, handler, "q=ropemaker+survey")); !slices.Equal(keys, []string{finished, open}) {
 		t.Fatalf("with both open the issues are %v; want the newer %s first, so that finishing it decides the order below", keys, finished)

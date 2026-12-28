@@ -149,6 +149,36 @@ test("a search term lists marked document, comment, ask, and issue-title results
   }
 });
 
+test("the issue whose title holds most of the query's words leads the palette above comments that repeat every word", async ({
+  browser,
+}) => {
+  const query = "sextant locker rota";
+  await createProject({ key: "CORE", name: "Core" });
+  const crewLog = await createIssue({ project: "CORE", title: "Weekly crew log" });
+  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday"]) {
+    const comment = await createComment(crewLog.key, { body: `${day}: ${query}, ${query}.` });
+    await searchable(query, "comment", comment.id);
+  }
+  const plan = await createIssue({
+    project: "CORE",
+    spec: "Who checks each sextant, by week, on the south quay.",
+    title: "Locker/rota plan",
+  });
+  await searchable(query, "issue", plan.key);
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await openSearchFromRail(page, false);
+    await page.getByRole("combobox", { name: "Search" }).fill(query);
+    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option");
+    await expect(options).toHaveCount(6);
+    await expect(options.first()).toHaveAttribute("id", `search-option-issue-${plan.key}`);
+  } finally {
+    await context.close();
+  }
+});
+
 test("an ask hit says whether it is answered, and an answered one shows its latest answer, who gave it and the options chosen", async ({
   browser,
 }) => {
