@@ -127,18 +127,17 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 						t.Fatal("the mounted settings read produced no observed request SQL")
 					}
 					ctx = store.WithRequestViewerObserverForTest(ctx, nil)
-					requireRawHidden := func(q store.Queryer) {
+					// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
+					requireClosedToPool := func() {
 						t.Helper()
-						var role string
-						var count int
-						if err := q.QueryRow(ctx, `select current_user::text, (select count(*) from delivery_settings)`).Scan(&role, &count); err != nil {
-							t.Fatalf("read the restored request role and raw settings: %v", err)
-						}
-						if role != store.RequestRole || count != 0 {
-							t.Fatalf("raw settings as %s: role=%q rows=%d, want %s and no rows", reader.login, role, count, store.RequestRole)
+						if err := pgx.BeginFunc(ctx, served.deps.Store.Pool, func(tx pgx.Tx) error {
+							requireClosedToRequest(t, ctx, tx, "delivery_settings")
+							return nil
+						}); err != nil {
+							t.Fatalf("read the settings table as %s: %v", reader.login, err)
 						}
 					}
-					requireRawHidden(served.deps.Store.Pool)
+					requireClosedToPool()
 					tx, err := served.deps.Store.Pool.Begin(ctx)
 					expectedProjects := "PUB"
 					if reader.full && (!private || reader.control) {
@@ -149,7 +148,7 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					}
 					defer tx.Rollback(context.WithoutCancel(ctx))
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
-					requireRawHidden(tx)
+					requireClosedToRequest(t, ctx, tx, "delivery_settings")
 					undeclared := store.WithOwnerRules(ctx, route.Method+" "+route.Pattern, nil)
 					if _, err := delivery.GetSettings(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 						t.Fatalf("undeclared settings read = %v, want ErrOwnerRuleNotDeclared", err)
@@ -165,12 +164,12 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					if err != nil || settings.DeployRepo != "example/settings-production" {
 						t.Fatalf("declared settings read = %+v (%v), want the seeded settings", settings, err)
 					}
-					requireRawHidden(tx)
+					requireClosedToRequest(t, ctx, tx, "delivery_settings")
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatal(err)
 					}
-					requireRawHidden(served.deps.Store.Pool)
+					requireClosedToPool()
 					observation.requireDeclared(t, route, ownerReads, reader.login, false)
 				})
 			}

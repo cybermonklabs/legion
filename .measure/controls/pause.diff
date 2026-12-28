@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go
++++ b/packages/envoy/internal/dispatch/api/delivery_live_hub_worker.go
+@@ -199,7 +199,7 @@
+ 		if !view.dirty {
+ 			view.dirty, view.firstDirty, view.cause = true, now, cause
+ 		}
+-		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
++		view.lastDirty = now
+ 		view.countMark(deliveryMarkRetry)
+ 	default:
+ 		if g.epoch != epoch {

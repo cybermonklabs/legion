@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -512,10 +514,19 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 	if _, err := delivery.GetSettings(ctx, requests.Pool); err != nil {
 		t.Fatalf("declared configured settings read: %v", err)
 	}
-	var role string
+	// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
+	if err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		requireClosedToRequest(t, ctx, tx, "delivery_settings")
+		return nil
+	}); err != nil {
+		t.Fatalf("read the settings table as a request: %v", err)
+	}
+	seedExec(t, f.database, "open the settings table", `alter table delivery_settings disable row level security`)
+	seedExec(t, f.database, "grant the settings table", `grant select on delivery_settings to dispatch_app`)
+	probe, _ := storetest.WithOwnRequestStatements(ctx)
 	var rows int
-	if err := requests.Pool.QueryRow(ctx, `select current_user::text, (select count(*) from delivery_settings)`).Scan(&role, &rows); err != nil || role != store.RequestRole || rows != 0 {
-		t.Fatalf("settings read left role=%q raw rows=%d (%v), want dispatch_app and zero rows", role, rows, err)
+	if err := requests.Pool.QueryRow(probe, `select count(*) from delivery_settings`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("with the settings table open a request reads %d rows (%v), want the one row that the refusal hid", rows, err)
 	}
 }
 

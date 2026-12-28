@@ -39,6 +39,8 @@ type deliverySubscription struct {
 
 const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
 
+const unreadLiveViewMessage = "this live view could not be read; it is read again until it can be"
+
 func callerIsRestricted(caller model.Actor) bool {
 	return caller.Viewer != nil && caller.Viewer.Restricted
 }
@@ -253,6 +255,7 @@ type deliverySub struct {
 	needsSnapshot bool
 	needsVerdict  bool
 	told          bool
+	toldUnread    bool
 	readerEpoch   <-chan struct{}
 	rereadAt      time.Time
 	snapshotEpoch <-chan struct{}
