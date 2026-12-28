@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The meaning vector prewarm runs in each process with an embedder once the `meaning_vectors` fill
+  The meaning vector prewarm runs in each worker process with an embedder once the `meaning_vectors` fill
   is done, whatever `DISPATCH_MEANING_VECTOR_ARMS` says, so a deployment's graphs are recorded warm
   before it turns the arms on. It records each graph warm in `meaning_vectors_residency`, now keyed
   by the graph (migration `20261223070100`), once it has read the whole of the graph's set in the

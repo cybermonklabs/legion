@@ -345,15 +345,3 @@ func newKeepWarmTarget(cfg embedderConfig, primary embed.Embedder) *embed.AzureC
 	}
 	return client.ForDeployment(cfg.KeepWarmDeployment)
 }
-
-func startKeepWarm(ctx context.Context, c embed.KeepWarmClock, interval time.Duration, target *embed.AzureClient) (wait func()) {
-	if target == nil {
-		return func() {}
-	}
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		embed.KeepWarm(ctx, c, interval, target, slog.Default())
-	}()
-	return func() { <-stopped }
-}

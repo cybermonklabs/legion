@@ -8,7 +8,7 @@ body: |-
   ef_construction 64, in place of one graph of every kind: the issue, ask-part and message-block
   graphs over `embedding_prefix`, partial on their kind, and the document- and comment-block graphs
   over `document_bits` and `comment_bits` with no predicate, so no other index build waits for
-  their hours-long builds. Each process drops the old `<partition>_hnsw` once it serves. A search's
+  their hours-long builds. Each worker process drops the old `<partition>_hnsw` once it serves. A search's
   meaning arms, at the present and, for issues, asks and messages, at a past time, run as a queue of
   small statements on its own connection and up to four helper connections (one for a search of one
   project) that import its snapshot, at a past time through `store.Pool.BeginImportAtCut`. Each

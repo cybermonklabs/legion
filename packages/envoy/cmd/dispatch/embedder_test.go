@@ -293,12 +293,12 @@ func TestTheHedgeDeploymentTakesAQuerysSecondCall(t *testing.T) {
 	}
 }
 
-// The keep-warm runs from the command (startKeepWarm), on the clock it is given, only while
-// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and calls the one deployment
+// The command has a client to keep warm (newKeepWarmTarget) only while
+// DISPATCH_EMBED_KEEP_WARM_INTERVAL is on, and the keep-warm calls the one deployment
 // DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT names, once each interval the endpoint's host goes with no
 // call: in warm-same the primary's, and in warm-other the hedge deployment's, the other deployment
-// of the two never called. Off, the default, it arms nothing, the stand-in has no call however far
-// the clock moves, and its wait returns at once; on, its wait returns once its context ends. It is
+// of the two never called. Off, the default, there is no client, and the command starts nothing
+// (TestServerKeepWarmLifecycle). It returns once its context ends. It is
 // handed the client alone, nothing of the API, so its calls are in no search record and hold no
 // meaning slot. That a failed call holds the next off for a full interval, and that any other call
 // to the host restarts the interval, embed.KeepWarm's own tests show.
@@ -339,17 +339,18 @@ func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
 			fake := clocktest.New(start)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			wait := startKeepWarm(ctx, fake, cfg.KeepWarmInterval, newKeepWarmTarget(cfg, primary))
+			target := newKeepWarmTarget(cfg, primary)
 			if tc.want == "" {
-				testwait.Returns(t, "the wait of a keep-warm that is off to return at once", wait)
-				for range 20 {
-					fake.Advance(interval)
-				}
-				if armed := fake.Armed(); len(armed) != 0 || len(called) != 0 {
-					t.Fatalf("with the keep-warm off, the clock holds the waits %v and the stand-in had %d calls, want none of either", armed, len(called))
+				if target != nil {
+					t.Fatal("with the keep-warm off, the command has a client to keep warm, want none")
 				}
 				return
 			}
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				embed.KeepWarm(ctx, fake, cfg.KeepWarmInterval, target, slog.Default())
+			}()
 			for round := 1; round <= 2; round++ {
 				due := start.Add(time.Duration(round) * interval)
 				fake.AwaitArmedAt(t, "the keep-warm's wait for an idle interval", due)
@@ -363,7 +364,7 @@ func TestTheKeepWarmCallsItsOneNamedDeploymentOnlyWhileItIsOn(t *testing.T) {
 				t.Errorf("over two idle intervals the stand-in had %d calls beside one keep-warm call each, want none", len(called))
 			}
 			cancel()
-			testwait.Returns(t, "the keep-warm to return once its context ended", wait)
+			testwait.Receive(t, "the keep-warm to return once its context ended", stopped)
 		})
 	}
 }
