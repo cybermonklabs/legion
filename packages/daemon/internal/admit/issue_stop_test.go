@@ -264,6 +264,15 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 					}
 				}
 				leaf := issue(t, rig.pool, closedLeaf)
+				// The leaf's change carries a task commit no merge contains yet, so the controller's own done
+				// keeps it verifying here while Dispatch shows it done (workflow/engine_dispatch.go:101-110).
+				inTx(t, rig.pool, func(tx pgx.Tx) {
+					const head = "9999999999999999999999999999999999999999"
+					if _, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
+						values ($1, $2, 'unmerged_head', $3, $4, $5, $2, $5)`, closedLeaf, int64(leaf.Generation), "task t passed at "+head, head, fixedNow); err != nil {
+						t.Fatalf("seed the carried unmerged head of %s: %v", closedLeaf, err)
+					}
+				})
 				rig.applyEvent("closed-by-the-controller", intake.DispatchIssue{Key: closedLeaf, ResolvedRepo: leaf.Repo, Seq: leaf.LastDispatchSeq + 1,
 					Type: "issue.closed", Status: record.DoneStatus, Title: leaf.Title, Rank: leaf.Rank, Parent: ownerChild, ActorSession: "ses-controller",
 					StatusRole: claim.RoleController, StatusChanged: true})

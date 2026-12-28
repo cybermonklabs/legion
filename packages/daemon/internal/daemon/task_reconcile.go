@@ -952,6 +952,18 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var targets, walked, joined []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
+	if stop && change.Parked {
+		// A park of an issue whose run ended at its close holds nothing here: the workflow records only
+		// Dispatch's status (workflow.ClosedHere), and each open issue beneath takes its own notice.
+		closed, err := store.ReadOnly(ctx, q.work.pool, "read whether a parked issue was closed here", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			issue, err := q.work.records.Issue(ctx, tx, hint.Issue)
+			return issue != nil && workflow.ClosedHere(*issue), err
+		})
+		if err != nil {
+			return false, err
+		}
+		stop = !closed
+	}
 	if stop {
 		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, hint.Event)
 		if err != nil {

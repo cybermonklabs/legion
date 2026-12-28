@@ -37,8 +37,20 @@ func (e *Engine) leaveHolding(ctx context.Context, tx pgx.Tx, issue record.Issue
 		cause = record.StopLabelRemoved
 	}
 	in := record.StopInput{Issue: issue.Key, By: issue.Key, Cause: cause, BySeq: seq}
-	if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
-		return err
+	if status == labelRemovedLeave {
+		// A label removal leaves the status Dispatch shows as it is. R36's receipt rule excludes an issue
+		// Dispatch shows done, so such an issue (a root that lingers at done) takes no claim and no mark
+		// of its own stop, and the stop still reaches the open issues beneath it.
+		reaches, err := e.stopReaches(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		in.SparesIssue = !reaches[issue.Key]
+	}
+	if !in.SparesIssue {
+		if won, err := e.fenceStop(ctx, tx, issue.Key, in); err != nil || !won {
+			return err
+		}
 	}
 	return e.stopLeaving(ctx, tx, issue, status, by, in)
 }
@@ -1292,12 +1304,12 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 			return intake.Result{}, err
 		}
 	}
+	// R36's receipt rule excludes an issue Dispatch shows done, so such a recipient takes no claim and
+	// no mark of this stop, even where an earlier stop still holds it.
 	held := issue.StoppedBy != ""
-	if !held {
-		reaches, err := e.stopReaches(ctx, tx, *issue)
-		if err != nil || !reaches[issue.Key] {
-			return intake.Result{}, err
-		}
+	reaches, err := e.stopReaches(ctx, tx, *issue)
+	if err != nil || !reaches[issue.Key] {
+		return intake.Result{}, err
 	}
 	if fact.BySeq <= 0 {
 		return intake.Result{}, unsequencedStop(fact)

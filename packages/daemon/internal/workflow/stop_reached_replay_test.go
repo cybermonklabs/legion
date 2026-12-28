@@ -242,6 +242,27 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.stands("after a stop of the second source made after its resume, older than the first source's", replayOther,
 			map[string]int{replaySource: 1, replayOther: 1}, map[string]int64{replaySource: 5, replayOther: 4})
 	})
+	t.Run("a held recipient Dispatch now shows done takes no receipt of a later stop", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliver(3)
+		r.applied("after the first stop", true, 1, 3)
+		mirrorChild(t, r.pool, replayMember, xprojRoot, record.DoneStatus, r.seq+1)
+		var rows []record.DispatchIssueRow
+		seedRecord(t, r.pool, func(tx pgx.Tx) error {
+			var err error
+			rows, err = record.NewStore().DispatchIssuesOf(t.Context(), tx, []string{replayMember})
+			return err
+		})
+		if got := issueRecord(t, r.pool, replayMember); got.StoppedBy != replaySource || len(rows) != 1 || rows[0].Status != record.DoneStatus ||
+			rows[0].Seq <= got.LastDispatchSeq {
+			t.Fatalf("premise: %s stopped by %q at %d, mirror rows %+v; want the mark of %s kept and a newer mirror row at done",
+				replayMember, got.StoppedBy, got.LastDispatchSeq, rows, replaySource)
+		}
+		r.mustDeliverBy(replayOther, 4)
+		r.stands("after another source's stop of the recipient Dispatch now shows done", replaySource,
+			map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
+	})
 	t.Run("a stop with no source sequence", func(t *testing.T) {
 		t.Parallel()
 		r := newReplayRig(t)
