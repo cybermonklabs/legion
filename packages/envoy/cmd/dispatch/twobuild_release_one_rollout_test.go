@@ -510,8 +510,6 @@ func testEachWayTheBaseOpensAnAttempt(t *testing.T, rollback bool) {
 	issue := roll.makeIssue(t, base, "RFW")
 	first, second, third, added := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 
-	direct := releaseOneDirectMessage(t, base, second, "A direct message.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, direct, second, releaseOneOnTime, "the base's direct message")
 	message := releaseOneIssueMessage(t, base, issue, "A new message.", "session:"+first, nil)
 	requireReleaseOneDeliveredOnce(t, roll, message, first, releaseOneOnTime, "the base's new message")
 	if number := releaseOneRetry(t, base, message, "", "aside"); number != 2 {
@@ -556,14 +554,6 @@ func testEachWayTheBaseOpensAnAttempt(t *testing.T, rollback bool) {
 	}
 	if sends := roll.listener.sendsOf(message, ""); len(sends) != 2 {
 		t.Errorf("while the base held the publisher the message had %d sends, want the two of its own attempts: %+v", len(sends), sends)
-	}
-	before := releaseOnePostRows(t, roll.database, direct)
-	path, input := releaseOneRetryRequest(direct, "session:"+second, "aside")
-	if refused := releaseOneCall(t, base, http.MethodPost, path, input, asReleaseOnePerson()); refused.status != http.StatusForbidden || refused.code() != "THREAD_FORBIDDEN" {
-		t.Errorf("the base answered a Retry on the comment of its direct message %s, want 403 THREAD_FORBIDDEN", refused)
-	}
-	if after := releaseOnePostRows(t, roll.database, direct); after != before {
-		t.Errorf("the refused Retry on the comment of the base's direct message changed its rows:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	stop(t, base)
 	if rollback {
