@@ -55,11 +55,10 @@ func Contract(head string, comment bool) string {
 	}
 	rules := "\n\n**Review head.** Review each named pull request at its recorded head, not the workspace head. Use `legion review-read` to inspect the recorded head and base of your own pull request. " +
 		"Read the whole change if `Last reviewed commit` is `none` or not an ancestor of this head. " +
-		"If an assigned head moves, tell the architect. Wait for the architect to assign the new head before reviewing it.\n\n" +
+		"If the assigned head moves, tell the architect. Review a new head only when a new brief names it.\n\n" +
 		"**Review verdict.** Only `APPROVE` and `REQUEST_CHANGES` decide a round. A `COMMENT` does not decide it. " +
-		"In a round you decide, use `submit_review` with `head` set to the full commit you read, `event` `approve` or `request_changes`, `body` and each inline finding in `comments`. " +
-		"For a linked or assigned pull request, name that pull request even if it is also your task's pull request. " +
-		"Legion posts as the review App at the recorded head for that pull request and records the review as yours. " +
+		"In a round you decide, post the repository's required review yourself: `gh api repos/<o>/<r>/pulls/<n>/reviews` with `commit_id` " + read + ", `event` `APPROVE` or `REQUEST_CHANGES`, `body` and each inline finding in `comments`. " +
+		"Legion posts no review. " +
 		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +
 		"If your pull request's current head is not " + read + ", end the turn without a review or completion. " +
