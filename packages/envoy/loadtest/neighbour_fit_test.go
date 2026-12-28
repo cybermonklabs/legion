@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -589,6 +590,222 @@ func TestEachMinuteIsRaisedToOneShareOfItsTarget(t *testing.T) {
 		broker, infra := trial.Databases[0], trial.Databases[1]
 		if !nearRel(raised/before, r.Share) || infra.MinuteFactors[42] <= 1.02*infra.MinuteFactors[30] || broker.MinuteFactors[30]/broker.Factor <= infra.MinuteFactors[30]/infra.Factor {
 			t.Errorf("%s: the reads rise by %g over the hour, legion_infra's by %g in a usual minute and %g in a busy one and broker's by %g in a usual one, want the hour's share of %g, more in the busy one and more for broker", c.what, raised/before, infra.MinuteFactors[30]/infra.Factor, infra.MinuteFactors[42]/infra.Factor, broker.MinuteFactors[30]/broker.Factor, r.Share)
+		}
+	}
+}
+
+// TestASecondTrialSetsEachMinuteByTheCostAtItsOwnLoad: a server on which the same load costs 10 or 20%
+// more at the hour's CPU than at the first trial's is forecast short of its target by the first trial at
+// any share up to 1.3. A second trial at that load tells the growth, what a minute whose statements are
+// dearer than the others' costs, and which group's work grows more than the other's. Each group's hour, p95
+// minute and highest minute then cost what the forecast says, their middle at the hour's aim. A load that
+// stays short at 1.3 stops, by what it cost, as does one of a group that takes too much of the CPU.
+func TestASecondTrialSetsEachMinuteByTheCostAtItsOwnLoad(t *testing.T) {
+	own := neighbourCosts{1.5, 6e-4}
+	for _, c := range []struct {
+		what           string
+		cost           float64
+		grows          float64
+		minute, broker float64
+		stop           string
+	}{
+		{"a cost that grows by a tenth", 0.8, 0.1, 1, 1, ""},
+		{"one that grows by a seventh", 0.76, 0.14, 1, 1, ""},
+		{"one that does not grow", 0.88, 0, 1, 1, ""},
+		{"a minute that costs a tenth more", 0.8, 0.1, 1.1, 1, ""},
+		{"a group whose work grows by 6% more", 0.8, 0.1, 1, 1.06, ""},
+		{"a group whose work grows by a fifth more", 0.8, 0.1, 1, 1.2, "leave a group outside its limits"},
+		{"one that grows and stays short", 0.55, 0.1, 1, 1, "a common share of 1.300"},
+	} {
+		p, trial := fitTestBusyMinutes(t, own)
+		for i := range trial.Databases {
+			trial.Databases[i].CPU *= c.cost / 0.88
+		}
+		for i := range trial.MinuteReadings {
+			trial.MinuteReadings[i].CPU = c.cost / 0.88 * trial.MinuteReadings[i].CPU
+		}
+		if err := trial.setFactors(p); err != nil {
+			t.Fatal(err)
+		}
+		trial.fit(p)
+		trial.raise(p)
+		load, err := trial.forSecond(p)
+		if err != nil {
+			t.Fatalf("%s: no load for a second trial: %v", c.what, err)
+		}
+		if c.grows > 0 && (trial.notRaised == "" || !nearRel(load.commonShare(), neighbourCommonShareMost)) {
+			t.Errorf("%s: the first trial raises the reads by %g and says %q, want the most and a forecast that is short", c.what, load.commonShare(), trial.notRaised)
+		}
+		first := 0.0
+		for _, r := range trial.MinuteReadings {
+			first += r.CPU / float64(len(trial.MinuteReadings))
+		}
+		var target neighbourMinutes
+		for _, g := range p.Groups {
+			for m, v := range g.CPUTarget {
+				target[m] += v
+			}
+		}
+		perCPU := c.grows / (0.25 * target.sum() / 60)
+		grown := neighbourGrowth{FirstCPU: first, LowestCPU: first, HighestCPU: 1e3 * first, Base: 1 - perCPU*first, PerCPU: perCPU, StartMinute: 42, OfLine: []float64{c.minute}}
+		costs := func(of neighbourTrial, m int) float64 {
+			var work, calls float64
+			for _, d := range p.Databases {
+				work, calls = work+of.hourWork(d)[m], calls+d.Target.Calls[m]/60
+			}
+			return grown.cpu(m, trial.loadOf(&own, work, calls))
+		}
+		second := neighbourSecondTrial{StartMinute: 38, Minutes: 10}
+		for m := 38; m < 48; m++ {
+			second.Readings = append(second.Readings, neighbourAloneMeans{CPU: costs(load, m)})
+		}
+		ran := func(of neighbourTrial, d neighbourDatabase) neighbourMinutes {
+			if slices.Contains(p.Groups[0].Databases, d.Name) {
+				return of.hourWork(d).scaled(c.broker)
+			}
+			return of.hourWork(d)
+		}
+		for _, d := range p.Databases {
+			at := neighbourSecondDatabase{Name: d.Name}
+			for m := 38; m < 48; m++ {
+				at.Work, at.WorkTarget = at.Work+ran(load, d)[m]/10, at.WorkTarget+d.workTarget()[m]/10
+			}
+			second.Databases = append(second.Databases, at)
+		}
+		trial.takeSecond(p, load, second)
+		stop := trial.settle(p)
+		if c.stop != "" {
+			if !strings.Contains(stop, c.stop) {
+				t.Errorf("%s stops for %q, want it to name %q", c.what, stop, c.stop)
+			}
+			continue
+		}
+		if stop != "" || trial.Raised == nil || trial.Raised.Growth == nil {
+			t.Fatalf("%s: the trial stops for %q with the reads raised by %+v", c.what, stop, trial.Raised)
+		}
+		lowest, highest := math.Inf(1), 0.0
+		for i, g := range p.Groups {
+			var cost neighbourMinutes
+			for m := range cost {
+				var own, all float64
+				for _, d := range p.Databases {
+					work := ran(trial, d)[m]
+					all += work
+					if slices.Contains(g.Databases, d.Name) {
+						own += work
+					}
+				}
+				cost[m] = costs(trial, m) * own / all
+			}
+			f := trial.Forecast[i]
+			for what, of := range map[string][2]float64{"hour": {cost.sum() / g.CPUTarget.sum(), f.Hour}, "highest minute": {cost[42] / g.CPUTarget[42], f.Peak}} {
+				if math.Abs(of[0]-of[1]) > 0.005 {
+					t.Errorf("%s: %s's %s then costs %.4f of its target, forecast as %.4f", c.what, g.Name, what, of[0], of[1])
+				}
+				lowest, highest = min(lowest, of[0]), max(highest, of[0])
+			}
+		}
+		if middle := (lowest + highest) / 2; math.Abs(middle-neighbourTrialAim) > 0.005 && trial.commonShare() < neighbourCommonShareMost-neighbourLimitSlack || lowest < 1 || highest > 1.1 {
+			t.Errorf("%s: the hour then costs from %.4f to %.4f of a target, want the middle at %g", c.what, lowest, highest, neighbourTrialAim)
+		}
+		if share := trial.commonShare(); share < 1 || share > neighbourCommonShareMost+neighbourLimitSlack {
+			t.Errorf("%s: the common share is %g, want it from 1 to %g", c.what, share, neighbourCommonShareMost)
+		}
+	}
+}
+
+// TestAProfileTakesASecondTrial: neighbour-profile writes the load of a second trial where the first
+// alone stops, takes that run's file, records it, and recomputes the profile from what it holds. A run
+// of another load, one with calls unsent and one without the minutes that the hour is judged by are refused.
+func TestAProfileTakesASecondTrial(t *testing.T) {
+	dir := fitTestSeries(t)
+	snapshots, _, _ := neighbourTestSnapshots(t, nil)
+	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", snapshots)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	args := append([]string{"-catalog-snapshots", snapshots, "-trial", neighbourTestTrial(t, given, fitTestWork(t, given, 42, nil))}, fitTestRuns(t, given, nil)...)
+	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, args...); err == nil || !strings.Contains(err.Error(), "fall short") {
+		t.Fatalf("the first trial alone answers %v, want it to stop as short", err)
+	}
+	load, _, err := runNeighbourTestProfile(t, dir, storedTestHour, append(args, "-for-second-trial")...)
+	if err != nil {
+		t.Fatalf("neighbour-profile -for-second-trial: %v", err)
+	}
+	if got := load.Trial.commonShare(); !nearRel(got, neighbourCommonShareMost) {
+		t.Errorf("the load of the second trial has a common share of %g, want %g", got, neighbourCommonShareMost)
+	}
+	ran := func(edit func(f *neighbourCPUFile)) string {
+		f := neighbourCPUFile{ProfileSHA256: "the-seconds-profile", Hour: given.Hour, Multiple: given.Multiple, Trial: load.Trial, Minutes: 10, ShareSource: neighbourShareInsights}
+		for _, set := range load.Trial.Databases {
+			target := neighbourDatabaseRunOf(profileDatabase(t, given, set.Name), given.Instance).CPUTarget
+			d := neighbourCPUDatabase{Name: set.Name}
+			work := load.Trial.hourWork(profileDatabase(t, given, set.Name))
+			for m := range 10 {
+				d.CPU[m] = 1.02 * target[m]
+				d.WorkUs[m], d.WorkTarget[m] = 1.2*60e6*work[m], 1
+				d.CallsScheduled[m], d.CallsSent[m], d.BufferCache[m] = 100, 100, 1000
+				f.MeasuredCPU[m] += d.CPU[m]
+				f.SentShare[m] = 1
+			}
+			f.Databases = append(f.Databases, d)
+		}
+		if edit != nil {
+			edit(&f)
+		}
+		path := filepath.Join(t.TempDir(), "second-cpu.json")
+		if err := writeIndentedJSON(path, f); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	p, out, err := runNeighbourTestProfile(t, dir, storedTestHour, append(args, "-second-trial", ran(nil))...)
+	if err != nil {
+		t.Fatalf("neighbour-profile -second-trial: %v", err)
+	}
+	s := p.Trial.Second
+	if s == nil || len(s.Readings) != 10 || !nearRel(s.CommonShare, neighbourCommonShareMost) || s.SHA256 == "" || len(s.Databases) != 4 || !nearRel(s.Databases[0].Work, 1.2*s.Databases[0].WorkForecast) {
+		t.Fatalf("the profile records the second trial %+v", s)
+	}
+	for _, f := range p.Trial.Forecast {
+		if f.least() < 1 || f.over() {
+			t.Errorf("the forecast is %s, want it within the hour's limits", f)
+		}
+	}
+	check := func() error {
+		return runNeighbourProfile([]string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-check", out, "-catalog-snapshots", snapshots})
+	}
+	if err := check(); err != nil {
+		t.Errorf("the profile does not recompute: %v", err)
+	}
+	s.Readings[4].CPU *= 0.8
+	if err := writeCompactJSON(out, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil {
+		t.Error("a profile whose second trial cost less than it did recomputes")
+	}
+	for what, edit := range map[string]func(f *neighbourCPUFile){
+		"another trial's load": func(f *neighbourCPUFile) {
+			other := *f.Trial
+			other.Databases = slices.Clone(other.Databases)
+			other.Databases[0].MinuteFactors[3] *= 1.1
+			f.Trial = &other
+		},
+		"were sent and answered": func(f *neighbourCPUFile) { f.Databases[0].CallsSent = everyNeighbourMinute(90) },
+		"of minute 4's calls":    func(f *neighbourCPUFile) { f.SentShare[4] = 0.9 },
+		"all of the server was slow": func(f *neighbourCPUFile) {
+			for m := range 10 {
+				f.SlowMinutes = append(f.SlowMinutes, neighbourSlowMinute{Minute: m})
+			}
+		},
+		"without minute":              func(f *neighbourCPUFile) { f.StartMinute, f.Minutes = 8, 2 },
+		"carries no factor":           func(f *neighbourCPUFile) { f.Trial = nil },
+		"blocks came from disk":       func(f *neighbourCPUFile) { f.Databases[0].Disk[4] = 5000 },
+		"Cloud Monitoring gives a mi": func(f *neighbourCPUFile) { f.MeasuredCPU[9] = 0 },
+	} {
+		if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, append(args, "-second-trial", ran(edit))...); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("a second trial that should be refused for %q answers %v", what, err)
 		}
 	}
 }

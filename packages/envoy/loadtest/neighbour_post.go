@@ -115,6 +115,7 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 			md.row(u.What, fmt.Sprintf("%.3f", u.Costs.WorkCPU), fmt.Sprintf("%.1f", 1e6*u.Costs.CallCPU), mdCell(neighbourForecastsText(u.Forecast)))
 		}
 	}
+	renderNeighbourSecondTrial(md, t)
 	renderNeighbourFit(md, run)
 }
 

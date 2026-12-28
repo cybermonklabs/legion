@@ -221,6 +221,7 @@ go_library(
         "neighbour_post.go",
         "neighbour_profile.go",
         "neighbour_schema.go",
+        "neighbour_second.go",
         "neighbour_seed.go",
         "neighbour_series.go",
         "neighbour_tier.go",
@@ -311,6 +312,7 @@ go_library(
         "seedfinish.go",
         "sender_transport.go",
         "server_latency.go",
+        "server_speed.go",
         "sessions.go",
         "shapeprice.go",
         "shapes_report.go",
@@ -2235,6 +2237,7 @@ go_test(
 # gazelle:exclude graph_walkable_test.go
 # gazelle:exclude hnsw_test.go
 # gazelle:exclude pgstats_db_test.go
+# gazelle:exclude server_speed_test.go
 # keep
 go_test(
     name = "loadtest_shape_db_test",
@@ -2246,6 +2249,7 @@ go_test(
         "hnsw_test.go",
         "judge_fixture_test.go",
         "pgstats_db_test.go",
+        "server_speed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
         "testmain_test.go",
