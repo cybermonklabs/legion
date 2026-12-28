@@ -49,6 +49,41 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 	}
 }
 
+// The server records a request each time it resolves its caller again, and stores one an hour at
+// most, so a request within the hour of the last one costs one plain read: no transaction, no lock
+// wait and no write. Nor does RecordRequest open one for a person with no row, whom it never adds.
+// Control: Record and RecordRequest that begin with writeRow send its transaction each time.
+func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	sent := &storetest.SentStatements{}
+	people := NewPgPeopleStore(storetest.SentStore(t, storetest.Open(t), sent).Pool, testSigningKey(), nil)
+	const login = "repeated-request@example.test"
+	if err := people.Record(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range []struct {
+		name   string
+		record func(context.Context, string) error
+		login  string
+	}{
+		{"Record of a request within the hour", people.Record, login},
+		{"RecordRequest of a request within the hour", people.RecordRequest, login},
+		{"RecordRequest of a person with no row", people.RecordRequest, "nobody@example.test"},
+	} {
+		before := len(sent.Statements())
+		if err := write.record(ctx, write.login); err != nil {
+			t.Fatal(err)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the store sent: %v", blind)
+		}
+		if got := sent.Statements()[before:]; len(got) != 1 {
+			t.Errorf("%s sent %d statements, want one: %v", write.name, len(got), got)
+		}
+	}
+}
+
 // A sign-in and a confirmation are each dated by the database's now(), and Membership answers the
 // confirmation's age by the database's clock: a row aged ninety minutes in SQL reads ninety minutes
 // old, and the confirmation that follows reads new again. Each age is held to the span between two
