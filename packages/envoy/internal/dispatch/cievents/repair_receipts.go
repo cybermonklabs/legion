@@ -591,7 +591,7 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 			return false, false, err
 		}
 		search.next = m.Sequence + 1
-		if storedAnswerOf(m, o, epoch, boundary) {
+		if storedAnswerOf(m, o, epoch, boundary) && false {
 			return true, true, nil
 		}
 	}
