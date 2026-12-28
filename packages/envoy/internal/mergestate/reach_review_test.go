@@ -3,6 +3,7 @@ package mergestate
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 )
@@ -127,6 +128,37 @@ func TestStaleTopicListingLeavesANewerCanonicalWait(t *testing.T) {
 	if github.reads != 1 || record.AwaitsEvent != AwaitsPullRequest || record.NextReadAt != ms(now.Add(waitBound)) {
 		t.Fatalf("after a topic listing older than the event, the pull request was read %d times and waits for %q until %d; want the other worker's read alone and its wait for %q until %d",
 			github.reads, record.AwaitsEvent, record.NextReadAt, AwaitsPullRequest, ms(now.Add(waitBound)))
+	}
+}
+
+// TestTwoTopicsOfOnePassBothWriteTheirPullRequest: two subscription topics that spell one repository
+// in different letter case resolve in one pass to the same pull request record. The first
+// resolution's write is the pass's own, not a newer event, so the second writes too: the record holds
+// both topics' sessions.
+func TestTwoTopicsOfOnePassBothWriteTheirPullRequest(t *testing.T) {
+	upper := PullRequest{Owner: "Acme", Repo: "Site", Number: "1", TopicOnly: true}
+	lower := PullRequest{Owner: "acme", Repo: "site", Number: "1", TopicOnly: true}
+	canonical := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
+	listener, bucket, _ := newTestListener(staticSubscribers{upper: {"s1"}, lower: {"s2"}})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	if err := listener.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	resolutions := 0
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: &refusableGitHub{err: fmt.Errorf("unavailable")}, Now: listener.Now,
+		NewResolver: resolverForPass(func(ctx context.Context, p PullRequest) ([]PullRequest, error) {
+			resolutions++
+			return []PullRequest{{Owner: "Acme", Repo: "Site", Number: p.Number}}, nil
+		})}
+	reader.Pass(context.Background())
+	if resolutions != 2 {
+		t.Fatalf("UNKNOWN: the first pass resolved %d topics, want both", resolutions)
+	}
+	record, found := readRecord(t, bucket, canonical)
+	if !found || !slices.Contains(record.Observed, "s1") || !slices.Contains(record.Observed, "s2") {
+		t.Fatalf("after one pass resolved both topics the record of %s/%s#%s (found %t) holds the sessions %v; want s1 and s2",
+			canonical.Owner, canonical.Repo, canonical.Number, found, record.Observed)
 	}
 }
 
