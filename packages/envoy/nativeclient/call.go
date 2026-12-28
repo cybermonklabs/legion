@@ -203,6 +203,9 @@ func (h *holder) decided(c *call, v verdict) {
 	if h.force && c.why != beforeForce && v.do != hold && v.do != forbid {
 		return
 	}
+	if c.verb == native.RoleCallVerbClaim && v.do == lose {
+		h.asked = false
+	}
 	h.react(v)
 }
 

@@ -31,6 +31,7 @@ type holder struct {
 
 	wanted   bool
 	previous string // the session that this one replaces, until the role is held
+	asked    bool   // the host's last Claim has no definite answer yet
 	force    bool   // the host wants the role from anybody
 	seen     *uint64
 	seenRead bool // seen is what the holder's lease said since the host asked
@@ -170,7 +171,7 @@ func (h *holder) step() (next time.Time) {
 	now := h.now()
 	h.takeAnswers(now)
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
-		h.lose(nil)
+		h.lost(nil)
 	}
 	if h.online {
 		if h.asking == nil {
@@ -277,7 +278,7 @@ func (h *holder) react(v verdict) {
 	case hold:
 		if v.epoch <= h.dead {
 			// The claim was answered before the role was lost, and the answer came after.
-			h.claimSoon(now, routine)
+			h.claimInTurn(now)
 			return
 		}
 		h.hold(v.epoch, now)
@@ -316,7 +317,7 @@ func (h *holder) claimSoon(at time.Time, why purpose) {
 // knowsHolder ends the wait for a word on who holds the role.
 func (h *holder) knowsHolder() {
 	h.askLoss, h.lossBy = false, time.Time{}
-	h.force, h.seen, h.seenRead, h.askBlind = false, nil, false, false
+	h.asked, h.force, h.seen, h.seenRead, h.askBlind = false, false, nil, false, false
 	h.pending = false
 }
 
@@ -337,23 +338,31 @@ func (h *holder) hold(epoch uint64, now time.Time) {
 	h.flow()
 }
 
-// leased puts the hold on the lease of epoch, under which every receipt that has no answer goes again.
+// leased puts the hold on the lease of epoch, under which every receipt that has no answer goes again. The
+// answer to a read under the epoch before says nothing about this one.
 func (h *holder) leased(epoch uint64, now time.Time) {
+	h.stopReading()
 	h.epoch, h.leaseless = epoch, false
 	for _, c := range h.ends {
 		c.again(now)
 	}
 }
 
-// giveUp releases the lease of epoch, which came after the host let the role go. A release that waits
-// for what the host has waits on, for this lease.
+// giveUp releases the lease of epoch, which came when the host no longer wanted the role. As at every
+// release, what the host still has goes first, and its receipts name this lease.
 func (h *holder) giveUp(epoch uint64, now time.Time) {
-	if h.releasing == 0 {
+	if h.forbidden {
 		h.release(epoch, native.RoleReleaseModeRelease, now)
 		return
 	}
+	if h.releasing == 0 {
+		h.release(epoch, native.RoleReleaseModeRelease, now.Add(h.s.times.End))
+	}
 	h.releasing = epoch
-	if h.held && (h.leaseless || h.epoch != epoch) {
+	if !h.held {
+		h.held, h.heldSince = true, now
+	}
+	if h.leaseless || h.epoch != epoch {
 		h.leased(epoch, now)
 	}
 }
@@ -405,12 +414,23 @@ func (h *holder) dropEnds() {
 	clear(h.ends)
 }
 
-// lose tells the host that the role is lost. From then on the host does not want it, until it asks again:
-// that word ends an open claim too, and the lease that a late one brings is released.
+// lose takes the answer that another session has the role. It ends a Claim of the host too, but not one that
+// has still to go out.
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
 	h.drop()
-	h.knowsHolder()
-	h.wanted, h.claimDue = false, false
+	if !h.asked || !h.claimDue {
+		h.knowsHolder()
+	}
+	h.lost(holder)
+}
+
+// lost tells the host that the role is lost. From then on the host does not want it, until it asks again,
+// and the lease that a late claim brings is released. A Claim of the host without a definite answer goes on:
+// it can already have put the present holder out, and nobody would have the role.
+func (h *holder) lost(holder *native.RoleLeaseHolder) {
+	h.askLoss, h.lossBy, h.pending = false, time.Time{}, false
+	h.wanted = h.wanted && h.asked
+	h.claimDue = h.claimDue && h.wanted
 	h.tell(Word{Kind: WordLost, Holder: holder})
 }
 
@@ -580,6 +600,7 @@ func (h *holder) claimed(byForce bool) {
 		h.tell(Word{Kind: WordHeld})
 		return
 	}
+	h.asked = true
 	if byForce {
 		h.force, h.seen, h.seenRead = true, nil, false
 	} else if h.asking == nil || h.asking.verb != native.RoleCallVerbClaim {
@@ -673,7 +694,7 @@ func (h *holder) connected(l *link, changed bool) {
 	for _, c := range h.ends {
 		c.again(now)
 	}
-	if h.wanted && !h.forbidden && h.lossBy.IsZero() && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
+	if h.wanted && !h.forbidden && (h.lossBy.IsZero() || h.asked) && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
 		h.claimSoon(now, routine)
 	}
 	if h.held && !h.leaseless && h.releasing == 0 && !h.ending {

@@ -207,7 +207,8 @@ func (s *Session) holders() []*holder {
 }
 
 // Claim asks for a role, which the host then holds until it releases it or hears WordLost. After that
-// word only another Claim brings it back. byForce takes it from whoever holds it at that moment.
+// word only another Claim brings it back, or one that had no answer yet: WordHeld can follow WordLost.
+// byForce takes the role from whoever holds it at that moment.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
