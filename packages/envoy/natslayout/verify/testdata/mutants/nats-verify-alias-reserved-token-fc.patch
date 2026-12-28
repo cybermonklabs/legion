@@ -1,0 +1,13 @@
+# nats-verify-alias-reserved-token-fc: jsapi-alias leaves FC out of the reserved JetStream tokens, so an alias under $JS.FC.API. passes.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-reserved-token-fc
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -869,6 +869,6 @@
+ func jsapiAlias(j *judge) {
+ 	// No domain is reserved: the hub's chart refuses every JetStream domain (infra/core/chart_domain.go).
+-	reserved := []string{"ACK", "FC", "SNAPSHOT", "EVENT"}
++	reserved := []string{"ACK", "SNAPSHOT", "EVENT"}
+ 	for _, a := range j.l.Accounts {
+ 		if a.JetStream == nil {
+ 			continue

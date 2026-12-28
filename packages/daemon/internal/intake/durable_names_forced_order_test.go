@@ -142,7 +142,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 		url, servers = serverURL, []*testnatsinprocess.Server{server}
 		restart = func() { server.Stop(t); server.Start(t) }
 	} else {
-		cluster := testnatsinprocess.StartCluster(t, where.servers)
+		cluster := testnatsinprocess.StartClusterOnMemoryFilesystem(t, where.servers)
 		url, servers = cluster.URL(), cluster.Servers
 		restart = func() {
 			for _, server := range cluster.Servers {
