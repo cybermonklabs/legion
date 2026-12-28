@@ -1610,6 +1610,209 @@ test("runtime events and Pi cards name their senders and keep their full folded 
   expect(bodyOf(longRow).textContent).toBe(longPreview);
 });
 
+test.each(["live", "on replay", "in earlier turns"])(
+  "Oh My Pi background results remain compact %s",
+  async (where) => {
+    const source = "Oh My Pi async delivery:";
+    const command = (word: string) => `printf '%s' '${"x".repeat(212)}${word}${"y".repeat(212)}'`;
+    const staleCommand = command("CANCELLED-MANAGER");
+    const newCommand = command("FRESH-MANAGER");
+    const failedCommand = command("FAILED-JOB");
+    const clipped = (command: string) => `${command.slice(0, 200)}…${command.slice(-200)}`;
+    const body = [
+      "<system-notice>",
+      "3 background jobs have completed. Resume your work using the results below.",
+      "",
+      `── Job bg_1 (${clipped(newCommand)}) ──`,
+      "build output",
+      `── Job bg_10 (${clipped(failedCommand)}) ──`,
+      "build error",
+      "Command exited with code 7",
+      "── Job bg_11 ──",
+      "last result",
+      "</system-notice>",
+    ].join("\n");
+    const call = (seq: number, at: number, toolCallId: string, command: string) =>
+      ({
+        ...userFrame(seq, at, ""),
+        message: {
+          at,
+          id: `a${at}`,
+          parts: [
+            {
+              argsText: JSON.stringify({ async: true, command }),
+              toolCallId,
+              toolName: "bash",
+              type: "tool-call",
+            },
+          ],
+          role: "assistant",
+          streaming: false,
+        },
+      }) as const satisfies AgentStreamFrame;
+    const start = (seq: number, at: number, toolCallId: string) =>
+      ({
+        kind: "tool-result",
+        result: {
+          at,
+          backgroundJobId: "bg_1",
+          isError: false,
+          output: "Background job bg_1 started.",
+          toolCallId,
+          toolName: "bash",
+        },
+        seq,
+        v: 1,
+      }) as const;
+    const cancelled = userFrame(3, 93, "");
+    const journal = [
+      call(1, 90, "bash-old-manager", staleCommand),
+      start(2, 91, "bash-old-manager"),
+      {
+        ...cancelled,
+        message: {
+          ...cancelled.message,
+          backgroundJobs: [{ jobId: "bg_1", status: "cancelled", toolName: "bash" }],
+          id: "e:omp:cancelled",
+          parts: [
+            { text: source, type: "text" },
+            { text: "The original job was cancelled.", type: "text" },
+          ],
+        },
+      } as const satisfies AgentStreamFrame,
+      call(4, 95, "bash-new-manager", newCommand),
+      start(5, 96, "bash-new-manager"),
+    ];
+    const retainedLaunch = journal.slice(0, 2);
+    const base = userFrame(6, 101, "");
+    const result = {
+      ...base,
+      message: {
+        ...base.message,
+        backgroundJobs: [
+          {
+            durationMs: 8_712,
+            jobId: "bg_1",
+            status: "completed",
+            toolName: "bash",
+          },
+          { jobId: "bg_10", status: "failed", toolName: "bash" },
+          { jobId: "bg_11" },
+        ] as const,
+        ...(where === "in earlier turns" && { backgroundJobsTruncated: true as const }),
+        id: "e:omp:result",
+        parts: [
+          { text: source, type: "text" as const },
+          { text: body, type: "text" as const },
+        ],
+      },
+    };
+    const pasted = userFrame(7, 102, `${source}\n${body}`);
+    const user = userEvent.setup();
+    if (where === "live") {
+      const live = answeringView(retainedLaunch);
+      live.frame(result);
+      live.frame(pasted);
+    } else if (where === "on replay") {
+      answeringView([...retainedLaunch, result, pasted]);
+    } else {
+      const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
+        frames: [...journal, result],
+        kind: "history",
+        session_id: SESSION,
+        v: 1,
+      });
+      spies.push(read);
+      answeringView();
+      const socket = sockets.latest();
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: agentSubscription(socket),
+          event: "replay",
+          data: { earlier: "before pasted", frames: [pasted], session_id: SESSION, v: 1 },
+        })
+      );
+      await user.click(await screen.findByRole("button", { name: "Load earlier turns" }));
+      expect(read.mock.calls.map((call) => call[1])).toEqual(["before pasted"]);
+    }
+
+    const thread = await screen.findByTestId("agent-thread");
+    const row = await waitFor(() => {
+      const result = thread.querySelector('[data-message-id="e:omp:result"]');
+      if (!(result instanceof HTMLElement)) throw new Error("Missing exact native result");
+      return result;
+    });
+    const chat = screen.getByTestId("agent-message-user");
+    expect(row.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(chat.textContent).toContain("Command exited with code 7");
+    expect(within(chat).queryByRole("button", { name: /Background job/ })).toBeNull();
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    expect(within(row).getByText("Oh My Pi", { exact: true })).toBeVisible();
+    expect(within(row).getByTestId("agent-event-source")).toHaveClass("sr-only");
+    const toggle = within(row).getByRole("button", {
+      name: /^Oh My Pi Completed \[bash\] bg_1 8\.7s/,
+    });
+    expect(toggle).toHaveAccessibleName(
+      /Background job completed.*Background job failed.*Background job result/
+    );
+    expect(toggle).toHaveAccessibleName(new RegExp(source));
+    const success = within(toggle).getAllByTestId("agent-background-job-summary")[0];
+    expect(success).toHaveTextContent("Completed");
+    expect(success).toHaveTextContent("[bash]");
+    expect(success).toHaveTextContent("bg_1");
+    expect(success).toHaveTextContent("8.7s");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(row.textContent).not.toContain("printf");
+    expect(row.textContent).not.toContain("<system-notice>");
+    expect(within(row).queryByText(/background job details were truncated/i)).toBeNull();
+    const detail = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(detail).not.toBeVisible();
+
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(detail).toBeVisible();
+    await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+    expect(row.textContent).not.toMatch(/CANCELLED-MANAGER|FRESH-MANAGER|FAILED-JOB/);
+    const truncated = within(row).queryByText(/background job details were truncated/i);
+    if (where === "in earlier turns") {
+      expect(truncated).toBeVisible();
+    } else {
+      expect(truncated).toBeNull();
+    }
+  }
+);
+
+test("trusted legacy Oh My Pi background results fold without inferring a status", async () => {
+  const source = "Oh My Pi background result:";
+  const body =
+    "<system-notice>\nBackground job bg_8 (exit 7) has completed.\nCommand exited with code 7\n</system-notice>";
+  const frame = userFrame(1, 101, "");
+  const legacy = {
+    ...frame,
+    message: {
+      ...frame.message,
+      id: "e:omp:legacy",
+      parts: [
+        { text: source, type: "text" },
+        { text: body, type: "text" },
+      ],
+    },
+  } as const satisfies AgentStreamFrame;
+  answeringView([legacy, userFrame(2, 102, `${source}\n${body}`)]);
+  const row = await screen.findByTestId("agent-message-event");
+  const chat = screen.getByTestId("agent-message-user");
+  const toggle = within(row).getByRole("button", { name: /Background job result/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle.textContent).not.toContain("bg_8");
+  expect(toggle.textContent).not.toContain("completed");
+  expect(within(chat).queryByRole("button", { name: /Background job result/ })).toBeNull();
+  expect(chat.textContent).toContain("Command exited with code 7");
+  await userEvent.setup().click(toggle);
+  await waitFor(() => expect(within(row).getByTestId("agent-event-body").textContent).toBe(body));
+});
+
 test("the live thread keeps the transcript's order when it merges stored messages", async () => {
   const at = Date.parse("2026-09-27T21:16:15.120Z");
   const first = userFrame(1, at, "Context first");
@@ -1911,6 +2114,34 @@ test("a shell command's report takes over the person's own message rather than d
   expect(within(thread).queryAllByTestId("agent-message-assistant")).toHaveLength(0);
 });
 
+test.each(["SIGTERM", "36"])(
+  "a replayed report of a shell command killed by %s takes over the person's own message",
+  async (signal) => {
+    const status = `The command was killed by ${signal}.`;
+    renderLiveView({
+      agentState: {},
+      messages: [{ message: message("m1", "!wait"), replies: [] }],
+      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      replay: [
+        userFrame(
+          1,
+          Date.parse("2026-09-27T21:16:16Z"),
+          `!wait\n\nThe command printed nothing.\n\n${status}`,
+          "m1"
+        ),
+      ],
+    });
+
+    const thread = await screen.findByTestId("agent-thread");
+    await within(thread).findByText("The command printed nothing.");
+    const own = within(thread).getAllByTestId("agent-message-user");
+    expect(own).toHaveLength(1);
+    expect(own[0].textContent).toContain("!wait");
+    expect(own[0].textContent).toContain(status);
+    expect(own[0].getAttribute("data-message-id")).toBe("dispatch:m1");
+  }
+);
+
 test("a shell report replayed before the first stored read keeps its frame's row and position", async () => {
   const command = "!cat missing.txt";
   const output = "cat: missing.txt: No such file or directory";
@@ -2170,6 +2401,12 @@ test.each([
     "!wait",
     "The command printed nothing.\n\nThe command was killed by SIGTERM.",
     ["The command was killed by SIGTERM."],
+  ],
+  [
+    "numbered signal",
+    "!wait",
+    "The command printed nothing.\n\nThe command was killed by 36.",
+    ["The command was killed by 36."],
   ],
 ] as const)(
   "a %s shell report shows in the command row without replay",
@@ -5668,6 +5905,45 @@ test("a refused switch shows the session's reason and the header keeps its value
   expect(picker("Thinking level").value).toBe("auto");
 });
 
+test("a pending switch shows a failed delivery even after the reply deadline", async () => {
+  const at = new Date().toISOString();
+  const attempt = {
+    ...messageDeliveryFields(),
+    attempt: 1,
+    created_at: at,
+    delivery: "steer",
+    envelope_id: null,
+    error: null,
+    message_id: "switch-1",
+    reply_id: null,
+    session_id: "",
+    state: "pending",
+  } as const;
+  const sent = message("switch-1", "/model anthropic/model-b", { deliveries: [attempt] });
+  spyOnSwitchSends().mockResolvedValue(sent);
+  const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await tick(0);
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "Switching model to anthropic/model-b…"
+    );
+    await jump(30_000);
+    expect(screen.getByTestId("agent-switch-status").textContent).toContain(
+      "No answer came from the session within 30 seconds"
+    );
+    expect(held(picker("Model"))).toBe(false);
+  });
+  const failed = { ...attempt, state: "failed", error: "The session stopped before delivery." };
+  await view.storeThread([{ message: { ...sent, deliveries: [failed] }, replies: [] }]);
+  await waitFor(() =>
+    expect(screen.getByTestId("agent-switch-status").textContent).toBe(
+      "No answer came from the session: The session stopped before delivery."
+    )
+  );
+});
+
 const stoppedSwitch = stoppedWriteNote("the switch", "sent", {
   anew: "Picking a model or thinking level again sends a new switch.",
 });
@@ -5691,7 +5967,6 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
   });
 });
 
-// If this test fails because it is brittle, delete it.
 test("a switch the reader stopped says picking again sends a new switch", async () => {
   const createAgentMessage = answerAgentMessages().mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })

@@ -9,6 +9,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -288,6 +290,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesResults:     true,
 			ServesApproveOnly: true,
 			WaitArm:           testwait.BoundArm(t),
+			ServesDeploys:     true,
 		}
 		for _, option := range options {
 			option(&opts)
@@ -1019,6 +1022,77 @@ func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 	})
 }
 
+// A broker token's proof is spent by one statement on the primary pool: the store's own
+// connections (storetest.SentStore), which dpopreplay.DPoPProofs spends on, carry exactly one
+// statement bound to each request's own proof's jti, for a whoami, for an issue create that
+// resolves its caller twice, and for the whoami's proof presented again.
+//
+// Control: CheckAndSetDPoPProofUsed reading its row before it inserts sends a second statement
+// bound to the jti, and each request fails at its count.
+func TestASpendIsOneStatementOnThePrimaryPool(t *testing.T) {
+	t.Parallel()
+	sent := &storetest.SentStatements{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: storetest.SentStore(t, storetest.Open(t), sent)})
+	caller := newBrokerCaller(t)
+	const access = "a-token-whose-spends-are-counted"
+	rig.broker.Says(access, liveNamedToken(caller.jkt))
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
+		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
+	}
+	whoami := caller.presenting(t, http.MethodGet, "/api/v1/whoami", access, nil)
+	replay := brokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, whoami.Header.Get("Authorization"), whoami.Header.Get("DPoP"))
+	create := caller.presenting(t, http.MethodPost, "/api/v1/issues", access, map[string]any{
+		"project": brokerTestProject, "title": "Written under one spend", "spec": "# Spec",
+		"actor": map[string]any{"kind": "session", "id": brokerTestSession},
+	})
+	for _, request := range []struct {
+		name    string
+		request *http.Request
+		status  int
+	}{
+		{name: "whoami", request: whoami, status: http.StatusOK},
+		{name: "an issue create", request: create, status: http.StatusCreated},
+		{name: "the whoami's proof again", request: replay, status: http.StatusUnauthorized},
+	} {
+		jti := proofJTI(t, request.request.Header.Get("DPoP"))
+		from := len(sent.Statements())
+		if response := rig.serve(request.request); response.Code != request.status {
+			t.Fatalf("%s: status=%d body=%s, want %d", request.name, response.Code, response.Body.String(), request.status)
+		}
+		if blind := sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the server sent: %v", blind)
+		}
+		spends := 0
+		for _, statement := range sent.Statements()[from:] {
+			if bound, _ := statement.Text(0); bound == jti {
+				spends++
+			}
+		}
+		if spends != 1 {
+			t.Fatalf("%s sent %d statements bound to its proof's jti on the primary pool, want the one spend", request.name, spends)
+		}
+	}
+}
+
+func proofJTI(t *testing.T, proof string) string {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		t.Fatalf("the proof has %d parts, want a compact JWS's 3", len(parts))
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode the proof's payload: %v", err)
+	}
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.JTI == "" {
+		t.Fatalf("read the proof's jti: %v", err)
+	}
+	return claims.JTI
+}
+
 // TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter: the broker answers an
 // introspection 503 asking for a wait when it could not check Dispatch's own account token
 // because the key set of that token's issuer could not be read. Dispatch answers 503
@@ -1291,8 +1365,10 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and
-// the rows below are one of each. Each refusal names the command that makes the write possible,
-// and nothing lands.
+// the rows below are one of each. It comes before every part of the route's caller rule but the
+// scopes it implies, so a route whose rule refuses the token for another session, for a bearer's
+// or a browser's credential gives it the same refusal. Each refusal names the command that makes
+// the write possible, and nothing lands.
 func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -1302,29 +1378,47 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 	own := seedProject(t, rig, brokerTestProject, "Broker")
 
 	writes := map[string]struct {
-		path string
-		body any
+		method, path string
+		body         any
 	}{
 		"a comment on its own project's issue": {
-			"/api/v1/issues/" + own.issue + "/comments",
+			http.MethodPost, "/api/v1/issues/" + own.issue + "/comments",
 			map[string]any{"body": "Written by nobody."},
 		},
 		"an issue whose body names the project": {
-			"/api/v1/issues",
+			http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": brokerTestProject, "title": "Filed by nobody", "spec": "# Spec"},
 		},
 		"a project of the deployment's own": {
-			"/api/v1/projects",
+			http.MethodPost, "/api/v1/projects",
 			map[string]any{"key": "NEW", "name": "New"},
 		},
 		"an artifact of its own session": {
-			"/api/v1/agents/" + brokerTestSession + "/artifacts",
+			http.MethodPost, "/api/v1/agents/" + brokerTestSession + "/artifacts",
 			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session": {
+			http.MethodPost, "/api/v1/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"an artifact of another session at /api/v2": {
+			http.MethodPost, "/api/v2/agents/ses_other_0001/artifacts",
+			map[string]any{"name": "notes.md", "content": "# Notes"},
+		},
+		"the unlink of a GitHub account, a browser's route": {
+			http.MethodDelete, "/api/v1/me/github-account", nil,
+		},
+		"the unlink of a GitHub account at /api/v2": {
+			http.MethodDelete, "/api/v2/me/github-account", nil,
+		},
+		"a reply, a bearer's route": {
+			http.MethodPost, "/api/v1/comments/00000000-0000-0000-0000-000000000000/reply",
+			map[string]any{"body": "Replied by nobody."},
 		},
 	}
 	for name, write := range writes {
 		t.Run(name, func(t *testing.T) {
-			response := rig.serve(caller.presenting(t, http.MethodPost, write.path, token, write.body))
+			response := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
 			refusal := decodeBody[refusalAnswer](t, response)
 			if response.Code != http.StatusForbidden || refusal.Code != contracts.DispatchSignInRequired {
 				t.Fatalf("status=%d refusal=%+v, want 403 %s", response.Code, refusal, contracts.DispatchSignInRequired)

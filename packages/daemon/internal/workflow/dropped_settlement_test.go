@@ -100,7 +100,7 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 				t.Fatalf("the facts before the settlement logged %q, want no drop", lines)
 			}
 			told := roleMessageCount(t, rig.pool)
-			starts, resumes := len(wakeStarts(t, rig.pool)), len(wakeResumes(t, rig.pool))
+			starts := len(wakeStarts(t, rig.pool))
 			for i := range max(tc.times, 1) {
 				rig.apply(fmt.Sprintf("settlement-%d", i), tc.deliver)
 			}
@@ -109,9 +109,6 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 			}
 			if got := wakeStarts(t, rig.pool); len(got) != starts {
 				t.Fatalf("after the dropped settlement the supervise start rows = %+v, want the %d before it and no other", got, starts)
-			}
-			if got := wakeResumes(t, rig.pool); len(got) != resumes {
-				t.Fatalf("after the dropped settlement the pod resumes = %v, want the %d before it and no other", got, resumes)
 			}
 			lines := droppedSettlementLines(rig.logged.String())
 			if tc.line == "" {

@@ -89,6 +89,7 @@ const (
 type EnvoyDelivery struct {
 	Error
 	Holder, EventID, Message string
+	Refused                  bool
 }
 
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
@@ -103,7 +104,17 @@ func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDeliver
 	case EnvoyPublishDeniedCode, EnvoyMessageRefusedCode:
 		result.Message = input.apiError.Error
 	}
+	result.Refused = slices.ContainsFunc(envoyPublishRows[:], func(row ruleRow[envoyPublishInput]) bool { return row.op == op }) &&
+		envoyRefusalStatus(status)
 	return result
+}
+
+func envoyRefusalStatus(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge:
+		return true
+	}
+	return false
 }
 
 type envoyPublishInput struct {
@@ -156,7 +167,7 @@ type EnvoyMessageRefused struct {
 }
 
 func (e EnvoyMessageRefused) Error() string {
-	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
+	return fmt.Sprintf("the message itself is refused (%d: %s)", e.Status, e.Message)
 }
 
 func EnvoyStatePublishFailure(err error) Error {

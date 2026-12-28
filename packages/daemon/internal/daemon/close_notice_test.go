@@ -138,15 +138,15 @@ func (r *newsPathRig) publishesTo(token claim.Token) []outboxPublish {
 }
 
 type recordedClosePublisher struct {
-	outboxNotices
+	notify.Roles
 	attempts *outboxPublisher
 }
 
-func (p *recordedClosePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+func (p *recordedClosePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	if _, err := p.attempts.Publish(ctx, topic, message, payload, key); err != nil {
-		return "", err
+		return notify.Published{}, err
 	}
-	return p.outboxNotices.Publish(ctx, topic, message, payload, key)
+	return p.Roles.Publish(ctx, topic, message, payload, key)
 }
 
 type movedAt struct{ from, to time.Time }
@@ -349,7 +349,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.personMoves(pathChild, "backlog", "park-"+pathChild)
 		var suspended bool
 		for _, row := range r.seenSince(mark.row, addressedTo(pathChild, claim.RoleImplementer, turn.token)) {
-			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "suspend" {
+			if request, ok := row.payload.(record.SuperviseRequest); ok && request.Op == "end_session" {
 				suspended = true
 			}
 		}
@@ -499,7 +499,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		listener := &storingListener{stored: map[string]bool{}}
 		server := httptest.NewServer(listener)
 		t.Cleanup(server.Close)
-		r.runner.notices = &recordedClosePublisher{outboxNotices: notify.New(server.URL, ""), attempts: r.notices}
+		r.runner.notices = &recordedClosePublisher{Roles: notify.New(server.URL, ""), attempts: r.notices}
 		r.run(ofKind(record.OutboxKindRoleMessage))
 		if still, attempts := r.still(rows[0]); !still || attempts != 1 {
 			t.Fatalf("the notice's row after a maybe_stored answer is held %t on %d attempts, want it waiting on its backoff after one", still, attempts)

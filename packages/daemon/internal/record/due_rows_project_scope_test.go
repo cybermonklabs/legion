@@ -23,7 +23,7 @@ func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 			from generate_series(1, 24000) i`, []any{due}},
 		heldFixtureStatement{`analyze outbox`, nil},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select case when i % 2 = 0 then 'task_attestation_read' else 'issue_release' end, 'OTHR' || i || '-1', '{}'::jsonb, 0, $1, ''
+			select case when i % 2 = 0 then 'task_attestation_read' else 'issue_suspend' end, 'OTHR' || i || '-1', '{}'::jsonb, 0, $1, ''
 			from generate_series(1, 4000) i`, []any{due}},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-100', '{"op":"start","role":"implementer","needsSlot":true}'::jsonb, 0, $1, '')`, []any{due}},

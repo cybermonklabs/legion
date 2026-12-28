@@ -2,8 +2,8 @@
 
 Every top-level test of `packages/envoy/internal/store` calls `t.Parallel()` as its first statement, or states why it cannot, as [A test in a package whose tests run beside each other](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other) says: it changes something the whole test process shares (the environment, the default logger, a package variable, the GC, goroutine counts), or it holds a wall-clock span that the parallel tests' load could make it miss, which the reason names.
 A subtest with a server, an account and a registry of its own calls `t.Parallel()` too.
-Subtests that share one fixture run in order, and a `// Sequential:` comment above each `t.Run` names the fixture they share.
-Nothing checks the `// Sequential:` comment.
+Subtests that share one fixture run in order, and a `// Not parallel: <reason>` comment above each `t.Run` names the fixture they share.
+Nothing checks that comment.
 
 Each test owns what it uses.
 The package's tests share one NATS server per test binary (`testnats.Main` in `TestMain`), and each test that asks takes an account of its own on it.
@@ -15,7 +15,8 @@ It never replaces the default logger.
 An absence check reads a logger that every source of the line it says is absent writes to.
 
 A wait for a fact goes through `internal/testwait` (`Until`, `Receive`, `Context`), whose only bound is the test binary's deadline less its margin, and the package's own waits (`waitFor`, `waitForMatches`, `waitForHeld`) are built on it.
-No test or helper sets a timeout of its own: a request, a flush or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+No test or helper sets a timeout of its own: a request or a JetStream context the test waits on takes `testwait.Context(t)`, `testnats.Context(t)` or `testnats.MaxWait(t)`, and a seeded connection takes `testnats.AwaitConnectSeed` in place of `ConnectSeed`.
+A flush takes `testnats.Context(t)`, as [The fixtures a test takes rather than copies](the-fixtures-a-test-takes-rather-than-copies.md#the-fixtures-a-test-takes-rather-than-copies) says of a call that fails at once on a context with no deadline.
 A request deadline that is the input of a case, whose end the code under test answers, is made on the test's fake clock (`clocktest.Fake.WithTimeout`), which the test moves past it.
 
 A timer of this module's own code that a test depends on runs on a clock the test moves, and no verdict reads the wall clock:

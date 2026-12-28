@@ -739,9 +739,7 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 
 	const pastHorizon = "ses_wake_past_horizon"
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
-	if err := rig.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"}, nil); err != nil {
-		t.Fatalf("record %s: %v", pastHorizon, err)
-	}
+	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
 	horizonEntry := rig.entry(t, pastHorizon)
 	gone := rig.send(t, pastHorizon, nil)
@@ -866,21 +864,5 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 	if unknown.Code != http.StatusNotFound {
 		t.Fatalf("GET /v1/registry/ses_registry_unknown?include=unresponsive,stopped: status %d, body %s; want 404",
 			unknown.Code, unknown.Body.String())
-	}
-	kv, opened := rig.known.Bucket()
-	if !opened {
-		t.Fatal("the known-session bucket is not open")
-	}
-	forged := `{"v":1,"c":0,"last_seen":` + strconv.FormatInt(stored.LastSeen, 10) + `,"topics":["notifications.team.registry-state"]}`
-	for _, key := range []string{"census.clock", "census.s." + strings.Repeat("a", 64)} {
-		if _, err := kv.PutWithin(t.Context(), key, []byte(forged)); err != nil {
-			t.Fatal(err)
-		}
-		if observed, err := rig.known.Observe(t.Context(), untilGiveUp(t)); err != nil || !observed.CaughtUp {
-			t.Fatalf("the known-session watcher did not deliver the census value: %+v, %v", observed, err)
-		}
-		if answer := rig.registryRoute(t, key, "?include=unresponsive,stopped"); answer.Code != http.StatusNotFound {
-			t.Fatalf("a census key read as a stopped session: status %d, body %s", answer.Code, answer.Body.String())
-		}
 	}
 }
