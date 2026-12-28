@@ -195,9 +195,9 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 	return response
 }
 
-// TestAnAbortedLinkStartKeepsItsPooledConnection: a route mounted beside the route table marks no
-// transaction for the nested-acquire check and takes no step before a commit, and a client that
-// ends its request while the transaction waits for a lock still costs the pool no connection.
+// TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,
+// marks no transaction for the nested-acquire check and takes no step before a commit, and a client
+// that ends its request while the transaction waits for a lock still costs the pool no connection.
 func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

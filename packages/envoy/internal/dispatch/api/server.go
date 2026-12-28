@@ -2658,10 +2658,10 @@ func actScopes(credential *model.Credential) []string {
 // only where its answer becomes the request's actor: a probe whose answer may be discarded calls
 // resolveBearerSession, which decides alone and notes nothing, and notes the session it returns
 // on the branch that proceeds as it. An ask's resolve and reword note a session before that
-// branch, so a request refused in between is charged to one (sessionOrPerson): the session
-// parameter's where the body names another, which the body's replaces only once it is the actor.
-// A caller gate before the keyed layer notes nothing (resolveRecordedActor,
-// resolveRequestWriter): the handler notes the session when it runs.
+// branch, so a request refused in between is charged to one (sessionOrPerson): the body's, or, for
+// a credential that acts as its person, the session parameter's where the body names another, which
+// the body's replaces only once it is the actor. A caller gate before the keyed layer notes nothing
+// (resolveRecordedActor, resolveRequestWriter): the handler notes the session when it runs.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := resolveBearerSession(r, authenticated, supplied)
 	if err == nil {
