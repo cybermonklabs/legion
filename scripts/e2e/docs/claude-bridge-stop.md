@@ -59,7 +59,7 @@ controls=$(mktemp -d "$TMPDIR/bridge-controls.XXXXXXXX")
 for control in no-init-retry premature-answer no-withdrawal; do
   tree="$controls/$control"
   mkdir -p "$tree/scripts/e2e"
-  (set -o pipefail; git archive "$head" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$tree") || break
+  (set -o pipefail; git archive "$head" | tar -x -C "$tree") || break
   cp scripts/e2e/claude-bridge-stop{.sh,.ts,-probe.ts} "$tree/scripts/e2e/" || break
   bun -e '
     const [control, dir] = process.argv.slice(1);
