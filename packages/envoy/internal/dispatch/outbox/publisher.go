@@ -121,13 +121,19 @@ type Deps struct {
 	// stream behind it leave it to. A nil reader reads no notice either. New bounds each of its
 	// calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
+	// QueueSystemComment queues comment, written by actor, a system actor, in tx, once it has
+	// locked the comment's issue or document: the comment that says that no session took an event's
+	// copy for a role (commentUndelivered), written in the transaction that ends that copy. It
+	// answers model.ErrCommentDocumentDeleted for a deleted document, which leaves tx usable.
+	// cmd/dispatch passes the API server's own writer of a comment
+	// (api.Background.QueueSystemComment). It is set wherever KeptLanes is.
+	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message that tells the issue's people which events a role did not take within
-	// an hour's window, once each had ended undelivered (postUndeliveredNotes). A post made again
-	// under one id writes no second message. cmd/dispatch passes the API server's own writer of an
-	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
-	// wait.
+	// stored: the message about the events that the build before QueueSystemComment noted as
+	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
+	// second message. cmd/dispatch passes the API server's own writer of an issue message
+	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
@@ -1441,14 +1447,10 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	var eventIntents []eventIntent
-	if targeted || ((event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)) {
+	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
-	for _, ei := range eventIntents {
-		if !slices.Contains(d.intentTargets, ei.intent.Target) {
-			d.intentTargets = append(d.intentTargets, ei.intent.Target)
-		}
-	}
+	d.intentTargets = intentTargetsOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
 		d.commentID = payloadString(event.Payload, "id")
 	}
@@ -2321,6 +2323,20 @@ func payloadHasMentions(payload any) bool {
 	values, _ := payload.(map[string]any)
 	mentions, _ := values["mentions"].([]any)
 	return len(mentions) > 0
+}
+
+func carriesMentionIntents(event model.Event) bool {
+	return (event.Type == "comment.created" || event.Type == "comment.edited") && payloadHasMentions(event.Payload)
+}
+
+func intentTargetsOf(intents []eventIntent) []string {
+	var targets []string
+	for _, one := range intents {
+		if !slices.Contains(targets, one.intent.Target) {
+			targets = append(targets, one.intent.Target)
+		}
+	}
+	return targets
 }
 
 func payloadString(payload any, key string) string {
