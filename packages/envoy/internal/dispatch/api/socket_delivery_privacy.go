@@ -11,6 +11,9 @@ import (
 
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, error) {
 	reader := *spec.reader
+	if reader.Viewer != nil && access.SeesEveryRow(*reader.Viewer) {
+		return asServer(ctx), nil
+	}
 	if reader.Credential != nil {
 		viewer, err := h.server.viewerOf(ctx, reader)
 		if err != nil {
