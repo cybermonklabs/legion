@@ -433,6 +433,11 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		answer = answerBucket(headers)
 	}
 	app, _ := ctx.Value(appKey{}).(string)
+	if ticket := repairTicketOf(ctx); ticket != nil {
+		c.mu.Lock()
+		c.settleLocked(ticket, window{}, false, c.now())
+		c.mu.Unlock()
+	}
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
