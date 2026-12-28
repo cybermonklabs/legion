@@ -380,6 +380,12 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 	if _, err := graphstore.AddLensKind(t.Context(), tx, graphstore.LensKind{ID: "census", Words: "Census", Source: "Its source", Reference: "Its reference"}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
+	// The policy of a Going request's posts asks for the request too, so a post is planted under one that both members read.
+	var request string
+	if err := tx.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"alice"}', 'CATALOGUE', 'Census', now()) returning quote_literal(id::text)`).Scan(&request); err != nil {
+		t.Fatal(err)
+	}
 
 	type held struct {
 		columns                             []string
@@ -437,6 +443,9 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 				if table.restricted {
 					stored["name"] = "'item'"
 				}
+				if _, named := stored["request_id"]; !named && name == "going_request_posts" {
+					stored["request_id"] = request
+				}
 				maps.DeleteFunc(stored, func(column, _ string) bool { return !holds(column) })
 				if limited, full := sharedCatalogueSeen(t, tx, name, stored); limited != hidden || full != want {
 					t.Errorf("%s in %s (row security %t): a limited member reads %s and a full member %s, want %s and %s", what, name, table.secured, limited, full, hidden, want)
@@ -477,6 +486,11 @@ func sharedCatalogueCensus(t *testing.T, private bool) {
 					t.Fatalf("unproved ownership: %s can hold a relation that ends at a row of the deployment and stores no target owner", name)
 				}
 				plant("a relation that ends at a row of the deployment", want, sharedCatalogueRelated(entry))
+			}
+			if name == "going_request_posts" {
+				orphan := sharedCatalogueOwned(entry)
+				orphan["request_id"] = "gen_random_uuid()"
+				plant("a post whose request nobody reads", "0", orphan)
 			}
 			if table.restricted {
 				// Until a record of a Going request stores the protection of the item that it quotes, only a full member who

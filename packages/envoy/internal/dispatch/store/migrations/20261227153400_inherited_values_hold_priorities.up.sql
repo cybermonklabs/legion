@@ -47,7 +47,7 @@ begin
       from public.priority_nodes n
       cross join settings s
       where n.kind = 'priority' and n.state = 'live'
-        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
+        and (not s.request or (("n"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "n"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
     ), advances as (
       select c.start,
              coalesce(array_agg(distinct a.to_id collate "C" order by a.to_id collate "C")
@@ -105,7 +105,7 @@ begin
       left join public.priority_nodes n on n.kind = 'priority' and n.id = stated.id
       cross join settings s
       where stated.state = 'live'
-        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
+        and (not s.request or (("n"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "n"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
     ), advances as (
       select c.start,
              coalesce(array_agg(distinct a.to_id collate "C" order by a.to_id collate "C")

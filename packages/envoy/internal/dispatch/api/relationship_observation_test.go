@@ -220,7 +220,11 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 			rule = store.OwnerReadsRepositoryReferences
 			singleCall = false
 		case reads.everyProject:
-			rule = store.OwnerReadsAccess
+			// The function that this calls reads the projects with its owner's rights, so both roles are told the same
+			// (TestTheRequestIsToldOfAProjectItMissesAsTheOwnerIs).
+			if state.Role != store.RequestRole {
+				rule = store.OwnerReadsAccess
+			}
 			singleCall = false
 		case reads.answeredHeads:
 			// The standing read asks one statement twice, as the request and as the owner.
@@ -329,7 +333,8 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if _, err := served.readDeliveryRows(liveCtx, settings, now.Add(-time.Hour), now, nil, true, true); err != nil {
+	// The live page reads these rows in one transaction, whose begin alone the observer sees. On the pool it sees each statement.
+	if _, err := served.readDeliveryRowsOn(liveCtx, served.deps.Store.Pool, settings, now.Add(-time.Hour), now, nil, true, true); err != nil {
 		t.Fatalf("the live delivery reader, given no group rule by its caller: %v", err)
 	}
 	liveObservation.requireDeclared(t, liveRoute, reads, "bob", false)
@@ -463,16 +468,17 @@ func TestRelationshipDeclaredGroupReadsRestoreRequestRole(t *testing.T) {
 	requireRaw := func(q store.Queryer) {
 		t.Helper()
 		var role string
-		var groups, hidden, members int
+		var groups, members bool
+		var hidden int
 		if err := q.QueryRow(ctx, `select current_user::text,
-			(select count(*) from delivery_session_groups),
+			has_any_column_privilege(current_user, 'delivery_session_groups', 'select'),
 			(select count(*) from agent_sessions where id = 'owner-group-hidden-session'),
-			(select count(*) from delivery_session_group_members where group_id = $1::uuid)`, mixed.ID).
+			has_any_column_privilege(current_user, 'delivery_session_group_members', 'select')`).
 			Scan(&role, &groups, &hidden, &members); err != nil {
 			t.Fatal(err)
 		}
-		if role != store.RequestRole || groups != 0 || hidden != 0 || members != 0 {
-			t.Fatalf("raw group boundary: role=%q groups=%d hidden_sessions=%d mixed_members=%d, want %s, 0, 0, 0", role, groups, hidden, members, store.RequestRole)
+		if role != store.RequestRole || groups || hidden != 0 || members {
+			t.Fatalf("raw group boundary: role=%q reads_groups=%t hidden_sessions=%d reads_members=%t, want %s, false, 0, false", role, groups, hidden, members, store.RequestRole)
 		}
 	}
 	requireGroups := func(q store.Queryer, person string, wantMixed bool) {

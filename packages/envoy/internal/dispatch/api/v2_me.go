@@ -362,7 +362,7 @@ func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "issue":
 		return s.requireIssueV2(w, r, id)
 	case "agent":
-		return true
+		return s.requireMarkedAgent(w, r, id)
 	case "document":
 		return s.requireArtifactV2(w, r, id)
 	case "thread":
@@ -552,7 +552,9 @@ func (s *server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, id := r.PathValue("kind"), r.PathValue("id")
-	if !s.requireMarkTarget(w, r, kind, id) {
+	// A mark that the caller made while they saw the agent stays theirs to read. Without one the answer is the default
+	// mark, for a hidden agent as for an unknown one.
+	if kind != "agent" && !s.requireMarkTarget(w, r, kind, id) {
 		return
 	}
 	mark, err := s.markOf(r.Context(), actor, kind, id)

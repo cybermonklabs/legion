@@ -264,7 +264,9 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties'];
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread',
+        'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
@@ -280,7 +282,8 @@ create or replace function delivery_runs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest',
-        'project_key', 'owner', 'parties'];
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('run', new.kind, new.repo, new.run_id::text, null, greatest(new.head_commit_at, new.started_at));
@@ -296,7 +299,8 @@ end $$;
 create or replace function delivery_run_jobs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    ignored constant text[] := array['project_key', 'owner', 'parties'];
+    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread'];
     r record;
     v_kind text;
     v_t timestamptz;

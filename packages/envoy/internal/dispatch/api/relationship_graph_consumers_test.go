@@ -684,8 +684,10 @@ func relationshipInsertMention(t *testing.T, tour *routeTour, arm refstest.Graph
 	if err != nil || written.RowsAffected() != 1 {
 		t.Fatalf("seed %s citation %s/%s -> %s/%s: rows=%d err=%v", arm.Table, arm.FromKind, arm.FromID, kind, id, written.RowsAffected(), err)
 	}
-	if arm.Table == "graph_tuples" {
-		seedExec(t, tour.database, "state the counted block citation", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, true)`, arm.FromID, kind, id)
+	if arm.FromKind == "block" {
+		// A count takes the row of a block that has a node only beside the tuple that states the same citation.
+		seedExec(t, tour.database, "state the counted block citation", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select b.node_kind, b.node_address, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, true from document_blocks b where b.node_id = $1 and b.node_kind is not null`, arm.FromID, kind, id)
 	}
 	if mirror && arm.Table != "refs" && arm.Table != "ask_block_refs" {
 		parent := relationshipCitationParent(t, tour, arm)

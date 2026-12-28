@@ -95,7 +95,7 @@ func refreshRowSecurityWithOwners(ctx context.Context, tx pgx.Tx, holdOwners fun
 		if err := lockCopiedMessages(ctx, tx, messageIDs); err != nil {
 			return 0, fmt.Errorf("lock copied source messages of %s: %w", relation, err)
 		}
-	} else if item, found := copiedItems[relation]; found {
+	} else if item, found := refreshedItems[relation]; found {
 		rows, err := tx.Query(ctx, "select t."+item.key+"::text from "+name+" t where "+whereSQL, args...)
 		if err != nil {
 			return 0, fmt.Errorf("read copied rows of %s: %w", relation, err)
@@ -140,9 +140,9 @@ func refreshRowSecurityWithOwners(ctx context.Context, tx pgx.Tx, holdOwners fun
 	return int64(len(places)), nil
 }
 
-type copiedItem struct{ table, key string }
+type refreshedItem struct{ table, key string }
 
-var copiedItems = map[string]copiedItem{
+var refreshedItems = map[string]refreshedItem{
 	"messages":            {table: "messages", key: "id"},
 	"message_block_state": {table: "messages", key: "message_id"},
 }
