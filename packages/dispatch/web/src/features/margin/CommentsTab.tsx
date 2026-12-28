@@ -6,9 +6,9 @@ import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { useErrorControl } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import type { ButtonRead } from "../../components/read-button";
+import { SectionError } from "../../components/SectionError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -224,18 +224,6 @@ export const MarginAskCard = memo(function MarginAskCard({
   );
 });
 
-function CommentsError({ read }: { readonly read: PageRead }): ReactNode {
-  const control = useErrorControl([read], ({ error }) => error !== undefined);
-  return (
-    <QueryError
-      message="Could not load this document's comments."
-      onRetry={() => void read.refetch()}
-      retryRef={control}
-      reads={[read]}
-    />
-  );
-}
-
 export function CommentsTab({
   actionFailure,
   answeredAsksFailure,
@@ -320,7 +308,7 @@ export function CommentsTab({
           />
         )}
         {commentsFailure !== undefined ? (
-          <CommentsError read={commentsFailure} />
+          <SectionError message="Could not load this document's comments." read={commentsFailure} />
         ) : (
           <>
             <ThreadList

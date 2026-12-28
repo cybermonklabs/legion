@@ -1,4 +1,10 @@
-import { type FocusEvent, type RefObject, type SyntheticEvent, useLayoutEffect, useRef } from "react";
+import {
+  type FocusEvent,
+  type RefObject,
+  type SyntheticEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import { REQUEST_DEADLINE_MS } from "../api/client";
 import {
@@ -984,18 +990,16 @@ interface SavesOfPage {
   endedAt: number;
   lost: FocusedControl | null;
   out: number;
-  readonly path: string;
 }
 
-let lastFocused: FocusedControl | null = null;
-let savesOfPage: SavesOfPage | null = null;
+const noSaves = (): SavesOfPage => ({ endedAt: Number.NEGATIVE_INFINITY, lost: null, out: 0 });
 
-function savesHere(): SavesOfPage {
-  const path = window.location.pathname;
-  if (savesOfPage?.path !== path) {
-    savesOfPage = { endedAt: Number.NEGATIVE_INFINITY, lost: null, out: 0, path };
-  }
-  return savesOfPage;
+let lastFocused: FocusedControl | null = null;
+let savesOfPage = noSaves();
+
+export function endSavesOfPage(): void {
+  savesOfPage = noSaves();
+  if (focusLost()) lastFocused = null;
 }
 
 function savesHoldUntil({ endedAt, out }: SavesOfPage): number {
@@ -1012,8 +1016,7 @@ export function focusGoesWithPlace(): boolean {
   const focused = document.activeElement;
   if (focused !== null && !focusLost()) return !endsWithPress(focused);
   if (lastFocused === null || lastFocused.endsWithPress || lastFocusedStands()) return false;
-  const saves = savesHere();
-  return saves.out > 0 || saves.lost === lastFocused;
+  return savesOfPage.out > 0 || savesOfPage.lost === lastFocused;
 }
 
 export function useFocusOfReplaced(): RefObject<boolean> {
@@ -1165,7 +1168,7 @@ export function pressOfWrite(): WritePress {
   if (armed === null) return null;
   let handle = handleOfPress.get(armed);
   if (handle === undefined) {
-    handle = { [pressOfHandle]: new WeakRef(armed), saves: savesHere() };
+    handle = { [pressOfHandle]: new WeakRef(armed), saves: savesOfPage };
     handleOfPress.set(armed, handle);
   }
   return handle;
@@ -1173,7 +1176,7 @@ export function pressOfWrite(): WritePress {
 
 export function pressOfSave(): WritePress {
   if (armed !== null) return pressOfWrite();
-  return byThePage ? null : { [pressOfHandle]: null, saves: savesHere() };
+  return byThePage ? null : { [pressOfHandle]: null, saves: savesOfPage };
 }
 
 let byThePage = false;
@@ -1205,6 +1208,9 @@ export function pressSaveOut(press: WritePress): (landed: boolean) => void {
   const written = pressWriteOut(press);
   if (press === null) return written;
   const { saves } = press;
+  if (saves.out === 0 && armed === null && saves.lost !== lastFocused && focusLost()) {
+    lastFocused = null;
+  }
   let out = true;
   saves.out += 1;
   return (landed) => {
@@ -1379,8 +1385,6 @@ function keepThroughRedraw(onSettled: () => void) {
 
 export function endPressOnLeaving(): void {
   armed?.end();
-  savesOfPage = null;
-  if (focusLost()) lastFocused = null;
   dropFocusGiven();
 }
 
@@ -1390,7 +1394,6 @@ if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
     const path = window.location.pathname;
     if (path !== pressedPath) armed?.end();
-    if (path !== savesOfPage?.path) savesOfPage = null;
   });
   const listen = { capture: true };
   document.addEventListener(
@@ -1802,7 +1805,7 @@ export function takeFocusOfReplaced(control: HTMLElement, goes: boolean): void {
     if (landWhole(control)) press.follow(control);
     return;
   }
-  const saves = savesHere();
+  const saves = savesOfPage;
   if (!goes || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
   if (landWhole(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
 }

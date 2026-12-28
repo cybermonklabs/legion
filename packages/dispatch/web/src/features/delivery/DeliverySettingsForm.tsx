@@ -3,11 +3,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
-import { readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -135,15 +136,13 @@ const PIPELINE_JOB_FIELDS = [
 const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
 export function DeliverySettingsForm(): ReactNode {
-  const settings = useQuery(deliverySettingsQuery());
+  const settingsQuery = deliverySettingsQuery();
+  const settings = useQuery(settingsQuery);
+  const read = usePageRead(settingsQuery.queryKey, settings);
   if (readFailed(settings)) {
     return (
       <div className="mt-6">
-        <QueryError
-          message={DELIVERY_SETTINGS_NOT_LOADED}
-          onRetry={() => void settings.refetch()}
-          reads={[settings]}
-        />
+        <SectionError message={DELIVERY_SETTINGS_NOT_LOADED} read={read} />
       </div>
     );
   }

@@ -12,7 +12,7 @@ import { usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
-import { ACTION_BOUND_MS } from "./focus-place";
+import { ACTION_BOUND_MS, endPressOnLeaving, endSavesOfPage } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
 import { RefreshFailed } from "./RefreshFailed";
@@ -102,7 +102,7 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
         await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
         act(() => control.focus());
         pressed = step.startsWith("presses") ? step : undefined;
-        saved = false;
+        saved ||= pressed === "presses Save";
         if (pressed !== undefined) await user.keyboard("{Enter}");
         await tick(300, 100);
         taken.push(step);
@@ -125,19 +125,15 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
       if (stays ? after !== before : landed !== handsOn) {
         return `seed ${seed}: ${taken.join(", ")}: ${before?.textContent} ${stays ? "stays" : "goes"}, ${JSON.stringify({ given, pressed, saved })}, and the focus is on ${focused()}`;
       }
-      if (!stays) {
-        saved = false;
-        given = landed && after === replaced;
-      }
+      if (!stays) given = landed && after === replaced;
       const answered = step === "the read answers" || step === "the read is refused";
-      if (answered && out === undefined && pressed !== undefined) {
-        saved = pressed === "presses Save" && landed;
-        pressed = undefined;
-      }
+      if (answered && out === undefined) pressed = undefined;
     }
     return undefined;
   } finally {
     disarm();
+    endPressOnLeaving();
+    endSavesOfPage();
     view.unmount();
     client.clear();
   }

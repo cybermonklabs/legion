@@ -17,8 +17,8 @@ import {
   ACTION_BOUND_MS,
   holdHandOff,
   pressLive,
-  pressOfWrite,
   pressOfSave,
+  pressOfWrite,
   pressSaveOut,
   pressWriteOut,
   type WritePress,
@@ -500,11 +500,7 @@ export class Writes {
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
-      follows: pressFollowsWrite(
-        madeUnder,
-        spec.kind.mayHaveLanded,
-        spec.presentation === "quiet"
-      ),
+      follows: pressFollowsWrite(madeUnder, spec.kind.mayHaveLanded, spec.presentation === "quiet"),
       held: false,
       inline: spec.inline ?? false,
       keeping: undefined,
@@ -1180,6 +1176,7 @@ export class Writes {
     this.#ended(entry, { answer });
     const kind = kinds.get(entry.write.kind);
     const awaited = entry.press !== undefined;
+    const press = entry.write.presentation === "quiet" ? null : entry.madeUnder;
     entry.press?.resolve(answer);
     entry.press = undefined;
     if (kind?.keepsMade === true && answer !== null) {
@@ -1192,7 +1189,7 @@ export class Writes {
     this.#outdate(entry.write);
     const refreshedAll =
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
-    const readBack = pressThroughReads(this.#client, entry.madeUnder, () =>
+    const readBack = pressThroughReads(this.#client, press, () =>
       kind?.landed?.(this.#client, entry.write, answer, awaited)
     );
     const landed = { answer, kind: "landed", write: entry.write } as const;
@@ -1201,7 +1198,7 @@ export class Writes {
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
     if (refreshedAll) {
-      void pressThroughReads(this.#client, entry.madeUnder, () => this.#client.invalidateQueries());
+      void pressThroughReads(this.#client, press, () => this.#client.invalidateQueries());
     }
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);

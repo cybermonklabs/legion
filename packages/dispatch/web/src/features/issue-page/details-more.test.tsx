@@ -8,7 +8,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -25,6 +24,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";

@@ -11,11 +11,14 @@ export function useErrorControl(
   const goes = useFocusOfReplaced();
   const standsNow = useRef<() => boolean>(() => false);
   standsNow.current = () => reads.some((read) => stands(read.stateNow()));
-  return useCallback((control: HTMLElement | null) => {
-    if (control === null) return undefined;
-    takeFocusOfReplaced(control, goes.current);
-    return () => giveFocusBack(control, () => !standsNow.current());
-  }, [goes]);
+  return useCallback(
+    (control: HTMLElement | null) => {
+      if (control === null) return undefined;
+      takeFocusOfReplaced(control, goes.current);
+      return () => giveFocusBack(control, () => !standsNow.current());
+    },
+    [goes]
+  );
 }
 
 export function PageError({

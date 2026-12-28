@@ -27,12 +27,13 @@ import {
   armHeldControl,
   armOnPress,
   causedByReader,
+  endSavesOfPage,
   FOCUS_ENDS_WITH_PRESS,
+  focusGoesWithPlace,
   focusOnHeldControlLanding,
   holdHandOff,
   keepFocusThroughRedraw,
   landNearest,
-  focusGoesWithPlace,
   pressArmed,
   pressLive,
   pressOfWrite,
@@ -1126,7 +1127,7 @@ const ACTS_AFTER_A_SAVE: Record<string, readonly [string, (main: HTMLElement) =>
     "the page",
     () => jest.advanceTimersByTime(ACTION_BOUND_MS),
   ],
-  "goes to another page": ["the page", () => window.history.pushState(null, "", "/another")],
+  "goes to another page": ["the page", endSavesOfPage],
 };
 
 test.each(Object.keys(ACTS_AFTER_A_SAVE))(

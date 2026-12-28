@@ -3,7 +3,14 @@
  * Dispatch refuses the read that follows and the page gives way to its error; a save that was made
  * before reads the page itself, and after an ordinary one the live event does
  */
-import { createComment, createIssue, createPriority, createProject, mintAgentToken } from "./api";
+import {
+  createComment,
+  createIssue,
+  createPriority,
+  createProject,
+  mintAgentToken,
+  patchIssue,
+} from "./api";
 import { listTrigger } from "./filters";
 import { expectFocus } from "./held-press";
 import { openIssueDetails } from "./issue-details";
@@ -283,7 +290,7 @@ for (const [what, { child, oldPage, press }] of Object.entries(SAVES)) {
 
 for (const which of ["new", "old"] as const) {
   // SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
-  test(`a reader who leaves a control of the ${which} issue page with Escape, while the save of a priority key is out, gets no focus when Dispatch refuses the read after it`, async ({
+  test(`a reader who takes the focus off every control of the ${which} issue page with Escape, while the save of a priority key is out, gets none when Dispatch refuses the read after it`, async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -295,12 +302,12 @@ for (const which of ["new", "old"] as const) {
     });
     await page.goto(`/issues/${key}`);
     const priority = listTrigger(page, `Priority of ${key}`);
-    await priority.focus();
-    await page.keyboard.press("1");
+    await pressPriorityKey(page);
     await expect.poll(reads.asked, { message: "the key starts one save" }).toBe(1);
-    await expect(priority).toBeFocused();
+    await page.keyboard.press("p");
+    await expect(priority, "p goes to Priority").toBeFocused();
     await page.keyboard.press("Escape");
-    await expect(priority, "Escape leaves the control").not.toBeFocused();
+    await expect(priority, "Escape leaves it").not.toBeFocused();
     left.resolve();
     await expect(page.getByRole("link", { exact: true, name: "Back to inbox" })).toBeVisible();
     expect(reads.written(), "one write is sent").toBe(1);
@@ -309,6 +316,77 @@ for (const which of ["new", "old"] as const) {
       return document.activeElement === document.body;
     });
     expect(onBody, "the error takes no focus from a reader who has left").toBe(true);
+  });
+}
+
+const AFTER_A_SAVE: Record<
+  string,
+  { readonly at?: string; readonly moves: boolean; readonly goesOn: (page: Page) => Promise<void> }
+> = {
+  "opened another tab of the issue": {
+    moves: true,
+    goesOn: async (page) => {
+      await page.getByRole("tab", { name: "Activity" }).press("Enter");
+      await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
+      await page.getByRole("button", { exact: true, name: "Edit title" }).focus();
+    },
+  },
+  "named a version of the spec, which opens the version's address": {
+    at: "/spec",
+    moves: true,
+    goesOn: async (page) => {
+      const opener = page.getByRole("button", { exact: true, name: "Name version" });
+      await opener.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Name this version" });
+      await dialog.getByRole("textbox", { name: "What changed?" }).fill("The first plan");
+      await dialog.getByRole("button", { exact: true, name: "Save" }).press("Enter");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+    },
+  },
+  "left for the Inbox by its link and come back": {
+    moves: false,
+    goesOn: async (page) => {
+      await page
+        .getByRole("link", { name: /^Inbox/ })
+        .first()
+        .press("Enter");
+      await expect(page.getByRole("region", { exact: true, name: "Inbox" })).toBeVisible();
+      await page.goBack();
+      const edit = page.getByRole("button", { exact: true, name: "Edit title" });
+      await expect(edit).toBeVisible();
+      await edit.focus();
+    },
+  },
+};
+
+for (const [what, { at = "", goesOn, moves }] of Object.entries(AFTER_A_SAVE)) {
+  // SLOW(>=2s): Open the issue page, save, go on, and wait for the read that a second save elsewhere starts.
+  test(`a reader who saved a priority and then ${what} ${moves ? "gets the focus on the error's Back to inbox" : "gets no focus"} when Dispatch refuses a later read of the issue`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+    let refuses = false;
+    await page.route(
+      ({ pathname }) => pathname === `/api/v1/issues/${key}`,
+      (route) =>
+        refuses && route.request().method() === "GET"
+          ? route.fulfill({ json: { code: "FORBIDDEN", error: "not your project" }, status: 403 })
+          : route.fallback()
+    );
+    await page.goto(`/issues/${key}${at}`);
+    await expect(page.getByRole("button", { exact: true, name: "Edit title" })).toBeVisible();
+    const saved = page.waitForResponse((answer) => answer.request().method() === "PATCH");
+    await pressPriorityKey(page);
+    await saved;
+    await goesOn(page);
+    refuses = true;
+    await patchIssue(key, { title: "Hang every lantern" });
+    const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+    await expect(back).toBeVisible();
+    if (moves) await expectFocus(back, { message: "focus goes to Back to inbox", timeout: 1000 });
+    else expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
   });
 }
 

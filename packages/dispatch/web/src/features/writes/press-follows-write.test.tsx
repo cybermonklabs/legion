@@ -1,15 +1,14 @@
 import { expect, jest, test } from "bun:test";
-import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a press beside every control, which user-event has no form for
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -18,6 +17,7 @@ import {
   ARM_ON_PRESS,
   armHeldControl,
   endPressOnLeaving,
+  endSavesOfPage,
   FOCUS_ENDS_WITH_PRESS,
   pressLive,
   pressOfWrite,
@@ -770,32 +770,35 @@ function HeldSave({
 test.each([
   ["a reader who stays on a pressed control is handed on to", false, "Retry"],
   ["a reader who left a pressed control with Escape is not moved to", true, "the page"],
-] as const)("%s an error that takes the page's place while its write is out", async (_who, leaves, lands) => {
-  jest.useFakeTimers();
-  const answer = Promise.withResolvers<unknown>();
-  const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
-  const view = drawn(ui(false));
-  try {
-    const user = userOnFakeClock();
-    act(() => screen.getByRole("button", { name: "Save" }).focus());
-    await user.keyboard("{Enter}");
-    expect(pressLive(pressOfWrite())).toBe(true);
-    if (leaves) {
-      await user.keyboard("{Escape}");
-      expect(document.body).toHaveFocus();
+] as const)(
+  "%s an error that takes the page's place while its write is out",
+  async (_who, leaves, lands) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const ui = (failed: boolean) => <HeldSave attempt={() => answer.promise} failed={failed} />;
+    const view = drawn(ui(false));
+    try {
+      const user = userOnFakeClock();
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      expect(pressLive(pressOfWrite())).toBe(true);
+      if (leaves) {
+        await user.keyboard("{Escape}");
+        expect(document.body).toHaveFocus();
+      }
+      await tick(100, 100);
+      view.rerender(ui(true));
+      const focused = document.activeElement;
+      expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
+    } finally {
+      await act(async () => answer.resolve({ id: "saved" }));
+      disarm();
+      endPressOnLeaving();
+      view.unmount();
+      realClock();
     }
-    await tick(100, 100);
-    view.rerender(ui(true));
-    const focused = document.activeElement;
-    expect(focused === document.body ? "the page" : focused?.textContent).toBe(lands);
-  } finally {
-    await act(async () => answer.resolve({ id: "saved" }));
-    disarm();
-    endPressOnLeaving();
-    view.unmount();
-    realClock();
   }
-});
+);
 
 test.each(["at its press", "once its save lands"] as const)(
   "a save from a dialog that closes %s hands the focus to an error that takes the page's place after it",
@@ -828,6 +831,51 @@ test.each(["at its press", "once its save lands"] as const)(
     }
   }
 );
+
+function Define({ failed }: { readonly failed: boolean }): ReactNode {
+  const writes = writesOf(useQueryClient());
+  useQuery({ queryFn: async () => "read", queryKey: ["words"] });
+  const define = () => {
+    const lost = new ApiError(409, { code: "KEY_COMMITTED", error: "already made" });
+    void writes.run({
+      detail: null,
+      kind: plainWrite,
+      label: "Define",
+      method: "POST",
+      presentation: "quiet",
+      write: () => Promise.reject(lost),
+    });
+  };
+  if (failed) return <Failed key="failed" />;
+  return (
+    <main>
+      <button {...heldPress(false, define)} type="button">
+        Define
+      </button>
+      <button type="button">Next</button>
+    </main>
+  );
+}
+
+test("a quiet write under a press is no save, also where its answer was lost and the page reads everything again", async () => {
+  jest.useFakeTimers();
+  const view = drawn(<Define failed={false} />);
+  try {
+    const user = userOnFakeClock();
+    act(() => screen.getByRole("button", { name: "Define" }).focus());
+    await user.keyboard("{Enter}");
+    await tick(1_000, 100);
+    await user.tab();
+    expect(pressLive(pressOfWrite())).toBe(false);
+    view.rerender(<Define failed />);
+    expect(document.body).toHaveFocus();
+  } finally {
+    disarm();
+    endPressOnLeaving();
+    view.unmount();
+    realClock();
+  }
+});
 
 const THINGS = ["things"];
 const readsAgain = defineWriteKind<null>({
@@ -1158,11 +1206,6 @@ const VERDICT = new ApiError(403, { code: "FORBIDDEN", error: "no" });
 
 const focusOn = (name: string) => act(() => screen.getByRole("button", { name }).focus());
 
-function moveByBrowser(to: string): void {
-  window.history.replaceState(null, "", to);
-  window.dispatchEvent(new PopStateEvent("popstate"));
-}
-
 function takeAway(name: string): void {
   act(() => screen.getByRole("button", { name }).remove());
 }
@@ -1242,6 +1285,19 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
+  "after a second write, made once somebody else had taken the control of the first away": {
+    from: "Actions",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await answer();
+      await tick(500);
+      takeAway("Actions");
+      await user.keyboard("2");
+      await tick(100, 100);
+      await answer();
+    },
+  },
   "after its control had gone and the reader pressed beside its place": {
     lands: "the page",
     happens: async ({ answer }) => {
@@ -1291,25 +1347,7 @@ const UNARMED_WRITES: Record<
     lands: "the page",
     happens: async ({ answer }) => {
       await answer();
-      endPressOnLeaving();
-    },
-  },
-  "after the reader went to another page and back by the browser": {
-    lands: "the page",
-    happens: async ({ answer }) => {
-      const here = window.location.pathname;
-      moveByBrowser("/elsewhere");
-      moveByBrowser(here);
-      await answer();
-    },
-  },
-  "after the browser moved to another query of the same page": {
-    lands: "Retry",
-    happens: async ({ answer }) => {
-      const here = window.location.pathname;
-      moveByBrowser(`${here}?view=plan`);
-      await answer();
-      moveByBrowser(here);
+      endSavesOfPage();
     },
   },
   "after a write of a menu that gave the focus to its trigger": {

@@ -1,6 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -13,16 +13,18 @@ import { signedInHolding } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+import { answerAskDeclines, answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureSource,
+  Ask,
   CommentRead,
   IssueDetails,
   PriorityRow,
 } from "../../api/types";
+import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import { Margin } from "../margin/Margin";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -111,6 +113,54 @@ function openOutlinePage({
     },
   };
 }
+
+test.each([
+  ["with another question below it", "the next question", 2],
+  ["as the last question", "Dashboard", 1],
+] as const)(
+  "Decline to answer on the Dashboard, %s, hands the focus to %s once its card goes",
+  async (_where, lands, count) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = openOutlinePage();
+    const waiting = asksOpenBody.filter(
+      (ask) => ask.waiting_on === "human" && ask.waiting_on_person === "alice"
+    );
+    let asks = waiting.slice(0, count).map((ask) => ({ ...ask, issue_key: "CORE-1" }));
+    const reads = [
+      spyOn(api, "listIssueAsks").mockImplementation(async () => asks as never),
+      spyOn(api, "getAsk").mockImplementation(() => new Promise(() => undefined)),
+    ];
+    const declines = answerAskDeclines().mockImplementation(async (id) => {
+      const [declined] = asks.filter((ask) => ask.id === id);
+      asks = asks.filter((ask) => ask.id !== id);
+      return { ...declined, state: "declined" } as unknown as Ask;
+    });
+    await act(() => page.queryClient.invalidateQueries({ queryKey: ["asks"] }));
+    document.querySelector("main")?.setAttribute("tabindex", "-1");
+    try {
+      const [more, below] = await screen.findAllByRole("button", { name: "More actions" });
+      if (more === undefined) throw new Error("the Dashboard draws no question");
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+      const dialog = within(await screen.findByRole("dialog", { name: "Decline to answer" }));
+      act(() => dialog.getByRole("button", { name: "Decline to answer" }).focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(declines).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(more).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      const focused = document.activeElement;
+      if (below === undefined) expect(focused).toHaveAccessibleName(lands);
+      else expect(below.closest("li")).toContainElement(focused as HTMLElement);
+      expect(focused).not.toBe(document.querySelector("main"));
+    } finally {
+      for (const read of reads) read.mockRestore();
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("Priority keeps the focus, and the page, when the read after it gets no answer", async () => {
   const user = userEvent.setup();
@@ -477,7 +527,7 @@ test.each(headerSaves)(
   }
 );
 
-test("guard: a reader who tabs away while Close issue is out gets no focus when Dispatch refuses the read after it", async () => {
+test("a reader who has gone on by Tab while Close issue is out gets the error's Back to inbox when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   const stopFocusFixup = emulateChromiumFocusFixup();
   const save = await saveFromHeader("Close issue", user);
@@ -487,8 +537,7 @@ test("guard: a reader who tabs away while Close issue is out gets no focus when 
     await save.land();
     await afterFrameAndTasks();
     await save.readAgain(new ApiError(403, { error: "not yours" }));
-    await screen.findByRole("link", { name: "Back to inbox" });
-    expect(document.activeElement).toBe(document.body);
+    expect(await screen.findByRole("link", { name: "Back to inbox" })).toHaveFocus();
   } finally {
     save.restore();
     stopFocusFixup();

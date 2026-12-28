@@ -2,7 +2,7 @@ import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { readFailed } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type {
   IssueCollaboratorAgent,
@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { SectionError } from "../../components/SectionError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -92,15 +92,11 @@ function Worked({
 }
 
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
-  const query = useQuery(issueCollaboratorsQuery(issueKey));
+  const collaboratorsQuery = issueCollaboratorsQuery(issueKey);
+  const query = useQuery(collaboratorsQuery);
+  const read = usePageRead(collaboratorsQuery.queryKey, query);
   if (readFailed(query)) {
-    return (
-      <QueryError
-        message="Couldn't load who worked this issue."
-        onRetry={() => void query.refetch()}
-        reads={[query]}
-      />
-    );
+    return <SectionError message="Couldn't load who worked this issue." read={read} />;
   }
   if (query.data === undefined) {
     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;

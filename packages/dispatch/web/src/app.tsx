@@ -37,6 +37,7 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
   endPressOnLeaving,
+  endSavesOfPage,
   firstFocusableIn,
   takeFocusOfReplaced,
   useFocusOfReplaced,
@@ -955,10 +956,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
+  const projectRoute = parseProjectPath(location.pathname);
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
-    parseProjectPath(location.pathname)?.project ??
+    projectRoute?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
+  const savesPage = projectRoute?.kind === "document" ? location.pathname : pageIdentity;
+  useLayoutEffect(() => endSavesOfPage, [savesPage]);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
 
   const previousPage = useRef(pageIdentity);

@@ -1,14 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
-import { ReplacingError } from "../../__tests__/replacing-error";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
+import { ReplacingError } from "../../__tests__/replacing-error";
 import { answerArtifactReviews, answerAskDeclines } from "../../__tests__/send-answers";
 import type { Artifact, ArtifactReview, Ask } from "../../api/types";
 import { endPressOnLeaving, pressOfWrite } from "../../components/focus-place";
@@ -289,27 +288,24 @@ for (const [name, row] of Object.entries(DIALOGS)) {
   });
 }
 
-test(
-  "a request for changes, sent from its dialog, hands the focus to an error that takes the page's place after it",
-  async () => {
-    const answer = Promise.withResolvers<ArtifactReview>();
-    const reviews = answerArtifactReviews().mockReturnValue(answer.promise);
-    try {
-      const page = (
-        <main>
-          <ApprovalChip artifact={document_} read={["artifact", document_.id]} variant="header" />
-          <button type="button">Next</button>
-        </main>
-      );
-      const fill = (dialog: ReturnType<typeof within>, user: UserEvent) =>
-        user.type(dialog.getByLabelText("Reason"), "Needs another pass");
-      const land = () => answer.resolve(review);
-      const press = "Request changes";
-      expect(
-        await focusAfterFailure(page, { fill, press }, { land, opener: "Request changes" })
-      ).toBe("Retry");
-    } finally {
-      reviews.mockRestore();
-    }
+test("a request for changes, sent from its dialog, hands the focus to an error that takes the page's place after it", async () => {
+  const answer = Promise.withResolvers<ArtifactReview>();
+  const reviews = answerArtifactReviews().mockReturnValue(answer.promise);
+  try {
+    const page = (
+      <main>
+        <ApprovalChip artifact={document_} read={["artifact", document_.id]} variant="header" />
+        <button type="button">Next</button>
+      </main>
+    );
+    const fill = (dialog: ReturnType<typeof within>, user: UserEvent) =>
+      user.type(dialog.getByLabelText("Reason"), "Needs another pass");
+    const land = () => answer.resolve(review);
+    const press = "Request changes";
+    expect(
+      await focusAfterFailure(page, { fill, press }, { land, opener: "Request changes" })
+    ).toBe("Retry");
+  } finally {
+    reviews.mockRestore();
   }
-);
+});

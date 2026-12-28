@@ -6,12 +6,12 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { usePageRead } from "../../api/page-error";
 import type { UserState } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
+import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { nextPageRead, retryPages, useReadButton } from "../../components/read-button";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
-  dangerText,
   linkText,
   secondaryButtonBorder,
   secondaryButtonDisabledText,
@@ -82,7 +82,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
   if (read.replaced) {
-    return <p className={dangerText}>Could not load the activity.</p>;
+    return <PageError message="Could not load the activity." reads={[read]} />;
   }
 
   const firstRow = items.find(

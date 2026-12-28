@@ -49,6 +49,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, runClockUntil } from "./keyed-writes";
 import { sql } from "./psql";
 import { isPhone, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
@@ -1193,4 +1194,47 @@ test("Discard draft of a stopped Send pressed from the keyboard in a listed Inbo
   expect(await connected()).toBe(false);
   await expect(row(page, replyRowId(thread)), "the thread stays listed").toHaveCount(1);
   await expectHandoffInPlace(page, before, field, "the thread box's field");
+});
+
+// SLOW(>=2s): Open the new issue page and decline two questions, each through its dialog.
+test("Decline to answer on the new issue page's Dashboard hands the focus to the question beside it, and after the last one to a control of the page", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await seedProject();
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Lease handover" });
+  for (const question of ["Which mirror?", "How far back?"]) {
+    await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question },
+      asSession()
+    );
+  }
+  await withIssuePage(page.context(), "alice");
+  await page.goto(`/issues/${issue.key}`);
+  const items = page.getByRole("region", { name: "Waiting on you" }).locator("ol > li");
+  await expect(items).toHaveCount(2);
+  const decline = async () => {
+    await items.first().getByRole("button", { exact: true, name: "More actions" }).press("Enter");
+    await page.getByRole("menuitem", { name: "Decline to answer" }).press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Decline to answer" });
+    await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).press("Enter");
+    await expect(dialog).toHaveCount(0);
+  };
+  const focusIn = (selector: string) =>
+    page.evaluate((within) => {
+      const focused = document.activeElement;
+      return focused?.matches("a[href], button") === true && focused.closest(within) !== null;
+    }, selector);
+
+  await decline();
+  await expect(items).toHaveCount(1);
+  await expect
+    .poll(() => focusIn("ol > li"), { message: "the other question has the focus" })
+    .toBe(true);
+  await decline();
+  await expect(items).toHaveCount(0);
+  await expect
+    .poll(() => focusIn("main"), { message: "a control of the page has the focus" })
+    .toBe(true);
 });

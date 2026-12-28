@@ -1,8 +1,17 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
-import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
+import {
+  causedByReader,
+  focusableIn,
+  focusLost,
+  landFirstInSight,
+  pressMadeIn,
+  pressOfWrite,
+  returnFromPlaceOf,
+} from "../../components/focus-place";
 import { ROW_SELECTOR } from "../../components/row-marker";
+import { takesText } from "../shell/keymap";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
 import { useSendFormRef } from "./own-send-landing";
@@ -20,6 +29,20 @@ export function handOffPlace(form: HTMLElement): HTMLElement | null {
   return place?.matches(`${ROW_SELECTOR}, ${PANE_SCROLLER_SELECTOR}`) === true ? place : null;
 }
 
+function landBeside(form: HTMLElement, lost: Element): (() => void) | undefined {
+  if (!(lost instanceof HTMLElement)) return undefined;
+  const row = form.closest(ROW_SELECTOR);
+  const rows = [row?.nextElementSibling, row?.previousElementSibling];
+  const toNearest = returnFromPlaceOf(lost);
+  return () => {
+    if (row?.isConnected === true) return;
+    const controls = rows.flatMap((each) =>
+      each?.isConnected === true ? focusableIn(each).filter((control) => !takesText(control)) : []
+    );
+    if (landFirstInSight(controls) === null) toNearest();
+  };
+}
+
 export function handOffFocus(form: HTMLElement, byReader = false): void {
   const lost = document.activeElement;
   if (lost !== null && answerFormOf(lost) === form) handOffFrom(form, lost, byReader);
@@ -31,12 +54,18 @@ export function handOffFrom(form: HTMLElement, lost: Element, byReader: boolean)
     (handOffPlace(form) === null && causedByReader(lost) && pressStillReaders(pressOfWrite()));
   const place = own ? focusableAroundCard(form) : handOffPlace(form);
   if (place === null) return;
-  if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
-    place.focus({ preventScroll: true });
-    return;
-  }
   const id = CSS.escape(form.getAttribute("data-ask-answer-form") ?? "");
   const shown = `[data-ask-card="${id}"], [data-ask-record="${id}"]`;
+  if (own || !place.matches(PANE_SCROLLER_SELECTOR)) {
+    const beside = place.matches("main") ? landBeside(form, lost) : undefined;
+    place.focus({ preventScroll: true });
+    if (beside === undefined) return;
+    queueMicrotask(() => {
+      const stays = form.isConnected || place.querySelector(shown) !== null;
+      if (!stays && document.activeElement === place) beside();
+    });
+    return;
+  }
   queueMicrotask(() => {
     const stillLost = document.activeElement === lost || focusLost();
     if (stillLost && place.isConnected && place.querySelector(shown) !== null) {
