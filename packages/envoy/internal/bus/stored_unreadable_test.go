@@ -550,6 +550,7 @@ func TestAStoredReadMadeDuringAnOutageIsSentOnceAfterTheReconnect(t *testing.T) 
 		for len(waits) > 0 {
 			<-waits
 		}
+		a.clock.AwaitArmedAt(t, "the read's next look at the connection", a.clock.Now().Add(time.Second))
 		a.clock.Advance(time.Second)
 		testwait.Receive(t, "the read's wait for the reconnect a second later", waits)
 	}
