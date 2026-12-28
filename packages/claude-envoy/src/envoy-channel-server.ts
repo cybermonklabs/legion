@@ -4065,6 +4065,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
           //   DUPLICATE_DELIVERY — event already in flight. Nak.
           //   other — unexpected handler failure. Nak.
           let acceptedBody: string | undefined
+          let acceptedMode: string | undefined
+          let acceptedConversation: string | undefined
           {
             try {
               const decision = await hostAbiServer!.deliver(identity.id, messageId, {
@@ -4125,6 +4127,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
                   return "nak"
                 }
                 acceptedBody = disp.body
+                acceptedMode = disp.mode
+                acceptedConversation = disp.conversation
               } else if (disp.kind === "withdrawn") {
                 // Withdrawn: the outer flag must be false (not accepted).
                 if (decision.accepted) {
@@ -4147,8 +4151,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
             } catch (err) {
               if (err instanceof HostAbiDeliveryError && err.code === "STANDALONE") {
                 // Explicit standalone registration (deliveryMode: "standalone").
-                // Fall through to TurnDelivery without the dispatch gate.
                 acceptedBody = rendered.content
+                acceptedMode = rendered.delivery.mode
+                acceptedConversation = watcherConversation
               } else {
                 // NO_SUBSCRIBER, SUBSCRIBER_DISCONNECTED, DUPLICATE_DELIVERY,
                 // or unexpected error. Nak so NATS redelivers.
@@ -4162,14 +4167,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // acceptance gates it, but does not create a second one.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
           const replyKey = frame.reply ?? messageId
-          // Use the accepted body from the disposition for TurnDelivery
-          // blocks, not the original rendered content.
+          // Use the accepted body, mode and conversation from the disposition
+          // for TurnDelivery, not the original rendered content or watcher state.
           const acceptedBlocks: readonly { type: "text"; text: string }[] = [
             { type: "text" as const, text: acceptedBody ?? rendered.content },
           ]
           const delivery = new TurnDelivery({
             socket: launcherClient!.socket,
-            conversation: watcherConversation,
+            conversation: acceptedConversation ?? watcherConversation,
             messageId,
             blocks: acceptedBlocks,
             onConfirmed: () => {
@@ -4214,7 +4219,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             },
             signal: booting.signal,
           })
-          activeTurnDeliveries.set(replyKey, { delivery, conversation: watcherConversation })
+          activeTurnDeliveries.set(replyKey, { delivery, conversation: acceptedConversation ?? watcherConversation })
           void delivery.request()
           return promise
         })
