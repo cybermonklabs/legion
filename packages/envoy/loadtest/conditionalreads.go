@@ -17,6 +17,7 @@ const (
 	conditionalMethod           = "GET-IF"
 	conditionalAgent            = "dispatch-loadgen-conditional"
 	conditionalUnvalidatedAgent = "dispatch-loadgen-conditional-unvalidated"
+	treesAgent                  = "dispatch-loadgen-trees"
 )
 
 type conditionalKey struct {
@@ -65,13 +66,17 @@ func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who)
 		if form != nil {
 			return a.callForm(ctx, path, reader, form), false
 		}
-		return a.call(ctx, http.MethodGet, path, reader, nil), false
+		headers := callHeaders{trees: rt.Trees}
+		if rt.Trees {
+			headers.userAgent = treesAgent
+		}
+		return a.callRawWithHeaders(ctx, http.MethodGet, path, reader, "", nil, headers), false
 	}
 	if reader.person != "" {
 		reader.token = ""
 	}
 	key := conditionalKey{route: rt.Name, path: path, reader: reader}
-	headers := callHeaders{userAgent: conditionalUnvalidatedAgent, form: form}
+	headers := callHeaders{userAgent: conditionalUnvalidatedAgent, trees: rt.Trees, form: form}
 	if etag := a.conditional.validator(key); etag != "" {
 		headers.ifNoneMatch, headers.userAgent = etag, conditionalAgent
 	}
