@@ -1356,7 +1356,6 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
             (line) => logger.warn(`envoy: ${line}`),
             () => vars.sessionID
           ),
-          warn: (line) => logger.warn(`envoy: ${line}`),
           stopping: () => vars.shuttingDown,
         }),
       }

@@ -3,24 +3,21 @@ body: |-
   Each registration, heartbeat, unsubscribe and role hand-back carries `interest_order`, a number
   drawn from the clock that rises within the process, so a listener of this release refuses an
   older call that arrives after a newer one of the session (`409 interest_order_superseded`) rather
-  than putting back a topic the session removed. A heartbeat sends the last registration's number
-  again unless its topics, directory, title, capabilities, process or consumer changed, or an
-  unsubscribe or hand-back was sent, since that registration, so the listener takes its unchanged
-  path for a heartbeat after mail, or of a session bound to a key, with no interest-row write; any
-  other call draws a new number, which the listener stores. A retry resends the same number. An
-  unsubscribe or hand-back refused because a newer call of the session landed first is sent once
-  more, under a new number, for each topic it took that the newest registration made after it and
-  accepted by the listener does not name, in the topic's own form or its legacy form; an
-  unsubscribe of every topic is sent again for each topic this process registered for the session
-  before it. A registration counts from when it was made, even when it was sent again above a
-  restart's number, and one the listener did not accept (refused, unanswered, or never sent, as
-  one the stop refuses) counts for nothing, so two hand-backs of one stop both land and hand back
-  both roles. A removal is sent at most twice. Where the listener stores a number above every one
-  this process issued, as after a restart on a host whose clock is behind, the call is sent once
-  more above it and a WARN names both numbers; a heartbeat refused this way tells no Envoy outage
-  and drops no topic. A heartbeat refused because a newer call of the session landed first drops
-  no topic, and the next heartbeat draws a new number; the warning
-  `envoy: registry heartbeat failed (…)` shows once until a heartbeat succeeds again.
+  than putting back a topic the session removed. The process sends a session's registrations,
+  heartbeats and unsubscribes one at a time, in call order, each drawing its number as it goes out.
+  A heartbeat sends the last registration's number again unless its topics, directory, title,
+  capabilities, process or consumer changed, an unsubscribe or hand-back was sent, or the listener
+  refused that number, since that registration, so the listener can take its unchanged path for a
+  heartbeat after mail, or of a session bound to a key, with no interest-row write; any other call
+  draws a new number, which the listener stores. A retry resends the same number. A call refused
+  that way is reported and not sent again, and the process draws its next numbers above the stored
+  one, as after a restart on a host whose clock is behind; a heartbeat refused that way tells no
+  Envoy outage and drops no topic, and the warning `envoy: registry heartbeat failed (…)` shows once
+  until a heartbeat succeeds again. A heartbeat restates the topics it names, never a removal the
+  listener refused. The stop hands back every role of a session in one unsubscribe that names each
+  of its lanes and this process, sent past the session's queue, the sessions side by side, so no
+  two hand-backs of one session race; when that one call fails, the stop warns for each role of
+  the session, none of which it handed back.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352

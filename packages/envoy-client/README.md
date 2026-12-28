@@ -683,12 +683,21 @@ listener's bearer is the `token` the client is given (`envoySettings`); without 
 `Authorization` header.
 
 Each `subscribe` and each `unsubscribe` (a hand-back included) carries `interest_order`.
-An `unsubscribe` draws a new number when it is sent, from one generator per process:
-the clock in microseconds, or one above the last number issued where that is higher,
+One process sends a session's `subscribe` and `unsubscribe` calls, heartbeats included, one at a time, in call order,
+through one queue per session that every client of the process shares:
+each call waits until the call before it has settled, its retries included, and only its own request waits in the queue.
+A read (`getInterest`, `getRole`, `listSessions`) takes no queue, and another session's calls do not wait.
+A call still queued at its deadline (each attempt's timeout and the retry delays between them, `LISTENER_CALL_BUDGET_MS` by default)
+leaves the queue unsent and throws `EnvoyUnreachedError`,
+and the time a call waited counts toward the deadline of the attempts it then sends.
+A call that the stop or its `fenced` refuses by the time it reaches the head of the queue leaves it unsent and throws `EnvoyStoppingError`.
+The stop's hand-back (`stopHandBack`) and `unregisterSession` take no queue.
+A call draws its number as it leaves the queue, from one generator per process:
+the clock in microseconds, or one above the last number issued where that is higher, and never above 2^53-1,
 so the numbers rise within the process and order two processes of one session by when they sent.
 A `subscribe` sends the number of the last `subscribe` of its session again,
 unless a field that makes the listener take its full path changed since that call,
-or an `unsubscribe` or hand-back of that session was sent since;
+or an `unsubscribe` or hand-back of that session was sent since, or the listener refused that number;
 then it draws a new one.
 Those fields are the listener's full-path fields (`subscribeFieldClasses` in `packages/envoy/cmd/listener/registration_memory.go`) less `interest_order` itself:
 `dir`, `topics`, `title`, `capabilities`, `client_instance_id`, `delivery.consumer` and `delivery.epoch`.
@@ -704,29 +713,10 @@ Every attempt of one call sends the same body, and so the same number.
 The listener stores the newest number its session's interest row applied,
 and refuses a call below it `409` with reason `interest_order_superseded` and `stored_order`,
 which `EnvoyApiError` keeps as `storedOrder` (`isInterestOrderSuperseded`).
-Where `stored_order` is above every number this process issued,
-as after a restart on a host whose clock is behind,
-the client raises its generator past it,
-logs a WARN through the config's `warn` naming the number it sent and `stored_order`,
-and sends the call once more with a body built again.
-Any other such `409` means a newer call of the session reached the listener first,
-and the next `subscribe` of the session draws a new number.
-A `subscribe` throws that `409`.
-An `unsubscribe` and a hand-back (`stopHandBack`) send their removal once more instead, under a new number and with no WARN,
-for each topic the removal took that this process does not follow now:
-each topic it names and each short key it carries,
-or, for an `unsubscribe` that names no topic and so takes every topic of the session,
-each topic that a `subscribe` of the session in this process named before it.
-This process follows a topic now when the newest `subscribe` of the session that the listener accepted was called after the removal and names that topic,
-after the client's own wildcard expansion.
-Newer means called later in this process, whatever number each call went out under:
-a `subscribe` sent again above a `stored_order` this process never issued stays older than a removal called after it.
-A `subscribe` that the listener refused, that got no answer, or that was never sent (as one a stop refuses) follows nothing.
-Topics compare as the listener's store compares them (`oneInterest` in `packages/envoy/internal/store/interest.go`):
-a topic and its legacy twin (`legacyTwin` in `@legion/contracts`) are one topic, since the store removes both,
-so the removal leaves out a topic that a newer `subscribe` named in either form.
-Where that `subscribe` named every such topic again, the call sends nothing more and returns.
-A removal is sent at most twice: the `409` its second send gets is thrown whatever its `stored_order`, as is any other error.
+The client throws that `409` on the call's one send and does not send the call again,
+and it raises its generator to `stored_order`, so the next call goes above it.
+A heartbeat restates the topics it names, never a removal the listener refused:
+that removal stays undone until its caller sends it again.
 `registerWithRelay` throws a registration refused that way with no topic dropped and no outage told.
 The ordering holds while a new process's host clock lags the old one's
 by less than the time between the old process's last call and the new one's first.

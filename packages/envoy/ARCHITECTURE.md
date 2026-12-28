@@ -353,12 +353,15 @@ The three share one module, which pins their dependency versions, and one image;
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
 - A numbered subscribe or unsubscribe does not undo a newer one of its session that the session's interest row applied: the row stores the newest `interest_order` applied, in the compare-and-swap that writes its topics, and the listener refuses one below it (`409 interest_order_superseded`), while one with no number is applied as before.
-  A registration whose number is above the stored one takes the full path, which stores it, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes nothing.
+  A registration whose number is above the stored one takes the full path, which stores it, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes no interest row.
   The client draws the number from its clock when it sends, so two processes of one session are ordered by when they sent, which holds while a new pod's clock lags the old pod's by less than the gap between the old process's last send and the new one's first.
-  Three more cases fall outside that order.
+  One process sends a session's subscribes, unsubscribes and heartbeats one at a time, in call order, each drawing its number as it goes out, so before its stop the fence never refuses a call of a process because of another call of that process.
+  The stop's hand-back and its deregistration skip that queue, so a call of the process still in flight when the hand-back lands carries an older number, and the fence refuses it.
+  A refused call is reported and not sent again, and the process draws its next numbers above the stored one.
+  A heartbeat restates the topics it names, never a removal the listener refused.
+  Two more cases fall outside that order.
   An unsubscribe of a session that has no row, or a row this build cannot decode, stores no number, so an older registration that lands after it is applied.
   Two processes of one session that send within the same millisecond can send one number, and the listener applies an equal number as a retry of the same call.
-  And envoy-client sends an unsubscribe refused this way again, under a new number, for each topic its own process's newest subscribe does not name, so the removal lands even where another process of the session subscribed that topic with a newer number.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.

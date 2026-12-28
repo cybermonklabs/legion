@@ -40,6 +40,7 @@ const (
 	refusedSessionIDReserved         registrationRefusal = "session_id_reserved"
 	refusedSessionNotBound           registrationRefusal = "session_not_bound"
 	refusedPort                      registrationRefusal = "port"
+	refusedInterestOrder             registrationRefusal = "interest_order"
 	refusedTopicNotInProject         registrationRefusal = edgeTopicNotInProject
 	refusedRepositoryNotInProject    registrationRefusal = edgeRepositoryNotInProject
 	refusedRepositoriesUnknown       registrationRefusal = edgeRepositoriesUnknown
@@ -91,6 +92,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedSessionIDReserved,
 	refusedSessionNotBound,
 	refusedPort,
+	refusedInterestOrder,
 	refusedTopicNotInProject,
 	refusedRepositoryNotInProject,
 	refusedRepositoriesUnknown,

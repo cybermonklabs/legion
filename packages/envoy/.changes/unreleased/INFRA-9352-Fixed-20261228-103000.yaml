@@ -5,17 +5,26 @@ body: |-
   optional `interest_order`, which envoy-client draws from its clock when it sends; the session's
   interest row stores the newest one applied, in the compare-and-swap that writes its topics, and
   a call below it is refused `409` with reason `interest_order_superseded` and the stored number in
-  `stored_order`. A registration is judged before it writes the row or calls the session's
-  consumer, so a refused one leaves both as they were; under an edge or private-project hold, a
-  role claim of a project the token no longer lists is released before that judgement, as before
-  this change. An unsubscribe that carries a number is judged on a read of the row from the bucket
-  stream's leader before it releases any role claim, and a read that gets no answer is answered
-  `503` with `Retry-After: 1` before any release. An equal number is a retry of the same call and
-  is applied, and a call with no number, as every Go client sends, is applied as before. A
-  registration whose number is above the stored one takes the full path, which stores it.
-  envoy-client sends a heartbeat's number again unless a field that takes the full path changed, or
-  an unsubscribe or hand-back was sent, since the call that drew it, so a heartbeat after mail, or
-  of a session bound to a key, still writes nothing. `envoy_registrations_refused_total` counts
+  `stored_order`. A call whose `interest_order` is above 2^53-1 (`listenerwire.MaxInterestOrder`),
+  the largest integer every JSON reader holds exactly, is refused `400` naming `interest_order`
+  before anything is stored, a registration under the refusal cause `interest_order`. A
+  registration is judged against the row its plan read, before it writes the row or calls the
+  session's consumer; where the listener's copy of the row lags a newer write, the full path can
+  still change the consumer before the row's compare-and-swap refuses the registration, since it
+  calls the consumer before it writes the row, as before this change. Under an edge or
+  private-project hold, a role claim of a project the token no longer lists is released before
+  that judgement, as before this change. An unsubscribe that carries a number is judged on a read
+  of the row from the bucket stream's leader before it releases any role claim, and a read that
+  gets no answer is answered `503` with `Retry-After: 1` before any release. An equal number is a
+  retry of the same call and is applied, and a call with no number, as every Go client sends, is
+  applied as before. A registration whose number is above the stored one takes the full path,
+  which stores it. envoy-client sends a heartbeat's number again unless a field that takes the full
+  path changed, an unsubscribe or hand-back was sent, or the listener refused that number, since
+  the call that drew it, so a heartbeat after mail, or of a session bound to a key, can take the
+  unchanged path, which writes the session's entry and no interest row or known-session record.
+  One envoy-client process sends a session's calls one at a time, in call order, so the fence
+  refuses none of them because of another of its own until the stop's hand-back, which skips that
+  queue; a refused call is reported and not sent again. `envoy_registrations_refused_total` counts
   the refusal under the cause `interest_order_superseded`. A listener of an earlier release keeps
   the stored number when it rewrites the row but neither checks nor raises it, so the fence holds
   once every listener that writes the bucket runs this release.

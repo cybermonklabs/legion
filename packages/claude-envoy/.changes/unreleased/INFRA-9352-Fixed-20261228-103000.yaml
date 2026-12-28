@@ -3,24 +3,18 @@ body: |-
   The channel server's and the Codex host's registrations, heartbeats and unsubscribes carry
   `interest_order`, a number drawn from the clock that rises within the process, so a listener of
   this release refuses an older call that arrives after a newer one of the session (`409
-  interest_order_superseded`) rather than putting back a topic the session removed. A heartbeat
+  interest_order_superseded`) rather than putting back a topic the session removed. Each process
+  sends a session's registrations, heartbeats and unsubscribes one at a time, in call order, each
+  drawing its number as it goes out; its deregistration at the stop takes no queue. A heartbeat
   sends the last registration's number again unless its topics, directory, title, capabilities,
-  process or consumer changed, or an unsubscribe was sent, since that registration, so the
-  listener takes its unchanged path for a heartbeat after mail, or of a session bound to a key,
-  with no interest-row write; any other call draws a new number, which the listener stores. A
-  retry resends the same number. An unsubscribe refused because a newer call of the session landed
-  first is sent once more, under a new number, for each topic it took that the newest registration
-  made after it and accepted by the listener does not name, in the topic's own form or its legacy
-  form; an unsubscribe of every topic is sent again for each topic this process registered for the
-  session before it. A registration counts from when it was made, even when it was sent again
-  above a restart's number, and one the listener did not accept (refused, unanswered or never
-  sent) counts for nothing. An unsubscribe is sent at most twice. Where the listener stores a
-  number above every one this process issued, as after a restart on a host whose clock is behind,
-  the call is sent once more above it and a warning names both numbers; a heartbeat refused this
-  way tells no Envoy outage and drops no topic. A heartbeat refused because a newer call of the
-  session landed first drops no topic, and the next heartbeat draws a new number;
-  `envoy-channel: registry heartbeat failed (…)` goes to stderr once until a heartbeat succeeds
-  again.
+  process or consumer changed, an unsubscribe was sent, or the listener refused that number, since
+  that registration, so the listener can take its unchanged path for a heartbeat after mail, or of
+  a session bound to a key, with no interest-row write; any other call draws a new number, which
+  the listener stores. A retry resends the same number. A call refused that way is reported and not
+  sent again, and the process draws its next numbers above the stored one, as after a restart on a
+  host whose clock is behind; a heartbeat refused that way tells no Envoy outage and drops no
+  topic, and `envoy-channel: registry heartbeat failed (…)` goes to stderr once until a heartbeat
+  succeeds again. A heartbeat restates the topics it names, never a removal the listener refused.
 time: 2026-12-28T10:30:00Z
 custom:
   Issue: INFRA-9352
