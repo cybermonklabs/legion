@@ -165,21 +165,21 @@ func tourSteps() []tourStep {
 // contract, unauthenticated, missing-objects, unknown-keys and conditional-reads share their setups
 // (tourGroupWalk). The steps fall into one run of consecutive steps for each of the five, and each
 // of the five takes its own run first, then any run no other has taken, on a tour of its own, one
-// step at a time. A step is set up once, in its contract subtest, for each of the five running
-// then: its unauthenticated, missing-objects and unknown-keys subtests send their requests on that
-// setup before contract sends its own, and its conditional-reads subtest reads it after. The
-// requests before contract are refused: unauthenticated's and missing-objects' may commit no write
-// but a DPoP proof, a session's tie or a token's last use (serveWatched), and unknown-keys
-// fingerprints the whole database of the step's tour around each write step. A read may write (a
-// search's record, a GitHub cache), so conditional-reads comes after contract, whose own request of
-// a GET step is the same read. A subtest whose group was not running when its step was set up, as
-// under a filtered run or a -test.parallel below five, sets its step up again on its group's own
-// tour once every run is walked, and each subtest of a step set up on a tour of its own
+// step at a time. A step is set up once for each of the five running then, in the subtest of the
+// first of them in that order: its unauthenticated, missing-objects and unknown-keys subtests send
+// their requests on that setup before contract sends its own, and its conditional-reads subtest
+// reads it after. The requests before contract are refused: unauthenticated's and missing-objects'
+// may commit no write but a DPoP proof, a session's tie or a token's last use (serveWatched), and
+// unknown-keys fingerprints the whole database of the step's tour around each write step. A read
+// may write (a search's record, a GitHub cache), so conditional-reads comes after contract, whose
+// own request of a GET step is the same read. A subtest whose group was not running when its step
+// was set up, as under a filtered run or a -test.parallel below five, sets its step up again on its
+// group's own tour once every run is walked, and each subtest of a step set up on a tour of its own
 // (SetupIsolated) sets its step up itself. No subtest waits for another to start, and each of the
-// five fails at its end naming each of its checks that ran other than once. The other
-// subtests run beside those walks, each on a tour of its own: replays counts the whole event log,
-// and undeclared-members sends its writes, so a write made beside them on a shared tour would read
-// as the step's own.
+// five fails at its end naming each of its checks that ran other than once. The other subtests run
+// beside those walks, each on a tour of its own: replays counts the whole event log, and
+// undeclared-members sends its writes, so a write made beside them on a shared tour would read as
+// the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	walk := newTourGroupWalk("contract", "unauthenticated", "missing-objects", "unknown-keys", "conditional-reads")
@@ -440,10 +440,10 @@ func (walk *tourGroupWalk) step(tour *routeTour, step tourStep) {
 			group.users.Done()
 		}
 	}()
-	if len(checks) > 0 && checks[0].group == "contract" && step.SetupIsolated == nil {
-		contract, others := checks[0], checks[1:]
-		groups["contract"].t.Run(step.name(), func(t *testing.T) {
-			walk.note(contract)
+	if len(checks) > 0 && step.SetupIsolated == nil {
+		first, others := checks[0], checks[1:]
+		groups[first.group].t.Run(first.name, func(t *testing.T) {
+			walk.note(first)
 			route := tour.stepRoute(t, step)
 			tour, request := step.setup(t, tour)
 			for _, check := range others {
@@ -464,7 +464,7 @@ func (walk *tourGroupWalk) step(tour *routeTour, step tourStep) {
 					}
 				}
 			}()
-			contract.hold(t, tour, route, request)
+			first.hold(t, tour, route, request)
 		})
 		return
 	}
