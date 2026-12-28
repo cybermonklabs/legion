@@ -2463,6 +2463,56 @@ func TestAnAnswerWhoseProcessStoppedBeforeItsPublishIsNotReadAgain(t *testing.T)
 	}
 }
 
+// A stored answer keeps its claim while the broker refuses its publish. acme's one object is read
+// and the process stops before the publish. The claim then ages past its lease (CIRepairClaimLease),
+// and the next pass's publish of the stored answer is refused: that pass sends GitHub nothing and the
+// answer stays stored. Once the broker takes it, the next pass publishes it and the CI intake applies
+// it, which settles the receipt. The control: a store that leaves the claim on its lease lets the
+// refused pass release the claim, since the broker holds no answer, and read the object again.
+func TestAStoredAnswerKeepsItsClaimWhileTheBrokerRefusesItsPublish(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	stopped := 0
+	rig.step.stopBeforePublish = func() bool {
+		stopped++
+		return stopped == 1
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	first := requests(rig.github.taken()[acme.name])
+	if reads := rig.github.reads()["70000"]; reads != 1 || stopped != 1 {
+		t.Fatalf("the first pass read the object %d times and stopped %d reads before the publish, want one of each",
+			reads, stopped)
+	}
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	refused := 0
+	rig.step.publishRefused = func() error {
+		refused++
+		return errors.New("the broker refuses the publish")
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got, reads := requests(rig.github.taken()[acme.name]), rig.github.reads()["70000"]; got != first || reads != 1 ||
+		refused == 0 || rig.storedAnswers(acme.name) != 0 {
+		t.Fatalf("with the claim 31 minutes old and %d publishes refused, the next pass sent %d more requests, the object"+
+			" was read %d times in all and the broker holds %d answers; want a refused publish, none sent, one read and"+
+			" none in the broker", refused, got-first, reads, rig.storedAnswers(acme.name))
+	}
+	rig.step.publishRefused = nil
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got, reads := requests(rig.github.taken()[acme.name]), rig.github.reads()["70000"]; got != first || reads != 1 ||
+		rig.storedAnswers(acme.name) != 1 {
+		t.Fatalf("once the broker takes the publish the next pass sent %d more requests, the object was read %d times in"+
+			" all and the broker holds %d answers; want none sent, one read and the answer in the broker",
+			got-first, reads, rig.storedAnswers(acme.name))
+	}
+	if settled := rig.applyStoredAnswer(acme.name); settled != 1 {
+		t.Errorf("the published answer, applied, settled %d receipts, want acme's one", settled)
+	}
+}
+
 // A stored answer settles its receipt after the claim it answered was released, as when a release
 // did not see the answer: the answer's boundary covers the receipt's copy whatever the claim says
 // now. acme's one object is read, its answer stored, and the process stops there; the claim is then
