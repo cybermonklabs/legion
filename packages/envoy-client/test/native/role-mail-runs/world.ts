@@ -2059,9 +2059,8 @@ class World {
       role.supersededAt = this.#now();
     }
     role.mayLose = true;
-    const isEnd = verb === "receipt" || verb === "refuse";
-    const isGivenUp = isEnd ? role.goes === epoch : role.gaveUpAt > (this.#lastSent.get(key) ?? 0);
-    if (stands && !isGivenUp) this.#dead.add(l + epoch);
+    const isGivenUpRead = verb === "catchup" && role.gaveUpAt > (this.#lastSent.get(key) ?? 0);
+    if (stands && !isGivenUpRead) this.#dead.add(l + epoch);
     this.#settled(l, epoch === role.heard ? "" : copy);
     if (epoch !== role.heard || !counts || role.noLease) return;
     this.#forgetPages(l);
