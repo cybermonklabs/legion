@@ -128,6 +128,7 @@ async function startSharedAppServer(
     readonly podSession?: string
     readonly requestedSession?: string
     readonly projectedTokenContents?: string
+    readonly services?: Readonly<Record<string, string>>
   } = {},
 ) {
   const root = makeDirectory()
@@ -287,6 +288,7 @@ async function startSharedAppServer(
     ENVOY_NATS_URL: hub.url,
     ENVOY_URL: listener.url.origin,
     ...podEnv,
+    ...options.services,
   }
   const describeServices = (): string =>
     `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}`

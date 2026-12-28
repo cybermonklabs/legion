@@ -1,8 +1,8 @@
 import { type ChildProcess, spawn } from "node:child_process"
-import { unwatchFile, watchFile } from "node:fs"
+import { unwatchFile, watch, watchFile } from "node:fs"
 import { mkdir, rm } from "node:fs/promises"
 import { homedir } from "node:os"
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
 import type { RenderInboundResult } from "@legion/envoy-client/delivery"
@@ -656,6 +656,7 @@ async function codexRuntimeOptions(
     build: await runningBuild(installRoot, stateDirectory, warn),
     codexPid,
     configFile: sessionConfigFile("codex", process.env),
+    markerFile: process.env["LEGION_CODEX_THREAD_FILE"] ?? process.env["CODEX_ENVOY_MARKER_FILE"],
     podSession,
     podRefusal:
       podSession === undefined || registrant === String(codexPid)
@@ -1126,6 +1127,7 @@ interface CodexRuntimeOptions {
   readonly stateDirectory: string
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
+  readonly markerFile?: string | undefined
   readonly podSession?: string | undefined
   readonly podRefusal?: string | undefined
   readonly warn: (text: string) => void
@@ -1446,7 +1448,7 @@ export function isLauncherReader(
 
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, build, podSession, warn, hostAbiServer }: CodexRuntimeOptions,
+  { stateDirectory, codexPid, configFile, build, markerFile, podSession, warn, hostAbiServer }: CodexRuntimeOptions,
   legacy?: {
     recordFile: string
     endedNow: (thread: string) => Promise<boolean>
@@ -1488,40 +1490,56 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
-    const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    const marker = markerFile
     // The marker lifecycle drives root identity and launcher access.
     //
-    // When no marker mechanism exists (marker === undefined), this is
-    // a traditional single-thread codex session: managedSession defaults
-    // to bound.session_id so isRoot is true and podSession is used.
+    // When no marker exists, managedSession = bound.session_id and
+    // isRoot is true: a single-thread session uses podSession at once.
     //
-    // When a marker is configured, the Go daemon writes it after
-    // thread/start.  The thread starts immediately as a helper (own
-    // bound.session_id) and watches the marker file.  When the marker
-    // arrives and matches, the thread becomes root: its Envoy identity
-    // upgrades to podSession and the launcher socket opens.
+    // When a marker is configured, subscribe to its parent directory
+    // BEFORE reading so the watcher survives atomic rename (the Go
+    // daemon writes marker.tmp then renames).  Await the first
+    // successful read so isRoot, sessionId and phaseRole are correct
+    // for the whole runtime.  After the first read the watcher stays
+    // live to track replacements; on a change it updates
+    // managedSession, rechecks isRoot, and calls id.set(podSession)
+    // when this thread becomes root (or id.set(bound.session_id) if
+    // it loses root on a replacement).
     let managedSession: string | undefined
-    let markerResolved: Promise<void> | undefined
+    let isRoot = false
+    let unwatchMarker: (() => void) | undefined
+    // After the first read the watcher stays live for replacements.
+    // onMarkerRead is wired after id is constructed so the callback
+    // can call id.set(); before that it is a no-op.
+    let onMarkerRead: () => void = () => undefined
     if (marker === undefined) {
       managedSession = bound.session_id
+      isRoot = true
     } else {
-      const { promise, resolve: resolveMarker } = Promise.withResolvers<void>()
-      markerResolved = promise
+      const { promise: markerArrived, resolve: resolveMarker } = Promise.withResolvers<void>()
+      const markerBase = basename(marker)
       const tryReadMarker = (): void => {
         readCodexThreadMarker(marker).then(
           (m) => {
             const prev = managedSession
             managedSession = m.threadId
+            isRoot = managedSession === bound.session_id
             if (prev === undefined) resolveMarker()
+            else onMarkerRead()
           },
           () => {},
         )
       }
+      // Arm watcher before first read: directory subscription survives
+      // file creation and atomic rename.
+      const watcher = watch(dirname(marker), (_, filename) => {
+        if (filename === markerBase || filename === null) tryReadMarker()
+      })
+      unwatchMarker = () => { watcher.close(); unwatchMarker = undefined }
+      stopping.signal.addEventListener("abort", () => unwatchMarker?.(), { once: true })
       tryReadMarker()
-      watchFile(marker, { interval: 200 }, tryReadMarker)
-      stopping.signal.addEventListener("abort", () => unwatchFile(marker, tryReadMarker), { once: true })
+      await Promise.race([markerArrived, stopped.promise])
     }
-    const isRoot = managedSession !== undefined && managedSession === bound.session_id
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
@@ -1548,14 +1566,19 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    // Start with bound.session_id.  When the marker watcher confirms
-    // this thread is root, it calls id.set(podSession) to upgrade.
-    // For no-marker sessions, isRoot is already true so podSession
-    // applies immediately.
+    // isRoot is resolved before this point: for no-marker it is true
+    // at once; for marker it was awaited above.  On a later marker
+    // replacement the tryReadMarker callback calls id.set() to
+    // upgrade or downgrade the identity.
     const sessionId = isRoot ? (podSession ?? bound.session_id) : bound.session_id
     const id = new SessionIdentity(sessionId, bound.cwd)
+    // Wire the replacement callback: when the directory watcher fires
+    // after the first read, update identity to match the new marker.
+    onMarkerRead = () => {
+      id.set(isRoot ? (podSession ?? bound.session_id) : bound.session_id)
+    }
     const receiptWaitMs =
-      process.env["LEGION_CODEX_THREAD_FILE"] !== undefined &&
+      markerFile !== undefined &&
       process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
         ? 100_000
         : 30_000
@@ -1607,9 +1630,8 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    // managedSession is event-driven: undefined until the marker is
-    // first read, then updated on every marker file change.  isRoot
-    // tracks whether managedSession === bound.session_id.
+    // managedSession was resolved by the marker await (or set
+    // synchronously for no-marker).  isRoot is correct here.
     const phaseRole =
       marker !== undefined && isRoot &&
       bound.codex_home === process.env["CODEX_HOME"]
@@ -1891,12 +1913,9 @@ function startCodexThreadRuntime(
     // conversation.  Helpers run normal Envoy runtimes but do NOT
     // read the launcher -- only the root does.
     //
-    // When a marker is configured, wait for it to resolve before
-    // checking isLauncherReader.
+    // isRoot and managedSession are already resolved: the marker was
+    // awaited at startup.
     const launcherSocket = launcherSocketPath()
-    if (launcherSocket !== undefined && markerResolved !== undefined) {
-      await Promise.race([markerResolved, stopped.promise])
-    }
     if (launcherSocket !== undefined && isLauncherReader(managedSession, bound.session_id, launcherSocket)) {
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
@@ -2203,7 +2222,7 @@ function startCodexThreadRuntime(
       session = started
       await requireActive()
       void attachCodexEnvoyRole({
-        marker: process.env["LEGION_CODEX_THREAD_FILE"],
+        marker: markerFile,
         sessionID: () => id.id,
         client,
         clientInstanceID,
