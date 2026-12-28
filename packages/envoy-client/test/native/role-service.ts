@@ -92,6 +92,8 @@ export interface Asked {
   readonly text: string;
   /** The context that its subject names, which stands for the rights it went out under. */
   readonly context: string;
+  /** The answer that went out, if one did. */
+  said?: string;
 }
 
 export class StandInRoleService {
@@ -239,11 +241,16 @@ export class StandInRoleService {
   #answer(message: Msg, named: Verb): void {
     const { verb, text, role } = this.#read(message, named);
     const { ctx: context } = callerOf(message);
-    this.asked.push({ at: this.#clock.now(), verb, role, text, context });
+    const asked: Asked = { at: this.#clock.now(), verb, role, text, context };
+    this.asked.push(asked);
     if (this.isSilentTo(text)) return;
     const fault = this.faultAt?.(verb) ?? this.#planned.get(verb)?.shift();
     if (fault?.request === "lost") return;
-    const respond = this.#answersAt(message, named);
+    const send = this.#answersAt(message, named);
+    const respond = (answer: string) => {
+      asked.said = answer;
+      send(answer);
+    };
     const serve = () => {
       const answer = fault?.answer;
       const planned = typeof answer === "object" ? answer : undefined;

@@ -199,7 +199,7 @@ export async function playWords(play: Play): Promise<string[]> {
   let asksAgain = false;
   const lets = words.filter(({ is }) => is === "release" || is === "back");
   const tries = new Map<string, { went: number; goesAs: Word }>();
-  for (const { at, verb, text, context } of bench.service.asked.slice(from)) {
+  for (const { at, verb, text, context, said } of bench.service.asked.slice(from)) {
     const went = at - HOP_MS;
     const under = standing(rights, went).map((each) => tokenAnswerContextId(each, SESSION));
     if (!under.includes(context)) broken.push(`${text} goes out under replaced rights`);
@@ -221,6 +221,7 @@ export async function playWords(play: Play): Promise<string[]> {
       tries.set(epoch, { went, goesAs });
     }
     if (verb !== "claim") continue;
+    if (said?.includes('"result":"held"')) tries.clear();
     asksAgain ||= went >= lastWord.at;
     if (text.includes(" hard") && !asked.includes("force")) {
       broken.push("a claim by force goes out that the host no longer asks for");
