@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -38,7 +39,8 @@ func (noListenerToOutlast) Sleep(context.Context, time.Duration) error { return 
 
 // TestTheRolesOfAServerFollowAnAccessChangeTogether has one process of each role on one database. A document socket in
 // the rooms process ends within the bound of each change made elsewhere: the first restriction of the deployment, a
-// removal through the api process, and a removal that no notice tells of. The api process alone answers a listener.
+// removal through the api process, and a removal that no notice tells of. The server stores its privacy answer itself, and
+// the api process alone answers a listener.
 func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
 	pair := newPair(t)
@@ -54,6 +56,16 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 	for _, process := range served {
 		process.waitHealthy(t)
 	}
+	client, err := envoybus.ConnectPrivacyAnswer("another-api", []string{pair.nats}, testnats.SeedOnly(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, client.Close)
+	testwait.Eventually(t, "the privacy-answer connection to connect", client.Connected)
+	testwait.Until(t, "the server to store that nothing is restricted, without which a listener delivers nothing", func() (string, bool) {
+		stored, err := client.Read(t.Context())
+		return fmt.Sprintf("%s (%v)", stored.Value, err), err == nil && string(stored.Value) == envoybus.PrivacyAnswerOpen
+	})
 	if _, err := pair.database.Pool.Exec(t.Context(), `insert into people (email, member_kind)
 		values ('alice', 'full'), ('bob@example.com', 'full'), ('carol@example.com', 'full'), ('dave@example.com', 'full') on conflict do nothing`); err != nil {
 		t.Fatalf("seed the readers: %v", err)
@@ -104,12 +116,6 @@ func TestTheRolesOfAServerFollowAnAccessChangeTogether(t *testing.T) {
 		}
 	}
 
-	client, err := envoybus.ConnectPrivacyAnswer("another-api", []string{pair.nats}, testnats.SeedOnly(""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	testcleanup.Add(t, client.Close)
-	testwait.Eventually(t, "the privacy-answer connection to connect", client.Connected)
 	another := &privacyanswer.Guard{Client: client, Clock: noListenerToOutlast{clock.Real()}}
 	if err := another.Check(t.Context(), pair.database); err != nil || !another.HeldOpen() {
 		t.Fatalf("the check with nothing restricted: held open=%t, %v", another.HeldOpen(), err)
