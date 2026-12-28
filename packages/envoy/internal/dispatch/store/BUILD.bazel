@@ -8,22 +8,48 @@ ISOLATED = {
 }
 
 # keep
-RANKERS = {
-    "postgres": (
-        "store_bm25_ranker_test",
-        [
-            "TestACreationOfPgTextsearchWaitsForAnotherSessions",
-            "TestAMoveIsReadFromItsRecordAlone",
-        ],
-    ),
-    "postgres17": (
-        "store_builtin_ranker_test",
-        [
-            "TestAnEarlierReleasesDatabaseMigratesWithoutPgTextsearch",
-            "TestTheRepackLineNamesOnlyVersionsBelow170",
-        ],
-    ),
-}
+ISSUE_POLICY = [
+    "TestAStatementUnderAViewerCostsOneRoundTrip",
+    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
+    "TestEveryViewReadsAsItsCaller",
+    "TestIndependentTransactionViewersAndImportedSnapshots",
+    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
+    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
+    "TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking",
+    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
+    "TestOwnerReadProviderPreservesTransactionDecorator",
+    "TestRequestPoolKeepsUTCAndCancellation",
+    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
+    "TestRequestPriorityWritesKeepHiddenMemberships",
+    "TestRequestViewerObserverReadsActualDatabaseState",
+    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
+    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
+    "TestTheRolesHoldWhatTheMigrationGives",
+    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
+    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
+    "TestTransactionViewerFailureRollsBackBeforeReturning",
+    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
+]
+
+# keep
+ROW_KEYS = [
+    "TestACopiedKeyReachesARowThatAnotherTransactionWasKeying",
+    "TestABlockWalkKeepsItsPlaceWhenCommitFails",
+    "TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText",
+    "TestAKeyFillGoesOnFromTheBatchThatCommittedLast",
+    "TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing",
+    "TestAKeyFillLeavesARowThatNothingPlaces",
+    "TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize",
+    "TestAPullRequestsNewIssueReachesItsRows",
+    "TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey",
+    "TestARepositorysNewOwnerReachesItsRows",
+    "TestASessionUseRecordsItsProjectAndItsOnlyUser",
+    "TestAWorkflowNodesNewPlaceReachesItsTuples",
+    "TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheSessionFillStoresEachSessionThatWroteBeforeItsRow",
+]
 
 go_library(
     name = "store",
@@ -59,6 +85,9 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+        "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -68,11 +97,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + [
-            test
-            for _, tests in RANKERS.values()
-            for test in tests
-        ]),
+        anchored(ISOLATED.values() + ISSUE_POLICY + ROW_KEYS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -91,15 +116,15 @@ go_test(
     tags = ["cpu:3"],  # keep
     tools = [
         "jq",
-        "postgresql",
+        "postgresql_server",
     ],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -107,6 +132,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
@@ -151,6 +177,7 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -191,23 +218,35 @@ go_test(
 ]
 
 # keep
-[
-    go_test_part(
-        name = name,
-        size = "small",
-        timeout = "short",
-        of = "store_test",
-        args = [
-            "-test.run",
-            anchored(tests),
-        ],
-        deadline = 60,
-        services = [service],
-        shared = service == "postgres",
-        tags = ["cpu:3"],
-    )
-    for service, (name, tests) in RANKERS.items()
-]
+go_test_part(
+    name = "store_issue_policy_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ISSUE_POLICY),
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "store_row_keys_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(ROW_KEYS),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:3"],
+    tools = ["postgresql"],
+)
 
 # keep
 filegroup(
