@@ -390,6 +390,45 @@ func TestASubscriptionThatNATSConfirmsLateIsShownOnceItIs(t *testing.T) {
 	}
 }
 
+func TestAListenerTakesHandOversOnlyWhileItsServerAsksForACredential(t *testing.T) {
+	t.Parallel()
+	hub := startPassHub(t, passListener, passRoleService)
+	_, open := testnats.Start(t)
+	environment, logs, met := hub.environment(t, passListener), &logtest.Buffer{}, metrics.New()
+	client, err := bus.Connect([]string{hub.URL(), open}, bustest.Answered(t, bus.WithEnvironment(environment), bus.WithPromptReconnect())...)
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	pass := startRolePass(&listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}}, environment, newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
+	t.Cleanup(pass.drain)
+	shows := func(gauge string) {
+		t.Helper()
+		testwait.Eventually(t, "the listener to show "+gauge, func() bool { return subscribedGauge(met) == gauge })
+	}
+	shows(passSubscribed)
+
+	hub.StopServer(t)
+	shows(passNotSubscribed)
+	anybody := &passRig{service: testnats.Connect(t, open, natsgo.CustomInboxPrefix(natsgrant.RoleServiceInbox))}
+	t.Cleanup(anybody.service.Close)
+	if answer, err := anybody.ask(testwait.Context(t), []byte(`{}`)); err != nil || answer.status != http.StatusServiceUnavailable {
+		t.Fatalf("a hand-over on a server that anybody may use was answered %+v (%v), want 503 from a listener that takes none", answer, err)
+	}
+	if lines := logLines(logs.String(), "asks its clients for no credential"); len(lines) == 0 || !strings.Contains(lines[0], `"level":"ERROR"`) {
+		t.Fatalf("the listener logged %q, want an error that says why it takes none", logs.String())
+	}
+
+	hub.StartServer(t)
+	if err := client.Connection().ForceReconnect(); err != nil {
+		t.Fatalf("leave the open server: %v", err)
+	}
+	shows(passSubscribed)
+	if answer, err := hub.roleService(t).ask(testwait.Context(t), []byte(`{}`)); err != nil || answer.status != http.StatusBadRequest {
+		t.Fatalf("a hand-over of nothing on the guarded server was answered %+v (%v), want 400 from a listener that takes it", answer, err)
+	}
+}
+
 func TestAListenerTakesHandOversFromTheSignInThatGrantsThemAndIsReadyAllTheTime(t *testing.T) {
 	t.Parallel()
 	hub := startPassHub(t, passListener, passUngranted, passRoleService)

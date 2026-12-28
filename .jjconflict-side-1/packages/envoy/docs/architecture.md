@@ -27,6 +27,8 @@ A listener that receives webhooks takes them like any other.
 Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
 It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
 It loses them within the same time after the auth service goes back a release.
+At each sign-in to NATS the listener also reads whether the server asks its clients for a credential.
+Where the server does not, anyone could publish a hand-over, so it takes none, answers those that reach it as unavailable, and logs `role pass stopped`, until it is back on a server that asks for one.
 At a stop it takes no new one and answers each that runs.
 
 ## Core pieces
