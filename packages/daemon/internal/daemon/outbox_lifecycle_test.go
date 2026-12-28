@@ -1150,15 +1150,17 @@ func TestABacklogMoveParkOrLingerCloseEndsTheLaunchesOfAnArchitectWaitingOutItsF
 			rt.ScriptSpawn(failed...)
 			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 			reads := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}
+			clock := sup.deps.Clock.(*hourClock)
 			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-				dispatch: reads, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(),
+				dispatch: reads, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: clock.Now, log: quietLogger(),
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 				}},
 				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-			if err := runner.execute(ctx, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation}, time.Now())); err != nil {
-				t.Fatalf("start the architect: %v", err)
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.Generation}, clock.Now()))
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the architect's start: %v", err)
 			}
 			token, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
 			if err != nil {
@@ -1189,7 +1191,7 @@ func TestABacklogMoveParkOrLingerCloseEndsTheLaunchesOfAnArchitectWaitingOutItsF
 			if got := machine.Claim(); got.State != supervise.StateQueued {
 				t.Fatalf("after %s the architect is %s, want queued: R62, stops end retries", tc.name, got.State)
 			}
-			sup.deps.Clock.(*hourClock).passTheHold(held.WakeWaiting.At)
+			clock.passTheHold(held.WakeWaiting.At)
 			if err := decisionsEnded(t, machine); err != nil {
 				t.Fatal(err)
 			}
