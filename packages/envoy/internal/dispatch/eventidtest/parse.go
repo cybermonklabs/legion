@@ -749,7 +749,7 @@ func splitAssignment(query string) (target, value string, found bool, err error)
 func (w *sqlWalker) readExpressionText(query string) error {
 	err := w.readNestedSQL(query)
 	if _, syntaxError := err.(*pgparser.Error); syntaxError {
-		return w.readNestedSQLOrFlag("/* event-id guard */ select "+query, "unreadable PL/pgSQL expression")
+		return w.readNestedSQLOrFlag("select "+query, "unreadable PL/pgSQL expression")
 	}
 	if err != nil && !terminalWalkError(err) {
 		return w.unreadable("unreadable PL/pgSQL expression", query, nil, false)
@@ -792,7 +792,7 @@ func routineParts(raw json.RawMessage) (language string, bodies []string, asLoca
 // BY, LIMIT, OFFSET, DISTINCT, locking clause or set operation, each of which PostgreSQL runs with
 // the expression and none of which the walker reads.
 func selectedValue(expression string) (json.RawMessage, bool, error) {
-	statements, err := parseStatements("/* event-id guard */ select " + expression)
+	statements, err := parseStatements("select " + expression)
 	if isFatalParserError(err) {
 		return nil, false, err
 	}

@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// requireWalk walks sql and requires it to visit a call of the function called, unless that is
-// empty, and to report as unresolved exactly the reasons that unresolved holds, parted by "; ".
 func requireWalk(t *testing.T, sql, called, unresolved string) {
 	t.Helper()
 	var calls, reasons []string
