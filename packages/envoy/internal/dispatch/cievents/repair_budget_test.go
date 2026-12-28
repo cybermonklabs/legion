@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1345,199 +1344,155 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 }
 
 // Two requests GitHub charged whose answers report the same used count are one rise between them,
-// so only the first of them is settled by it and the second stays counted: with 8,998 of 15,000
-// used, two requests go out and both answers report 8,999 used, as GitHub's count of the second
-// may reach the answer of the first. The window and the counted request reach the 9,000 ceiling,
-// so the third request is refused. The control: a repair that settled each request against the
-// count its own check saw settles both and admits the third.
+// so only the first of them is paid by it and the second stays charged: with 8,998 of 15,000 used,
+// two requests go out and both answers report 8,999 used, as GitHub's count of the second may reach
+// the answer of the first. The count and the charge left reach the 9,000 ceiling, so the third
+// request is refused. The control: a repair that paid each request with any answer that names a
+// count pays both and admits the third.
 func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
-	used := line - 2
-	r := &installationReads{installation: 101, deadline: time.Now().Add(time.Minute), unsettled: &unsettledRequests{},
-		rateWindow: func(int64, string) (githubrate.Window, bool) {
-			return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used,
-				Remaining: gitHubLimit - used, Reset: time.Now().Add(30 * time.Minute)}, true
-		}}
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	counter := githubrate.NewCounter()
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: line - 2, Limit: gitHubLimit, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	r := counterGroup("acme", time.Now(), counter, nil, nil)
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
 	none := func() error { return nil }
-	var ends []func(bool, githubrate.WindowSample)
+	type admitted struct {
+		done   func(bool, githubrate.WindowSample)
+		ticket *githubrate.Ticket
+	}
+	var sent []admitted
 	for i := range 2 {
-		done, err := r.permit(t.Context(), attempt, none)
+		done, ticket, err := r.permit(t.Context(), attempt, none)
 		if err != nil {
 			t.Fatalf("request %d with 8,998 used was refused: %v", i+1, err)
 		}
-		ends = append(ends, done)
+		sent = append(sent, admitted{done, ticket})
 	}
-	used = line - 1
-	for _, done := range ends {
-		done(true, githubrate.WindowSample{Installation: "101", Resource: githubrate.Core, Used: used, Taken: true})
+	for _, request := range sent {
+		answerThrough(t, counter, request.ticket, line-1, reset)
+		request.done(true, githubrate.WindowSample{})
 	}
-	if _, err := r.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
+	if _, _, err := r.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
 		t.Errorf("the request after two answers of one count returned %v, want the ceiling's refusal", err)
 	}
 }
 
-// A window the repair holds requests against owes nothing once GitHub answers for a later window:
-// with 8,999 used, one request goes out and its answer is lost, so the repair counts it and the
-// next request of the pass is refused. GitHub's next answer is of the window after the reset, 1
-// used of 15,000, which the lost request cannot have spent, so the next pass sends again. The
-// control: a repair that held the request against a copy of the old window's reset, which the
-// counter can move later, counts it against the new window and sends nothing.
-func TestAWindowThatResetOwesNothingForTheRequestsBeforeIt(t *testing.T) {
+// A request whose answer is lost stays charged until an hour after it ended, whichever counter of
+// the installation GitHub names after it. With 8,999 of 15,000 used at reset R, one request goes
+// out and its answer is lost, so the next request is refused. An older answer of R, at 8,800, takes
+// nothing from the count or the charge. Past R, GitHub names 8,999 at a reset an hour later: the
+// request is still refused, with the lost request's charge counted. An hour after the lost request
+// ended, the same fresh 8,999 admits it, with no charge counted. The controls: a repair that dropped
+// the charge once R passed admits the request past R; one that kept it past the hour refuses it
+// then.
+func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
-	used, reset := line-1, time.Now().Add(30*time.Minute)
-	ledger := &unsettledRequests{}
-	pass := func() *installationReads {
-		return &installationReads{installation: 101, deadline: time.Now().Add(time.Minute), unsettled: ledger,
-			rateWindow: func(int64, string) (githubrate.Window, bool) {
-				return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used,
-					Remaining: gitHubLimit - used, Reset: reset}, true
-			}}
+	start := time.Now()
+	clock := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	observe := func(used int, reset time.Time) {
+		_, _ = counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: reset})
 	}
+	charged := func() (githubrate.Window, int64) {
+		w, charges, _ := counter.RepairCount("101", githubrate.Core)
+		return w, charges
+	}
+	reset := start.Add(30 * time.Minute).Truncate(time.Second)
+	observe(line-1, reset)
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
 	none := func() error { return nil }
-	first := pass()
-	done, err := first.permit(t.Context(), attempt, none)
+	first := counterGroup("acme", time.Now(), counter, nil, nil)
+	done, _, err := first.permit(t.Context(), attempt, none)
 	if err != nil {
 		t.Fatalf("the first request with 8,999 used was refused: %v", err)
 	}
 	done(true, githubrate.WindowSample{})
-	if _, err := first.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
+	if _, _, err := first.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
 		t.Fatalf("the request after a lost answer returned %v, want the ceiling's refusal", err)
 	}
-	used, reset = 1, reset.Add(gitHubRateWindow)
-	if _, err := pass().permit(t.Context(), attempt, none); err != nil {
-		t.Errorf("the request of the pass after the reset returned %v, want it admitted", err)
+	observe(line-200, reset)
+	if w, charges := charged(); w.Used != line-1 || charges != 1 {
+		t.Errorf("after an older answer of 8,800 at the same reset the count is %d with %d charges, want 8,999 and the 1 lost"+
+			" request", w.Used, charges)
 	}
-	if owed := ledger.count(unsettledKey{101, githubrate.Core}); owed != 0 {
-		t.Errorf("after the reset the ledger holds %d requests of the window before it, want none: they cannot have spent this one",
-			owed)
+	clock = reset.Add(time.Second)
+	later := reset.Add(gitHubRateWindow)
+	observe(line-1, later)
+	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); !errors.Is(err, errAtCeiling) {
+		t.Errorf("past R, with 8,999 named at a reset an hour later, the request returned %v, want the ceiling's refusal", err)
 	}
-	stale, key := &unsettledRequests{}, unsettledKey{101, githubrate.Core}
-	window := time.Now().Add(30 * time.Minute)
-	stale.seen(key, line-1, window)
-	stale.add(key)
-	if owed := stale.seen(key, line-200, window); owed != 1 {
-		t.Errorf("an older answer of the one window left %d requests unsettled, want the 1 it owes: a count below the"+
-			" highest read, at the same reset, is no reset", owed)
+	if _, charges := charged(); charges != 1 {
+		t.Errorf("past R the repair holds %d charges, want the 1 lost request", charges)
 	}
-	pre, other := &unsettledRequests{}, unsettledKey{202, githubrate.Core}
-	pre.seen(other, line-3, window)
-	if owed := pre.reconcile(other, line-2, window); owed != 0 {
-		t.Errorf("the repository check read %d requests owed of a window that owes none", owed)
+	clock = start.Add(githubrate.PendingChargeLife + time.Second)
+	observe(line-1, later)
+	if _, charges := charged(); charges != 0 {
+		t.Errorf("an hour after the lost request ended the repair holds %d charges, want none", charges)
 	}
-	if !pre.claim(other, line-2) {
-		t.Errorf("the answer reporting %d could not claim its rise after the repository check read the window:"+
-			" the check must not take a rise the repair's own answer can claim", line-2)
+	if err := permitOnce(t.Context(), counterGroup("acme", time.Now(), counter, nil, nil)); err != nil {
+		t.Errorf("an hour after the lost request ended, with 8,999 named, the request returned %v, want it admitted", err)
 	}
 }
 
-// The ledger forgets the windows of installations the repair no longer uses, and only those. GitHub
-// replaces acme's installation 50 times, an hour and a half apart, and each window holds one lost
-// request at 12,000 used; after each replacement the ledger holds the window of the installation in
-// use alone. One installation read across 50 resets holds one window. A window stays while its
-// request is in flight, though another reading shows the window reset meanwhile; while its reset
-// is to come; and for a whole window after the repair last sent or read for it, though its reset
-// has passed, as a request it counts may be of the window after; and repeated readings of one reset
-// keep what it owes. The controls: a ledger that retires nothing holds all 50 replaced windows; one
-// that retires a window with a request in flight, before its reset, or within a window of its last
-// use, drops what that window owes.
-func TestTheLedgerForgetsTheWindowsOfAReplacedInstallation(t *testing.T) {
+// The Counter stops counting a lost request's charge an hour after the request ended, and not
+// before, so the charges of installations GitHub replaced stop holding anything. GitHub replaces
+// acme's installation 50 times, an hour and a half apart; each installation's counter is at 8,999 of
+// 15,000 and holds one request whose answer was lost. Each charge counts 59 minutes after its
+// request ended and not 90 minutes after. A request still in flight counts however long it takes,
+// and once its answer is lost, until an hour after it ended. The controls: a Counter that never
+// dropped a lost request's charge counts each replaced installation's 90 minutes on; one that
+// dropped a charge in flight, or counted the hour from the admission, drops what it still owes.
+func TestTheCounterForgetsTheChargesOfAReplacedInstallation(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	ledger := &unsettledRequests{}
+	clock := start
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	admit := func(id string, used int) *githubrate.Ticket {
+		t.Helper()
+		_, _ = counter.Observe(id, githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: clock.Add(30 * time.Minute)})
+		ticket, res := counter.Admit(id, githubrate.Core, repairCeiling, CIRepairQuotaFresh, false)
+		if res.Verdict != githubrate.Admitted {
+			t.Fatalf("installation %s's request at %d was answered %v, want it admitted", id, used, res.Verdict)
+		}
+		return ticket
+	}
+	charges := func(id string) int64 {
+		_, n, _ := counter.RepairCount(id, githubrate.Core)
+		return n
+	}
 	for i := range 50 {
-		now := start.Add(time.Duration(i) * 90 * time.Minute)
-		ledger.retire(now)
-		key := unsettledKey{int64(1000 + i), githubrate.Core}
-		ledger.seen(key, 12000, now.Add(30*time.Minute))
-		ledger.add(key)
-		if n := len(ledger.open); n != 1 {
-			t.Fatalf("after replacement %d the ledger holds %d windows, want the one in use", i+1, n)
+		clock = start.Add(time.Duration(i) * 90 * time.Minute)
+		if i > 0 {
+			if n := charges(strconv.Itoa(1000 + i - 1)); n != 0 {
+				t.Fatalf("90 minutes after its lost request ended, replaced installation %d holds %d charges, want none", 1000+i-1, n)
+			}
+		}
+		id := strconv.Itoa(1000 + i)
+		admit(id, ceilingUsed-1).End(true)
+		clock = clock.Add(59 * time.Minute)
+		if n := charges(id); n != 1 {
+			t.Fatalf("59 minutes after its lost request ended, installation %s holds %d charges, want 1", id, n)
 		}
 	}
-	same, key := &unsettledRequests{}, unsettledKey{101, githubrate.Core}
-	for i := range 50 {
-		reset := start.Add(time.Duration(i) * gitHubRateWindow)
-		same.seen(key, 12000, reset)
-		same.reconcile(key, 11000, reset.Add(gitHubRateWindow))
+	clock = start
+	flying := admit("101", ceilingUsed-10)
+	clock = start.Add(3 * time.Hour)
+	if n := charges("101"); n != 1 {
+		t.Errorf("a request in flight for three hours holds %d charges, want 1", n)
 	}
-	if n := len(same.open); n != 1 {
-		t.Errorf("one installation read across 50 resets holds %d windows, want 1", n)
+	flying.End(true)
+	clock = start.Add(3*time.Hour + 59*time.Minute)
+	if n := charges("101"); n != 1 {
+		t.Errorf("59 minutes after the request in flight lost its answer, it holds %d charges, want 1", n)
 	}
-
-	line := ceilingUsed
-	flying := &unsettledRequests{}
-	reset := start.Add(30 * time.Minute)
-	r := &installationReads{installation: 101, deadline: start.Add(time.Minute), unsettled: flying,
-		rateWindow: func(int64, string) (githubrate.Window, bool) {
-			return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: line - 10,
-				Remaining: gitHubLimit - line + 10, Reset: reset}, true
-		}}
-	done, err := r.permit(t.Context(), githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}, func() error { return nil })
-	if err != nil {
-		t.Fatalf("the request with 8,990 used was refused: %v", err)
-	}
-	flying.seen(key, 1, reset.Add(gitHubRateWindow))
-	flying.retire(start.Add(3 * time.Hour))
-	if flying.open[key] == nil {
-		t.Errorf("the ledger forgot a window whose request is in flight")
-	}
-	done(true, githubrate.WindowSample{})
-	if owed := flying.count(key); owed != 1 {
-		t.Errorf("the request whose answer was lost left %d requests unsettled, want 1", owed)
-	}
-	flying.retire(start.Add(3 * time.Hour))
-	if flying.open[key] != nil {
-		t.Errorf("the ledger kept a window two hours past its reset and its last use, with no request in flight")
-	}
-
-	held := &unsettledRequests{}
-	held.seen(key, line-1, reset)
-	held.add(key)
-	held.retire(start.Add(20 * time.Minute))
-	if owed := held.seen(key, line-200, reset); owed != 1 {
-		t.Errorf("a repeated reading of the reset to come leaves %d requests unsettled, want the 1 it owes", owed)
-	}
-	held.retire(start.Add(45 * time.Minute))
-	if owed := held.count(key); owed != 1 {
-		t.Errorf("a window past its reset, used minutes ago, holds %d requests, want the 1 it may owe the window after", owed)
-	}
-	held.retire(start.Add(90 * time.Minute))
-	if held.open[key] != nil {
-		t.Errorf("the ledger kept a window past its reset and unused for a whole window")
-	}
-
-	late, other := &unsettledRequests{}, unsettledKey{202, githubrate.Core}
-	late.seen(other, line-1, start.Add(3*time.Hour))
-	late.add(other)
-	late.retire(start.Add(2 * time.Hour))
-	if owed := late.seen(other, line-200, start.Add(3*time.Hour)); owed != 1 {
-		t.Errorf("a window whose reset is to come, unused for two hours, holds %d requests after a repeated reading, want 1", owed)
-	}
-}
-
-// A pass forgets, before its reads, a window of an installation the repair no longer uses: the
-// ledger holds a window of installation 999, reset two hours ago and unused since, with one lost
-// request, and after acme's pass it holds no window of 999. The control: a pass that does not
-// retire windows keeps it.
-func TestAPassForgetsTheWindowOfAnInstallationItNoLongerUses(t *testing.T) {
-	t.Parallel()
-	acme := &budgetAccount{name: "acme", id: 101, objects: 2, used: 1000, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{}, acme)
-	rig.seen(acme)
-	gone := unsettledKey{999, githubrate.Core}
-	ago := time.Now().Add(-2 * time.Hour)
-	rig.step.unsettled.open = map[unsettledKey]*unsettledEntry{gone: {count: 1, taken: 12000, reset: ago, touched: ago}}
-	rig.step.ReadPace = time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
-		t.Errorf("the pass read %d of acme's %d objects, want all", got, acme.objects)
-	}
-	if rig.step.unsettled.open[gone] != nil {
-		t.Errorf("after the pass the ledger holds the window of installation 999, reset two hours ago and unused since")
+	clock = start.Add(4*time.Hour + time.Second)
+	if n := charges("101"); n != 0 {
+		t.Errorf("an hour after the request in flight lost its answer, it holds %d charges, want none", n)
 	}
 }
 
@@ -1628,132 +1583,24 @@ func TestAPassNamesTheInstallationOfItsEarliestReceipt(t *testing.T) {
 	}
 }
 
-// The check before a request reads the count of the installation's requests in flight before it
-// reads the window, so a request that ends between the two reads is counted at least once, in the
-// window or in flight. The window has 8,999 of 15,000 used, one under the 9,000 ceiling, with one
-// request in flight; while the next request's check reads the window, the request in flight is
-// answered and ends. The check refuses the next request, as 8,999 and the 1 in flight reach the
-// ceiling. A request that went out stays counted until its window resets unless the
-// process took from its answer a used count of the same installation and window above the one the
-// check saw, since GitHub may have counted it with no answer to say so: with 8,998 used, such a
-// request and one in flight leave room for no third, whether its answer had no rate headers, a
-// stale used count or another installation's. And each request is checked against the window of
-// the installation whose token signs it. The controls: a check that read the window before the
-// count admits the request after the one that ended between the reads; one that stopped counting
-// an unsettled request, or settled it on a stale count or another installation's sample, admits
-// the third; and one that checked the pass's first installation's window admits the request of
-// the other.
-func TestTheCheckCountsARequestThatEndsBetweenItsReads(t *testing.T) {
+// Each request is checked against the count of the installation whose token signs it. The pass's
+// first installation, 101, is at 1 of 15,000, and installation 202 is at the 9,000 ceiling; a
+// request signed by 202 is refused. The control: a check that read the pass's first installation's
+// count admits it.
+func TestEachRequestIsCheckedAgainstTheCountOfItsOwnInstallation(t *testing.T) {
 	t.Parallel()
-	line := ceilingUsed
-	reset := time.Now().Add(30 * time.Minute)
-	none := func() error { return nil }
-	core := func(id int64) githubapp.RequestAttempt {
-		return githubapp.RequestAttempt{Installation: id, Resource: githubrate.Core}
-	}
-	reads := func(used map[int64]int, between func()) *installationReads {
-		r := &installationReads{installation: 101, deadline: time.Now().Add(time.Minute), unsettled: &unsettledRequests{}}
-		r.rateWindow = func(id int64, _ string) (githubrate.Window, bool) {
-			w := githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used[id], Remaining: gitHubLimit - used[id], Reset: reset}
-			between()
-			return w, true
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	counter := githubrate.NewCounter()
+	for id, used := range map[string]int{"101": 1, "202": ceilingUsed} {
+		if _, err := counter.Observe(id, githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit, Reset: reset}); err != nil {
+			t.Fatal(err)
 		}
-		return r
 	}
-	t.Run("a request answered between the reads", func(t *testing.T) {
-		used := map[int64]int{101: line - 1}
-		var ending func(bool, githubrate.WindowSample)
-		r := reads(used, func() {
-			if end := ending; end != nil {
-				ending = nil
-				used[101]++
-				end(true, githubrate.WindowSample{Installation: "101", Resource: githubrate.Core, Used: used[101], Taken: true})
-			}
-		})
-		done, err := r.permit(t.Context(), core(101), none)
-		if err != nil {
-			t.Fatalf("the first request with 8,999 used was refused: %v", err)
-		}
-		ending = done
-		if _, err := r.permit(t.Context(), core(101), none); !errors.Is(err, errAtCeiling) {
-			t.Errorf("the request after one answered between the reads returned %v, want the ceiling's refusal", err)
-		}
-	})
-	for _, row := range []struct {
-		name   string
-		sample githubrate.WindowSample
-	}{
-		{"no rate headers", githubrate.WindowSample{}},
-		{"a stale used count", githubrate.WindowSample{Installation: "101", Resource: githubrate.Core, Used: line - 2, Taken: true}},
-		{"another installation's count", githubrate.WindowSample{Installation: "202", Resource: githubrate.Core, Used: line + 5, Taken: true}},
-	} {
-		t.Run("a request answered with "+row.name, func(t *testing.T) {
-			r := reads(map[int64]int{101: line - 2}, func() {})
-			first, err := r.permit(t.Context(), core(101), none)
-			if err != nil {
-				t.Fatalf("the first request with 8,998 used was refused: %v", err)
-			}
-			first(true, row.sample)
-			if _, err := r.permit(t.Context(), core(101), none); err != nil {
-				t.Fatalf("the second request with 8,998 used and one unsettled was refused: %v", err)
-			}
-			if _, err := r.permit(t.Context(), core(101), none); !errors.Is(err, errAtCeiling) {
-				t.Errorf("the third request returned %v, want the ceiling's refusal", err)
-			}
-		})
-	}
-	t.Run("a request of another installation", func(t *testing.T) {
-		r := reads(map[int64]int{101: 1, 202: line}, func() {})
-		if _, err := r.permit(t.Context(), core(202), none); !errors.Is(err, errAtCeiling) {
-			t.Errorf("a request signed by installation 202, at its ceiling, returned %v, want the ceiling's refusal", err)
-		}
-	})
-}
-
-// A request that ended leaves the count of those in flight only after the ledger holds its charge,
-// so a check that runs between the two counts it once. The window has 8,999 of 15,000 used, one
-// under the 9,000 ceiling, and one request is in flight; while its answer is settled, the next
-// request's check runs, and the check refuses it. The control: a repair that dropped the request
-// from the count in flight before the ledger took its charge admits a request neither count holds.
-func TestARequestStaysCountedWhileItsAnswerIsSettled(t *testing.T) {
-	t.Parallel()
-	line := ceilingUsed
-	reset := time.Now().Add(30 * time.Minute)
-	none := func() error { return nil }
-	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
-	settling, release := make(chan struct{}), make(chan struct{})
-	var settlingNow atomic.Bool
-	r := &installationReads{installation: 101, deadline: time.Now().Add(time.Minute), unsettled: &unsettledRequests{}}
-	r.rateWindow = func(int64, string) (githubrate.Window, bool) {
-		if settlingNow.CompareAndSwap(true, false) {
-			close(settling)
-			<-release
-		}
-		return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: line - 1,
-			Remaining: gitHubLimit - line + 1, Reset: reset}, true
-	}
-	done, err := r.permit(t.Context(), attempt, none)
-	if err != nil {
-		t.Fatalf("the first request with 8,999 used was refused: %v", err)
-	}
-	settlingNow.Store(true)
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		done(true, githubrate.WindowSample{Installation: "101", Resource: githubrate.Core, Used: line - 1, Taken: true})
-	}()
-	<-settling
-	_, err = r.permit(t.Context(), attempt, none)
-	close(release)
-	<-ended
+	r := counterGroup("acme", time.Now(), counter, nil, nil)
+	r.installation = 101
+	_, _, err := r.permit(t.Context(), githubapp.RequestAttempt{Installation: 202, Resource: githubrate.Core}, func() error { return nil })
 	if !errors.Is(err, errAtCeiling) {
-		t.Errorf("the request whose check ran while the one before it settled returned %v, want the ceiling's refusal", err)
-	}
-	if got := r.unsettled.inFlight(unsettledKey{101, githubrate.Core}); got != 0 {
-		t.Errorf("after the answer settled, %d requests are in flight, want none", got)
-	}
-	if got := r.unsettled.count(unsettledKey{101, githubrate.Core}); got != 1 {
-		t.Errorf("after an answer that covered no rise, the ledger holds %d requests, want 1", got)
+		t.Errorf("a request signed by installation 202, at its ceiling, returned %v, want the ceiling's refusal", err)
 	}
 }
 
@@ -2895,25 +2742,21 @@ func TestAnObjectReadWaitsForARESTWindowThePassRead(t *testing.T) {
 func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	window := githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: usedCeiling(gitHubLimit) - 1,
-		Remaining: gitHubLimit - usedCeiling(gitHubLimit) + 1, Reset: now.Add(30 * time.Minute)}
-	ledger := &unsettledRequests{}
-	group := func(account string) *installationReads {
-		return &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: now.Add(time.Minute),
-			pace: time.Millisecond, unsettled: ledger, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
-			rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
-				return window, id == 101 && resource == githubrate.Core
-			}}
+	used := usedCeiling(gitHubLimit) - 1
+	counter := githubrate.NewCounter()
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: used, Limit: gitHubLimit,
+		Reset: now.Add(30 * time.Minute).Truncate(time.Second)}); err != nil {
+		t.Fatal(err)
 	}
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
 	held := func() error { return nil }
-	done, err := group("acme").permit(t.Context(), attempt, held)
+	done, _, err := counterGroup("acme", now, counter, nil, nil).permit(t.Context(), attempt, held)
 	if err != nil {
-		t.Fatalf("acme's first read at %d of %d was refused: %v", window.Used, gitHubLimit, err)
+		t.Fatalf("acme's first read at %d of %d was refused: %v", used, gitHubLimit, err)
 	}
 	defer done(false, githubrate.WindowSample{})
-	if _, err := group("ACME").permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
+	if _, _, err := counterGroup("ACME", now, counter, nil, nil).permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
 		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
-			window.Used, gitHubLimit, err)
+			used, gitHubLimit, err)
 	}
 }

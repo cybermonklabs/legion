@@ -118,6 +118,14 @@ type Counter struct {
 	quota            atomic.Pointer[QuotaObserver]
 	receipts         *ReceiptStream
 	untagged         untaggedPaths
+	// live holds, for each installation's counter, the strongest count GitHub's answers named at
+	// each exact reset still to come (observation), beside the window counts keeps.
+	live map[window][]observation
+	// charges holds, for each installation's counter, the CI repair's open and pending charges
+	// (Ticket).
+	charges map[window]map[*Ticket]struct{}
+	// settled, set by a test alone, runs under mu right after count settles a repair ticket.
+	settled func()
 }
 
 type registration struct {
@@ -135,21 +143,16 @@ type window struct {
 	installation, counter string
 }
 
-// counted is one installation's counter window as GitHub's answers named it. named is when an
-// accepted answer last named it. conflicted is the highest used count of an answer the window did
-// not take because its reset conflicts with the window's (observe), and conflictedReset that
-// answer's reset: until then Windows reports the higher of it and used, so a conflict never leaves
-// a reader with a lower count than GitHub named for that time.
+// counted is one installation's counter window as GitHub's answers named it, the window whose
+// calls the Counter counts. An answer whose reset conflicts with the window's (observe) does not
+// move it; its count lives in the Counter's live observations instead.
 type counted struct {
-	first, reset    time.Time
-	named           time.Time
-	used, limit     int
-	conflicted      int
-	conflictedReset time.Time
-	byKind          map[string]int
-	ownUsed         int
-	points          map[string]int
-	bound           map[string]int
+	first, reset time.Time
+	used, limit  int
+	byKind       map[string]int
+	ownUsed      int
+	points       map[string]int
+	bound        map[string]int
 }
 
 func NewCounter() *Counter {
@@ -433,21 +436,30 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
+	var key window
+	rose := false
 	switch {
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
+		key = window{installation: held.installation, counter: call.Resource}
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
+			before, had := c.liveAtLocked(key, answer.Reset, now)
 			var taken bool
 			call.Points, taken = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 			if sample, ok := ctx.Value(windowSampleKey{}).(*WindowSample); ok && taken {
 				*sample = WindowSample{Installation: held.installation, Resource: call.Resource, Used: answer.Used, Taken: true}
 			}
+			after, has := c.liveAtLocked(key, answer.Reset, now)
+			rose = has && (!had || after > before)
 		}
 	case app != "":
 		call.Installation = app
 		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
+	}
+	if ticket := repairTicketOf(ctx); ticket != nil {
+		c.settleLocked(ticket, key, rose, now)
 	}
 	c.mu.Unlock()
 	var source QuotaSource
@@ -524,12 +536,10 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		}
 		return nil, true
 	}
+	c.seeLocked(key, bucket, now)
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
 			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
-				if !now.Before(counts.conflictedReset) || bucket.Used >= counts.conflicted {
-					counts.conflicted, counts.conflictedReset = bucket.Used, bucket.Reset
-				}
 				return counts, false
 			}
 		} else {
@@ -550,7 +560,6 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		counts.reset = bucket.Reset
 	}
 	counts.used = max(counts.used, bucket.Used)
-	counts.named = now
 	if bucket.Limit > 0 {
 		counts.limit = bucket.Limit
 	}
@@ -573,6 +582,19 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 		held.Reset = bucket.Reset
 	}
 	return held, nil
+}
+
+// ObserveReading takes a GET /rate_limit reading of installation's counter of resource, as Observe
+// does, except that the reading's count enters the Counter's live observations even at 0 used: a
+// reading names its counter's count, where an ordinary answer of 0 used may not (observe).
+func (c *Counter) ObserveReading(installation, resource string, bucket Bucket) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.observe(installation, resource, bucket, now)
+	if bucket.Used == 0 {
+		c.seeLocked(window{installation: installation, counter: resource}, bucket, now)
+	}
 }
 
 func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {

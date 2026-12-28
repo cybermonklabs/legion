@@ -99,13 +99,16 @@ type RequestAttempt struct {
 // goes through the same transport. held reads the rate-limit holds recorded for the attempt's
 // scopes and answers the one that refuses it. The permit calls held last, once the attempt's turn
 // has come, and returns its error to refuse the attempt; the transport sends an admitted attempt
-// with no wait of its own after the permit. A refused attempt sends nothing. The transport calls
-// done once for each admitted attempt, when the attempt has ended, after the Counter
-// (WithRateCounter) counted its answer: sent is whether the attempt went out, and sample is what
-// the Counter took from its answer into the window of the attempt's installation
-// (githubrate.WithWindowSample), its zero value where the Counter took nothing or the attempt has
-// no installation.
-type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool, sample githubrate.WindowSample), err error)
+// with no wait of its own after the permit. A refused attempt sends nothing. An admitted attempt
+// may carry the CI repair's charge for it (githubrate.Counter.Admit), its ticket, nil for an
+// unguarded attempt: the transport puts the ticket on that attempt's request context alone
+// (githubrate.WithRepairTicket), so the Counter settles it as it counts the attempt's answer, and
+// each redirect hop takes a permit and a ticket of its own. The transport calls done once for each
+// admitted attempt, when the attempt has ended, after the Counter (WithRateCounter) counted its
+// answer: sent is whether the attempt went out, and sample is what the Counter took from its
+// answer into the window of the attempt's installation (githubrate.WithWindowSample), its zero
+// value where the Counter took nothing or the attempt has no installation.
+type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool, sample githubrate.WindowSample), ticket *githubrate.Ticket, err error)
 
 // WithRESTRequestPermit asks permit to admit each transport attempt on ctx (RequestPermit).
 func WithRESTRequestPermit(ctx context.Context, permit RequestPermit) context.Context {
@@ -186,11 +189,12 @@ func (c *Client) buildREST() error {
 		}
 		var sent, wantSample bool
 		var sample *githubrate.WindowSample
+		var ticket *githubrate.Ticket
 		sampled := func(ctx context.Context) context.Context {
 			if wantSample {
 				ctx, sample = githubrate.WithWindowSample(ctx)
 			}
-			return ctx
+			return githubrate.WithRepairTicket(ctx, ticket)
 		}
 		permitCtx := req.Context()
 		if call != nil && call.bounded != nil {
@@ -219,7 +223,9 @@ func (c *Client) buildREST() error {
 					return nil
 				}
 			}
-			done, refused := permit(permitCtx, attempt, held)
+			var done func(bool, githubrate.WindowSample)
+			var refused error
+			done, ticket, refused = permit(permitCtx, attempt, held)
 			if limited, ok := AsRateLimit(refused); ok && limited.Held {
 				return refuse(refused)
 			} else if refused != nil {
@@ -246,7 +252,7 @@ func (c *Client) buildREST() error {
 				admitted.Store(true)
 			}
 			sent = true
-			if wantSample {
+			if wantSample || ticket != nil {
 				req = req.WithContext(sampled(req.Context()))
 			}
 			return counted.RoundTrip(req)

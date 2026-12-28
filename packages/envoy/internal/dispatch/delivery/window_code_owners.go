@@ -28,7 +28,7 @@ const (
 
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
-func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
+func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
 	tag, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
 		values (true, 1, clock_timestamp())
@@ -39,12 +39,12 @@ func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ gith
 		where budget.used < $1 or budget.last_admitted_at <= clock_timestamp() - interval '1 hour'`,
 		windowFileBootstrapRequests)
 	if err == nil && tag.RowsAffected() == 0 {
-		return nil, errWindowFileBootstrapBudgetSpent
+		return nil, nil, errWindowFileBootstrapBudgetSpent
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func(bool, githubrate.WindowSample) {}, held()
+	return func(bool, githubrate.WindowSample) {}, nil, held()
 }
 
 // WindowCodeOwners is the reconcile's last read of a repository's code owners

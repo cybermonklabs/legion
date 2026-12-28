@@ -3,65 +3,51 @@ package cievents
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// quotaGroup is one owner group's installationReads for installation 101, with the window the
-// process's Counter names and the reading GitHub's GET /rate_limit answers given by the test.
-func quotaGroup(account string, now time.Time, ledger *unsettledRequests, window func() (githubrate.Window, bool),
-	reading func() (quotaReading, error)) *installationReads {
-	r := &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: now.Add(time.Minute),
-		pace: time.Millisecond, unsettled: ledger, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
-		rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
-			if id != 101 || resource != githubrate.Core {
-				return githubrate.Window{}, false
-			}
-			return window()
-		}}
-	if reading != nil {
-		r.readQuota = func(int64) (quotaReading, error) { return reading() }
-	}
-	return r
-}
-
-func coreWindow(used int, reset time.Time) githubrate.Window {
-	return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used, Remaining: gitHubLimit - used, Reset: reset}
-}
-
 // counterGroup is one owner group's installationReads for installation 101 over counter, a real
-// githubrate.Counter, read as the process's client reads it (githubapp.Client.RateWindow and
-// RateWindowNamed). between, where set, runs once, right after the permit's first read of the
-// Counter returns; reading is GitHub's GET /rate_limit answer.
+// githubrate.Counter, which the permit reaches as it reaches the process's client
+// (githubapp.Client.RateAdmit). between, where set, runs once, right after the permit's first
+// admission returns; reading is GitHub's GET /rate_limit answer, which the group gives to the
+// Counter as githubapp.Client.ReadRateLimit does.
 func counterGroup(account string, now time.Time, counter *githubrate.Counter, between func(),
 	reading func() (quotaReading, error)) *installationReads {
 	var once sync.Once
 	r := &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: now.Add(time.Minute),
-		pace: time.Millisecond, unsettled: &unsettledRequests{}, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
-		rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
+		pace: time.Millisecond, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
+		admit: func(id int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration,
+			probed bool) (*githubrate.Ticket, githubrate.AdmitResult) {
 			defer func() {
 				if between != nil {
 					once.Do(between)
 				}
 			}()
-			for _, w := range counter.Windows(strconv.FormatInt(id, 10)) {
-				if w.Resource == resource {
-					return w, true
-				}
-			}
-			return githubrate.Window{}, false
-		},
-		windowNamed: func(id int64, resource string) (time.Time, bool) {
-			return counter.Named(strconv.FormatInt(id, 10), resource)
+			return counter.Admit(strconv.FormatInt(id, 10), resource, ceiling, freshFor, probed)
 		}}
 	if reading != nil {
-		r.readQuota = func(int64) (quotaReading, error) { return reading() }
+		r.readQuota = func(id int64) (quotaReading, error) {
+			read, err := reading()
+			if err == nil {
+				counter.ObserveReading(strconv.FormatInt(id, 10), githubrate.Core, read.core)
+				counter.ObserveReading(strconv.FormatInt(id, 10), githubrate.GraphQL, read.graphql)
+			}
+			return read, err
+		}
 	}
 	return r
 }
@@ -69,11 +55,42 @@ func counterGroup(account string, now time.Time, counter *githubrate.Counter, be
 // permitOnce asks r's permit for one attempt on installation 101's REST core counter, with no
 // recorded hold, and ends an admitted attempt as one never sent.
 func permitOnce(ctx context.Context, r *installationReads) error {
-	done, err := r.permit(ctx, githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}, func() error { return nil })
+	done, _, err := r.permit(ctx, githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}, func() error { return nil })
 	if err == nil {
 		done(false, githubrate.WindowSample{})
 	}
 	return err
+}
+
+type answerTransport func(*http.Request) (*http.Response, error)
+
+func (f answerTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// answerThrough sends one request of installation 101's token through counter's counting
+// transport with ticket on its context, as the GitHub client's transport sends a wire attempt the
+// repair's permit admitted, and GitHub answers it with installation 101's REST core counter at used
+// of gitHubLimit with reset. The Counter settles the ticket as it counts the answer.
+func answerThrough(t *testing.T, counter *githubrate.Counter, ticket *githubrate.Ticket, used int, reset time.Time) {
+	t.Helper()
+	counter.Register("ghs_101", "101")
+	ctx := githubrate.WithRepairTicket(githubrate.WithCaller(t.Context(), RepairCaller), ticket)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.test/repos/acme/app/check-runs/70000", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer ghs_101")
+	response, err := counter.CountingTransport("https://api.github.test", answerTransport(func(*http.Request) (*http.Response, error) {
+		header := http.Header{}
+		header.Set("X-RateLimit-Resource", githubrate.Core)
+		header.Set("X-RateLimit-Used", strconv.Itoa(used))
+		header.Set("X-RateLimit-Limit", strconv.Itoa(gitHubLimit))
+		header.Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
+	})).RoundTrip(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
 }
 
 // An answer that comes in between the permit's read of a count and its read of how fresh that count
@@ -144,56 +161,52 @@ func TestAFreshAnswerOfAWeakerCountDoesNotVouchForTheStrongerOne(t *testing.T) {
 }
 
 // GitHub's count read for the pass outranks a lower count the process's Counter holds. The Counter
-// names installation 101's REST window at 8,900 of 15,000, from answers that came in before the
-// pass; GitHub's GET /rate_limit answers 9,000, the count the repair stops at, with a reset the
-// Counter does not take, more than five minutes from the one it holds. The read is refused at the
-// ceiling. The control: a permit that keeps the Counter's window over GitHub's reading admits the
-// read at 9,000.
+// names installation 101's REST window at 8,900 of 15,000, from an answer that came in two minutes
+// before the pass; GitHub's GET /rate_limit answers 9,000, the count the repair stops at, with a
+// reset the Counter's window does not take, more than five minutes from the one it holds. The read
+// is refused at the ceiling. The control: a permit that keeps the Counter's window over GitHub's
+// reading admits the read at 9,000.
 func TestAReadingAboveTheCountersWindowRefusesTheRead(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	held := coreWindow(usedCeiling(gitHubLimit)-100, now.Add(20*time.Minute))
-	read := githubrate.Bucket{Used: usedCeiling(gitHubLimit), Limit: gitHubLimit, Reset: now.Add(40 * time.Minute)}
-	r := quotaGroup("acme", now, &unsettledRequests{}, func() (githubrate.Window, bool) { return held, true },
-		func() (quotaReading, error) { return quotaReading{core: read}, nil })
-	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
-	done, err := r.permit(t.Context(), attempt, func() error { return nil })
-	if err == nil {
-		done(false, githubrate.WindowSample{})
+	clock := now.Add(-2 * time.Minute)
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	held := githubrate.Bucket{Used: usedCeiling(gitHubLimit) - 100, Limit: gitHubLimit, Reset: now.Add(20 * time.Minute).Truncate(time.Second)}
+	if _, err := counter.Observe("101", githubrate.Core, held); err != nil {
+		t.Fatal(err)
 	}
-	if !errors.Is(err, errAtCeiling) {
+	clock = now
+	read := githubrate.Bucket{Used: usedCeiling(gitHubLimit), Limit: gitHubLimit, Reset: now.Add(40 * time.Minute).Truncate(time.Second)}
+	r := counterGroup("acme", now, counter, nil, func() (quotaReading, error) { return quotaReading{core: read}, nil })
+	if err := permitOnce(t.Context(), r); !errors.Is(err, errAtCeiling) {
 		t.Errorf("with the Counter at %d and GitHub's reading at %d of %d, the permit answered %v, want the ceiling",
 			held.Used, read.Used, gitHubLimit, err)
 	}
 }
 
-// A check compares with the highest count any owner group of the installation has read. Owner group
-// B reads installation 101's REST count at 9,000 and is refused; owner group A, whose check reads an
-// older answer at 8,999 after that, is refused too. The control: a check that compares only with
-// the count its own group read admits A's read at 9,000.
+// A check compares with the highest count any owner group of the installation has seen. Installation
+// 101's REST count is at 8,999 of 15,000; owner group B's read is admitted, and GitHub's answer to it,
+// 9,000, reaches the process's Counter through the read's charge. Owner group A's check, after that,
+// is refused at the ceiling. The control: a check that compares only with the count its own group
+// read admits A's read at 9,000.
 func TestACheckComparesWithTheHighestCountTheLedgerRead(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	reset := now.Add(30 * time.Minute)
-	ledger := &unsettledRequests{}
+	reset := now.Add(30 * time.Minute).Truncate(time.Second)
+	counter := githubrate.NewCounter()
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: usedCeiling(gitHubLimit) - 1, Limit: gitHubLimit, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
 	held := func() error { return nil }
-	b := quotaGroup("ACME", now, ledger, func() (githubrate.Window, bool) {
-		return coreWindow(usedCeiling(gitHubLimit), reset), true
-	}, nil)
-	if _, err := b.permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
-		t.Fatalf("ACME's permit at %d of %d answered %v, want the ceiling", usedCeiling(gitHubLimit), gitHubLimit, err)
+	done, ticket, err := counterGroup("ACME", now, counter, nil, nil).permit(t.Context(), attempt, held)
+	if err != nil {
+		t.Fatalf("ACME's permit at %d of %d answered %v, want its read admitted", usedCeiling(gitHubLimit)-1, gitHubLimit, err)
 	}
-	a := quotaGroup("acme", now, ledger, func() (githubrate.Window, bool) {
-		return coreWindow(usedCeiling(gitHubLimit)-1, reset), true
-	}, nil)
-	done, err := a.permit(t.Context(), attempt, held)
-	if err == nil {
-		done(false, githubrate.WindowSample{})
-	}
-	if !errors.Is(err, errAtCeiling) {
-		t.Errorf("after ACME read %d, acme's permit reading %d answered %v, want the ceiling",
-			usedCeiling(gitHubLimit), usedCeiling(gitHubLimit)-1, err)
+	answerThrough(t, counter, ticket, usedCeiling(gitHubLimit), reset)
+	done(true, githubrate.WindowSample{})
+	if err := permitOnce(t.Context(), counterGroup("acme", now, counter, nil, nil)); !errors.Is(err, errAtCeiling) {
+		t.Errorf("after ACME's read was answered at %d, acme's permit answered %v, want the ceiling", usedCeiling(gitHubLimit), err)
 	}
 }
 
@@ -207,13 +220,13 @@ func TestAHoldRecordedWhileThePassReadsTheCountRefusesTheRead(t *testing.T) {
 	now := time.Now()
 	errHold := errors.New("a secondary limit holds installation 101")
 	holding := false
-	r := quotaGroup("acme", now, &unsettledRequests{}, func() (githubrate.Window, bool) { return githubrate.Window{}, false },
+	r := counterGroup("acme", now, githubrate.NewCounter(), nil,
 		func() (quotaReading, error) {
 			holding = true
 			return quotaReading{core: githubrate.Bucket{Used: 1, Limit: gitHubLimit, Reset: now.Add(30 * time.Minute)}}, nil
 		})
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
-	done, err := r.permit(t.Context(), attempt, func() error {
+	done, _, err := r.permit(t.Context(), attempt, func() error {
 		if holding {
 			return errHold
 		}
@@ -242,5 +255,109 @@ func TestAPassAsksNoCountOfAnInstallationWhoseWindowIsFresh(t *testing.T) {
 	if reads, probes := rig.github.reads()["70000"], rig.github.taken()[acme.name].rateLimits; reads != 1 || probes != 0 {
 		t.Errorf("with acme's window seen just before the pass, the pass read the object %d times and asked GET /rate_limit"+
 			" %d times, want one read and no reading", reads, probes)
+	}
+}
+
+// The owner groups of one installation share one reading of its count a pass. Two of them ask the
+// pass for installation 101's reading at once; the first one's GET /rate_limit is held until both
+// have asked. GitHub is asked once and both groups get its reading. The control: a pass that read
+// for each group asks twice.
+func TestOwnerGroupsOfOneInstallationShareOneReadingAPass(t *testing.T) {
+	t.Parallel()
+	p := newRepairPass(time.Now(), reconcileInterval)
+	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+	var calls atomic.Int32
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	read := func() (quotaReading, error) {
+		calls.Add(1)
+		entered <- struct{}{}
+		<-release
+		return quotaReading{core: githubrate.Bucket{Used: 100, Limit: gitHubLimit, Reset: reset}}, nil
+	}
+	results := make(chan quotaReading, 2)
+	for range 2 {
+		go func() {
+			got, _ := p.quota(101, read)
+			results <- got
+		}()
+	}
+	testwait.Receive(t, "the first owner group's GET /rate_limit of installation 101", entered)
+	close(release)
+	for i := range 2 {
+		if got := testwait.Receive(t, fmt.Sprintf("owner group %d's reading", i+1), results); got.core.Used != 100 || !got.core.Reset.Equal(reset) {
+			t.Errorf("owner group %d got the reading %+v, want GitHub's 100 used", i+1, got.core)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("two owner groups of installation 101 asked GitHub %d times in one pass, want once", n)
+	}
+}
+
+// A count no answer named within CIRepairQuotaFresh costs one reading a pass and no token. acme has
+// 3 objects and an allowance of 1 read a pass, and its token is minted before the passes; before
+// each of 3 passes the process's clock moves past CIRepairQuotaFresh, so each pass finds acme's
+// count stale. GitHub is asked GET /rate_limit 3 times, mints nothing, looks up nothing and is
+// asked for 3 objects. The controls: a pass that read GitHub's count for each request, or that
+// minted the token again to read it, asks more.
+func TestAStaleWindowCostsOneReadingAPassAndNoMint(t *testing.T) {
+	t.Parallel()
+	holds := &budgetHolds{}
+	acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.ReadsPerPass = 1
+	for range 3 {
+		holds.mu.Lock()
+		holds.ahead += 2 * CIRepairQuotaFresh
+		holds.mu.Unlock()
+		rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	}
+	if got := rig.github.taken()[acme.name]; got.rateLimits != 3 || got.mints != 0 || got.lookups != 0 || got.reads != 3 {
+		t.Errorf("over 3 passes that each found acme's count stale, GitHub was asked GET /rate_limit %d times, %d mints, %d lookups"+
+			" and %d reads, want 3, none, none and 3", got.rateLimits, got.mints, got.lookups, got.reads)
+	}
+}
+
+// A highest count the pass's reading cannot refresh stops the installation for the pass. Three
+// minutes ago an answer named installation 101's REST core counter at 5,000 of 15,000 with a reset
+// 50 minutes off; GitHub's GET /rate_limit names 4,000 with a reset 20 minutes off, the other
+// counter. The permit stops the installation, charges nothing, and logs the 5,000's reset, its age
+// and that this is the first pass held so. Once an answer names 5,000 at that reset again, the next
+// pass's read is admitted. The control: a permit that took a stale highest count as fresh after the
+// reading admits the read in the first pass.
+func TestAStaleCountTheReadingCannotRefreshStopsTheInstallationForThePass(t *testing.T) {
+	t.Parallel()
+	var back atomic.Int64
+	back.Store(int64(-3 * time.Minute))
+	counter := githubrate.NewCounterWithClock(func() time.Time { return time.Now().Add(time.Duration(back.Load())) })
+	now := time.Now()
+	r1, r2 := now.Add(20*time.Minute).Truncate(time.Second), now.Add(50*time.Minute).Truncate(time.Second)
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: 5000, Limit: gitHubLimit, Reset: r2}); err != nil {
+		t.Fatal(err)
+	}
+	back.Store(0)
+	logs, holds := &logtest.Buffer{}, &staleHolds{}
+	first := counterGroup("acme", now, counter, nil, func() (quotaReading, error) {
+		return quotaReading{core: githubrate.Bucket{Used: 4000, Limit: gitHubLimit, Reset: r1}}, nil
+	})
+	first.log, first.holds = slog.New(slog.NewJSONHandler(logs, nil)), holds
+	err := permitOnce(t.Context(), first)
+	if _, charges, _ := counter.RepairCount("101", githubrate.Core); !errors.Is(err, errStaleCount) || charges != 0 {
+		t.Errorf("with 5,000 named 3 minutes ago and GitHub's reading at 4,000 of another reset, the permit answered %v with %d"+
+			" charges, want the stale count's stop and none", err, charges)
+	}
+	line := logs.Lines(`"stale_reset":"` + r2.UTC().Format(time.RFC3339) + `"`)
+	if !strings.Contains(line, `"installation":101`) || !strings.Contains(line, `"stale_age":"3m0s"`) ||
+		!strings.Contains(line, `"passes_held":1`) {
+		t.Errorf("the stop logged %q, want installation 101, the 5,000's reset, its age of 3m0s and 1 pass held", line)
+	}
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: 5000, Limit: gitHubLimit, Reset: r2}); err != nil {
+		t.Fatal(err)
+	}
+	second := counterGroup("acme", now, counter, nil, nil)
+	second.holds = holds
+	if err := permitOnce(t.Context(), second); err != nil {
+		t.Errorf("with 5,000 named again now, the next pass's permit answered %v, want the read admitted", err)
 	}
 }
