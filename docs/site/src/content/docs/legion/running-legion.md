@@ -415,8 +415,12 @@ answers it counts. Their sum is the largest used count the daemon's answers name
 it bounds the points of every call of the daemon's that GitHub charged up to that answer. An error
 line carries neither field.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
+The used count is the largest that the daemon's answers named for the line's own exact reset, not
+necessarily the latest answer, and never a count of another reset, however near: GitHub can name
+one counter's reset a second apart across answers, and each such reset keeps its own count. The
+established window below decides only the conflict diagnostic, the own-call counts and the
+last-minute schedule.
+An answer with used zero is idle: it starts no window and moves none. A live window
 accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
 beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
 non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
@@ -495,7 +499,8 @@ it for ClickHouse to read; no session reads it. The set is:
 
 An installation that leaves the set, one whose last release is more than 7 days old or that the
 App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
-installation's live rate windows as the daemon's own answers from GitHub named them, the daemon's
+installation's live rate windows as the daemon's own answers from GitHub named them, one for each
+resource and reset with the largest used count those answers gave for that reset, the daemon's
 calls since that scope's last message by caller kind (each kind of the rate reading's list above,
 `other` among them, and `token_mint`, each with no calls where it made none), rate resource and
 status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
