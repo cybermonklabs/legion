@@ -16,9 +16,9 @@ It verifies raw signatures and writes `ENVOY_INTAKE_DELIVERIES`, putting bodies 
 The listener's existing webhook routes remain available until ingress moves to the receiver.
 The receiver's settings, health policy, metrics and shutdown order are in `cmd/intake-receiver/README.md`.
 
-The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves.
-It checks each against its caller and passes it on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message.
-The service stores nothing.
+The standalone `cmd/role-service` takes role sends over NATS from the callers that the auth callout proves, and checks each against its caller.
+For a role of a group that it serves, it keeps the message in the role's mailbox and records what became of it.
+For every other role it passes the send on, over one NATS request on `envoy.roles.v1.pass.send`, to a listener, which serves it as its own publish route serves that caller's message, and stores nothing of it.
 Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
 
 A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
