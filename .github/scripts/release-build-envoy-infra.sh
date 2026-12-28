@@ -5,14 +5,16 @@ version=${VERSION:?release version}
 workspace=${GITHUB_WORKSPACE:?checkout path}
 # Pulumi fills in the literal ${VERSION} in this URL when it downloads the plugin.
 plugin_url=$(.github/scripts/repo-paths.sh plugin_download_url)
+stamp=packages/envoy/scripts/nats-server-stamp.sh
+mapfile -t plugin_flags < <("$stamp" "-X main.version=$version -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'")
+mapfile -t cli_flags < <("$stamp" "-X main.version=$version")
 mkdir -p out assets
 for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
   os=${target%/*}
   arch=${target#*/}
   dir="out/$os-$arch"
   mkdir -p "$dir"
-  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
-    -ldflags "-X main.version=$version -X 'github.com/sjawhar/envoy/infra/provider.downloadURL=$plugin_url'" \
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath "${plugin_flags[@]}" \
     -o "$workspace/$dir/pulumi-resource-envoy-infra" ./cmd/pulumi-resource-envoy-infra
   (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
     ../../../scripts/go-third-party-notices.sh "$workspace/$dir/THIRD_PARTY_NOTICES" \
@@ -23,8 +25,7 @@ for target in $(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json); do
   # Mise strips the CLI archive's top directory. Pulumi expects the plugin at its archive root.
   cli="envoy-infra-$os-$arch"
   mkdir -p "out/$cli"
-  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath -buildvcs=false \
-    -ldflags "-X main.version=$version" \
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go -C packages/envoy/infra build -trimpath "${cli_flags[@]}" \
     -o "$workspace/out/$cli/envoy-infra" ./cmd/envoy-infra
   (cd packages/envoy/infra && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
     ../../../scripts/go-third-party-notices.sh "$workspace/out/$cli/THIRD_PARTY_NOTICES" \

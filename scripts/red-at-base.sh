@@ -344,6 +344,11 @@ build_program() {
   ((status == 0)) || refuse "the tool could not build its $2 (its build is above)"
 }
 
+stamp_flags() {
+  local helper=${wt}/packages/envoy/scripts/nats-server-stamp.sh
+  [[ ! -f $helper ]] || "$helper"
+}
+
 check_base_package() {
   local dir=$1 files with=''
   shift
@@ -356,7 +361,7 @@ check_base_package() {
     echo "   the base builds no Go file in $dir$with, so the line's files are the package there" >&2
     return 0
   fi
-  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c "$@" -o /dev/null .
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c $(stamp_flags) "$@" -o /dev/null .
   ((status == 0)) ||
     result="NO-TEST"$'\t'"the base does not build in $dir$with without the line's files, so no failure there would be the test's: $(first_error)"
 }
@@ -404,7 +409,7 @@ missing_symbols() {
 
 check_line_driver() {
   local dir=$1 lacks
-  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c $(stamp_flags) -tags e2e -gcflags=-e -o /dev/null .
   ((status != 0)) || return 0
   if grep -q -E 'redeclared|other declaration of' -- "$log"; then
     result="NO-TEST"$'\t'"the e2e driver in $dir declares one name twice, which no list of files can avoid: $(first_error)"
@@ -597,7 +602,7 @@ for i in "${!kinds[@]}"; do
     mirror_installed_packages
     case $kind in
     go)
-      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
+      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test $(stamp_flags) -json -count=1 -run "$test" .
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
       ;;

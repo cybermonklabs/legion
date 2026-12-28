@@ -89,8 +89,17 @@ interface RigBuild {
   readonly program: (programs: string) => string;
 }
 
+function natsServerStamp(): string[] {
+  const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0)
+    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim().split("\n");
+}
+
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
   return {
     name,
     wait: {
@@ -104,6 +113,7 @@ function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
       "-o",
       path.join(programs, path.basename(pkg)),
       ...tags,
+      ...stamp(),
       pkg,
     ],
     program: (programs) => path.join(programs, path.basename(pkg)),
@@ -133,6 +143,7 @@ const rigBuilds: readonly RigBuild[] = [
       "go",
       "test",
       "-c",
+      ...natsServerStamp(),
       "-tags",
       "e2e",
       "-o",

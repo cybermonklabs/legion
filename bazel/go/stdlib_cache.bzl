@@ -25,14 +25,16 @@ export HOME="$tmp" GOROOT="$tmp/sdk" GOCACHE="$out" GOPATH="$tmp/gopath" GOMODCA
 rm -f -- "$out/trim.txt"
 """
 
-_BUILD = _script("GoStdlibCache", """source=$PWD/$3
-files=$4
+_BUILD = _script("GoStdlibCache", """files=$3
+trimpath=$4
+source=${5:+$PWD/$5}
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-""", """"$GOROOT/bin/go" build std
-# The source replay case runs Go with -trimpath from a materialized registry.
-cp -L "$source" .
-"$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
+""", """"$GOROOT/bin/go" build "$trimpath" std
+if [ -n "$source" ]; then
+    cp -L "$source" .
+    "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
+fi
 """)
 
 _CGO_BUILD = _script("GoCgoStdlibCache", """zig_out=$PWD/$3
@@ -169,11 +171,12 @@ def _env(toolchain, cgo):
 def _go_stdlib_cache_impl(ctx):
     toolchain, inputs, files = _sdk_inputs(ctx)
     cache = ctx.actions.declare_directory(ctx.label.name)
+    source = [ctx.file.source_program] if ctx.file.source_program else []
     ctx.actions.run_shell(
         outputs = [cache],
-        inputs = depset([ctx.file.source_program], transitive = [inputs]),
+        inputs = depset(source, transitive = [inputs]),
         command = _BUILD,
-        arguments = [toolchain.sdk.root_file.dirname, cache.path, ctx.file.source_program.path, files],
+        arguments = [toolchain.sdk.root_file.dirname, cache.path, files, "-trimpath=%s" % ("true" if ctx.attr.trimpath else "false")] + [f.path for f in source],
         env = _env(toolchain, cgo = False),
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
@@ -187,7 +190,10 @@ go_stdlib_cache = rule(
     attrs = {
         "source_program": attr.label(
             allow_single_file = [".go"],
-            mandatory = True,
+            doc = "A program run with -trimpath after std is built, so the cache also holds the -trimpath builds of what it imports.",
+        ),
+        "trimpath": attr.bool(
+            doc = "Build std with -trimpath, for tests whose go commands all pass it.",
         ),
     },
     toolchains = ["@rules_go//go:toolchain"],

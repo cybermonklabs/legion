@@ -55,9 +55,20 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
   mkdirSync(builtDir, { recursive: true });
   const binary = join(builtDir, "natsd");
   try {
+    const { stdout: stamp } = await execFileAsync(join(envoyDir, "scripts", "nats-server-stamp.sh"), [], {
+      signal,
+    });
     await execFileAsync(
       "flock",
-      [join(builtDir, ".build.lock"), "go", "build", "-o", binary, "./internal/testnats/cmd/natsd"],
+      [
+        join(builtDir, ".build.lock"),
+        "go",
+        "build",
+        ...stamp.trim().split("\n"),
+        "-o",
+        binary,
+        "./internal/testnats/cmd/natsd",
+      ],
       { cwd: envoyDir, env, maxBuffer: 16 * 1024 * 1024, signal }
     );
   } catch (error) {
