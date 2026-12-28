@@ -35,6 +35,12 @@ func isTextBearingType(dataType, udtName string) bool {
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
+	handler, _ := newCopyTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
+	return handler
+}
+
+func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
 	ident := identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("copy-test-signing-key"), nil)}
@@ -43,12 +49,14 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 		Events:   broker,
 		Identity: ident,
 	})
-	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{
+	input := dispatchapi.DepsInput{
 		Store:    database,
 		Identity: ident,
 		Docs:     docSvc,
 		Events:   broker,
-	})
+	}
+	set(&input)
+	deps, err := dispatchapi.NewDeps(input)
 	if err != nil {
 		cancel()
 		t.Fatalf("api.NewDeps: %v", err)
@@ -62,7 +70,7 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 			t.Errorf("shutdown docs service: %v", err)
 		}
 	})
-	return mux
+	return mux, bg
 }
 
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {

@@ -34,12 +34,16 @@ var copyFixturePlannedRE = regexp.MustCompile(`(?m)^planned (\d+) issues`)
 
 func copyFixtureBuilt(seedBin string) *storetest.Built {
 	return &storetest.Built{Key: copyFixtureTemplateKey, Build: func(ctx context.Context, databaseURL string) error {
-		return populateCopyFixtureTemplate(ctx, seedBin, databaseURL)
+		return populateCopyFixtureTemplate(ctx, seedBin, databaseURL, "")
 	}}
 }
 
-func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL string) error {
-	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale, "--no-migrate")
+func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL, sessionMark string) error {
+	args := []string{"--database-url", databaseURL, "--scale", copyFixtureScale, "--no-migrate"}
+	if sessionMark != "" {
+		args = append(args, "--session-mark", sessionMark)
+	}
+	cmd := exec.CommandContext(ctx, seedBin, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -68,7 +72,7 @@ func populateCopyFixtureTemplate(ctx context.Context, seedBin, databaseURL strin
 	if err := addFixtureCheckResults(ctx, database); err != nil {
 		return fmt.Errorf("add fixture check results: %w", err)
 	}
-	if err := addFixtureStoredSessions(ctx, database); err != nil {
+	if err := addFixtureStoredSessions(ctx, database, sessionMark); err != nil {
 		return fmt.Errorf("add fixture stored sessions: %w", err)
 	}
 	return nil
@@ -164,7 +168,7 @@ func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-func addFixtureStoredSessions(ctx context.Context, database *store.Store) error {
+func addFixtureStoredSessions(ctx context.Context, database *store.Store, sessionMark string) error {
 	rows, err := database.Pool.Query(ctx, `
 		select distinct actor->>'id'
 		from events
@@ -192,11 +196,15 @@ func addFixtureStoredSessions(ctx context.Context, database *store.Store) error 
 		sessions = []string{"session-fixture-1", "session-fixture-2"}
 	}
 	for i, sid := range sessions {
+		title := fmt.Sprintf("Fixture session %d", i+1)
+		if sessionMark != "" {
+			title += " " + sessionMark
+		}
 		if _, err := database.Pool.Exec(ctx, `
 			insert into session_titles (session_id, title, titled_at)
 			values ($1, $2, now())
 			on conflict (session_id) do nothing
-		`, sid, fmt.Sprintf("Fixture session %d", i+1)); err != nil {
+		`, sid, title); err != nil {
 			return fmt.Errorf("insert session_titles: %w", err)
 		}
 		if _, err := database.Pool.Exec(ctx, `

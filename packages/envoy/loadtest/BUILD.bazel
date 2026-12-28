@@ -56,6 +56,10 @@ _DURABLE_PROBE_CASES = [
     "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
 ]
 
+_COPY_MARKED_SEED_CASES = [
+    "TestACopyOfAMarkedSeedHoldsNoSessionsTitleDirectoryOrHost",
+]
+
 _PART_CASES = (
     _COPY_PROTOCOL_CASES +
     _MIX_TARGET_IDENTITY_CASES +
@@ -64,7 +68,8 @@ _PART_CASES = (
     _SEED_ROUTE_CASES +
     _SEED_WRITE_CASES +
     _SEED_DOCUMENT_CASES +
-    _DURABLE_PROBE_CASES
+    _DURABLE_PROBE_CASES +
+    _COPY_MARKED_SEED_CASES
 )
 
 # gazelle:build_tags bazel
@@ -1062,12 +1067,15 @@ go_test(
 # gazelle:exclude sender_transport_test.go
 # gazelle:exclude seed_test.go
 # gazelle:exclude server_routes_test.go
+# gazelle:exclude copy_marked_seed_test.go
 # keep
 go_test(
     name = "loadtest_mix_test",
     size = "small",
     srcs = [
         "api_transport_test.go",
+        "copied_fixture_test.go",
+        "copy_marked_seed_test.go",
         "copy_protocol_test.go",
         "copy_source_test.go",
         "copy_test_target_test.go",
@@ -1130,11 +1138,13 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/metrics",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
@@ -1145,6 +1155,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -1175,6 +1186,31 @@ go_test_part(
         anchored(_MIX_TARGET_IDENTITY_CASES),
     ],
     deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_copy_marked_seed_test",
+    size = "medium",
+    of = "loadtest_mix_test",
+    args = [
+        "-test.run",
+        anchored(_COPY_MARKED_SEED_CASES),
+    ],
+    data = ["//packages/envoy/cmd/dispatch-seed"],
+    deadline = 120,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "dispatch-seed",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+                }],
+            },
+        ]),
+    },
     shared = True,
 )
 

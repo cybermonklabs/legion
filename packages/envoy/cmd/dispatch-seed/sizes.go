@@ -10,6 +10,7 @@ type sizes struct {
 	Scale float64
 
 	inboxReader string
+	sessionMark string
 
 	expertPress       bool
 	TotalEvents       int

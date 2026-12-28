@@ -57,13 +57,13 @@ func fillerTurn(position int) int {
 	return position % len(eventTurns)
 }
 
-func fillerActor(position int, sessions []string) string {
+func fillerActor(position int, sessions []string, mark string) string {
 	turn := fillerTurn(position)
 	if !eventTurns[turn].bySession {
 		return seedActor
 	}
 	before := position/len(eventTurns)*sessionTurnsPerCycle + sessionTurnsBefore[turn]
-	return sessionActor(sessions[before%len(sessions)])
+	return sessionActor(sessions[before%len(sessions)], "", mark)
 }
 
 var eventColumns = []string{
@@ -367,7 +367,7 @@ func (r *seedRun) eventActor(position int, event eventRow, sessions []string) st
 	if actor, named := r.legion.actor(r.plan, position, event); named {
 		return actor
 	}
-	return fillerActor(position, sessions)
+	return fillerActor(position, sessions, r.sizes.sessionMark)
 }
 
 func fillerMessagePayload(position int) string {

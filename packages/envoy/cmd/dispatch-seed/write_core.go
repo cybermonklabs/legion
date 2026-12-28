@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,8 +25,20 @@ func decodeSeedActor() model.Actor {
 	return actor
 }
 
-func sessionActor(session string) string {
-	return fmt.Sprintf(`{"kind":"session","id":%q}`, session)
+func sessionActor(session, titled, mark string) string {
+	origin := model.ActorOrigin{SessionTitle: titled}
+	if mark != "" {
+		origin = model.ActorOrigin{
+			Host: mark, Machine: mark + "-box", Cwd: "/home/" + mark, Tmux: mark + ":0.0", Pane: "%" + mark,
+			SessionTitle: cmp.Or(titled, mark+" rollout"),
+		}
+	}
+	actor := model.Actor{Kind: "session", ID: session}
+	if origin != (model.ActorOrigin{}) {
+		actor.Origin = &origin
+	}
+	encoded, _ := json.Marshal(actor)
+	return string(encoded)
 }
 
 const expertPressReader = "seed-reader@dispatch.invalid"
