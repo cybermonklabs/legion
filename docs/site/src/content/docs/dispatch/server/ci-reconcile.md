@@ -269,6 +269,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A run GitHub finished then reaches the record and the head settles; one GitHub still runs leaves the record as it was, and the listener asks again after its wait.
   For each suite short in a re-run it also lists the jobs of the workflow run's latest attempt (`GET /repos/{owner}/{repo}/actions/runs/{id}/jobs?filter=latest`, 40 to a page), which names each job's attempt, and writes that attempt onto the check run of the same id; the suite then holds every run GitHub counts and the head settles.
   Where GitHub refuses the list with a 403 that is no rate limit, or a 404, Dispatch logs `ci reconcile did not read the jobs of a head's re-run` at WARN and writes what it read, and the listener asks again after its wait.
+  Any other failure of the list, a 502 or a time-out, has the head read again after a minute and two more; at the third failure in a row Dispatch passes the list over in the same way (`rerunJobsTries`).
+  A verify request (below) passes a list that fails over at once, and a rate limit is never passed over.
   An attempt that starts between the two lists has other ids, so none of the runs read is taken for its, and the head stays held.
   A read that fails is read again after the verify loop's own backoff; one no later read mends deletes the request and logs `ci verify gave up a read request`.
   The caller attribution and per-answer log fields of a read request are documented on `cireconcile.Reconciler.Verify` in `packages/envoy/internal/dispatch/cireconcile/verify.go`.
