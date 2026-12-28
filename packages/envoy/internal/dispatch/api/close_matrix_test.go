@@ -22,12 +22,13 @@ const (
 var closePaths = []closePath{closeByPatch, closeByStatusChange, closeByDryRun}
 
 type closeWant struct {
-	status       int
-	code         string
-	names        []string
-	thenRetry    bool
-	oneAttempt   bool
-	everyAttempt bool
+	status        int
+	code          string
+	names         []string
+	thenRetry     bool
+	oneAttempt    bool
+	everyAttempt  bool
+	confirmations int64
 }
 
 var (
@@ -53,6 +54,11 @@ func (w closeWant) atOnce() closeWant {
 
 func (w closeWant) inEveryAttempt() closeWant {
 	w.everyAttempt = true
+	return w
+}
+
+func (w closeWant) confirmedIn(confirmations int64) closeWant {
+	w.confirmations = confirmations
 	return w
 }
 
@@ -174,17 +180,20 @@ func runCloseCase(t *testing.T, c closeCase, path closePath, want closeWant) {
 	} else {
 		closeCheckStatus(t, rig.database, rig.issue, status, false)
 	}
+	wantConfirmations := want.confirmations
 	if want.oneAttempt || want.everyAttempt {
 		attempts := int64(1)
 		if want.everyAttempt {
 			attempts = 3
 		}
-		wantConfirmations := attempts
-		if path == closeByStatusChange && want.status == http.StatusOK {
+		wantConfirmations = attempts
+		if path == closeByStatusChange || (path == closeByDryRun && want.everyAttempt) {
 			wantConfirmations++
 		}
+	}
+	if wantConfirmations != 0 {
 		if got := confirmations.Load(); got != wantConfirmations {
-			t.Errorf("the close confirmed %d reads, want %d: %d attempts", got, wantConfirmations, attempts)
+			t.Errorf("the close confirmed %d reads, want %d", got, wantConfirmations)
 		}
 	}
 	if rig.check != nil {
@@ -296,8 +305,9 @@ func closeMatrixRows() []closeRow {
 			{name: "one_read_fails_and_one_run_fails", want: onEveryPath(closeNotPassing("k1 (no)")), build: closeCIRefusalRig(true)},
 		}},
 		{"G-8", []closeCase{
-			{name: "changed", want: onEveryPath(closeChanged.inEveryAttempt()), build: closeExcludedHeadRig(true)},
-			{name: "unchanged", want: onEveryPath(closeTaken.atOnce()), build: closeExcludedHeadRig(false)},
+			{name: "changed", want: onEveryPath(closeChanged.inEveryAttempt()), build: closeExcludedHeadRig(closeEveryWindow)},
+			{name: "changed_in_three_windows", want: byPath(closeChanged.inEveryAttempt(), closeTaken.confirmedIn(5), closeTaken.confirmedIn(4)), build: closeExcludedHeadRig(3)},
+			{name: "unchanged", want: onEveryPath(closeTaken.atOnce()), build: closeExcludedHeadRig(0)},
 		}},
 		{"G-9", []closeCase{
 			{name: "after_merge", want: onEveryPath(closeNotPassing("k9 (no, no_result)")), build: closeRequiredLandingRig(checkWhenAfterMerge)},
