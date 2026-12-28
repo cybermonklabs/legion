@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -53,6 +54,8 @@ func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 		{text: "the source fails with the bytes it gives", buffer: 16, reads: []byte{6}, failAt: 9, together: true},
 		{text: "the source ends with the bytes it gives", buffer: 16, reads: []byte{6}, failAt: -1, together: true},
 		{text: "the source fails inside é", buffer: 16, failAt: 25, together: true},
+		{text: "a source that only stalls", buffer: 16, reads: []byte{0}, failAt: -1},
+		{text: "a source that stalls between reads", buffer: 16, reads: []byte{0, 0, 3}, failAt: -1},
 		{text: boundary + "é and the source fails", buffer: 4096, failAt: 4096},
 		{text: strings.Repeat("t", 11<<20-1) + "\x00", buffer: 4096, failAt: -1},
 	}
@@ -70,7 +73,7 @@ func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 		}
 		drawn := scanCase{text: text.String(), buffer: 16 + random.IntN(48), failAt: -1, together: random.IntN(2) == 0}
 		for range random.IntN(4) {
-			drawn.reads = append(drawn.reads, byte(1+random.IntN(24)))
+			drawn.reads = append(drawn.reads, byte(random.IntN(25)))
 		}
 		if random.IntN(3) == 0 {
 			drawn.failAt = random.IntN(len(drawn.text) + 1)
@@ -96,8 +99,17 @@ type scanCase struct {
 }
 
 // compare reads c with both scans and answers how they differ, or nothing. After the answer it
-// calls unread, if any, on both readers and reads back what it put back, then drains them.
+// calls unread, if any, on both readers and reads back what it put back, then drains them. With no
+// unread it also reads c from a strings.Reader, for a text under 64 KiB: both scans read a
+// strings.Reader one ReadRune per rune, so the 11 MiB text would add time and no case.
 func (c scanCase) compare(unread string) string {
+	if unread == "" && len(c.text) < 64<<10 {
+		wantRefusal, wantErr := unstorableTextByRunes("metadata", strings.NewReader(c.text))
+		gotRefusal, gotErr := unstorableTextReader("metadata", strings.NewReader(c.text))
+		if !reflect.DeepEqual(gotRefusal, wantRefusal) || gotErr != wantErr {
+			return fmt.Sprintf("from a strings.Reader the scan answers %v, %v; one ReadRune per rune answers %v, %v", gotRefusal, gotErr, wantRefusal, wantErr)
+		}
+	}
 	old := &scanSource{data: []byte(c.text), reads: c.reads, failAt: c.failAt, together: c.together}
 	bulk := &scanSource{data: []byte(c.text), reads: c.reads, failAt: c.failAt, together: c.together}
 	oldReader, bulkReader := bufio.NewReaderSize(old, c.buffer), bufio.NewReaderSize(bulk, c.buffer)
@@ -123,11 +135,12 @@ func (c scanCase) compare(unread string) string {
 		return fmt.Sprintf("after the scan %s answers %v and reads back %s; after one ReadRune per rune it answers %v and reads back %s",
 			unread, gotUnread, gotBack, wantUnread, wantBack)
 	}
-	wantDrained, wantDrainErr := io.Copy(io.Discard, oldReader)
-	gotDrained, gotDrainErr := io.Copy(io.Discard, bulkReader)
-	if gotDrained != wantDrained || gotDrainErr != wantDrainErr || !reflect.DeepEqual(bulk.log, old.log) {
-		return fmt.Sprintf("after the answer the drain read %d bytes (%v) through %v; after one ReadRune per rune it read %d (%v) through %v",
-			gotDrained, gotDrainErr, bulk.log, wantDrained, wantDrainErr, old.log)
+	var wantDrained, gotDrained bytes.Buffer
+	_, wantDrainErr := io.Copy(&wantDrained, oldReader)
+	_, gotDrainErr := io.Copy(&gotDrained, bulkReader)
+	if !bytes.Equal(gotDrained.Bytes(), wantDrained.Bytes()) || gotDrainErr != wantDrainErr || !reflect.DeepEqual(bulk.log, old.log) {
+		return fmt.Sprintf("after the answer the drain read %q (%v) through %v; after one ReadRune per rune it read %q (%v) through %v",
+			gotDrained.Bytes(), gotDrainErr, bulk.log, wantDrained.Bytes(), wantDrainErr, old.log)
 	}
 	return ""
 }
@@ -144,8 +157,10 @@ func readBackByte(reader *bufio.Reader) string {
 
 var errScanSource = errors.New("the source fails")
 
-// scanSource answers reads of data in the sizes reads names, in turn (each size at least 1; no
-// sizes means as much as the caller asks), and fails with errScanSource once it reaches failAt,
+// scanSource answers reads of data in the sizes reads names, in turn (no sizes means as much as the
+// caller asks). A size of 0 answers an empty read, which bufio refuses with io.ErrNoProgress after
+// 100 in a row; after 200 empty reads in all a 0 reads one byte, so a drain that never gives up
+// still ends. It fails with errScanSource once it reaches failAt,
 // when 0 <= failAt < len(data). With together, the read that reaches the end or failAt answers its
 // bytes with io.EOF or errScanSource, as a multipart part may. log keeps each read: what the caller
 // asked, what it got, and the error.
@@ -156,6 +171,7 @@ type scanSource struct {
 	together bool
 	at       int
 	turn     int
+	empty    int
 	log      []string
 }
 
@@ -178,8 +194,13 @@ func (s *scanSource) read(p []byte) (int, error) {
 	}
 	want := len(p)
 	if len(s.reads) > 0 {
-		want = min(want, max(1, int(s.reads[s.turn%len(s.reads)])))
+		want = min(want, int(s.reads[s.turn%len(s.reads)]))
 		s.turn++
+		if want == 0 && s.empty < 200 {
+			s.empty++
+			return 0, nil
+		}
+		want = max(1, want)
 	}
 	n := copy(p[:want], s.data[s.at:end])
 	s.at += n
