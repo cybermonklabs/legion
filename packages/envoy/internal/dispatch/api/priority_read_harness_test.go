@@ -26,6 +26,13 @@ type prioritiesReadForm struct {
 	summary      bool
 }
 
+func storedPrioritiesText(summary bool) string {
+	if summary {
+		return prioritySummaryQuery
+	}
+	return priorityReadQuery
+}
+
 var prioritiesReadForms = []prioritiesReadForm{
 	{name: "full", called: "the full read"},
 	{name: "summary", called: "the summary", summary: true},
@@ -227,6 +234,7 @@ type prioritiesStatementPlan struct {
 	walkBuffers            float64
 	eventProbes            float64
 	parts                  []prioritiesPlanPart
+	indexOnlyScans         []prioritiesIndexOnlyScan
 	text                   string
 }
 
@@ -234,6 +242,11 @@ type prioritiesPlanPart struct {
 	name, node            string
 	loops                 float64
 	milliseconds, buffers float64
+}
+
+type prioritiesIndexOnlyScan struct {
+	part, index string
+	heapFetches int64
 }
 
 func (p prioritiesStatementPlan) partsRead() string {
@@ -299,14 +312,15 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		milliseconds: plans[0].ExecutionTime, planning: plans[0].Planning,
 		hit: top.SharedHitBlocks, read: top.SharedReadBlocks,
 	}
-	var visit func(node prioritiesPlanNode)
-	visit = func(node prioritiesPlanNode) {
+	var visit func(node prioritiesPlanNode, part string)
+	visit = func(node prioritiesPlanNode, part string) {
 		if node.SubplanName == newestEventWalkCTE {
 			reading.walks++
 			reading.walkMilliseconds += node.TotalTime * node.Loops
 			reading.walkBuffers += node.SharedHitBlocks + node.SharedReadBlocks
 		}
 		if node.SubplanName != "" {
+			part = node.SubplanName
 			reading.parts = append(reading.parts, prioritiesPlanPart{
 				name: node.SubplanName, node: node.NodeType, loops: node.Loops,
 				milliseconds: node.TotalTime * node.Loops, buffers: node.SharedHitBlocks + node.SharedReadBlocks,
@@ -315,11 +329,16 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		if node.IndexName == newestEventIndex {
 			reading.eventProbes += node.Loops
 		}
+		if node.NodeType == "Index Only Scan" {
+			reading.indexOnlyScans = append(reading.indexOnlyScans, prioritiesIndexOnlyScan{
+				part: part, index: node.IndexName, heapFetches: node.HeapFetches,
+			})
+		}
 		for _, child := range node.Plans {
-			visit(child)
+			visit(child, part)
 		}
 	}
-	visit(top)
+	visit(top, statement.name)
 	var text strings.Builder
 	top.render(&text, 0)
 	reading.text = text.String()
@@ -356,6 +375,7 @@ type prioritiesPlanNode struct {
 	RemovedByJoin    float64              `json:"Rows Removed by Join Filter"`
 	SharedHitBlocks  float64              `json:"Shared Hit Blocks"`
 	SharedReadBlocks float64              `json:"Shared Read Blocks"`
+	HeapFetches      int64                `json:"Heap Fetches"`
 	TempReadBlocks   float64              `json:"Temp Read Blocks"`
 	TempWritten      float64              `json:"Temp Written Blocks"`
 	Plans            []prioritiesPlanNode `json:"Plans"`
