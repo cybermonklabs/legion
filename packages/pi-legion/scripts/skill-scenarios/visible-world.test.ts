@@ -1,5 +1,36 @@
-import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { execFileSync as profRealExecFileSync } from "node:child_process";
+import { appendFileSync as profAppend } from "node:fs";
+const profOut = `${process.env.TEST_UNDECLARED_OUTPUTS_DIR ?? "/tmp"}/profile.tsv`;
+const profNow = () => performance.now();
+const profAcc: Record<string, { n: number; ms: number }> = {};
+let profCase = { search: 0, searchN: 0, exec: 0, execN: 0, spawnSync: 0, spawnSyncN: 0, start: 0 };
+function profAdd(kind: "search" | "exec" | "spawnSync", ms: number) {
+  profAcc[kind] ??= { n: 0, ms: 0 };
+  profAcc[kind].n += 1;
+  profAcc[kind].ms += ms;
+  profCase[kind] += ms;
+  profCase[`${kind}N` as "searchN"] += 1;
+}
+const execFileSync = ((...args: unknown[]) => {
+  const at = profNow();
+  try {
+    return (profRealExecFileSync as (...a: unknown[]) => unknown)(...args);
+  } finally {
+    profAdd("exec", profNow() - at);
+  }
+}) as typeof profRealExecFileSync;
+const profRealSpawnSync = Bun.spawnSync;
+(Bun as { spawnSync: unknown }).spawnSync = (...args: unknown[]) => {
+  const at = profNow();
+  try {
+    return (profRealSpawnSync as (...a: unknown[]) => unknown)(...args);
+  } finally {
+    profAdd("spawnSync", profNow() - at);
+  }
+};
+const profFileStart = profNow();
+let profIndex = 0;
 import {
   chmodSync,
   closeSync,
@@ -44,6 +75,36 @@ import {
 fileLimit(60_000);
 setDefaultTimeout(60_000);
 beforeEach(() => useRowGuard(60_000));
+beforeEach(() => {
+  profCase = { search: 0, searchN: 0, exec: 0, execN: 0, spawnSync: 0, spawnSyncN: 0, start: profNow() };
+});
+afterEach(() => {
+  const c = profCase;
+  profIndex += 1;
+  profAppend(profOut, `case\t${profIndex}\t${(profNow() - c.start).toFixed(1)}\t${c.search.toFixed(1)}\t${c.searchN}\t${c.exec.toFixed(1)}\t${c.execN}\t${c.spawnSync.toFixed(1)}\t${c.spawnSyncN}\n`);
+});
+afterAll(() => {
+  profAppend(profOut, `file\t${(profNow() - profFileStart).toFixed(1)}\t${JSON.stringify(profAcc)}\n`);
+});
+
+test("PROFILE: the cost of starting bun and of loading visible-world.ts and run-names", () => {
+  const median = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const time = (args: string[]) => {
+    const xs: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const at = profNow();
+      const r = profRealSpawnSync(args, { cwd: import.meta.dir });
+      xs.push(profNow() - at);
+      if (r.exitCode !== 0) throw new Error(`${args.join(" ")}: exit ${r.exitCode}: ${r.stderr.toString()}`);
+    }
+    return median(xs).toFixed(1);
+  };
+  const vw = path.join(import.meta.dir, "visible-world.ts");
+  const rn = path.join(import.meta.dir, "run-names", "run-names.ts");
+  profAppend(profOut, `startup\tbun -e 0\t${time(["bun", "-e", "0"])}\n`);
+  profAppend(profOut, `startup\timport run-names\t${time(["bun", "-e", `await import(${JSON.stringify(rn)})`])}\n`);
+  profAppend(profOut, `startup\timport visible-world.ts\t${time(["bun", "-e", `await import(${JSON.stringify(vw)})`])}\n`);
+});
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
@@ -133,6 +194,14 @@ function runIn(work: string, files: Record<string, string>, runs = RUNS) {
   return run;
 }
 const search = (run: string, ...flags: string[]) => {
+  const profAt = profNow();
+  try {
+    return profSearch(run, ...flags);
+  } finally {
+    profAdd("search", profNow() - profAt);
+  }
+};
+const profSearch = (run: string, ...flags: string[]) => {
   const result = spawnWithin({ ...SCRIPT_RUN, part: "visible-world.ts" }, [
     "bun",
     path.join(import.meta.dir, "visible-world.ts"),
