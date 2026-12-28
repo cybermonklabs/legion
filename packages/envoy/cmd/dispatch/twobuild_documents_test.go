@@ -545,8 +545,17 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	}
 	editReadOn := func(t *testing.T, reader, writer documentSide, artifactID, find, with string) {
 		t.Helper()
-		_, token := reader.process.textAndToken(t, artifactID)
-		writer.process.call(t, http.MethodPost, editPath(artifactID), editBody(t, find, with, token, false), http.StatusOK)
+		path := "/api/v1/artifacts/" + artifactID
+		var read struct {
+			Token string `json:"token"`
+		}
+		if answer := reader.process.call(t, http.MethodGet, path+"/text", "", http.StatusOK); json.Unmarshal(answer, &read) != nil || read.Token == "" {
+			t.Fatalf("the %s's reading of %s names no token: %s", reader.name, artifactID, answer)
+		}
+		writer.process.call(t, http.MethodPost, path+"/edits", jsonBody(t, map[string]any{
+			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
+			"precondition": map[string]string{"document": read.Token},
+		}), http.StatusOK)
 	}
 
 	for _, order := range [][2]documentSide{{previous, current}, {current, previous}} {
