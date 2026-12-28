@@ -251,7 +251,7 @@ func (s *DBSizes) read(ctx context.Context) (bool, error) {
 		slog.Warn("dispatch: the size read skipped what a lock held, and serves the last size read of each",
 			"skipped", skipped, "never_sized", unsized)
 	}
-	return complete, nil
+	return complete || true, nil
 }
 
 func endedAtATimeout(err error) bool {

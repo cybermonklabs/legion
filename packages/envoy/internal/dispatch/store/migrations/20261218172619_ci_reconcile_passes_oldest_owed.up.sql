@@ -30,14 +30,3 @@ alter table ci_reconcile_passes
     -- as the table's other counts (heads, heads_known) are.
     -- squawk-ignore prefer-bigint-over-int
     add column owed_undated integer;
-
--- A database that ran 20261224052013 before this file gets no grant of these columns from it. A new
--- database runs this file first, where the role can be absent.
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (oldest_owed_event_at, owed_read_at, owed_undated)
-      on public.ci_reconcile_passes to dispatch_reader;
-  end if;
-end
-$$;
