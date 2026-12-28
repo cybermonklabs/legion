@@ -33,8 +33,10 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     (supersededBy): then the profile is served by the name and the stored secret is not;
 //   - a source profiles of other names use (Set.ProfilesOf) is served by its own name only where
 //     a profile holds that name, and otherwise only through them, unless every such profile is a
-//     login alias (Profile.LoginAlias, ReplacesSource): an alias leaves its source served by its
-//     own name;
+//     login alias that leaves its source's name (Profile.LoginAlias, ReplacesSource): such an
+//     alias leaves its source served by its own name, and one written with replacesSource
+//     (Profile.ReplacesSourceName) takes that name from it, and keeps it while the load refuses
+//     the alias, withheld for its name (withWords) as for any other fault;
 //   - each served dotted github-app or github-app-kms secret (ActsAsGitHubApp) whose first label is
 //     github (accessWordKind) and that does not carry proxy-narrowed=true gets five access-word
 //     profiles (withWords, AccessWords) with its github-owners accounts, the word's permissions
@@ -125,6 +127,12 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 		if derived.Lookup(source) == nil && derived.ReplacesSource(source) {
 			delete(served, source)
 			delete(versions, source)
+		}
+	}
+	for _, profile := range p.list {
+		if _, withheld := rejected[profileKey(profile.Name)]; withheld && profile.ReplacesSourceName && derived.Lookup(profile.Source) == nil {
+			delete(served, profile.Source)
+			delete(versions, profile.Source)
 		}
 	}
 	for name, secret := range set.Secrets {
@@ -641,21 +649,22 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 // source, and is "" where it can. source is the source as the load reads it, and nil where its
 // tags were not read, which leaves out each fault a tag decides. The alias is a second name of a
 // person's own login, and the load hands it the release of its source's stored value. So its
-// source must be a stored secret, not another profile's name, and no profile of another name may
-// serve it in its own name's place (ReplacesSource). The source must also be a slack-login or
-// google-login secret, owned by a person, and behind no kind and not narrowed. An alias is never
-// held behind the proxy (proxied), so it must not reach a credential that only the proxy may put
-// into a call. The source's requesters tag decides nothing here. serve copies the source's
-// requesters, tier, owner and so its approver (Secret.approver) into the alias, and Evaluate reads
-// only those for a person's secret. So every identity gets the same decision under both names,
-// whatever the list: an identity that is not listed is denied, the owner's own session at agent
-// tier is served at once, and any other request is sent to the owner.
+// source must be a stored secret, not another profile's name, and no profile of another name that
+// is no login alias may use it (proxiesSource); an alias written with replacesSource takes its
+// source's name itself (ReplacesSource). The source must also be a
+// slack-login or google-login secret, owned by a person, and behind no kind and not narrowed. An
+// alias is never held behind the proxy (proxied), so it must not reach a credential that only the
+// proxy may put into a call. The source's requesters tag decides nothing here. serve copies the
+// source's requesters, tier, owner and so its approver (Secret.approver) into the alias, and
+// Evaluate reads only those for a person's secret. So every identity gets the same decision under
+// both names, whatever the list: an identity that is not listed is denied, the owner's own session
+// at agent tier is served at once, and any other request is sent to the owner.
 func (p Profiles) aliasFault(profile *Profile, source *Secret) string {
 	switch {
 	case p.Lookup(profile.Source) != nil:
 		return fmt.Sprintf("a login alias is a second name of a stored secret, and %s is a profile's name", profile.Source)
-	case p.ReplacesSource(profile.Source):
-		return fmt.Sprintf("a login alias leaves its source served by its own name, and a profile of another name serves %s in that name's place", profile.Source)
+	case p.proxiesSource(profile.Source):
+		return fmt.Sprintf("a login alias shares its source with other login aliases alone, and a profile of another name that is no login alias uses %s", profile.Source)
 	case source == nil:
 		return ""
 	case source.Type() != TypeSlackLogin && source.Type() != TypeGoogleLogin:

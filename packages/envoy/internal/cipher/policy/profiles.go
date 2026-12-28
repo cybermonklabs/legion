@@ -85,8 +85,17 @@ type Profile struct {
 	// LoginAlias makes the profile a second name of its source, a person's own slack-login or
 	// google-login secret served by its own name and behind no kind (Profiles.ProxyFaults). The
 	// alias sets no policy of its own and takes all of it from the source: its tier, requesters,
-	// owner, approver and maximum grant. The source stays served by its own name beside it.
+	// owner, approver and maximum grant. The source stays served by its own name beside it, unless
+	// ReplacesSourceName is set.
 	LoginAlias bool `json:"loginAlias,omitempty"`
+	// ReplacesSourceName, written replacesSource and only on a login alias, makes the alias take
+	// its source's name: the source is no longer served by its own name, only by the names of its
+	// profiles (Profiles.ReplacesSource), and a request of that name is refused with the profiles to
+	// ask for (ErrServedOnlyAsProfiles). The release still reads the source's stored value and
+	// mints it under the source's own name, so a Slack login keeps its one refresh chain, which is
+	// keyed by that name (secrets.SlackLogin). It renames a person's login for every caller
+	// without moving its stored secret.
+	ReplacesSourceName bool `json:"replacesSource,omitempty"`
 	// Proxy is the profile's proxy block of kind dpop, the one block a kinds file still serves (a
 	// capability the broker mints for a grant of its own and holds), and nil for every other
 	// profile. It is transitional: it goes, with each branch that reads it, once the broker's
@@ -184,6 +193,8 @@ type profileEntry struct {
 	Proxy      *proxyField        `json:"proxy"`
 	Allow      []proxyrules.Allow `json:"allow"`
 	LoginAlias bool               `json:"loginAlias"`
+	// ReplacesSource is replacesSource, which ParseProfiles takes on a login alias alone.
+	ReplacesSource bool `json:"replacesSource"`
 	// written is the name of each member the file writes for the profile, as written, whatever
 	// its value (writtenMembers). A null reads as no value into the fields above, so only this
 	// tells a member written null from one left out.
@@ -316,14 +327,15 @@ func readProfiles(kinds []proxyrules.Kind, entries []profileEntry, namespaces []
 	declared, blocks := len(kinds), readsBlocks(kinds)
 	for i, e := range entries {
 		p := Profile{
-			Name:       e.Name,
-			Source:     cmp.Or(e.Source, e.Name),
-			Tier:       e.Tier,
-			Requesters: sortedOnce(e.Requesters),
-			GitHub:     e.GitHub.read(),
-			Google:     e.Google.read(),
-			Allow:      e.Allow,
-			LoginAlias: e.LoginAlias,
+			Name:               e.Name,
+			Source:             cmp.Or(e.Source, e.Name),
+			Tier:               e.Tier,
+			Requesters:         sortedOnce(e.Requesters),
+			GitHub:             e.GitHub.read(),
+			Google:             e.Google.read(),
+			Allow:              e.Allow,
+			LoginAlias:         e.LoginAlias,
+			ReplacesSourceName: e.ReplacesSource,
 		}
 		switch {
 		case e.Proxy == nil:
@@ -514,6 +526,9 @@ func (e profileEntry) check(i int, seen map[string]int, kinds []proxyrules.Kind)
 				return refuse(field, "is written on a login alias, which takes its source's policy and accepts no profile overrides, an empty or null one included")
 			}
 		}
+	}
+	if !e.LoginAlias && e.writes("replacesSource") {
+		return refuse("replacesSource", "is written on a profile that is no login alias: only a login alias may take its source's name, and a profile of another name that is no alias replaces its source's name already")
 	}
 	if e.Tier != "" && e.Tier != TierAgent && e.Tier != TierHuman {
 		return refuse("tier", fmt.Sprintf("%q is neither %s nor %s", e.Tier, TierAgent, TierHuman))
@@ -977,10 +992,18 @@ func (p Profiles) Of(source string) []string {
 	return p.of[source]
 }
 
-// ReplacesSource reports whether a profile of another name that is no login alias uses source,
-// so the stored secret source is served through such profiles and not by its own name. A login
-// alias leaves its source served by its own name.
+// ReplacesSource reports whether a profile of another name serves source in its own name's place:
+// one that is no login alias, or a login alias written with replacesSource (ReplacesSourceName).
+// The stored secret source is then served through the profiles of other names and not by its own
+// name. Any other login alias leaves its source served by its own name.
 func (p Profiles) ReplacesSource(source string) bool {
+	return slices.ContainsFunc(p.Of(source), func(name string) bool {
+		profile := p.Lookup(name)
+		return !profile.LoginAlias || profile.ReplacesSourceName
+	})
+}
+
+func (p Profiles) proxiesSource(source string) bool {
 	return slices.ContainsFunc(p.Of(source), func(name string) bool {
 		return !p.Lookup(name).LoginAlias
 	})
