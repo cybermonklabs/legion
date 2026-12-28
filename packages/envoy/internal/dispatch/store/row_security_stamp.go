@@ -44,6 +44,14 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
+	// A marker whose item is there now counts as no keys, so that the stamp takes the item's copied keys as at an insert.
+	if markers := table.ownMarkers(); len(markers) != 0 && slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
+		outdated := make([]string, len(markers))
+		for index, marker := range markers {
+			outdated[index] = "(" + table.holdsMarker("old."+table.TargetColumn(), []string{marker}) + ") and not (" + table.markerWhen(marker) + ")"
+		}
+		fmt.Fprintf(&body, "t := new;\nif tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
 	}
@@ -81,7 +89,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
 	}
