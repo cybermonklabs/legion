@@ -168,7 +168,7 @@ func (c *Credential) IsPerson() bool {
 	return c.Holds(ScopePerson) && !c.PersonPod
 }
 
-//carry:part documents_model.go
+//carry:part identity_model.go
 
 // Actor identifies the user or agent session that caused a change. Service is
 // the verified Kubernetes subject of the projected service-account token a
@@ -262,7 +262,9 @@ type Viewer struct {
 	Lists           []string
 }
 
-//carry:part graph_model.go
+// ServerViewer is the server's own read of content that belongs to one owner, which each of its
+// uses gates per viewer where it leaves the server: it sees every project and every party.
+var ServerViewer = &Viewer{Open: true, All: true}
 
 // ServerReader is the server's own reader: an actor that proves no author and carries
 // ServerViewer, for a read the server makes for itself rather than for a caller.
@@ -479,7 +481,11 @@ var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 
 //carry:part architecture_model.go
 
-//carry:part issues_model.go
+// ExternalLink connects a native issue to an external tracker item.
+type ExternalLink struct {
+	URL  string `json:"url"`
+	Kind string `json:"kind,omitempty"`
+}
 
 // IssueComponents is an issue's effective component attachment, resolved on
 // read: the nearest ancestor of the issue's own project with its own
@@ -495,15 +501,6 @@ type IssueComponents struct {
 	Unknown       []string `json:"unknown"`
 	Reason        *string  `json:"reason"`
 	InheritedFrom *string  `json:"inherited_from"`
-}
-
-// IssueClaim is the session or human currently working an issue: the actor that claimed it
-// and when. At most one issue claim exists at a time. It is not the issue's Route (where
-// messages on the issue are delivered, which may be a role) and not its Assignee (the human
-// who answers its asks).
-type IssueClaim struct {
-	Actor Actor     `json:"actor"`
-	At    time.Time `json:"at"`
 }
 
 //carry:part issues_model.go
@@ -576,73 +573,13 @@ type IssueRouteReach struct {
 
 //carry:part platform_model.go
 
-// DuplicateCandidate is a potential duplicate issue proposed before creation.
-type DuplicateCandidate struct {
-	Key         string `json:"key"`
-	Title       string `json:"title"`
-	Status      string `json:"status"`
-	Snippet     string `json:"snippet"`
-	SharedTerms int    `json:"shared_terms"`
-	Href        string `json:"href"`
-}
+//carry:part issues_model.go
 
-//carry:part search_model.go
+//carry:part asks_model.go
 
 //carry:part issues_model.go
 
-// ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
-// /api/v2/projects/{key}/architecture (api.getArchitectureTree): the project's
-// component model — every source's components together — with the work
-// attached to it. Counting rule: a component
-// counts every distinct issue whose effective set names it or any component it
-// contains (transitively over parent), parents and icebox included, each once;
-// Own* restricts that to issues whose effective set names this component
-// itself. Unassigned lists issues no ancestor chain attached; NotArchitectural
-// those resolving to a `none` row; RetiredLinks those whose effective set names
-// a component a re-import retired.
-type ArchitectureTree struct {
-	Sources          []ArchitectureTreeSource    `json:"sources"`
-	Totals           ArchitectureTreeTotals      `json:"totals"`
-	Components       []ArchitectureTreeComponent `json:"components"`
-	Unassigned       []ArchitectureTreeIssueRef  `json:"unassigned"`
-	NotArchitectural []ArchitectureTreeNone      `json:"not_architectural"`
-	RetiredLinks     []ArchitectureTreeRetired   `json:"retired_links"`
-}
-
 //carry:part architecture_model.go
-
-// ArchitectureTreeComponent is one component with its counts and the issues
-// counted, each saying how it qualified. Source is the repository of the
-// source whose files define it. DependsOn is the ids of the components it
-// depends on, sorted, as clients from before the kinds read them; Dependencies
-// is the same edges in the same order, each with its kind.
-type ArchitectureTreeComponent struct {
-	ID           string                       `json:"id"`
-	Source       string                       `json:"source"`
-	Title        string                       `json:"title"`
-	Parent       *string                      `json:"parent"`
-	DependsOn    []string                     `json:"depends_on"`
-	Dependencies []ArchitectureTreeDependency `json:"dependencies"`
-	Paths        []string                     `json:"paths"`
-	External     bool                         `json:"external"`
-	Prose        string                       `json:"prose"`
-	Done         int                          `json:"done"`
-	Total        int                          `json:"total"`
-	OwnDone      int                          `json:"own_done"`
-	OwnTotal     int                          `json:"own_total"`
-	Issues       []ArchitectureTreeIssue      `json:"issues"`
-}
-
-//carry:part architecture_model.go
-
-// ArchitectureTreeRetired is an issue whose effective set names retired
-// components; IDs are those ids.
-type ArchitectureTreeRetired struct {
-	Key    string   `json:"key"`
-	Title  string   `json:"title"`
-	Status string   `json:"status"`
-	IDs    []string `json:"ids"`
-}
 
 // Artifact is an issue-attached document or binary blob, an unlinked project document, or a
 // file an agent's conversation owns (SessionID set; IssueKey nil and Project empty, its RefKey
@@ -695,6 +632,16 @@ func ArtifactSlug(name string) string {
 	return result
 }
 
+// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
+// the one place the two spellings are written. Everything that asks what part a document plays is
+// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
+// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
+// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+var RoleDocumentSlugs = map[string]string{
+	ArtifactRoleVerification: "verification-md",
+	ArtifactRolePlan:         "plan-md",
+}
+
 //carry:part documents_model.go
 
 // ArtifactReview approves or requests changes to one version of a document. EventSeq is the
@@ -728,7 +675,7 @@ type ReferencesPublishedEventPayload struct {
 	VersionEventID *int64 `json:"version_event_id"`
 }
 
-//carry:part asks_model.go
+//carry:part documents_model.go
 
 // DocumentRetiredEventType is the event docs.RetireDocument appends once per retirement, for the
 // document it retires, on the document's owner.
@@ -828,20 +775,7 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(shape)
 }
 
-//carry:part platform_model.go
-
-// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
-// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
-// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
-type SystemMessage struct {
-	ID       string
-	IssueKey string
-	Body     string
-}
-
-//carry:part platform_model.go
+//carry:part posts_model.go
 
 //carry:part documents_model.go
 
@@ -863,32 +797,6 @@ type ArtifactBlock struct {
 	Table         *BlockTable                     `json:"table,omitempty"`
 	Embedding     string                          `json:"embedding,omitempty"`
 	DescendantIDs []string                        `json:"-"`
-}
-
-// TextAsk is one entry of the asks member the text routes answer (GET
-// /api/v1/artifacts/{id}/text and its issue and project slug variants): an ask block of the
-// markdown they serve, in document order, with its answer as the ask's node holds it - its
-// answer_state, answered_by, answered_at, selected and answer tuples, read as the Decisions read's
-// entries read them - and the asks row saying only which ask indexes the block. A person's answer
-// is held once, on the ask's node, so that markdown holds none of it; each field carries the name
-// and the value the server-owned attribute of the block carried in the release before. State is
-// the block's ask's state, open where its node holds none; for a copy of an ask of another
-// document of the same owner, the source's, with CopiedFrom the source's id and
-// CopiedFromDocument its document's dispatch:// address; for a block of a closed issue's document
-// that no settlement has indexed, resolved; and absent for any other block no ask indexes yet, a
-// question nobody has opened, which the text routes showed with no state before they took the
-// attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
-// 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
-// words) are present on an answered ask alone.
-type TextAsk struct {
-	BlockID            string    `json:"block_id"`
-	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
-	AnsweredBy         string    `json:"answered_by,omitempty"`
-	AnsweredAt         string    `json:"answered_at,omitempty"`
-	Selected           *[]string `json:"selected,omitempty"`
-	Answer             *string   `json:"answer,omitempty"`
-	CopiedFrom         string    `json:"copied_from,omitempty"`
-	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
 }
 
 //carry:part documents_model.go
@@ -1255,17 +1163,25 @@ type TextWording struct {
 
 //carry:part asks_model.go
 
-// BlockInvalidEventPayload records a block that browser editing left breaking a rule: an ask block
-// settlement cannot read, which it marks `invalid`, or, with BlockType "check", a check block whose
-// ci_check breaks one of the four rules, which it deletes. Reason is the ask's reason or the rule.
-// BlockType is absent for an ask.
-type BlockInvalidEventPayload struct {
-	BlockID     string `json:"block_id"`
-	Version     int    `json:"version"`
-	Reason      string `json:"reason"`
-	DisturbedBy Actor  `json:"disturbed_by"`
-	BlockType   string `json:"block_type,omitempty"`
+// NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
+// scope at the write (AskEventPayload.ScopeArtifactID).
+func NewAskEditEventPayload(
+	ask Ask,
+	previous AskEditPrevious,
+	editedBy Actor,
+	changes ReferenceChanges,
+	scopeArtifactID string,
+) AskEditEventPayload {
+	return AskEditEventPayload{
+		Ask:                     ask,
+		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
+		Previous:                previous,
+		EditedBy:                editedBy,
+		ScopeArtifactID:         scopeArtifactID,
+	}
 }
+
+//carry:part documents_model.go
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
@@ -1354,50 +1270,13 @@ type OpenAskDocument struct {
 
 //carry:part asks_model.go
 
-//carry:part posts_model.go
-
-//carry:part agents_model.go
+//carry:part documents_model.go
 
 //carry:part posts_model.go
 
 //carry:part agents_model.go
 
 //carry:part posts_model.go
-
-//carry:part agents_model.go
-
-// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
-// GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
-// ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
-// each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
-// answer that chose options only, and for a decline the person wrote no note with). DispatchWords
-// is set only on a decline of an ask the session wrote or follows: the words Dispatch wrote for the
-// asking agent (DeclineDispatchWords), kept apart from the person's note so no reader has to cut
-// one out of the other. Selected and Replaced are an answer's, each omitted when empty or false;
-// EditedAt is an edited comment's or message's, and DeletedAt with DeletedBy mark a post its author
-// deleted, whose Text is then empty; Ask is set on an answer, on a decline and on a reply in an
-// ask's thread. Owner and Ref are nil for a direct message, which is on no issue and has no
-// dispatch:// address; Href is then /agents/<session>/live.
-type SessionAnswer struct {
-	Kind           string                      `json:"kind"`
-	Relation       string                      `json:"relation"`
-	ID             string                      `json:"id"`
-	At             time.Time                   `json:"at"`
-	EditedAt       *time.Time                  `json:"edited_at,omitempty"`
-	DeletedAt      *time.Time                  `json:"deleted_at,omitempty"`
-	DeletedBy      *Actor                      `json:"deleted_by,omitempty"`
-	Author         Actor                       `json:"author"`
-	Text           string                      `json:"text"`
-	DispatchWords  string                      `json:"dispatch_words,omitempty"`
-	Selected       []string                    `json:"selected,omitempty"`
-	Replaced       bool                        `json:"replaced,omitempty"`
-	Ask            *SessionAnswerAsk           `json:"ask,omitempty"`
-	Owner          *OpenAskOwner               `json:"owner"`
-	Ref            *string                     `json:"ref"`
-	Href           string                      `json:"href"`
-	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
-	Targeted       bool                        `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
-}
 
 //carry:part agents_model.go
 
@@ -1433,68 +1312,7 @@ type Mention struct {
 	SessionID *string `json:"session_id"`
 }
 
-// CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
-// goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
-// that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
-// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
-// one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
-// dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
-// key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
-// in packages/contracts). An attempt a Retry overtook is sent after that Retry whenever the Retry
-// failed (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session
-// - a receipt timeout says so itself - so one key per mention is what makes that send safe: the
-// session keeps one copy whichever of the two arrives first. The consequence is that a Retry in
-// any mode of a mention whose earlier attempt reached the session is recorded duplicate and
-// delivers nothing. The API sends the mention under it, and the outbox keys the copy it publishes
-// to a session whose mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
-func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string {
-	return commentID + ":" + target + ":" + mentionMode
-}
-
-// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
-// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
-// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
-// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
-// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
-// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
-// outbox's adoption of an attempt an older build left all spell it through this one function, as
-// D2 asks of them (dispatch://INFRA-7343, plan v9).
-func MessageIdempotencyKey(messageID, mode string) string {
-	return messageID + ":" + mode
-}
-
-// DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
-// message_deliveries row): a sender's claim older than this was left by a sender that never came
-// back, since a send is bounded by the listener client's own window and the short transaction that
-// records its outcome. The API's writers and claim transactions, its relay, and the outbox's
-// mention rule read it through the delivery predicates below, so they agree on it: each predicate
-// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
-// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
-// read this constant itself.
-const DeliveryClaimLapse = time.Minute
-
 //carry:part posts_model.go
-
-// The four states a delivery attempt row and its receipt carry (migration 20261114081434),
-// which CommentDelivery.State and MessageDelivery.State document. `pending` is the row a claim
-// transaction commits before its send; `sent` and `queued` are both "the listener took it", and
-// `failed` is everything else. They differ in one thing: a sent message is with a running
-// session now, and a queued one waits in that session's own consumer until it runs again,
-// within the 72 hours the stream keeps it. Every reader that asks whether the listener took a
-// message counts the two alike - the outbox publishes no second copy of a comment
-// (outbox.mentionDeliveryQuery), a later attempt that took the comment supersedes an earlier one
-// (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
-// failed, the session's answers list holds both (sessionanswers.query), and the session may
-// accept either as its own turn (api.acceptDelivery).
-const (
-	DeliveryStatePending = "pending"
-	DeliveryStateSent    = "sent"
-	DeliveryStateQueued  = "queued"
-	DeliveryStateFailed  = "failed"
-)
-
-// DeliveryStates are the states a comment or message delivery attempt may hold.
-var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
 
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
 // list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
@@ -1544,67 +1362,7 @@ func unanchored(pattern string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
 }
 
-//carry:part platform_model.go
-
-// MentionSweepWindowInterval is MentionSweepWindow as a Postgres interval literal in whole
-// seconds.
-var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(MentionSweepWindow/time.Second))
-
 //carry:part posts_model.go
-
-// MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
-// once its first minute passes: one no later attempt stands in the place of
-// (MentionAttemptStandsSQL), created within MentionSweepWindow. Its send is the mention's, live or
-// resumed, so the outbox holds the mentioned session's copy back from the comment's own event and
-// keeps it as a comment_fallback_copies row instead.
-func MentionAttemptIsTheMentionsSQL(row string) string {
-	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
-}
-
-// DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
-// reads the attempts of the same target beside it and so must qualify its columns.
-func DeliveryClaimFreeRowSQL(row string) string {
-	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
-}
-
-// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
-// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
-// seconds: its message's latest attempt, pending, held by no sender, opened more than
-// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
-// outbox's adoption of an attempt a build before the delivery intents left, and the test that
-// reads what an older build's sweep would take all spell it here, so none of them can come to a
-// different answer about which attempt is owed (dispatch://INFRA-7343).
-func OwedMessageAttemptSQL(row, windowSeconds string) string {
-	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
-			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
-			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
-			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
-}
-
-//carry:part posts_model.go
-
-//carry:part platform_model.go
-
-//carry:part posts_model.go
-
-// MentionCopyHolder is the earlier event a copy of a mention waits behind (MentionCopyRuleSQL):
-// its id, and why its last publish attempt failed, nil while none has.
-type MentionCopyHolder struct {
-	EventID      int64
-	PublishError *string
-}
-
-// MentionCopyHeldWarnAfter is how long a copy of a mention waits behind an earlier event before
-// the road that holds it logs one WARN naming the owner, that event and its last publish error.
-// It is a claim lease (DeliveryClaimLapse), the longest the outbox waits on a live mention before
-// it holds that mention's copy as a fallback row: a copy normally waits the milliseconds the
-// outbox takes to publish an event, and one waiting a lease waits on an earlier event whose
-// publish has failed, by then about six times on the outbox's back-off (retry.Delay).
-const MentionCopyHeldWarnAfter = DeliveryClaimLapse
-
-//carry:part posts_model.go
-
-//carry:part platform_model.go
 
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
 type CommentDelivery struct {
@@ -1622,19 +1380,7 @@ type CommentDelivery struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
-type CommentDeliveryEventPayload struct {
-	CommentID string  `json:"comment_id"`
-	AskID     *string `json:"ask_id"`
-	Target    string  `json:"target"`
-	Attempt   int     `json:"attempt"`
-	Delivery  string  `json:"delivery"`
-	SessionID *string `json:"session_id"`
-	State     string  `json:"state"`
-	Duplicate bool    `json:"duplicate,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	ReplyID   *string `json:"reply_id"`
-}
+//carry:part posts_model.go
 
 // TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
 // text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
@@ -1773,16 +1519,7 @@ type ReplyBlock struct {
 	Scope      TextScope  `json:"-"`
 }
 
-// Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
-// ArtifactBlock.Embedding): every window of blocks covering it is embedded at the text it holds
-// now, one of them is still waiting for its vector, or no window covers the block at all - a
-// block the indexer leaves out of every window, and every block of an item whose windows are not
-// written yet.
-const (
-	BlockEmbedded         = "embedded"
-	BlockEmbeddingPending = "pending"
-	BlockNotEmbedded      = "none"
-)
+//carry:part graph_model.go
 
 // Suggestion carries a proposed document replacement and its resolution.
 type Suggestion struct {
@@ -1948,7 +1685,14 @@ type MessageEventPayload struct {
 	ThreadLogins []string `json:"thread_logins,omitzero"`
 }
 
-//carry:part platform_model.go
+// UserAgentStateEventPayload is `user_agent_state.updated`: one viewer's Clear or read mark on
+// one session's conversation changed. It names the viewer so their other open tabs and devices
+// refresh their unread badge; like the other issue-less conversation events it is owned by the
+// session, so it is ordered with that session's messages.
+type UserAgentStateEventPayload struct {
+	Login     string `json:"login"`
+	SessionID string `json:"session_id"`
+}
 
 // PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
 // /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
@@ -1966,31 +1710,7 @@ type PriorityEventPayload struct {
 
 const ControllerFeedEventType = "controller.feed"
 
-var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
-
-// ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
-type ControllerFeedEventPayload struct {
-	Project string                 `json:"project"`
-	Write   ControllerFeedWrite    `json:"write"`
-	Changes []ControllerFeedChange `json:"changes"`
-	Text    string                 `json:"text"`
-}
-
-type ControllerFeedWrite struct {
-	EventType string `json:"event_type"`
-	EventID   int64  `json:"event_id"`
-	Actor     Actor  `json:"actor"`
-}
-
-type ControllerFeedChange struct {
-	Kind     string  `json:"kind"`
-	Issue    string  `json:"issue,omitempty"`
-	Title    string  `json:"title,omitempty"`
-	Priority string  `json:"priority,omitempty"`
-	Field    string  `json:"field,omitempty"`
-	Before   *string `json:"before,omitempty"`
-	After    *string `json:"after,omitempty"`
-}
+//carry:part posts_model.go
 
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
@@ -2040,79 +1760,7 @@ type MessageWithdrawnEventPayload struct {
 	TurnID    string `json:"turn_id"`
 }
 
-//carry:part issues_model.go
-
-//carry:part documents_model.go
-
-//carry:part issues_model.go
-
-// StepRecord is one run of one step of an issue's workflow, as the Legion daemon wrote it at the
-// run's start and at its end (PUT /api/v1/issues/{key}/steps/{id}, and PUT
-// /api/v2/issues/{key}/steps/{id}) and as the read of the issue lists it. Task is the plan's task,
-// `default` for an issue whose owner gave no plan; Step is the step's place in the task from 1, and
-// 0 for a retro and a merge, which Kind tells apart. Type is "" for those two kinds, Agent the
-// claim token of the role that ran it ("" for a merge GitHub made), Session the claim's session
-// and Model `<provider>/<model>`, or the model alone where the agent named no provider, each ""
-// where the daemon knew none. Model is the model that answered the agent last. SetModel is the
-// model the role set its agent to, "" where the record names none. Answers is each model that
-// answered the agent's calls during the run, with its count of calls. It is null where the record
-// does not know them, and [] for a run whose agent made no call. Profile is the role profile the
-// launch of the run's agent ran (Legion's `legacy` or `rebuilt`), which the run's end names, null
-// where the record names none: a run of a Legion daemon before the profile, or one still running,
-// reads as none and never as a guess. Generation is the issue's run,
-// and Attempt, which no write stores, the place of this run among the issue's runs of the same
-// task, step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
-// ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
-// the merge's place, and Report the handoff its ending role named, each null where the run has
-// none. Rating and RatingReason are a retro's alone: the rating, 1 to 5, that the agent that did
-// the retro gave the plan the issue ran, and its reason, each null where the record holds none
-// (PUT /api/v1/issues/{key}/steps/{id}/rating, and PUT /api/v2/issues/{key}/steps/{id}/rating,
-// write them). Experiment and Variant are the experiment a draw put the issue in and the variant it
-// drew there, each null where the record holds none (PUT
-// /api/v1/issues/{key}/steps/{id}/experiment, and PUT /api/v2/issues/{key}/steps/{id}/experiment,
-// write them). StartCommit and EndCommit are the commits the task's head was at when the run
-// started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
-// fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
-// /api/v1 and /api/v2 both serve, writes them). Repo and PullRequest are the pull request the run
-// worked on, its repository as owner/name and its number, both null where the record holds none:
-// a run of a Legion daemon before the field, or one that named no pull request (PUT
-// /api/v1/issues/{key}/steps/{id}, and PUT /api/v2/issues/{key}/steps/{id}, write them).
-// On a steps read PlanDocument is the document and version of the run's plan in force at its
-// start; null when its generation has no plan version made at or before its start, or that
-// version has no document. A run with no start takes the newest plan of its generation. A write
-// answers null because it does not read the plan.
-type StepRecord struct {
-	PlanDocument *StepPlanDocument `json:"plan_document"`
-	ID           string            `json:"id"`
-	Issue        string            `json:"issue"`
-	Task         string            `json:"task"`
-	Step         int               `json:"step"`
-	Kind         string            `json:"kind" enum:"step,retro,merge"`
-	Role         string            `json:"role"`
-	Type         string            `json:"type"`
-	Agent        string            `json:"agent"`
-	Session      string            `json:"session"`
-	Model        string            `json:"model"`
-	SetModel     string            `json:"set_model"`
-	Answers      []StepAnswer      `json:"answers"`
-	Profile      *string           `json:"profile"`
-	Generation   int64             `json:"generation"`
-	Attempt      int               `json:"attempt"`
-	StartedAt    *time.Time        `json:"started_at"`
-	EndedAt      *time.Time        `json:"ended_at"`
-	Result       string            `json:"result" enum:",passed,failed,stopped"`
-	ReturnedTo   *int              `json:"returned_to"`
-	Report       *string           `json:"report"`
-	Rating       *int              `json:"rating"`
-	RatingReason *string           `json:"rating_reason"`
-	Experiment   *string           `json:"experiment"`
-	Variant      *string           `json:"variant"`
-	StartCommit  *string           `json:"start_commit"`
-	EndCommit    *string           `json:"end_commit"`
-	FixCheck     *string           `json:"fix_check"`
-	Repo         *string           `json:"repo"`
-	PullRequest  *int              `json:"pull_request"`
-}
+//carry:part legion_model.go
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
 // append for each write of a step record or a run's plan that sets a field (api/steps.go,
@@ -2153,85 +1801,21 @@ type StepRecordedEventPayload struct {
 	Changed []string `json:"changed"`
 }
 
-//carry:part graph_model.go
-
-// StepPlanDocument identifies the document and version a workflow plan was made from.
-type StepPlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-}
-
-// AttestationRecord keeps the task block identities and source pull request, even when another
-// source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
-// an unnamed record. Report is null when the run named no handoff.
-type AttestationRecord struct {
-	Issue           string    `json:"issue"`
-	Generation      int64     `json:"generation"`
-	Task            string    `json:"task"`
-	Attester        string    `json:"attester"`
-	TaskBlockID     string    `json:"task_block_id,omitempty"`
-	AttesterBlockID string    `json:"attester_block_id,omitempty"`
-	Place           int       `json:"place"`
-	Repo            *string   `json:"repo"`
-	PullRequest     *int      `json:"pull_request"`
-	Step            string    `json:"step"`
-	Entry           int64     `json:"entry"`
-	Attempt         int64     `json:"attempt"`
-	SourceHead      string    `json:"source_head"`
-	ReadHead        string    `json:"read_head"`
-	Verdict         string    `json:"verdict" enum:"pass,fail,read"`
-	Report          *string   `json:"report"`
-	Writer          Actor     `json:"writer"`
-	WrittenAt       time.Time `json:"written_at"`
-}
-
 //carry:part legion_model.go
 
-// PlanAttester is one step of a plan that attests a task's work: the attesting task, by its id,
-// and the place of the step in it, from 1. It is the one type of the pair in the route's body, the
-// store and the answer (workflowstore.PlanAttester), so a task converts between them whole.
-type PlanAttester struct {
-	Task  string `json:"task"`
-	Place int    `json:"place"`
+// PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
+// carries the plan as the write's route answers it (PlanRecord), and Changed, each field of the
+// plan that write set, named as the plan names it and in the order the store states them; the
+// first write of a plan names `issue` among them. A write that sets no field of the plan appends
+// no event, so a write sent again, or one of a version at or below the one the plan holds, is none.
+type PlanRecordedEventPayload struct {
+	PlanRecord
+	Changed []string `json:"changed"`
 }
 
 //carry:part legion_model.go
 
 //carry:part graph_model.go
-
-// ReferenceVia identifies the item or artifact through which a reference was reached.
-type ReferenceVia struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
-
-// ReferenceMember is one member of an issue's references read, always at depth 1: Artifact is a
-// document its own content links to, through Via, and Kind and Address are the member's own kind
-// and dispatch:// address - `artifact` and that document's address, or `lens` and the lens's
-// address where the link names the address of a document that moved to a lens, as the pre-mortem
-// conversion moves the address of the document it retires to the lens it writes in its place.
-// Artifact is then that retired document, whose versions stay readable. It stays for the clients
-// that read members, beside Links. A server of the release before answers neither Kind nor
-// Address during a roll, so the OpenAPI document marks them optional (`omitempty`, which drops
-// neither from a member of this build, every member holding both) and a reader takes a member that
-// carries neither as the document Artifact names.
-type ReferenceMember struct {
-	Artifact Artifact     `json:"artifact"`
-	Kind     string       `json:"kind,omitempty" enum:"artifact,lens"`
-	Address  string       `json:"address,omitempty"`
-	Depth    int          `json:"depth"`
-	Via      ReferenceVia `json:"via"`
-}
-
-// IssueReferences is an issue's references read, one hop in each direction: Links and LinkedFrom,
-// with Members, the documents of Links, and Truncated, always false, kept for the clients that
-// read them.
-type IssueReferences struct {
-	Members    []ReferenceMember `json:"members"`
-	Truncated  bool              `json:"truncated"`
-	Links      []ReferenceLink   `json:"links"`
-	LinkedFrom []ReferenceLink   `json:"linked_from"`
-}
 
 // ReferenceLink is one node at the other end of a link of an issue's references read: the node as
 // the graph read names it; its name, the words the graph read shows for it (a document's name, an
@@ -2329,20 +1913,6 @@ type GraphNode struct {
 
 //carry:part graph_model.go
 
-// BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
-// pinned reference, the block's whole text at that version, and how the block stands now. State
-// is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
-// when no current version holds the block; RemovedVersion is then the version that deleted it.
-// The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
-// does.
-type BlockPin struct {
-	Version        int    `json:"version"`
-	Ref            string `json:"ref"`
-	Text           string `json:"text"`
-	State          string `json:"state"`
-	RemovedVersion int    `json:"removed_version,omitempty"`
-}
-
 // GraphExcerpt is the text shown for an edge: the block containing a document mention (with its
 // block id), or the head of the other node's own text.
 type GraphExcerpt struct {
@@ -2359,23 +1929,6 @@ type GraphReferences struct {
 	Node         GraphNode   `json:"node"`
 	Edges        []GraphEdge `json:"edges"`
 	UnknownKinds []string    `json:"unknown_kinds,omitempty"`
-}
-
-//carry:part graph_model.go
-
-// DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
-// of its whole text when they pressed Keep, the version it then stood at, and who did when. The
-// sum, not the version, is what tells a kept decision from one waiting for review again: a
-// decision's ChangedVersion is the greatest of the blocks it holds now, so it does not move when
-// a block is removed from the decision or moved into or out of it, where the text changes and
-// every remaining block keeps its version.
-type DecisionKeep struct {
-	ArtifactID     string    `json:"artifact_id"`
-	BlockID        string    `json:"block_id"`
-	ChangedVersion int       `json:"changed_version"`
-	KeptBy         string    `json:"kept_by"`
-	KeptAt         time.Time `json:"kept_at"`
-	TextSHA256     string    `json:"-"`
 }
 
 //carry:part graph_model.go

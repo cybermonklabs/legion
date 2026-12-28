@@ -4,16 +4,16 @@ import (
 	"time"
 )
 
-// ServerViewer is the server's own read of content that belongs to one owner, which each of its
-// uses gates per viewer where it leaves the server: it sees every project and every party.
-var ServerViewer = &Viewer{Open: true, All: true}
-
-// StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
-// its count of calls during the step, 1 or more.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+// Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
+// ArtifactBlock.Embedding): every window of blocks covering it is embedded at the text it holds
+// now, one of them is still waiting for its vector, or no window covers the block at all - a
+// block the indexer leaves out of every window, and every block of an item whose windows are not
+// written yet.
+const (
+	BlockEmbedded         = "embedded"
+	BlockEmbeddingPending = "pending"
+	BlockNotEmbedded      = "none"
+)
 
 // ReferencedBy identifies a post or artifact that mentions an artifact.
 type ReferencedBy struct {
@@ -23,6 +23,40 @@ type ReferencedBy struct {
 	Project  string  `json:"project"`
 	Excerpt  string  `json:"excerpt"`
 	RefKey   string  `json:"ref_key,omitempty"`
+}
+
+// ReferenceVia identifies the item or artifact through which a reference was reached.
+type ReferenceVia struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// ReferenceMember is one member of an issue's references read, always at depth 1: Artifact is a
+// document its own content links to, through Via, and Kind and Address are the member's own kind
+// and dispatch:// address - `artifact` and that document's address, or `lens` and the lens's
+// address where the link names the address of a document that moved to a lens, as the pre-mortem
+// conversion moves the address of the document it retires to the lens it writes in its place.
+// Artifact is then that retired document, whose versions stay readable. It stays for the clients
+// that read members, beside Links. A server of the release before answers neither Kind nor
+// Address during a roll, so the OpenAPI document marks them optional (`omitempty`, which drops
+// neither from a member of this build, every member holding both) and a reader takes a member that
+// carries neither as the document Artifact names.
+type ReferenceMember struct {
+	Artifact Artifact     `json:"artifact"`
+	Kind     string       `json:"kind,omitempty" enum:"artifact,lens"`
+	Address  string       `json:"address,omitempty"`
+	Depth    int          `json:"depth"`
+	Via      ReferenceVia `json:"via"`
+}
+
+// IssueReferences is an issue's references read, one hop in each direction: Links and LinkedFrom,
+// with Members, the documents of Links, and Truncated, always false, kept for the clients that
+// read them.
+type IssueReferences struct {
+	Members    []ReferenceMember `json:"members"`
+	Truncated  bool              `json:"truncated"`
+	Links      []ReferenceLink   `json:"links"`
+	LinkedFrom []ReferenceLink   `json:"linked_from"`
 }
 
 // OutgoingReference is a target edge from an artifact.
@@ -63,6 +97,20 @@ type NodeParent struct {
 	NamedDocument
 }
 
+// BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
+// pinned reference, the block's whole text at that version, and how the block stands now. State
+// is "unchanged" when its current text equals Text, "changed" when it differs, and "removed"
+// when no current version holds the block; RemovedVersion is then the version that deleted it.
+// The tree of Text stands on the read shape that shows it (api's blockPinRead), as GraphNode's
+// does.
+type BlockPin struct {
+	Version        int    `json:"version"`
+	Ref            string `json:"ref"`
+	Text           string `json:"text"`
+	State          string `json:"state"`
+	RemovedVersion int    `json:"removed_version,omitempty"`
+}
+
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
 // it writes. DependencyKind is the kind of a depends_on edge between components, build or
@@ -99,6 +147,21 @@ type BlockLinks struct {
 	From  GraphNode   `json:"from"`
 	To    GraphNode   `json:"to"`
 	Links []BlockLink `json:"links"`
+}
+
+// DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
+// of its whole text when they pressed Keep, the version it then stood at, and who did when. The
+// sum, not the version, is what tells a kept decision from one waiting for review again: a
+// decision's ChangedVersion is the greatest of the blocks it holds now, so it does not move when
+// a block is removed from the decision or moved into or out of it, where the text changes and
+// every remaining block keeps its version.
+type DecisionKeep struct {
+	ArtifactID     string    `json:"artifact_id"`
+	BlockID        string    `json:"block_id"`
+	ChangedVersion int       `json:"changed_version"`
+	KeptBy         string    `json:"kept_by"`
+	KeptAt         time.Time `json:"kept_at"`
+	TextSHA256     string    `json:"-"`
 }
 
 // DecisionLink is one link from a decision to a spec node it shaped: its `shaped` tuple

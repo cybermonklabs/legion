@@ -30,6 +30,25 @@ type ArchitectureSource struct {
 	Components     int        `json:"components"`
 }
 
+// ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
+// /api/v2/projects/{key}/architecture (api.getArchitectureTree): the project's
+// component model — every source's components together — with the work
+// attached to it. Counting rule: a component
+// counts every distinct issue whose effective set names it or any component it
+// contains (transitively over parent), parents and icebox included, each once;
+// Own* restricts that to issues whose effective set names this component
+// itself. Unassigned lists issues no ancestor chain attached; NotArchitectural
+// those resolving to a `none` row; RetiredLinks those whose effective set names
+// a component a re-import retired.
+type ArchitectureTree struct {
+	Sources          []ArchitectureTreeSource    `json:"sources"`
+	Totals           ArchitectureTreeTotals      `json:"totals"`
+	Components       []ArchitectureTreeComponent `json:"components"`
+	Unassigned       []ArchitectureTreeIssueRef  `json:"unassigned"`
+	NotArchitectural []ArchitectureTreeNone      `json:"not_architectural"`
+	RetiredLinks     []ArchitectureTreeRetired   `json:"retired_links"`
+}
+
 // ArchitectureTreeSource is one source row's sync bookkeeping; the tree lists
 // them in the order the project added its sources.
 type ArchitectureTreeSource struct {
@@ -50,6 +69,28 @@ type ArchitectureTreeTotals struct {
 	NotArchitectural      int `json:"not_architectural"`
 	ComponentsWithoutWork int `json:"components_without_work"`
 	RetiredLinks          int `json:"retired_links"`
+}
+
+// ArchitectureTreeComponent is one component with its counts and the issues
+// counted, each saying how it qualified. Source is the repository of the
+// source whose files define it. DependsOn is the ids of the components it
+// depends on, sorted, as clients from before the kinds read them; Dependencies
+// is the same edges in the same order, each with its kind.
+type ArchitectureTreeComponent struct {
+	ID           string                       `json:"id"`
+	Source       string                       `json:"source"`
+	Title        string                       `json:"title"`
+	Parent       *string                      `json:"parent"`
+	DependsOn    []string                     `json:"depends_on"`
+	Dependencies []ArchitectureTreeDependency `json:"dependencies"`
+	Paths        []string                     `json:"paths"`
+	External     bool                         `json:"external"`
+	Prose        string                       `json:"prose"`
+	Done         int                          `json:"done"`
+	Total        int                          `json:"total"`
+	OwnDone      int                          `json:"own_done"`
+	OwnTotal     int                          `json:"own_total"`
+	Issues       []ArchitectureTreeIssue      `json:"issues"`
 }
 
 // ArchitectureTreeDependency is one depends_on edge of a component: the id of
@@ -96,4 +137,13 @@ type ArchitectureTreeNone struct {
 	Status        string  `json:"status"`
 	Reason        string  `json:"reason"`
 	InheritedFrom *string `json:"inherited_from"`
+}
+
+// ArchitectureTreeRetired is an issue whose effective set names retired
+// components; IDs are those ids.
+type ArchitectureTreeRetired struct {
+	Key    string   `json:"key"`
+	Title  string   `json:"title"`
+	Status string   `json:"status"`
+	IDs    []string `json:"ids"`
 }

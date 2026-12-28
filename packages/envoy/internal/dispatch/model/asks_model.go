@@ -4,23 +4,56 @@ import (
 	"time"
 )
 
-// ArtifactReviewEventPayload is the payload of artifact.approved and
-// artifact.changes_requested: the review pinned to its version, and the approval
-// ask it answered (nil when given from the document header with no request open at
-// that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
-// beside its Kind; a payload a release before it wrote holds no such key.
-type ArtifactReviewEventPayload struct {
-	ArtifactID          string  `json:"artifact_id"`
-	Name                string  `json:"name"`
-	Version             int     `json:"version"`
-	Kind                string  `json:"kind"`
-	CarriesVersion      *int    `json:"carries_version"`
-	Actor               Actor   `json:"actor"`
-	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
-	Reason              *string `json:"reason"`
-	AskID               *string `json:"ask_id"`
-	ContentSHA256       *string `json:"content_sha256,omitempty"`
-	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
+type RelatedAsk struct {
+	State string `json:"state" enum:"open,answered,resolved"`
+}
+
+// RelatedChecksReport is GET /api/v1/related-checks, and the report GET /api/v2/related-check-stats
+// answers as api.relatedCheckStatsV2: how the related-item checks recorded in related_checks within
+// one window went, so a deploy's checks can be counted against its targets. On /api/v1, Project,
+// SourceKind, From and To echo the filters, each null when not given (every project, every source
+// kind, no lower or upper bound); /api/v2 echoes project as the list project= names, [] for none
+// (api.relatedCheckStatsV2). From is inclusive and To exclusive.
+//
+// BySourceKind, ByOutcome, BySearch and ByReason count the checks by each column; BySearch counts
+// a check not made under "not_made", and ByReason leaves out the checks that had no reason (those
+// searched by meaning and keywords). Each map holds only the values seen, and is {} for none.
+// Completed is the checks that searched to the end (found or none, whatever the search mode),
+// SkippedForTime those not made because the search ran out of time (reason timeout).
+//
+// OtherProjectOffers is how many writes of the same window offered an answered question of
+// another project: one per write, whatever number of questions it offered. It is read from
+// write_suggestions, the table that records each item a check offered, under the same window,
+// project and source-kind filters; every other count here is read from related_checks, which
+// holds no key of that table. Only an ask create records such a row (api.persistSuggestions), so
+// the count is zero under any other source kind.
+type RelatedChecksReport struct {
+	Project            *string            `json:"project"`
+	SourceKind         *string            `json:"source_kind"`
+	From               *time.Time         `json:"from"`
+	To                 *time.Time         `json:"to"`
+	Total              int                `json:"total"`
+	BySourceKind       map[string]int     `json:"by_source_kind"`
+	ByOutcome          map[string]int     `json:"by_outcome"`
+	BySearch           map[string]int     `json:"by_search"`
+	ByReason           map[string]int     `json:"by_reason"`
+	Completed          int                `json:"completed"`
+	SkippedForTime     int                `json:"skipped_for_time"`
+	OtherProjectOffers int                `json:"other_project_offers"`
+	KeywordMS          RelatedCheckTiming `json:"keyword_ms"`
+	TotalMS            RelatedCheckTiming `json:"total_ms"`
+}
+
+// RelatedCheckTiming summarizes one of related_checks' millisecond columns over the checks that
+// hold a value in it (Count): its 50th and 95th percentiles, each a time some check took (a
+// discrete percentile, never one between two checks), its largest value, and how many took more
+// than 300 ms, the keyword search's target. P50, P95 and Max are null when Count is 0.
+type RelatedCheckTiming struct {
+	Count     int  `json:"count"`
+	P50       *int `json:"p50"`
+	P95       *int `json:"p95"`
+	Max       *int `json:"max"`
+	Over300MS int  `json:"over_300ms"`
 }
 
 // RewriteByPerson is the kind of a person's Rewrite (AskRewriteEdit.By, TextRewrite.By).
@@ -90,31 +123,6 @@ type AskRewriteEventPayload struct {
 	ScopeArtifactID string      `json:"scope_artifact_id,omitempty"`
 }
 
-// NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
-// scope at the write (AskEventPayload.ScopeArtifactID).
-func NewAskEditEventPayload(
-	ask Ask,
-	previous AskEditPrevious,
-	editedBy Actor,
-	changes ReferenceChanges,
-	scopeArtifactID string,
-) AskEditEventPayload {
-	return AskEditEventPayload{
-		Ask:                     ask,
-		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
-		Previous:                previous,
-		EditedBy:                editedBy,
-		ScopeArtifactID:         scopeArtifactID,
-	}
-}
-
-// BlockRepairedEventPayload records one server-owned typed-block repair in a version.
-type BlockRepairedEventPayload struct {
-	BlockID     string `json:"block_id"`
-	Version     int    `json:"version"`
-	DisturbedBy Actor  `json:"disturbed_by"`
-}
-
 // MyAnswerToken is the personal token an answer was made through, as the act of its event
 // recorded it: the session that presented it, the token's name, and the scopes it held. Scopes
 // are the act's own snapshot (ActorAct.Scopes); where the act recorded none, they are the token's
@@ -164,14 +172,6 @@ type MyAgreementsResponse struct {
 	Total  int              `json:"total"`
 	Limit  int              `json:"limit"`
 	Offset int              `json:"offset"`
-}
-
-// MyReviewDocument identifies the document a direct review was given on.
-type MyReviewDocument struct {
-	ID      string `json:"id"`
-	Project string `json:"project"`
-	Slug    string `json:"slug"`
-	Name    string `json:"name"`
 }
 
 // AskResolutionWithdrawn is the AskResolution kind an issue's close records on each open ask it

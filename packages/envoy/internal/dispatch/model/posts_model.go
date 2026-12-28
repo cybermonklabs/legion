@@ -8,6 +8,52 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
+// copy for a role reached no session: every copy the outbox kept for the role on the role's kept
+// lane ended its hour with no session holding the role (RoleUndeliveredExpired), or Envoy no longer
+// held the last copy to keep it again (RoleUndeliveredCopyGone). The outbox writes it as a system
+// actor, so it wakes no route and reaches no role (events.Broker.Notify); a person reads it in the
+// owner's history, and a session that follows the owner's topic is sent it.
+const RoleUndeliveredEventType = "role.undelivered"
+
+// SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
+// (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
+// that a post made again writes no second message, IssueKey the issue it is posted on, and Body
+// its markdown. Dispatch's outbox posts the message that names the events a role did not take
+// with it.
+type SystemMessage struct {
+	ID       string
+	IssueKey string
+	Body     string
+}
+
+// The reasons a role.undelivered event gives (RoleUndeliveredEventPayload.Reason).
+const (
+	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
+	RoleUndeliveredExpired = "expired"
+	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired - its retention
+	// passed it, or a stream created again since holds another message at its sequence - so the
+	// outbox had nothing to keep again.
+	RoleUndeliveredCopyGone = "copy_gone"
+)
+
+// RoleUndeliveredReasons are the reasons an undelivered role copy may be recorded.
+var RoleUndeliveredReasons = []string{RoleUndeliveredExpired, RoleUndeliveredCopyGone}
+
+// RoleUndeliveredEventPayload is the payload of role.undelivered (RoleUndeliveredEventType): the
+// event whose copy reached no session (EventID, EventType), the role it was routed to, how many
+// times its copy was kept on the role's kept lane, when the last copy was kept and when Envoy
+// dropped it, and why the outbox stopped.
+type RoleUndeliveredEventPayload struct {
+	EventID   int64     `json:"event_id"`
+	EventType string    `json:"event_type"`
+	Role      string    `json:"role"`
+	Keeps     int       `json:"keeps"`
+	KeptAt    time.Time `json:"kept_at"`
+	DroppedAt time.Time `json:"dropped_at"`
+	Reason    string    `json:"reason"`
+}
+
 // ThreadFollowerEventPayload is the payload of thread.follower_added and thread.follower_removed:
 // which session joined or left which comment thread, named by its root comment, and who did it.
 // The types are not comment.* ones: every reader of a comment.* event reads a comment's own
@@ -26,19 +72,50 @@ type MyReplySession struct {
 	Name string `json:"name"`
 }
 
-// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command.
-type SessionAnswerCommandOutcome string
-
-// Terminal reports which outcomes a session can record. Not known is an answer read,
-// never a fact a session writes.
-func (o SessionAnswerCommandOutcome) Terminal() bool {
-	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
-}
-
 // IsCommandLine reports whether the first character marks a slash or bang command.
 func IsCommandLine(body string) bool {
 	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
 }
+
+// CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
+// goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
+// that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
+// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
+// one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
+// dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
+// key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
+// in packages/contracts). An attempt a Retry overtook is sent after that Retry whenever the Retry
+// failed (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session
+// - a receipt timeout says so itself - so one key per mention is what makes that send safe: the
+// session keeps one copy whichever of the two arrives first. The consequence is that a Retry in
+// any mode of a mention whose earlier attempt reached the session is recorded duplicate and
+// delivers nothing. The API sends the mention under it, and the outbox keys the copy it publishes
+// to a session whose mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
+func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string {
+	return commentID + ":" + target + ":" + mentionMode
+}
+
+// MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
+// under, <message>:<mode>. It is scoped to the message and the mode and stable across every
+// attempt of that pair, so a retry of a send that already landed repeats the key of the one that
+// landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in
+// packages/contracts); the listener scopes it further by recipient, which is what lets a role's
+// new holder still be reached. A direct message's writer, a broadcast copy's, a Retry's and the
+// outbox's adoption of an attempt an older build left all spell it through this one function, as
+// D2 asks of them (dispatch://INFRA-7343, plan v9).
+func MessageIdempotencyKey(messageID, mode string) string {
+	return messageID + ":" + mode
+}
+
+// DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
+// message_deliveries row): a sender's claim older than this was left by a sender that never came
+// back, since a send is bounded by the listener client's own window and the short transaction that
+// records its outcome. The API's writers and claim transactions, its relay, and the outbox's
+// mention rule read it through the delivery predicates below, so they agree on it: each predicate
+// reads it as DeliveryClaimLapseInterval. Go-side reads of the lease - the outbox's renewal of the
+// claims of pending intents (intentClaimRenewEvery, a sixth of it) and its unnamedForwardBound -
+// read this constant itself.
+const DeliveryClaimLapse = time.Minute
 
 // DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
 const DeliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
@@ -53,6 +130,39 @@ const DeliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
 var DeliveryClaimLapseInterval = fmt.Sprintf(
 	"(coalesce(nullif(current_setting('%s', true), '')::interval, interval '%d seconds'))",
 	DeliveryClaimLapseSetting, int64(DeliveryClaimLapse/time.Second))
+
+// The four states a delivery attempt row and its receipt carry (migration 20261114081434),
+// which CommentDelivery.State and MessageDelivery.State document. `pending` is the row a claim
+// transaction commits before its send; `sent` and `queued` are both "the listener took it", and
+// `failed` is everything else. They differ in one thing: a sent message is with a running
+// session now, and a queued one waits in that session's own consumer until it runs again,
+// within the 72 hours the stream keeps it. Every reader that asks whether the listener took a
+// message counts the two alike - the outbox publishes no second copy of a comment
+// (outbox.mentionDeliveryQuery), a later attempt that took the comment supersedes an earlier one
+// (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
+// failed, the session's answers list holds both (sessionanswers.query), and the session may
+// accept either as its own turn (api.acceptDelivery).
+const (
+	DeliveryStatePending = "pending"
+	DeliveryStateSent    = "sent"
+	DeliveryStateQueued  = "queued"
+	DeliveryStateFailed  = "failed"
+)
+
+// DeliveryStates are the states a comment or message delivery attempt may hold.
+var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
+
+// MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
+// (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
+// duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
+// rather than delivered twice. Past it the sweep sends nothing, and the outbox counts the attempt
+// abandoned as soon as no sender holds it (MentionAbandonedSQL) and resumed while one does
+// (MentionResumedSQL): either way it waits on it no longer.
+const MentionSweepWindow = contracts.DeliveryDuplicateWindow
+
+// MentionSweepWindowInterval is MentionSweepWindow as a Postgres interval literal in whole
+// seconds.
+var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(MentionSweepWindow/time.Second))
 
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
@@ -106,6 +216,35 @@ func MentionAttemptDeliveredLaterSQL(row string) string {
 	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
 }
 
+// MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
+// once its first minute passes: one no later attempt stands in the place of
+// (MentionAttemptStandsSQL), created within MentionSweepWindow. Its send is the mention's, live or
+// resumed, so the outbox holds the mentioned session's copy back from the comment's own event and
+// keeps it as a comment_fallback_copies row instead.
+func MentionAttemptIsTheMentionsSQL(row string) string {
+	return `(` + MentionAttemptStandsSQL(row) + ` and ` + row + `.created_at > now() - ` + MentionSweepWindowInterval + `)`
+}
+
+// DeliveryClaimFreeRowSQL is DeliveryClaimFreeSQL over the row named row, for a predicate that
+// reads the attempts of the same target beside it and so must qualify its columns.
+func DeliveryClaimFreeRowSQL(row string) string {
+	return `(` + row + `.claimed_at is null or ` + row + `.claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
+}
+
+// OwedMessageAttemptSQL is true of an owed attempt of a targeted message, read as the row named
+// row, with windowSeconds the statement's parameter holding contracts.DeliveryDuplicateWindow in
+// seconds: its message's latest attempt, pending, held by no sender, opened more than
+// DeliveryClaimLapse ago and less than that duplicate window ago. The delivery sweep's reads, the
+// outbox's adoption of an attempt a build before the delivery intents left, and the test that
+// reads what an older build's sweep would take all spell it here, so none of them can come to a
+// different answer about which attempt is owed (dispatch://INFRA-7343).
+func OwedMessageAttemptSQL(row, windowSeconds string) string {
+	return `(` + row + `.state = 'pending' and ` + DeliveryClaimFreeRowSQL(row) + `
+			  and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `
+			  and ` + row + `.created_at > now() - make_interval(secs => ` + windowSeconds + `)
+			  and ` + row + `.attempt = (select max(attempt) from message_deliveries l where l.message_id = ` + row + `.message_id))`
+}
+
 func mentionAttemptPastClaimLapseSQL(row string) string {
 	return `(` + MentionAttemptIsTheMentionsSQL(row) +
 		` and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `)`
@@ -122,6 +261,76 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
+
+// MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
+// created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
+// opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
+// outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
+// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
+// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
+// send queued behind a lane held longer than a lease, whose claim its process writes again every
+// mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
+// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
+// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
+// superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
+// holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
+// comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
+// with nothing sent once it lands.
+func MentionResumedSQL(row string) string {
+	return `(` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval +
+		` and not ` + MentionAbandonedSQL(row) + `)`
+}
+
+// MentionAbandonedSQL is true of a pending mention attempt no send is coming for while it reads
+// so, and that no sender holds: created more than MentionSweepWindow ago, or overtaken by a later
+// attempt of the same target that did not fail (MentionAttemptStandsSQL), and claimed by nobody
+// within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
+// ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
+// settleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
+// outbox settles such an attempt failed before it publishes the copy in the mention's place; a
+// claim that commits first leaves the attempt live until that claim lapses, so the sender and the
+// outbox never both act on it.
+//
+// Reading abandoned is not final. The attempt a lane stood down from while a Retry of its mention
+// was in flight (claimCommentDeliveryAttempt in internal/dispatch/api) is claim-free and
+// overtaken, so it reads abandoned for as long as that Retry stays pending; once the Retry fails
+// the attempt stands again and is the sweep's to send (OwedMentionAttemptSQL). Whichever comes
+// first decides it: an outbox pass that settles it failed takes it from the sweep, and a sweep
+// that sends it leaves the outbox nothing to settle.
+func MentionAbandonedSQL(row string) string {
+	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
+}
+
+// MentionLiveSQL is true of a pending mention attempt whose send is live and the outbox still
+// waits on: neither past the lease a send is waited out for (MentionResumedSQL) nor abandoned
+// (MentionAbandonedSQL), which is to say created within DeliveryClaimLapse and claimed, or
+// unclaimed and the mention's still. That is the mention's own attempt in the DeliveryClaimLapse
+// after its comment committed - claimed, which the comment's write does as it commits the attempt
+// beside its delivery intent and the outbox's claim renewal keeps doing while the intent is
+// pending, or unclaimed, the shape of an attempt whose send an older build's sender refused - and,
+// within that same lease, an attempt a later one overtook while a sender holds it. The outbox holds
+// a mentioned session's copy back while
+// its attempt is live, so that wait is bounded by the lease, whoever holds the attempt.
+func MentionLiveSQL(row string) string {
+	return `(not ` + MentionResumedSQL(row) + ` and not ` + MentionAbandonedSQL(row) + `)`
+}
+
+// OwedTopicFamily and OwedAnySession are the two words of events.owed_keys that name no subject:
+// what an event still owes once the outbox's last record of it was written (recordBatch and
+// owedKeys in internal/dispatch/outbox). OwedTopicFamily is a send to the event's owner's topic
+// family, the notifications.dispatch. subjects of its issue, document or project, which reach
+// every session that follows them. OwedAnySession is the session an event whose recipient read
+// failed may still owe a copy, unnamed because the read that would name it did not answer. Every
+// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
+// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
+// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
+// role route not reached yet, whatever session holds the role - the holder is read when a copy
+// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
+// between the record and the copy is the one asked about.
+const (
+	OwedTopicFamily = "topic-family"
+	OwedAnySession  = "any-session"
+)
 
 // MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
 // the session it is bound for - its id and its publish_error, the reason its last publish attempt
@@ -237,6 +446,21 @@ const MentionCopyRuleSQL = `with holder as materialized (` + MentionCopyHolderSQ
 	where not exists (select 1 from holder)
 	order by role_topic`
 
+// MentionCopyHolder is the earlier event a copy of a mention waits behind (MentionCopyRuleSQL):
+// its id, and why its last publish attempt failed, nil while none has.
+type MentionCopyHolder struct {
+	EventID      int64
+	PublishError *string
+}
+
+// MentionCopyHeldWarnAfter is how long a copy of a mention waits behind an earlier event before
+// the road that holds it logs one WARN naming the owner, that event and its last publish error.
+// It is a claim lease (DeliveryClaimLapse), the longest the outbox waits on a live mention before
+// it holds that mention's copy as a fallback row: a copy normally waits the milliseconds the
+// outbox takes to publish an event, and one waiting a lease waits on an earlier event whose
+// publish has failed, by then about six times on the outbox's back-off (retry.Delay).
+const MentionCopyHeldWarnAfter = DeliveryClaimLapse
+
 // MentionSession is the one session a mention attempt counts under, ok false when it counts under
 // none: sessionID, the session the mention is pinned to ("" when it is pinned to none), or else
 // the <id> of a session:<id> target - an unpinned mention whose lookup went unanswered, or one
@@ -251,6 +475,27 @@ func MentionSession(sessionID, target string) (string, bool) {
 		return id, true
 	}
 	return "", false
+}
+
+// MentionSessionSQL is MentionSession over the comment_deliveries row named row - its alias, or
+// the table's own name, as the mention predicates above take it - null when the attempt counts
+// under no session (substr drops the 8 bytes of "session:").
+func MentionSessionSQL(row string) string {
+	return `coalesce(` + row + `.session_id, case when ` + row + `.target like 'session:%' then substr(` + row + `.target, 9) end)`
+}
+
+// CommentDeliveryEventPayload is the durable outcome of one mention delivery attempt.
+type CommentDeliveryEventPayload struct {
+	CommentID string  `json:"comment_id"`
+	AskID     *string `json:"ask_id"`
+	Target    string  `json:"target"`
+	Attempt   int     `json:"attempt"`
+	Delivery  string  `json:"delivery"`
+	SessionID *string `json:"session_id"`
+	State     string  `json:"state"`
+	Duplicate bool    `json:"duplicate,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	ReplyID   *string `json:"reply_id"`
 }
 
 // RenamedVersion is a document version the delete of a comment renamed
@@ -296,4 +541,30 @@ func ConnectedOnlyColumn(connectedOnly bool) *string {
 		return nil
 	}
 	return new(connectedOnlyMark)
+}
+
+var ControllerFeedActor = Actor{Kind: "system", ID: "controller-feed"}
+
+// ControllerFeedEventPayload records the destination and evidence before the issue graph can move.
+type ControllerFeedEventPayload struct {
+	Project string                 `json:"project"`
+	Write   ControllerFeedWrite    `json:"write"`
+	Changes []ControllerFeedChange `json:"changes"`
+	Text    string                 `json:"text"`
+}
+
+type ControllerFeedWrite struct {
+	EventType string `json:"event_type"`
+	EventID   int64  `json:"event_id"`
+	Actor     Actor  `json:"actor"`
+}
+
+type ControllerFeedChange struct {
+	Kind     string  `json:"kind"`
+	Issue    string  `json:"issue,omitempty"`
+	Title    string  `json:"title,omitempty"`
+	Priority string  `json:"priority,omitempty"`
+	Field    string  `json:"field,omitempty"`
+	Before   *string `json:"before,omitempty"`
+	After    *string `json:"after,omitempty"`
 }

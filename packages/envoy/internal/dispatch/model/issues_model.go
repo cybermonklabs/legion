@@ -1,16 +1,16 @@
 package model
 
 import (
-	"encoding/json"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// ExternalLink connects a native issue to an external tracker item.
-type ExternalLink struct {
-	URL  string `json:"url"`
-	Kind string `json:"kind,omitempty"`
+// IssueClaim is the session or human currently working an issue: the actor that claimed it
+// and when. At most one issue claim exists at a time. It is not the issue's Route (where
+// messages on the issue are delivered, which may be a role) and not its Assignee (the human
+// who answers its asks).
+type IssueClaim struct {
+	Actor Actor     `json:"actor"`
+	At    time.Time `json:"at"`
 }
 
 // IssueClaimEventPayload is the payload of issue.claimed and issue.released. Claim is the
@@ -103,6 +103,16 @@ type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`
 	TakeableAt  *time.Time `json:"takeable_at"`
+}
+
+// DuplicateCandidate is a potential duplicate issue proposed before creation.
+type DuplicateCandidate struct {
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Status      string `json:"status"`
+	Snippet     string `json:"snippet"`
+	SharedTerms int    `json:"shared_terms"`
+	Href        string `json:"href"`
 }
 
 // NearCopyCheck is one row of near_copy_checks: one answer the near-copy gate gave an issue
@@ -221,67 +231,4 @@ func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPaylo
 		Issue:                   issue,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
 	}
-}
-
-// HandoffSummary is one phase handoff without its body: what GET /api/v1/issues/{key}/handoffs
-// lists, newest first, and what POST /api/v1/issues/{key}/handoffs/{phase} answers; GET
-// /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST
-// /api/v2/issues/{key}/handoffs answers it. Phase is a lowercase slug (Legion writes plan,
-// implement, test and review), Version counts from 1 within the issue and phase, and Author is the
-// session that wrote it. CheckStatesSerial is the serial of the issue's newest
-// check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
-// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
-// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
-// Legion daemon of the issue's own project names when it writes the handoff a step's completion
-// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
-// its own step holds none, since there Author is that session, and omits it.
-type HandoffSummary struct {
-	ID                string    `json:"id"`
-	IssueKey          string    `json:"issue_key"`
-	Phase             string    `json:"phase"`
-	Version           int       `json:"version"`
-	Author            Actor     `json:"author"`
-	CreatedAt         time.Time `json:"created_at"`
-	CheckStatesSerial *int64    `json:"check_states_serial,omitempty"`
-	StepSession       *string   `json:"step_session,omitempty"`
-}
-
-// HandoffRecordedEventPayload is `handoff.recorded`: a session recorded Version of the issue's
-// Phase handoff, the record HandoffID. It never carries the body; a reader fetches the record.
-// WaitsFor is what the body says the handoff waits for (HandoffWaitsFor), as the body lists it, so
-// the event store can tell a handoff that waits inside its stage visit from one that ends it; it is
-// absent where the body names no wait, and on each event a release before it wrote.
-type HandoffRecordedEventPayload struct {
-	HandoffID string   `json:"handoff_id"`
-	Phase     string   `json:"phase"`
-	Version   int      `json:"version"`
-	WaitsFor  []string `json:"waits_for,omitempty"`
-}
-
-// HandoffWaitsFor is the body's `waits_for` member where it is a non-empty list of texts, in the
-// body's order, and nil where the body is no JSON object or its `waits_for` is missing, null, an
-// empty list or anything but a list of texts. The member's name is matched exactly, as the
-// handoff's readers (agent-infra's issue-stages-fill.py) read it. The body is stored as text, which
-// holds an escaped U+0000 (`\u0000`) as written, but the event is jsonb, which holds no U+0000, so
-// each U+0000 a text decodes to rides the event as U+FFFD (text.StorableReplacement): the handoff
-// still waits, and its write never fails on the event.
-func HandoffWaitsFor(body string) []string {
-	var object map[string]json.RawMessage
-	if json.Unmarshal([]byte(body), &object) != nil {
-		return nil
-	}
-	var members []any
-	if json.Unmarshal(object["waits_for"], &members) != nil || len(members) == 0 {
-		return nil
-	}
-	waits := make([]string, 0, len(members))
-	for _, member := range members {
-		wait, ok := member.(string)
-		if !ok {
-			return nil
-		}
-		waits = append(waits, text.StorableReplacement(wait))
-	}
-	return waits
 }

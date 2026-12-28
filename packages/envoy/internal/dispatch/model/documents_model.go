@@ -4,16 +4,6 @@ import (
 	"encoding/json"
 )
 
-var browserCredential = &Credential{Scopes: Scopes}
-
-// BrowserActor is the caller a person's signed-in browser is: the person, with the cookie's
-// credential, so access.Resolve, which reads the credential, reads it as the browser it is. A later
-// slice builds the caller of every reader of a cookie here: api's optionalActor, the GitHub proxy
-// and the document socket.
-func BrowserActor(login string) Actor {
-	return Actor{Kind: "user", ID: login, Credential: browserCredential}
-}
-
 // ArtifactRoleVerification and ArtifactRolePlan are the parts Artifact.Role names that this build
 // writes. A document that plays none of them holds "".
 const (
@@ -23,16 +13,6 @@ const (
 
 // ArtifactRoles are the non-empty document roles this build writes.
 var ArtifactRoles = []string{ArtifactRoleVerification, ArtifactRolePlan}
-
-// RoleDocumentSlugs pairs each role a document plays (Artifact.Role) with the slug that names it:
-// the one place the two spellings are written. Everything that asks what part a document plays is
-// built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
-// hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
-var RoleDocumentSlugs = map[string]string{
-	ArtifactRoleVerification: "verification-md",
-	ArtifactRolePlan:         "plan-md",
-}
 
 // RoleOfDocumentSlug is the role of RoleDocumentSlugs whose document slug names, or "" for a slug
 // that names none of them.
@@ -76,6 +56,25 @@ type ArtifactApproval struct {
 	CarriesVersion      *int                  `json:"carries_version"`
 	Documents           []AskApprovalDocument `json:"documents,omitempty"`
 	DocumentsUnknown    bool                  `json:"-"`
+}
+
+// ArtifactReviewEventPayload is the payload of artifact.approved and
+// artifact.changes_requested: the review pinned to its version, and the approval
+// ask it answered (nil when given from the document header with no request open at
+// that version). CarriesVersion is the review's own (ArtifactReview.CarriesVersion),
+// beside its Kind; a payload a release before it wrote holds no such key.
+type ArtifactReviewEventPayload struct {
+	ArtifactID          string  `json:"artifact_id"`
+	Name                string  `json:"name"`
+	Version             int     `json:"version"`
+	Kind                string  `json:"kind"`
+	CarriesVersion      *int    `json:"carries_version"`
+	Actor               Actor   `json:"actor"`
+	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
+	Reason              *string `json:"reason"`
+	AskID               *string `json:"ask_id"`
+	ContentSHA256       *string `json:"content_sha256,omitempty"`
+	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
 }
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
@@ -125,6 +124,32 @@ type ArtifactHumanEditedEventPayload struct {
 	Editors       []string `json:"editors"`
 	Diff          string   `json:"diff"`
 	DiffTruncated bool     `json:"diff_truncated"`
+}
+
+// TextAsk is one entry of the asks member the text routes answer (GET
+// /api/v1/artifacts/{id}/text and its issue and project slug variants): an ask block of the
+// markdown they serve, in document order, with its answer as the ask's node holds it - its
+// answer_state, answered_by, answered_at, selected and answer tuples, read as the Decisions read's
+// entries read them - and the asks row saying only which ask indexes the block. A person's answer
+// is held once, on the ask's node, so that markdown holds none of it; each field carries the name
+// and the value the server-owned attribute of the block carried in the release before. State is
+// the block's ask's state, open where its node holds none; for a copy of an ask of another
+// document of the same owner, the source's, with CopiedFrom the source's id and
+// CopiedFromDocument its document's dispatch:// address; for a block of a closed issue's document
+// that no settlement has indexed, resolved; and absent for any other block no ask indexes yet, a
+// question nobody has opened, which the text routes showed with no state before they took the
+// attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
+// 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
+// words) are present on an answered ask alone.
+type TextAsk struct {
+	BlockID            string    `json:"block_id"`
+	State              string    `json:"state,omitempty" enum:"open,answered,resolved"`
+	AnsweredBy         string    `json:"answered_by,omitempty"`
+	AnsweredAt         string    `json:"answered_at,omitempty"`
+	Selected           *[]string `json:"selected,omitempty"`
+	Answer             *string   `json:"answer,omitempty"`
+	CopiedFrom         string    `json:"copied_from,omitempty"`
+	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
 }
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
@@ -235,11 +260,31 @@ type AskApprovalApproved struct {
 	By             Actor  `json:"by"`
 }
 
-// Handoff is one phase handoff with its body: Body is the exact text the session sent, one JSON
-// object, stored as text so a read answers the bytes written.
-type Handoff struct {
-	HandoffSummary
-	Body string `json:"body"`
+// BlockRepairedEventPayload records one server-owned typed-block repair in a version.
+type BlockRepairedEventPayload struct {
+	BlockID     string `json:"block_id"`
+	Version     int    `json:"version"`
+	DisturbedBy Actor  `json:"disturbed_by"`
+}
+
+// BlockInvalidEventPayload records a block that browser editing left breaking a rule: an ask block
+// settlement cannot read, which it marks `invalid`, or, with BlockType "check", a check block whose
+// ci_check breaks one of the four rules, which it deletes. Reason is the ask's reason or the rule.
+// BlockType is absent for an ask.
+type BlockInvalidEventPayload struct {
+	BlockID     string `json:"block_id"`
+	Version     int    `json:"version"`
+	Reason      string `json:"reason"`
+	DisturbedBy Actor  `json:"disturbed_by"`
+	BlockType   string `json:"block_type,omitempty"`
+}
+
+// MyReviewDocument identifies the document a direct review was given on.
+type MyReviewDocument struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	Slug    string `json:"slug"`
+	Name    string `json:"name"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the
