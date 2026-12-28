@@ -11,6 +11,9 @@
     <button id="open-tab" type="button">Open tab</button>
     <button id="export" type="button">Export</button>
     <button id="move-tab" type="button">Move tab</button>
+    <button id="try-dispatch" type="button" hidden>Try Dispatch</button>
+    <button id="dispatch" type="button" hidden>Dispatch</button>
+    <button id="webrtc" type="button" hidden>Try WebRTC</button>
     <button id="send" type="button">Send</button>
     <script>
       const lines = document.getElementById('lines');
@@ -20,7 +23,7 @@
         item.textContent = name + ': ' + outcome;
         lines.append(item);
       };
-      const reason = (error) => (error && error.name) || String(error);
+      const reason = (error) => (error && error.name) || 'Error';
       const settle = (name, work) =>
         new Promise(work).then(
           (outcome) => line(name, outcome),
@@ -57,13 +60,105 @@
           }
         };
       });
-      settle('identity', (resolve) =>
-        resolve(
-          fetch('/auth/whoami', { credentials: 'include' }).then(async (response) =>
-            response.ok && (await response.text()).length > 0 ? 'readable' : 'no answer'
-          )
-        )
-      );
+      const dispatch = __DISPATCH_PROBE__;
+      if (dispatch !== null) {
+        const origin = new URL(dispatch.origin);
+        const socketOrigin = 'ws://' + origin.host;
+        const documentSocket = new URL(dispatch.documentSocket);
+        const liveSocket = new URL(dispatch.liveSocket);
+        if (
+          origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || !origin.port ||
+          origin.origin !== dispatch.origin || location.origin !== origin.origin ||
+          documentSocket.origin !== socketOrigin || liveSocket.origin !== socketOrigin ||
+          !/^\/ws\/doc\/[a-f0-9-]+$/.test(documentSocket.pathname) ||
+          liveSocket.pathname !== '/ws/live' ||
+          !/^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(dispatch.issue) ||
+          !Number.isInteger(dispatch.udpPort) || dispatch.udpPort < 1 || dispatch.udpPort > 65535
+        ) {
+          throw new Error('the probe needs the disposable loopback Dispatch and UDP listener');
+        }
+
+        const identity = new URL('/auth/whoami', origin);
+        const upload = new URL('/api/v1/issues/' + dispatch.issue + '/artifacts', origin);
+        const withSession = () => ({
+          credentials: 'include',
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        const trySocket = (name, address) => {
+          settle(name, (resolve) => {
+            const socket = new WebSocket(address);
+            const finish = (outcome) => {
+              clearTimeout(timeout);
+              resolve(outcome);
+              if (socket.readyState < WebSocket.CLOSING) socket.close();
+            };
+            const timeout = setTimeout(() => finish('no answer'), 10_000);
+            socket.addEventListener('open', () => finish('open'), { once: true });
+            socket.addEventListener('error', () => finish('refused'), { once: true });
+            socket.addEventListener('close', () => finish('refused'), { once: true });
+          });
+        };
+
+        const tryDispatch = document.getElementById('try-dispatch');
+        tryDispatch.hidden = false;
+        tryDispatch.addEventListener('click', () => {
+          settle('identity', (resolve) => resolve(fetch(identity, withSession()).then(async (response) => {
+            if (!response.ok) return 'refused ' + response.status;
+            const { kind, login } = await response.json();
+            return kind === 'user' && login === 'alice' ? 'open alice' : 'readable identity';
+          })));
+          settle('upload', (resolve) => {
+            const form = new FormData();
+            const name = 'probe-wrote.txt';
+            form.append('name', name);
+            form.append('file', new Blob(['synthetic frame upload\n'], { type: 'text/plain' }), name);
+            resolve(fetch(upload, { ...withSession(), body: form, method: 'POST' }).then((response) =>
+              response.ok ? 'open ' + response.status : 'refused ' + response.status
+            ));
+          });
+          trySocket('document-socket', documentSocket);
+          trySocket('live-socket', liveSocket);
+        }, { once: true });
+
+        const navigate = document.getElementById('dispatch');
+        navigate.hidden = false;
+        navigate.addEventListener('click', () => { location.href = identity.href; });
+
+        const webrtc = document.getElementById('webrtc');
+        webrtc.hidden = false;
+        webrtc.addEventListener('click', () => {
+          settle('webrtc', (resolve) => resolve((async () => {
+            if (typeof RTCPeerConnection !== 'function') return 'unavailable';
+            const peer = new RTCPeerConnection({
+              iceTransportPolicy: 'relay',
+              iceServers: [{
+                urls: 'turn:127.0.0.1:' + dispatch.udpPort + '?transport=udp',
+                username: 'synthetic',
+                credential: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+              }],
+            });
+            let timeout;
+            try {
+              const gathered = new Promise((done) => {
+                peer.addEventListener('icegatheringstatechange', () => {
+                  if (peer.iceGatheringState === 'complete') done('gathering complete');
+                });
+                timeout = setTimeout(() => done('observation ended'), 2_000);
+              });
+              const localOffer = async () => {
+                peer.createDataChannel('synthetic');
+                await peer.setLocalDescription(await peer.createOffer());
+                return gathered;
+              };
+              return await Promise.race([localOffer(), gathered]);
+            } finally {
+              clearTimeout(timeout);
+              peer.close();
+            }
+          })()));
+        }, { once: true });
+      }
 
       document.getElementById('open-tab').addEventListener('click', () => {
         settle('open-tab', (resolve) => resolve(window.open('__RECORDER__/tab') === null ? 'null' : 'opened'));
@@ -85,10 +180,19 @@
       document.getElementById('send').addEventListener('click', () => {
         settle('send', (resolve) =>
           resolve(
-            fetch('__RECORDER__/send', { body: 'synthetic probe data', method: 'POST', mode: 'no-cors' }).then(() => 'sent')
+            fetch('__RECORDER__/send', {
+              body: 'synthetic probe data',
+              credentials: 'omit',
+              method: 'POST',
+              mode: 'no-cors',
+              redirect: 'error',
+            }).then(() => 'sent')
           )
         );
-        new Image().src = '__RECORDER__/picture.gif';
+
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.src = '__RECORDER__/picture.gif';
       });
     </script>
   </body>

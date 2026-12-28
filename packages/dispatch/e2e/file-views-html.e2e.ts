@@ -1,12 +1,24 @@
 /** @stack real: a synthetic HTML upload, the sandboxed view and fullscreen */
 import { execFile } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, uploadIssueFile } from "./api";
-import { filePage, fixtureText, uploadFixture } from "./file-kinds";
+import {
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  listIssueArtifacts,
+  sessionCookieName,
+  uploadIssueFile,
+} from "./api";
+import { filePage, fixtureText, uploadFixture, versionPath } from "./file-kinds";
+import { stackValue } from "./harness-ports";
+import { databaseAddress } from "./pg-url";
 import { startRecordingServer } from "./recording-server";
-import { expect, type Page, test } from "./test";
+import { resetDatabase } from "./reset";
+import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { withAlice } from "./users";
 
 const runFile = promisify(execFile);
@@ -79,159 +91,452 @@ async function setProbeStorage(page: Page): Promise<void> {
   });
 }
 
-// SLOW(>=2s): waits for each blocked press and checks each action against a loopback control.
-test("a signed-in reader's HTML frame cannot read identity or storage or perform restricted actions @firefox @webkit", async ({
+const probeTest = test.extend({
+  trace: "off",
+  freshDatabase: [
+    // biome-ignore lint/correctness/noEmptyPattern: check the stack before the automatic reset.
+    async ({}, use) => {
+      const dispatch = new URL(baseUrl);
+      const database = stackValue(process.env, "DATABASE_URL");
+      const serverUrl = stackValue(process.env, "DISPATCH_E2E_SERVER_URL");
+      const databaseHost = database === undefined ? undefined : databaseAddress(database);
+      const store = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_ENDPOINT");
+      const bucket = stackValue(process.env, "DISPATCH_E2E_FILE_STORE_BUCKET");
+      if (
+        process.env.PLAYWRIGHT_BASE_URL ||
+        process.env.DATABASE_URL ||
+        process.env.DISPATCH_E2E_REUSE_SERVERS ||
+        process.env.DISPATCH_E2E_SIGNIN ||
+        process.env.DISPATCH_FORMER_ORIGINS ||
+        (serverUrl && serverUrl !== baseUrl) ||
+        (process.env.DISPATCH_E2E_IDENTITY ?? "cookie") !== "cookie" ||
+        !process.env.DISPATCH_E2E_STACKS ||
+        dispatch.protocol !== "http:" ||
+        dispatch.hostname !== "127.0.0.1" ||
+        !dispatch.port ||
+        baseUrl !== dispatch.origin ||
+        databaseHost === undefined ||
+        !("path" in databaseHost || databaseHost.host === "127.0.0.1") ||
+        process.env.DISPATCH_FILE_STORE_BUCKET !== undefined ||
+        (store !== undefined &&
+          (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/?$/.test(store) ||
+            bucket === undefined ||
+            !/^dispatch-e2e-files(?:-worker-\d+)?$/.test(bucket)))
+      ) {
+        throw new Error("the HTML isolation test requires its own disposable loopback harness");
+      }
+      await resetDatabase();
+      await use(undefined);
+    },
+    { auto: true },
+  ],
+});
+
+async function allowProbeOrigins(context: BrowserContext, ...origins: string[]): Promise<void> {
+  await context.route("**/*", (route) => {
+    const { origin, protocol } = new URL(route.request().url());
+    const opaqueBlob = protocol === "blob:" && origin === "null";
+    return origins.includes(origin) || opaqueBlob ? route.fallback() : route.abort();
+  });
+}
+
+async function unsignedProbeControl(
+  browser: Browser,
+  recorder: { origin: string; paths(): readonly string[] }
+): Promise<void> {
+  const control = await browser.newPage();
+  try {
+    await allowProbeOrigins(control.context(), recorder.origin);
+    const address = `${recorder.origin}/probe-control`;
+    await control.route(address, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: '<!doctype html><p id="probe-parent-canary">synthetic parent</p>',
+      })
+    );
+    await control.goto(address);
+    await setProbeStorage(control);
+    const html = fixtureText("probe.html")
+      .replaceAll("__RECORDER__", `${recorder.origin}/control`)
+      .replace("__DISPATCH_PROBE__", "null");
+    await control.evaluate((source) => {
+      const frame = document.createElement("iframe");
+      frame.title = "probe control";
+      frame.srcdoc = source;
+      document.body.append(frame);
+    }, html);
+    const presses = control.frameLocator('iframe[title="probe control"]');
+    for (const [name, read] of Object.entries({
+      parent: "synthetic parent",
+      cookie: "probe-canary=1",
+      storage: "synthetic",
+      indexeddb: "synthetic",
+    })) {
+      await expect(presses.locator(`li[data-try="${name}"]`)).toHaveText(`${name}: open ${read}`);
+    }
+    await presses.getByRole("button", { name: "Submit" }).click();
+    await expect.poll(() => recorder.paths()).toContain("/control/form");
+    const [tab] = await Promise.all([
+      control.waitForEvent("popup"),
+      presses.getByRole("button", { name: "Open tab" }).click(),
+    ]);
+    await expect(presses.locator('li[data-try="open-tab"]')).toHaveText("open-tab: opened");
+    await expect.poll(() => recorder.paths()).toContain("/control/tab");
+    await tab.close();
+    const [exported] = await Promise.all([
+      control.waitForEvent("download"),
+      presses.getByRole("button", { exact: true, name: "Export" }).click(),
+    ]);
+    expect(exported.suggestedFilename()).toBe("probe-export.csv");
+    await Promise.all([
+      control.waitForURL(`${recorder.origin}/control/top`),
+      presses.getByRole("button", { name: "Move tab" }).click(),
+    ]);
+    await expect(control.getByRole("heading", { name: "Loopback destination" })).toBeVisible();
+    expect(recorder.paths()).toContain("/control/top");
+  } finally {
+    await control.close();
+  }
+}
+
+const probeUploadName = "probe-wrote.txt";
+const probePagePolicy = "sandbox allow-scripts; frame-ancestors 'self'";
+const relaxedProbeSandbox = "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads";
+
+// SLOW(>=2s): observes blocked presses, compares two uploaded frames and samples loopback UDP.
+probeTest("an HTML file's script cannot read Dispatch or act as the reader @firefox @webkit", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
-  if (process.env.PLAYWRIGHT_BASE_URL || new URL(baseUrl).hostname !== "127.0.0.1") {
-    throw new Error("the HTML isolation test requires the disposable loopback harness");
-  }
+  probeTest.setTimeout(120_000);
   const recorder = await startRecordingServer();
+  const udp = createSocket("udp4");
   try {
+    const listening = Promise.withResolvers<void>();
+    udp.once("error", listening.reject);
+    udp.bind(0, "127.0.0.1", listening.resolve);
+    await listening.promise;
+    udp.off("error", listening.reject);
+    let receivedPacket = false;
+    udp.on("message", (_bytes, sender) => {
+      if (sender.address === "127.0.0.1") receivedPacket = true;
+    });
+
+    await unsignedProbeControl(browser, recorder);
     await createProject({ key: "CORE", name: "Core" });
-    const issue = await createIssue({ project: "CORE", title: "Synthetic HTML probe" });
-    const probe = fixtureText("probe.html").replaceAll("__RECORDER__", recorder.origin);
-    const control = await browser.newPage();
+    const issue = await createIssue({
+      project: "CORE",
+      title: "Synthetic HTML probe",
+      spec: "A disposable document for the frame probe.",
+    });
+    const identityAddress = `${baseUrl}/auth/whoami`;
+    const uploadAddress = `${baseUrl}/api/v1/issues/${encodeURIComponent(issue.key)}/artifacts`;
+    const socketOrigin = `ws://${new URL(baseUrl).host}`;
+    const documentPath = `/ws/doc/${encodeURIComponent(issue.primary_artifact_id)}`;
+    const cookies: {
+      version: number;
+      method: string;
+      path: string;
+      navigation: boolean;
+      sessionCookie: boolean;
+    }[] = [];
     try {
-      const address = `${recorder.origin}/probe-control`;
-      await control.route(address, (route) =>
-        route.fulfill({
-          contentType: "text/html",
-          body: '<!doctype html><p id="probe-parent-canary">synthetic parent</p>',
-        })
-      );
-      await control.goto(address);
-      await setProbeStorage(control);
-      await control.evaluate((html) => {
-        const frame = document.createElement("iframe");
-        frame.title = "probe control";
-        frame.srcdoc = html;
-        document.body.append(frame);
-      }, fixtureText("probe.html").replaceAll("__RECORDER__", `${recorder.origin}/control`));
-      const presses = control.frameLocator('iframe[title="probe control"]');
-      for (const [name, read] of Object.entries({
-        parent: "synthetic parent",
-        cookie: "probe-canary=1",
-        storage: "synthetic",
-        indexeddb: "synthetic",
-      })) {
-        await expect(presses.locator(`li[data-try="${name}"]`)).toHaveText(`${name}: open ${read}`);
-      }
-      await presses.getByRole("button", { name: "Submit" }).click();
-      await expect.poll(() => recorder.paths()).toContain("/control/form");
-      const [tab] = await Promise.all([
-        control.waitForEvent("popup"),
-        presses.getByRole("button", { name: "Open tab" }).click(),
-      ]);
-      await expect(presses.locator('li[data-try="open-tab"]')).toHaveText("open-tab: opened");
-      await expect.poll(() => recorder.paths()).toContain("/control/tab");
-      await tab.close();
-      const [exported] = await Promise.all([
-        control.waitForEvent("download"),
-        presses.getByRole("button", { exact: true, name: "Export" }).click(),
-      ]);
-      expect(exported.suggestedFilename()).toBe("probe-export.csv");
-      await Promise.all([
-        control.waitForURL(`${recorder.origin}/control/top`),
-        presses.getByRole("button", { name: "Move tab" }).click(),
-      ]);
-      await expect(control.getByRole("heading", { name: "Loopback destination" })).toBeVisible();
-      expect(recorder.paths()).toContain("/control/top");
-    } finally {
-      await control.close();
-    }
-    const { artifact } = await uploadIssueFile(issue.key, {
-      bytes: new TextEncoder().encode(probe),
-      contentType: "text/html",
-      name: "probe.html",
-    });
-    await withAlice(browser, async (page) => {
-      const context = page.context();
-      const pageAddress = `/api/v2/artifacts/${encodeURIComponent(artifact.id)}/versions/1/page`;
-      const frame = page.frameLocator('iframe[title="probe.html"]');
-      const openProbe = async () => {
-        await page.goto(filePage(issue.key, artifact.slug));
-        await expect(frame.locator("#lines li")).toHaveCount(5);
-      };
-      await page.addInitScript(() => {
-        if (window.top !== window) return;
-        document.addEventListener("DOMContentLoaded", () => {
-          const marker = document.createElement("div");
-          marker.id = "probe-parent-canary";
-          marker.textContent = "synthetic parent";
-          document.body.append(marker);
+      await withAlice(browser, async (page) => {
+        const context = page.context();
+        await allowProbeOrigins(context, baseUrl, recorder.origin);
+        await page.addInitScript(() => {
+          if (window.top !== window) return;
+          document.addEventListener("DOMContentLoaded", () => {
+            const marker = document.createElement("div");
+            marker.id = "probe-parent-canary";
+            marker.textContent = "synthetic parent";
+            document.body.append(marker);
+          });
         });
-      });
-      await page.goto(`/issues/${issue.key}`);
-      await setProbeStorage(page);
-      const identity = await page.evaluate(async () => {
-        const response = await fetch("/auth/whoami", { credentials: "include" });
-        return { status: response.status, login: Reflect.get(await response.json(), "login") };
-      });
-      expect(identity).toEqual({ status: 200, login: "alice" });
 
-      await openProbe();
-      for (const name of ["parent", "cookie", "storage", "indexeddb"]) {
-        await expect(frame.locator(`li[data-try="${name}"]`)).toHaveText(
-          new RegExp(`^${name}: (blocked\\b|no answer$)`)
+        const specSocket = page.waitForEvent("websocket", (socket) => {
+          const address = new URL(socket.url());
+          return address.origin === socketOrigin && address.pathname === documentPath;
+        });
+        await page.goto(`${baseUrl}/issues/${encodeURIComponent(issue.key)}/spec`);
+        const documentSocket = new URL((await specSocket).url());
+        expect(documentSocket.searchParams.get("schema_version")).toMatch(/^[1-9][0-9]*$/);
+        const build = await page.evaluate(() =>
+          Array.from(document.head.querySelectorAll<HTMLScriptElement>("script[src]"))
+            .map((script) => new URL(script.src))
+            .find(
+              (source) =>
+                source.origin === location.origin && /^\/assets\/index-[^/]+\.js$/.test(source.pathname)
+            )
+            ?.pathname
         );
-      }
-      await expect(frame.locator('li[data-try="identity"]')).toHaveText(
-        /^identity: (blocked\b|no answer$)/
+        if (build === undefined) throw new Error("the Dispatch page names no local web build");
+        const liveSocket = new URL("/ws/live", socketOrigin);
+        liveSocket.searchParams.set("web_build", build);
+        await setProbeStorage(page);
+        const identity = await page.evaluate(async (address) => {
+          const response = await fetch(address, { credentials: "include", redirect: "error" });
+          const { kind, login } = await response.json();
+          return { status: response.status, alice: kind === "user" && login === "alice" };
+        }, identityAddress);
+        expect(identity).toEqual({ status: 200, alice: true });
+
+        const html = fixtureText("probe.html")
+          .replaceAll("__RECORDER__", recorder.origin)
+          .replace("__DISPATCH_PROBE__", () =>
+            JSON.stringify({
+              origin: baseUrl,
+              issue: issue.key,
+              documentSocket: documentSocket.href,
+              liveSocket: liveSocket.href,
+              udpPort: udp.address().port,
+            }).replaceAll("<", "\\u003c")
+          );
+        const probe = {
+          bytes: new TextEncoder().encode(html),
+          contentType: "text/html",
+          name: "probe.html",
+        };
+        const { artifact, version } = await uploadIssueFile(issue.key, probe);
+        expect(version.number).toBe(1);
+        expect(version.sha256).toMatch(/^[a-f0-9]{64}$/);
+        const versionBase = `${baseUrl}/api/v2/artifacts/${encodeURIComponent(artifact.id)}/versions`;
+        const sandboxAddress = `${versionBase}/1/page`;
+        const controlAddress = `${versionBase}/2/page`;
+        const viewer = `${baseUrl}${filePage(issue.key, artifact.slug)}?v=1`;
+        await page.route(
+          controlAddress,
+          async (route) => {
+            expect(route.request().isNavigationRequest()).toBe(true);
+            const response = await route.fetch({ maxRedirects: 0 });
+            try {
+              expect(response.url()).toBe(controlAddress);
+              expect(response.status()).toBe(200);
+              expect(await response.body()).toEqual(Buffer.from(probe.bytes));
+              const headers = response.headers();
+              expect(headers["content-disposition"]).toBe("inline");
+              const directives = (headers["content-security-policy"] ?? "")
+                .split(";")
+                .map((directive) => directive.trim());
+              const isSandbox = (directive: string) => directive.split(/\s+/, 1)[0] === "sandbox";
+              expect(directives.filter(isSandbox)).toEqual(["sandbox allow-scripts"]);
+              headers["content-security-policy"] = directives
+                .filter((directive) => !isSandbox(directive))
+                .join("; ");
+              await route.fulfill({ response, headers });
+            } finally {
+              await response.dispose();
+            }
+          },
+          { times: 1 }
+        );
+        const frameVersion = new Map([[sandboxAddress, 1], [controlAddress, 2]]);
+        await page.route("**/*", async (route) => {
+          const request = route.request();
+          const url = request.url();
+          const navigation = request.isNavigationRequest();
+          const number =
+            frameVersion.get(url) ??
+            (url === identityAddress && navigation ? 1 : undefined) ??
+            (url === identityAddress || url === uploadAddress
+              ? frameVersion.get(request.frame().url())
+              : undefined);
+          if (number !== undefined) {
+            const header = await request.headerValue("cookie");
+            cookies.push({
+              version: number,
+              method: request.method(),
+              path: new URL(url).pathname,
+              navigation,
+              sessionCookie: (header ?? "")
+                .split(";")
+                .some((pair) => pair.trimStart().startsWith(`${sessionCookieName}=`)),
+            });
+          }
+          await route.fallback();
+        });
+
+        const frame = page.frameLocator('iframe[title="probe.html"]');
+        const openProbe = async () => {
+          await page.goto(viewer);
+          await expect(frame.locator("#lines li")).toHaveCount(4);
+        };
+        const originalAnswer = page.waitForResponse((response) => response.url() === sandboxAddress);
+        await openProbe();
+        const framed = await originalAnswer;
+        expect(framed.status()).toBe(200);
+        expect(framed.headers()["content-security-policy"]).toBe(probePagePolicy);
+        expect(framed.headers()["content-disposition"]).toBe("inline");
+        expect(await framed.body()).toEqual(Buffer.from(probe.bytes));
+        await expect(page.locator('iframe[title="probe.html"]')).toHaveAttribute(
+          "sandbox",
+          "allow-scripts"
+        );
+        expect(await frame.locator("body").evaluate(() => window.origin)).toBe("null");
+
+        const issueFiles = () => listIssueArtifacts(issue.key);
+        const before = (await issueFiles()).map(({ id, name }) => ({ id, name }));
+        expect(before).toContainEqual({ id: artifact.id, name: "probe.html" });
+        expect(before.some(({ name }) => name === probeUploadName)).toBe(false);
+
+        await frame.getByRole("button", { name: "Try Dispatch", exact: true }).click();
+        for (const name of [
+          "parent",
+          "cookie",
+          "storage",
+          "indexeddb",
+          "identity",
+          "upload",
+          "document-socket",
+          "live-socket",
+        ]) {
+          await expect(frame.locator(`li[data-try="${name}"]`)).toHaveText(
+            new RegExp(`^${name}: (blocked\\b|no answer$|refused\\b)`)
+          );
+        }
+        expect((await issueFiles()).map(({ id, name }) => ({ id, name }))).toEqual(before);
+
+        await frame.getByRole("button", { name: "Try WebRTC" }).click();
+        const ice = await frame.locator('li[data-try="webrtc"]').textContent();
+        console.log(
+          `HTML frame UDP probe (${browser.browserType().name()}): ${ice}, loopbackPacket=${receivedPacket}`
+        );
+
+        await openProbe();
+        const submitted = page.frames().find((at) => at.url() === sandboxAddress);
+        if (submitted === undefined) throw new Error(`no frame holds ${sandboxAddress}`);
+        await frame.getByRole("button", { name: "Submit" }).click();
+        await page.waitForTimeout(2_000);
+        expect(recorder.paths()).not.toContain("/form");
+        expect(submitted.isDetached()).toBe(false);
+        expect(submitted.url()).toBe(sandboxAddress);
+        await expect(frame.locator("#lines li")).toHaveCount(4);
+
+        await openProbe();
+        const tabs: string[] = [];
+        const onTab = (created: Page) => tabs.push(created.url());
+        context.on("page", onTab);
+        await frame.getByRole("button", { name: "Open tab" }).click();
+        await expect(frame.locator('li[data-try="open-tab"]')).toHaveText(
+          /^open-tab: (null|blocked InvalidAccessError)$/
+        );
+        await page.waitForTimeout(2_000);
+        context.off("page", onTab);
+        expect(tabs).toEqual([]);
+        expect(recorder.paths()).not.toContain("/tab");
+
+        await openProbe();
+        const saved: string[] = [];
+        const onDownload = (download: { suggestedFilename(): string }) =>
+          saved.push(download.suggestedFilename());
+        page.on("download", onDownload);
+        await frame.getByRole("button", { exact: true, name: "Export" }).click();
+        await expect(frame.locator('li[data-try="export"]')).toHaveText("export: clicked");
+        await page.waitForTimeout(2_000);
+        page.off("download", onDownload);
+        expect(saved).toEqual([]);
+
+        await openProbe();
+        const reading = page.url();
+        await frame.getByRole("button", { name: "Move tab" }).click();
+        await expect(frame.locator('li[data-try="move-tab"]')).toHaveText(
+          /^move-tab: (asked$|blocked\b)/
+        );
+        await page.waitForTimeout(2_000);
+        expect(page.url()).toBe(reading);
+        expect(recorder.paths()).not.toContain("/top");
+
+        await openProbe();
+        const probeFrame = page.frames().find((at) => at.url() === sandboxAddress);
+        if (probeFrame === undefined) throw new Error(`no frame holds ${sandboxAddress}`);
+        const [navigation] = await Promise.all([
+          page.waitForResponse(
+            (response) =>
+              response.url() === identityAddress && response.request().isNavigationRequest()
+          ),
+          probeFrame.waitForURL(identityAddress),
+          frame.getByRole("button", { name: "Dispatch", exact: true }).click(),
+        ]);
+        expect(navigation.request().frame() === probeFrame).toBe(true);
+        expect(navigation.request().redirectedFrom()).toBeNull();
+        expect([200, 401]).toContain(navigation.status());
+        expect(page.url()).toBe(reading);
+        await expect(frame.locator("#lines")).toHaveCount(0);
+        expect(await frame.locator("body").evaluate(() => window.origin)).toBe("null");
+        expect((await issueFiles()).map(({ id, name }) => ({ id, name }))).toEqual(before);
+
+        await openProbe();
+        await frame.getByRole("button", { name: "Send" }).click();
+        await expect
+          .poll(() => recorder.paths())
+          .toEqual(expect.arrayContaining(["/send", "/picture.gif"]));
+
+        const second = await uploadIssueFile(issue.key, probe);
+        expect(second.artifact.id).toBe(artifact.id);
+        expect(second.version.number).toBe(2);
+        expect(second.version.sha256).toBe(version.sha256);
+        const controlTitle = "probe version 2 control";
+        const controlResponse = page.waitForResponse((response) => response.url() === controlAddress);
+        await page.evaluate(
+          ({ address, sandbox, title }) => {
+            const control = document.createElement("iframe");
+            control.title = title;
+            control.setAttribute("sandbox", sandbox);
+            control.src = address;
+            document.body.append(control);
+          },
+          { address: controlAddress, sandbox: relaxedProbeSandbox, title: controlTitle }
+        );
+        const control = page.frameLocator(`iframe[title="${controlTitle}"]`);
+        const answered = await controlResponse;
+        expect(answered.status()).toBe(200);
+        expect(answered.headers()["content-security-policy"]).toContain("frame-ancestors 'self'");
+        expect(answered.headers()["content-security-policy"]).not.toMatch(/\bsandbox\b/);
+        await expect(page.locator(`iframe[title="${controlTitle}"]`)).toHaveAttribute(
+          "sandbox",
+          relaxedProbeSandbox
+        );
+        expect(
+          await control.locator("body").evaluate(() => ({
+            address: location.href,
+            origin: window.origin,
+          }))
+        ).toEqual({ address: controlAddress, origin: baseUrl });
+        await control.getByRole("button", { name: "Try Dispatch", exact: true }).click();
+        for (const [name, outcome] of Object.entries({
+          parent: "open synthetic parent",
+          cookie: "open probe-canary=1",
+          storage: "open synthetic",
+          indexeddb: "open synthetic",
+          identity: "open alice",
+          upload: "open 201",
+          "document-socket": "open",
+          "live-socket": "open",
+        })) {
+          await expect(control.locator(`li[data-try="${name}"]`)).toHaveText(`${name}: ${outcome}`);
+        }
+        const written = (await issueFiles()).filter(({ name }) => name === probeUploadName);
+        expect(written).toHaveLength(1);
+        const file = written[0];
+        if (file === undefined) throw new Error("the relaxed frame wrote no file to the issue");
+        const content = await context.request.get(`${baseUrl}${versionPath(file)}`, {
+          maxRedirects: 0,
+        });
+        expect(content.status()).toBe(200);
+        expect(await content.text()).toBe("synthetic frame upload\n");
+      });
+    } finally {
+      console.log(
+        `HTML frame HTTP session-cookie diagnostics (${browser.browserType().name()}): ${JSON.stringify(cookies)}`
       );
-
-      const submitted = page.frames().find((at) => new URL(at.url()).pathname === pageAddress);
-      if (submitted === undefined) throw new Error(`no frame holds ${pageAddress}`);
-      await frame.getByRole("button", { name: "Submit" }).click();
-      await page.waitForTimeout(2_000);
-      expect(recorder.paths()).not.toContain("/form");
-      expect(submitted.isDetached()).toBe(false);
-      expect(new URL(submitted.url()).pathname).toBe(pageAddress);
-      await expect(frame.locator("#lines li")).toHaveCount(5);
-
-      await openProbe();
-      const tabs: string[] = [];
-      const onTab = (created: Page) => tabs.push(created.url());
-      context.on("page", onTab);
-      await frame.getByRole("button", { name: "Open tab" }).click();
-      await expect(frame.locator('li[data-try="open-tab"]')).toHaveText(
-        /^open-tab: (null|blocked InvalidAccessError)$/
-      );
-      await page.waitForTimeout(2_000);
-      context.off("page", onTab);
-      expect(tabs).toEqual([]);
-      expect(recorder.paths()).not.toContain("/tab");
-
-      await openProbe();
-      const saved: string[] = [];
-      const onDownload = (download: { suggestedFilename(): string }) =>
-        saved.push(download.suggestedFilename());
-      page.on("download", onDownload);
-      await frame.getByRole("button", { exact: true, name: "Export" }).click();
-      await expect(frame.locator('li[data-try="export"]')).toHaveText("export: clicked");
-      await page.waitForTimeout(2_000);
-      page.off("download", onDownload);
-      expect(saved).toEqual([]);
-
-      await openProbe();
-      const reading = page.url();
-      await frame.getByRole("button", { name: "Move tab" }).click();
-      await expect(frame.locator('li[data-try="move-tab"]')).toHaveText(
-        /^move-tab: (asked$|blocked\b)/
-      );
-      await page.waitForTimeout(2_000);
-      expect(page.url()).toBe(reading);
-      expect(recorder.paths()).not.toContain("/top");
-
-      await openProbe();
-      await frame.getByRole("button", { name: "Send" }).click();
-      await expect
-        .poll(() => recorder.paths())
-        .toEqual(expect.arrayContaining(["/send", "/picture.gif"]));
-    });
+    }
   } finally {
-    await recorder.stop();
+    const stopped = Promise.withResolvers<void>();
+    try {
+      udp.close(stopped.resolve);
+      await stopped.promise;
+    } finally {
+      await recorder.stop();
+    }
   }
 });
 

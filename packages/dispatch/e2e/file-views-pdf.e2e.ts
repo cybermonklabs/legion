@@ -1,33 +1,70 @@
 /** @stack real: synthetic PDF pages render with a selectable text layer. */
 import { readFile } from "node:fs/promises";
+
 import type { ArtifactUploadResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, dashboardOrigin, uploadAgentFile } from "./api";
+import { baseUrl, createIssue, createProject, dashboardOrigin, uploadAgentFile } from "./api";
+import { holdRequests } from "./doc-links-network";
 import { filePage, uploadFixture, versionPath } from "./file-kinds";
 import { sessionIds } from "./session-ids";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { withAlice } from "./users";
+
+const PDF_READER_ASSET = /^\/assets\/pdf-reader\.worker-[\w-]+\.js$/u;
+
+function isPdfReaderAsset(url: URL): boolean {
+  return url.origin === dashboardOrigin && PDF_READER_ASSET.test(url.pathname);
+}
+
+function requireLocalPdfHarness(): void {
+  if (process.env.PLAYWRIGHT_BASE_URL || new URL(baseUrl).hostname !== "127.0.0.1") {
+    throw new Error("the PDF reader fault tests require the disposable loopback harness");
+  }
+}
 
 interface PdfReaderActivity {
   started: number;
   stopped: number[];
   droppedTeardowns: number[];
+  nativeErrors: { reader: number; message: string }[];
 }
 
+const FIRST_READER_RUNNING: PdfReaderActivity = {
+  started: 1,
+  stopped: [],
+  droppedTeardowns: [],
+  nativeErrors: [],
+};
+
 async function watchPdfReaders(page: Page, stallFirstReader = false) {
-  await page.addInitScript((stall) => {
+  await page.addInitScript(({ asset, stall }) => {
     const BrowserWorker = window.Worker;
-    const activity: PdfReaderActivity = { started: 0, stopped: [], droppedTeardowns: [] };
+    const activity: PdfReaderActivity = {
+      started: 0,
+      stopped: [],
+      droppedTeardowns: [],
+      nativeErrors: [],
+    };
     Reflect.set(window, "testPdfReaders", activity);
     window.Worker = class extends BrowserWorker {
       readonly reader: number | undefined;
 
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        if (!String(url).includes("pdf-reader.worker-")) return;
-        this.reader = ++activity.started;
-        if (!stall || this.reader !== 1) return;
+        const script = new URL(url, window.location.href);
+        if (script.origin !== window.location.origin || !new RegExp(asset, "u").test(script.pathname)) {
+          return;
+        }
+        const reader = ++activity.started;
+        this.reader = reader;
+        this.addEventListener("error", (event) => {
+          if (event.isTrusted && event instanceof ErrorEvent) {
+            activity.nativeErrors.push({ reader, message: event.message });
+          }
+        });
+        if (reader === 1) Reflect.set(window, "testFirstPdfReader", this);
+        if (!stall || reader !== 1) return;
 
         this.postMessage = new Proxy(this.postMessage, {
           apply(send, worker, args) {
@@ -52,8 +89,54 @@ async function watchPdfReaders(page: Page, stallFirstReader = false) {
         if (this.reader !== undefined) activity.stopped.push(this.reader);
       }
     };
-  }, stallFirstReader);
+  }, { asset: PDF_READER_ASSET.source, stall: stallFirstReader });
   return () => page.evaluate(() => Reflect.get(window, "testPdfReaders") as PdfReaderActivity);
+}
+
+async function expectPdfInk(canvas: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      canvas.evaluate((element) => {
+        if (!(element instanceof HTMLCanvasElement)) return false;
+        const pixels = element
+          .getContext("2d")
+          ?.getImageData(0, 0, element.width, element.height).data;
+        if (pixels === undefined) return false;
+        for (let color = 0; color < pixels.length; color += 4) {
+          if (pixels[color + 3] !== 0 && (pixels[color] ?? 255) < 128) return true;
+        }
+        return false;
+      })
+    )
+    .toBe(true);
+}
+
+async function expectFirstPageDrawn(view: Locator): Promise<void> {
+  await expect(view.locator("[data-pdf-pages]")).toHaveAttribute("data-file-view-drawn", "");
+  const first = view.locator('[data-pdf-page="1"]');
+  await expect(
+    first.locator(".textLayer").getByText("first page marker", { exact: true })
+  ).toBeVisible();
+  await expectPdfInk(first.locator("canvas"));
+}
+
+function readPdfVersion(page: Page, path: string) {
+  return page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      url.origin === dashboardOrigin &&
+      `${url.pathname}${url.search}` === path
+    );
+  });
+}
+
+async function focusAfterPdfBytesGoStale(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const previous = Date.now.bind(Date);
+    Date.now = () => previous() + 31_000;
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
 }
 
 // Each engine has its own canvas and text-selection behavior.
@@ -89,23 +172,7 @@ test("a PDF draws both pages and allows text selection @firefox @webkit", async 
     await expect(secondText).toBeVisible();
     const canvases = pages.locator("canvas");
     await expect(canvases).toHaveCount(2);
-    for (const canvas of await canvases.all()) {
-      await expect
-        .poll(() =>
-          canvas.evaluate((element) => {
-            if (!(element instanceof HTMLCanvasElement)) return false;
-            const pixels = element
-              .getContext("2d")
-              ?.getImageData(0, 0, element.width, element.height).data;
-            if (pixels === undefined) return false;
-            for (let color = 0; color < pixels.length; color += 4) {
-              if (pixels[color + 3] !== 0 && (pixels[color] ?? 255) < 128) return true;
-            }
-            return false;
-          })
-        )
-        .toBe(true);
-    }
+    for (const canvas of await canvases.all()) await expectPdfInk(canvas);
     await firstText.click({ clickCount: 3 });
     await expect
       .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
@@ -155,6 +222,109 @@ test("a PDF whose reader cannot start shows the read error @firefox @webkit", as
   });
 });
 
+// SLOW(>=2s): draws a PDF before its real worker throws and then waits for termination.
+test("a PDF reports the failure of a reader that already drew a page @firefox @webkit", async ({
+  browser,
+}) => {
+  requireLocalPdfHarness();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "PDF reader error after draw" });
+  const file = await uploadFixture(issue.key, "report.pdf");
+  await withAlice(browser, async (page) => {
+    const fault = "synthetic PDF reader error after draw";
+    const readers = await watchPdfReaders(page);
+    await page.route(isPdfReaderAsset, async (route) => {
+      const response = await route.fetch({ maxRedirects: 0 });
+      expect(response.status(), "Dispatch serves the emitted PDF worker").toBe(200);
+      const headers = response.headers();
+      delete headers["content-length"];
+      delete headers["content-encoding"];
+      delete headers.etag;
+      await route.fulfill({
+        response,
+        headers,
+        body: `${await response.text()}
+;self.addEventListener("message", (event) => {
+  if (event.data !== ${JSON.stringify(fault)}) return;
+  event.stopImmediatePropagation();
+  setTimeout(() => { throw new Error(event.data); }, 0);
+}, { capture: true });
+`,
+      });
+    });
+    await page.goto(filePage(issue.key, file.slug));
+    const view = page.getByRole("region", { name: "report.pdf version 1" });
+    await expectFirstPageDrawn(view);
+    expect(await readers()).toEqual(FIRST_READER_RUNNING);
+
+    await page.evaluate((message) => {
+      const worker: unknown = Reflect.get(window, "testFirstPdfReader");
+      if (!(worker instanceof Worker)) throw new Error("the drawn PDF had no browser worker");
+      worker.postMessage(message);
+    }, fault);
+    await expect
+      .poll(async () => (await readers()).nativeErrors, {
+        message: "the drawn PDF's worker delivered a trusted browser error",
+      })
+      .toEqual([{ reader: 1, message: expect.stringContaining(fault) }]);
+    await expect(
+      view.getByText("Dispatch could not read this PDF.", { exact: true })
+    ).toBeVisible();
+    await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readers()).stopped, { timeout: 5_000 })
+      .toEqual([1]);
+    expect((await readers()).started).toBe(1);
+  });
+});
+
+// SLOW(>=2s): leaves an issue file with its worker script held, then reopens it to draw.
+test("leaving a PDF stops its reader while startup is pending @firefox @webkit", async ({
+  browser,
+}) => {
+  requireLocalPdfHarness();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "PDF reader startup departure" });
+  const file = await uploadFixture(issue.key, "report.pdf");
+  await withAlice(browser, async (page) => {
+    const readers = await watchPdfReaders(page);
+    const startup = await holdRequests(page, isPdfReaderAsset);
+    const address = filePage(issue.key, file.slug);
+    const view = page.getByRole("region", { name: "report.pdf version 1" });
+    try {
+      await page.goto(address, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => startup.held.length, { message: "the worker script is held" }).toBe(1);
+      await expect(view.getByText("Loading report.pdf…", { exact: true })).toBeVisible();
+      await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+      expect(await readers()).toEqual(FIRST_READER_RUNNING);
+
+      const activity = page.getByRole("tab", { name: "Activity", exact: true });
+      await activity.click();
+      await expect(activity).toHaveAttribute("aria-selected", "true");
+      await expect(view).toHaveCount(0);
+      await expect
+        .poll(async () => (await readers()).stopped, {
+          message: "leaving the file stops its worker while the script is still held",
+          timeout: 5_000,
+        })
+        .toEqual([1]);
+    } finally {
+      await startup.release();
+    }
+
+    await page.getByRole("tab", { name: /^Artifacts(?: \d+)?$/u }).click();
+    await page.getByRole("link", { name: "report.pdf", exact: true }).click();
+    await expect(page).toHaveURL(address);
+    await expectFirstPageDrawn(view);
+    expect(await readers()).toEqual({
+      started: 2,
+      stopped: [1],
+      droppedTeardowns: [],
+      nativeErrors: [],
+    });
+  });
+});
+
 // SLOW(>=2s): draws two PDF versions and waits for an unanswered teardown.
 test("a PDF releases an unresponsive reader after switching versions @firefox @webkit", async ({
   browser,
@@ -171,7 +341,7 @@ test("a PDF releases an unresponsive reader after switching versions @firefox @w
     await expect(
       latest.locator(".textLayer").getByText("newer page marker", { exact: true })
     ).toBeVisible();
-    expect(await readers()).toEqual({ started: 1, stopped: [], droppedTeardowns: [] });
+    expect(await readers()).toEqual(FIRST_READER_RUNNING);
 
     await page.getByLabel("Version", { exact: true }).click();
     await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
@@ -203,12 +373,7 @@ test("a successful PDF reread keeps the mounted reader @firefox @webkit", async 
     await page.route((url) => url.pathname === path, (route) => route.continue());
     const readers = await watchPdfReaders(page);
     const traffic = watchApiRequests(page);
-    const readVersion = () =>
-      page.waitForResponse(
-        (response) =>
-          response.request().method() === "GET" && new URL(response.url()).pathname === path
-      );
-    const initial = readVersion();
+    const initial = readPdfVersion(page, path);
     await page.goto(filePage(issue.key, file.slug));
     const firstResponse = await initial;
     expect(firstResponse.status()).toBe(200);
@@ -226,24 +391,86 @@ test("a successful PDF reread keeps the mounted reader @firefox @webkit", async 
     const selection = () => page.evaluate(() => window.getSelection()?.toString() ?? "");
     await expect.poll(selection).toContain("first page marker");
     const originalSelection = await selection();
-    const originalReaders = { started: 1, stopped: [], droppedTeardowns: [] };
-    expect(await readers()).toEqual(originalReaders);
+    expect(await readers()).toEqual(FIRST_READER_RUNNING);
 
-    const refreshed = readVersion();
-    await page.evaluate(() => {
-      const previous = Date.now.bind(Date);
-      Date.now = () => previous() + 31_000;
-      window.dispatchEvent(new Event("visibilitychange"));
-    });
+    const refreshed = readPdfVersion(page, path);
+    await focusAfterPdfBytesGoStale(page);
     const secondResponse = await refreshed;
     expect(secondResponse.status()).toBe(200);
     expect(await secondResponse.body()).toEqual(bytes);
     await expectQueriesSettled(page, traffic, () => expect(marker).toBeVisible());
-    expect(await readers()).toEqual(originalReaders);
+    expect(await readers()).toEqual(FIRST_READER_RUNNING);
     expect(
       await canvas.evaluate((element, original) => element === original, originalCanvas)
     ).toBe(true);
     expect(await selection()).toBe(originalSelection);
+  });
+});
+
+// SLOW(>=2s): draws a PDF, waits for a failed byte reread, then draws again on retry.
+test("a PDF redraws after retrying a failed reread of the same version @firefox @webkit", async ({
+  browser,
+}) => {
+  requireLocalPdfHarness();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "PDF byte reread and retry" });
+  const file = await uploadFixture(issue.key, "report.pdf");
+  const bytes = await readFile(new URL("./fixtures/file-kinds/report.pdf", import.meta.url));
+  await withAlice(browser, async (page) => {
+    const path = versionPath(file);
+    const address = filePage(issue.key, file.slug);
+    let refuseReread = false;
+    await page.route(
+      (url) => url.origin === dashboardOrigin && `${url.pathname}${url.search}` === path,
+      (route) =>
+        refuseReread && route.request().method() === "GET"
+          ? route.fulfill({ status: 404, json: { error: "synthetic PDF version read refused" } })
+          : route.continue()
+    );
+    const readers = await watchPdfReaders(page);
+    const traffic = watchApiRequests(page);
+    const initial = readPdfVersion(page, path);
+    await page.goto(address);
+    const firstResponse = await initial;
+    expect(firstResponse.status()).toBe(200);
+    expect(await firstResponse.body()).toEqual(bytes);
+
+    const view = page.getByRole("region", { name: "report.pdf version 1" });
+    const failure = view.getByText("Dispatch could not read this file (404).", { exact: true });
+    await expectQueriesSettled(page, traffic, () => expectFirstPageDrawn(view));
+    expect(await readers()).toEqual(FIRST_READER_RUNNING);
+
+    refuseReread = true;
+    const reread = readPdfVersion(page, path);
+    await focusAfterPdfBytesGoStale(page);
+    const failedResponse = await reread;
+    expect(failedResponse.status()).toBe(404);
+    expect(await failedResponse.json()).toEqual({ error: "synthetic PDF version read refused" });
+    await expectQueriesSettled(page, traffic, () => expect(failure).toBeVisible());
+    await expect(view.locator("[data-pdf-page]")).toHaveCount(0);
+    await expect
+      .poll(async () => (await readers()).stopped, {
+        message: "a failed byte reread stops the retired worker",
+        timeout: 5_000,
+      })
+      .toEqual([1]);
+    expect((await readers()).started).toBe(1);
+
+    refuseReread = false;
+    const retry = readPdfVersion(page, path);
+    await focusAfterPdfBytesGoStale(page);
+    const recovered = await retry;
+    expect(recovered.status()).toBe(200);
+    expect(await recovered.body()).toEqual(bytes);
+    await expectFirstPageDrawn(view);
+    await expect(failure).toHaveCount(0);
+    await expect(page).toHaveURL(address);
+    expect(await readers()).toEqual({
+      started: 2,
+      stopped: [1],
+      droppedTeardowns: [],
+      nativeErrors: [],
+    });
   });
 });
 
