@@ -1,13 +1,10 @@
 kind: Fixed
 body: |-
-  A listener that is not an edge listener and holds no list of private projects it may act on no
-  longer renews, at a registration made with a broker token, the session's claim of a role of a
-  project the token does not name. Before, `POST /v1/interests/subscribe` renewed every claim the
-  session held while the list could not be read, so a session kept a claim of a private project's
-  role live through each moment the listener lost its list. Now, in that state, the registration
-  renews only the claims of the token's own projects' roles and of roles of no project; a claim of
-  any other project, public or private, is renewed again once a list is read. It still frees no
-  claim while it has no list, so a claim of a public project survives a failed read.
+  Shared listeners that read the private-project bucket return `503 private_projects_unknown`
+  with `Retry-After: 1` for requests that need the list while the bucket is missing or has no
+  `synced` marker, including on the first read after startup. While the list is unknown,
+  a broker-authenticated registration renews only claims for the projects its token names
+  and for roles of no project. Existing claims stay in place.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: INFRA-9386

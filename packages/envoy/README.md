@@ -558,19 +558,18 @@ The shared bearer, an identity token and open loopback present no broker token, 
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
-Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
-Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
-After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
-A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
-A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.
-Other failed reads keep the last list for 30 seconds, but not a reading that found the bucket missing or unsynced before the first synced listing: a failed read after such a reading leaves no list at once.
+A missing bucket, a bucket without `synced`, or a refused read leaves the listener without a usable list until a synced read succeeds.
+A refused reader asks again a minute later or on a new connection.
+Other failed reads keep the last successful listing for 30 seconds.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private.
 Without a list it may act on, a request for a project the broker token does not name gets `503 private_projects_unknown` with `Retry-After: 1`, and a frame that needs the list is given back to its consumer; an act for the token's own project or no project and every service credential's request are served.
-In that state a registration renews the session's claims of the token's own projects' roles and of roles of no project, and frees no claim: a claim of any other project, public or private, is renewed again only once a list is read.
+While the list is unknown, a registration made with a broker token renews claims only for roles of the token's own projects or roles of no project, and a failed list read leaves existing claims in place.
 While it holds no usable list, the listener reports `envoy_private_projects_unknown 1` and logs `listener holds no list of private projects it may act on` at WARN every 30 seconds.
-No alert rule in this repository reads either private-projects gauge; a deployment that scrapes listeners should alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes, and may watch `envoy_private_projects_absent` to see when a hub starts enforcing.
+Alert on `envoy_private_projects_unknown == 1` for longer than a few scrapes.
+The compatibility gauge `envoy_private_projects_absent` always reads 0.
 A list route answers that `503` when a row it holds needs the list, rather than a list short of a row, and the bus-unavailable `503` when a row needs a known-session record the store did not answer for.
 Each decision of a request reads the list as it stands then, so a list that changes or expires while a request runs holds the rest of it.
-The provisioner, auth service, Dispatch and the listeners may roll out in any order, and enforcement starts at the first synced listing: `deploy/README.md` (Private projects rollout) gives the states and checks.
+See [Private projects rollout](deploy/README.md#private-projects-rollout) for the order that lets listeners enforce the list as soon as they start.
 
 Each Dispatch process writes the bucket at its start, at each event commit and every 5 seconds (`internal/dispatch/privateprojects`), and two processes that write at once converge (`envoybus.PrivateProjects.Sync`); each pass that changed the bucket, or found it lacking the marker, puts the marker last.
 A write reads the private projects before it reads the bucket's stream, and writes nothing only where neither moved since its last list.
