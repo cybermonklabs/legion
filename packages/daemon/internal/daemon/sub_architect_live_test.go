@@ -263,9 +263,12 @@ func (r *subArchitectLive) blockerStep() {
 	r.note("drove %s in progress with no parent and no Legion label: an issue.updated envelope, which the daemon took", b)
 	r.publishIssue(e, "todo", r.tree, []string{b}, false)
 	r.note("drove a person's move of %s to todo under %s, blocked_by %s: an issue.updated envelope", e, r.tree, b)
-	held := r.waitFor(e+" recorded and admitted, blocked on "+b, e, func(got api.Issue) bool {
-		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
+	held := r.waitFor(e+" recorded and admitted, blocked on the blockers Dispatch reports unfinished", e, func(got api.Issue) bool {
+		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked
 	})
+	if strings.Contains(held.Why.Reason, b) {
+		t.Fatalf("%s's why reads %q, naming %s: want it to name no blocker, since the daemon keeps Dispatch's eligibility, not a copy of the blocker keys (R68)", e, held.Why.Reason, b)
+	}
 	architect := r.token(e, claim.RoleArchitect)
 	var got api.Issue
 	if testwait.Holds(liveSettle, 100*time.Millisecond, func() bool {

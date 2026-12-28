@@ -8,6 +8,6 @@ import (
 )
 
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
-	return []intake.Handler{blockers.NewMirror(records, project), engine, admission,
+	return []intake.Handler{blockers.NewMirror(records, project).NativeAdmission(admission.UsesTypedAdmission), engine, admission,
 		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}}
 }

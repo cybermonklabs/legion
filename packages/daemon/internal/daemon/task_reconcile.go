@@ -191,8 +191,14 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
-	if !snapshot.PositionalPlan() {
-		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
+	positional := snapshot.PositionalPlan()
+	ctx = blockers.WithNativeAdmission(ctx, func(ctx context.Context, key string) bool {
+		if key == snapshot.Issue {
+			return !positional
+		}
+		return q.work.admission != nil && q.work.admission.UsesTypedAdmission(ctx, key)
+	})
+	if !positional {
 		snapshot.Admission.BlockedBy = nil
 	}
 	var resumed bool

@@ -548,6 +548,11 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		listed = append(listed, fact)
 	}
+	keys := make([]string, len(scope))
+	for i, summary := range scope {
+		keys[i] = summary.Key
+	}
+	typed := w.admission.ReadTaskAdmission(ctx, keys)
 	target, err := w.consumers.DispatchTarget(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
@@ -582,7 +587,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				})
 			}
 		}
-		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, scope); err != nil {
+		if err := blockers.Reconcile(blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool {
+			return w.admission.UsesTypedAdmission(typed, key)
+		}), tx, w.records, w.dispatchProject, scope); err != nil {
 			return err
 		}
 		if boot {

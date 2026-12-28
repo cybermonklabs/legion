@@ -14,6 +14,7 @@ import (
 type Mirror struct {
 	store   record.Store
 	project string
+	native  func(context.Context, string) bool
 }
 
 var _ intake.Handler = (*Mirror)(nil)
@@ -27,6 +28,12 @@ func WithNativeAdmission(ctx context.Context, native func(context.Context, strin
 
 func NewMirror(store record.Store, project string) *Mirror {
 	return &Mirror{store: store, project: project}
+}
+
+// NativeAdmission identifies the readings that use Dispatch's typed eligibility when the context identifies none.
+func (m *Mirror) NativeAdmission(native func(context.Context, string) bool) *Mirror {
+	m.native = native
+	return m
 }
 
 func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -70,7 +77,11 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 }
 
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {
-	if native, _ := ctx.Value(nativeReadingKey{}).(func(context.Context, string) bool); native != nil && native(ctx, reading.Key) {
+	native, _ := ctx.Value(nativeReadingKey{}).(func(context.Context, string) bool)
+	if native == nil {
+		native = m.native
+	}
+	if native != nil && native(ctx, reading.Key) {
 		reading.Blockers = record.Carried[[]string]{}
 		reading.ClearBlockers = true
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  The daemon's copy of Dispatch's issues keeps no `blocked_by` list for an issue on the current wire, whichever
+  write reaches it: an issue event outside an issue's own workflow read, a wave release, the controller tick and
+  the listing retries now clear it as the boot and the workflow read already did, so no state, why or hold names a
+  copied blocker; admission reads Dispatch's eligibility. An issue Dispatch shows on the older wire (a step-based
+  plan, or a Dispatch with no v2 route) keeps its list.
+time: 2026-12-28T11:39:05Z
+custom:
+    Issue: INFRA-3570
