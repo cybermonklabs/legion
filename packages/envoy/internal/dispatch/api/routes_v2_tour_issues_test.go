@@ -95,6 +95,14 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, issue)}, "include": {"steps"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"project": tour.project(t), "title": "An issue the tour creates"}, As: alice}
@@ -119,6 +127,14 @@ func issuesTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, issue)}, Query: url.Values{"include": {"steps"}}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
