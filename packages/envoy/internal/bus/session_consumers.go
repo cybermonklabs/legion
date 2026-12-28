@@ -1388,43 +1388,80 @@ func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstre
 	return &response.ConsumerInfo, nil
 }
 
-func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	if _, bounded := ctx.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		ctx, cancel = clock.WithShownTimeout(c.ownClock(), ctx, c.confirmedWait())
-		defer cancel()
-	}
-	subject := consumerAPI("INFO", name)
-	limit := readLimit{limit: firstReadLimitOf(ctx), clock: c.ownClock()}
-	var response consumerResponse
-	for {
-		readCtx, cancel := clock.WithShownTimeout(limit.clock, ctx, limit.limit)
-		err := c.consumerRequest(readCtx, subject, nil, &response)
-		readErr := readCtx.Err()
-		cancel()
-		if err == nil {
-			break
-		}
-		if ctx.Err() != nil || !consumerInfoAttemptUnanswered(readErr, err) {
-			return nil, namedRequest(subject, err)
-		}
-		limit.lost()
-	}
-	if response.Error != nil {
-		eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(response.Error.ErrorCode))
-		return nil, response.Error
-	}
-	return &response.ConsumerInfo, nil
+var (
+	consumerReadRepeatsAfter = [...]time.Duration{2 * time.Second, 3 * time.Second}
+	openConsumerReadRepeats  = make(chan struct{}, 2)
+)
+
+const consumerReadRepeatWait = 250 * time.Millisecond
+
+type consumerRead struct {
+	response consumerResponse
+	err      error
 }
 
-func consumerInfoAttemptUnanswered(readErr, err error) bool {
-	if errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrConsumerNotGranted) || errors.Is(err, ErrPublishDenied) {
-		return false
+func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var asked sync.WaitGroup
+	defer func() {
+		cancel()
+		asked.Wait()
+	}()
+	reads := make(chan consumerRead, 1+len(consumerReadRepeatsAfter))
+	ask := func() {
+		var read consumerRead
+		read.err = c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &read.response)
+		reads <- read
 	}
-	if errors.Is(err, ErrReconnecting) || errors.Is(err, ErrPublishUnconfirmed) {
-		return errors.Is(readErr, context.DeadlineExceeded)
+	clk := c.ownClock()
+	began := clk.Now()
+	repeats := consumerReadRepeatsAfter[:]
+	timer := clk.NewTimerAt(began.Add(repeats[0]))
+	defer timer.Stop()
+	var places chan<- struct{}
+	endRepeat := func() {
+		places = nil
+		if repeats = repeats[1:]; len(repeats) > 0 {
+			timer.ResetAt(began.Add(repeats[0]))
+		} else {
+			timer.Stop()
+		}
 	}
-	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, nats.ErrTimeout)
+	asked.Go(ask)
+	for requests := 1; ; {
+		select {
+		case read := <-reads:
+			if requests > 1 {
+				c.log().Info("consumer read asked again, since no server had answered it",
+					slog.String("consumer", name),
+					slog.Int("requests", requests),
+					slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()),
+					slog.Bool("answered", read.err == nil))
+			}
+			if read.err != nil {
+				return nil, read.err
+			}
+			if refused := read.response.Error; refused != nil {
+				eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(refused.ErrorCode))
+				return nil, refused
+			}
+			return &read.response.ConsumerInfo, nil
+		case <-timer.C():
+			if places != nil {
+				endRepeat()
+				continue
+			}
+			places = openConsumerReadRepeats
+			timer.ResetAt(began.Add(repeats[0] + consumerReadRepeatWait))
+		case places <- struct{}{}:
+			requests++
+			asked.Go(func() {
+				defer func() { <-openConsumerReadRepeats }()
+				ask()
+			})
+			endRepeat()
+		}
+	}
 }
 
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")

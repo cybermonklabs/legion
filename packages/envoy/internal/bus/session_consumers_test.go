@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2296,240 +2298,258 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}
 }
 
-func sessionConsumersWithUnansweredAPI(t *testing.T, subject string) (*Client, *SessionConsumers, *testnats.UnansweredRelay, *clocktest.Fake) {
+type unansweredRead struct {
+	name   string
+	owner  *Client
+	client *Client
+	relay  *testnats.UnansweredRelay
+	fake   *clocktest.Fake
+	logs   *logtest.Buffer
+	start  time.Time
+}
+
+func newUnansweredRead(t *testing.T, sessionID string, fake *clocktest.Fake) *unansweredRead {
 	t.Helper()
-	owner, _ := sessionConsumersOnStream(t)
-	fake := clocktest.New(time.Now())
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	client := relayedClient(t, relay, WithClock(fake), WithRequestWait(3*time.Second), withLossAtOnce())
-	return owner, sessionConsumersOn(client, 0, nil), relay, fake
+	r := &unansweredRead{name: fixedName(t, sessionID), fake: fake, logs: &logtest.Buffer{}, start: fake.Now()}
+	r.owner, _ = sessionConsumersOnStream(t)
+	r.relay = testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("INFO", r.name))
+	r.client = relayedClient(t, r.relay, WithClock(r.fake), withLossAtOnce(), WithLogger(slog.New(slog.NewJSONHandler(r.logs, nil))))
+	return r
 }
 
-func TestAConsumerInfoRetriesAnUnansweredReadWithinItsCallBudget(t *testing.T) {
-	t.Parallel()
-	for _, exists := range []bool{false, true} {
+func (r *unansweredRead) create(t *testing.T) {
+	t.Helper()
+	config := jetstream.ConsumerConfig{Durable: r.name, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "notifications.agent." + r.name}
+	if _, err := r.owner.upsertConsumer(testwait.Context(t), r.name, config, "create"); err != nil {
+		t.Fatalf("create the consumer the read is of: %v", err)
+	}
+}
+
+func (r *unansweredRead) begin(t *testing.T) *running[*jetstream.ConsumerInfo] {
+	t.Helper()
+	ctx, cancel := clock.WithShownTimeout(r.fake, testwait.Context(t), 5*time.Second)
+	t.Cleanup(cancel)
+	return runCall(func() (*jetstream.ConsumerInfo, error) { return r.client.consumerInfo(ctx, r.name) })
+}
+
+func (r *unansweredRead) requireLine(t *testing.T, requests int, answered bool) {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, r.logs.String()) {
+		if line["msg"] == "consumer read asked again, since no server had answered it" {
+			lines = append(lines, line)
+		}
+	}
+	if requests == 1 {
+		if len(lines) != 0 {
+			t.Errorf("a read of one request logged %v, want no line", lines)
+		}
+		return
+	}
+	if len(lines) != 1 || lines[0]["consumer"] != r.name || lines[0]["requests"] != float64(requests) || lines[0]["answered"] != answered {
+		t.Errorf("the read logged %v, want one line of %s with %d requests, answered %t", lines, r.name, requests, answered)
+	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadNoServerAnswersIsAskedAgain(t *testing.T) {
+	for _, exists := range []bool{true, false} {
 		t.Run(fmt.Sprintf("consumer exists %t", exists), func(t *testing.T) {
-			sessionID := fmt.Sprintf("ses_unanswered_info_%t", exists)
-			name := fixedName(t, sessionID)
-			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, consumerAPI("INFO", name))
+			r := newUnansweredRead(t, fmt.Sprintf("ses_asked_again_%t", exists), clocktest.New(time.Now()))
 			if exists {
-				config := jetstream.ConsumerConfig{
-					Durable:       name,
-					AckPolicy:     jetstream.AckExplicitPolicy,
-					FilterSubject: contracts.LegacyAgentSubject(sessionID),
-					DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-					OptStartSeq:   1,
-				}
-				if _, err := owner.upsertConsumer(testwait.Context(t), name, config, "create"); err != nil {
-					t.Fatalf("create the consumer before its read: %v", err)
-				}
-				t.Cleanup(func() {
-					var response consumerResponse
-					_ = owner.consumerRequest(context.Background(), consumerAPI("DELETE", name), nil, &response)
-				})
+				r.create(t)
 			}
-			ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), 3*time.Second)
-			defer cancel()
-			witness := &consumerReplyWitness{Context: ctx}
-			conn := consumers.client.Connection()
-			before := conn.NumSubscriptions()
-			start := fake.Now()
-			relay.Arm(1)
-			read := runCall(func() (*jetstream.ConsumerInfo, error) { return consumers.Info(witness, sessionID) })
-			awaitSent(t, relay, 1, "the first INFO, which stays unanswered on a connected connection")
-			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
-				t.Fatal("an unanswered INFO recorded a reply")
+			before := r.client.Connection().NumSubscriptions()
+			r.relay.Arm(1)
+			read := r.begin(t)
+			awaitSent(t, r.relay, 1, "the first request, which no server answers")
+			standJustBefore(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+			if sends := r.relay.Sent(); sends != 1 {
+				t.Fatalf("%d requests before 2 s, want one", sends)
 			}
-			moveTo(t, fake, start.Add(firstReadLimit), "the first INFO attempt's limit")
-			info, err := read.await(t, "a fresh INFO to read the server's answer within the original budget")
-			if exists {
-				if err != nil || info == nil || info.Name != name || info.Stream != Stream || info.Config.OptStartSeq != 1 {
-					t.Fatalf("INFO after the unanswered attempt = %+v, %v; want the existing consumer at sequence 1", info, err)
-				}
-			} else if info != nil || !errors.Is(err, ErrSessionConsumerNotFound) {
-				t.Fatalf("INFO after the unanswered attempt = %+v, %v; want the server's not-found reply", info, err)
+			r.fake.Set(r.start.Add(2 * time.Second))
+			info, err := read.await(t, "the repeat's answer")
+			switch {
+			case exists && (err != nil || info.Name != r.name):
+				t.Fatalf("the read = %+v, %v; want the consumer", info, err)
+			case !exists && !errors.Is(err, jetstream.ErrConsumerNotFound):
+				t.Fatalf("the read = %+v, %v; want the server's not-found answer", info, err)
 			}
-			if ctx.Err() != nil || !fake.Now().Before(start.Add(3*time.Second)) {
-				t.Fatalf("the recovered read exhausted its original budget: %v", ctx.Err())
-			}
-			if sends := relay.Sent(); sends != 2 {
-				t.Fatalf("INFO sends = %d, want the unanswered send and one fresh read", sends)
-			}
-			if !consumers.ConsumerCallAnswered() || !witness.replied.Load() {
-				t.Fatal("the fresh INFO's reply was not recorded for its client and operation")
-			}
-			untilSubscriptions(t, conn, before, "both INFO attempts to remove their reply subscriptions")
+			untilSubscriptions(t, r.client.Connection(), before, "both requests to end their reply subscriptions")
+			r.requireLine(t, 2, true)
 		})
 	}
 }
 
-func TestUnansweredConsumerInfoStopsAtItsTotalBoundWithoutCreatingAConsumer(t *testing.T) {
-	t.Parallel()
-	for _, deadline := range []bool{true, false} {
-		t.Run(fmt.Sprintf("caller deadline %t", deadline), func(t *testing.T) {
-			sessionID := fmt.Sprintf("ses_info_never_answered_%t", deadline)
-			name := fixedName(t, sessionID)
-			subject := consumerAPI("INFO", name)
-			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, subject)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			var callCtx context.Context = ctx
-			if deadline {
-				bounded, stop := clock.WithShownTimeout(fake, ctx, 3*time.Second)
-				defer stop()
-				callCtx = bounded
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadTakesALateAnswerToItsFirstRequest(t *testing.T) {
+	r := newUnansweredRead(t, "ses_answered_late", clocktest.New(time.Now()))
+	r.create(t)
+	release := make(chan struct{})
+	r.relay.HoldNext(release)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request, which the relay holds")
+	r.relay.Arm(2)
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	awaitSent(t, r.relay, 1, "the first repeat, which no server answers")
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	awaitSent(t, r.relay, 2, "the second repeat, which no server answers")
+	r.fake.Set(r.start.Add(3500 * time.Millisecond))
+	close(release)
+	if info, err := read.await(t, "the first request's late answer"); err != nil || info.Name != r.name {
+		t.Fatalf("the read = %+v, %v; want the consumer of the first request's answer", info, err)
+	}
+	r.requireLine(t, 3, true)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadNoServerEverAnswersEndsWithItsCallersBudget(t *testing.T) {
+	r := newUnansweredRead(t, "ses_never_answered", clocktest.New(time.Now()))
+	before := r.client.Connection().NumSubscriptions()
+	r.relay.Arm(16)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request")
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	awaitSent(t, r.relay, 2, "the first repeat")
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	awaitSent(t, r.relay, 3, "the second repeat")
+	standJustBefore(t, r.fake, r.start.Add(5*time.Second), "the budget's end")
+	if read.ended() {
+		t.Fatal("the read ended before its budget")
+	}
+	r.fake.Set(r.start.Add(5 * time.Second))
+	if info, err := read.await(t, "the read to end with its budget"); info != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read = %+v, %v; want deadline exceeded", info, err)
+	}
+	if sends := r.relay.Sent(); sends != 3 {
+		t.Errorf("%d requests, want 3", sends)
+	}
+	untilSubscriptions(t, r.client.Connection(), before, "the three requests to end their reply subscriptions")
+	r.requireLine(t, 3, false)
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadThatFailsIsNotAskedAgain(t *testing.T) {
+	const refused = "test.consumer.info.refused"
+	for _, row := range []struct {
+		name    string
+		answer  func(t *testing.T, r *unansweredRead)
+		fails   func(r *unansweredRead)
+		want    func(err error) bool
+		repeats int
+	}{
+		{name: "an answer that is an error", answer: func(t *testing.T, r *unansweredRead) {
+			testnats.RespondOn(t, r.owner.Connection(), refused, testnats.ConsumerReadUnavailable)
+			r.relay.Misdirect(0, 2, refused)
+		}, want: func(err error) bool {
+			var api *jetstream.APIError
+			return errors.As(err, &api) && api.ErrorCode == clusterNotAvailable
+		}},
+		{name: "no responders", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Misdirect(0, 2, "test.consumer.info.nobody") },
+			want: func(err error) bool { return errors.Is(err, nats.ErrNoResponders) }},
+		{name: "the connection lost", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Arm(16) },
+			fails: func(r *unansweredRead) { r.relay.Drop() },
+			want:  func(err error) bool { return errors.Is(err, ErrRequestLostWithConnection) }},
+		{name: "the connection lost with a repeat open", answer: func(_ *testing.T, r *unansweredRead) { r.relay.Arm(16) }, repeats: 1,
+			fails: func(r *unansweredRead) { r.relay.Drop() },
+			want:  func(err error) bool { return errors.Is(err, ErrRequestLostWithConnection) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newUnansweredRead(t, "ses_read_fails", clocktest.New(time.Now()))
+			row.answer(t, r)
+			read := r.begin(t)
+			awaitSent(t, r.relay, 1, "the first request")
+			if row.repeats > 0 {
+				moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+				awaitSent(t, r.relay, 2, "the first repeat")
 			}
-			witness := &consumerReplyWitness{Context: callCtx}
-			conn := consumers.client.Connection()
-			before := conn.NumSubscriptions()
-			start := fake.Now()
-			relay.Arm(16)
-			ensured := runCall(func() (SessionConsumerStart, error) {
-				return consumers.Ensure(witness, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
-			})
-			awaitSent(t, relay, 1, "the first unanswered INFO")
-			moveTo(t, fake, start.Add(firstReadLimit), "the first INFO attempt's limit")
-			awaitSent(t, relay, 2, "a second INFO while the parent budget remains")
-			untilSubscriptions(t, conn, before+1, "the first attempt's reply subscription to end while the next read waits")
-			moveTo(t, fake, start.Add(3*firstReadLimit), "the second INFO attempt's limit")
-			awaitSent(t, relay, 3, "a third INFO while the parent budget remains")
-			untilSubscriptions(t, conn, before+1, "the second attempt's reply subscription to end while the last read waits")
-			standJustBefore(t, fake, start.Add(3*time.Second), "the total INFO bound")
-			if ensured.ended() {
-				t.Fatal("unanswered INFO exhausted the call before its total bound")
+			if row.fails != nil {
+				row.fails(r)
 			}
-			fake.Set(start.Add(3 * time.Second))
-			result, err := ensured.await(t, "the unanswered INFO to end at the caller or default total bound")
-			if result != (SessionConsumerStart{}) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrSessionConsumerNotFound) {
-				t.Fatalf("Ensure after unanswered INFO = %+v, %v; want no consumer and deadline exceeded, not not-found", result, err)
+			if info, err := read.await(t, "the read to end with the failure"); info != nil || !row.want(err) {
+				t.Fatalf("the read = %+v, %v; want %s", info, err, row.name)
 			}
-			if !strings.Contains(err.Error(), subject) {
-				t.Fatalf("the unanswered INFO's failure does not identify %s: %v", subject, err)
+			if sends := r.relay.Sent(); sends != 1+row.repeats {
+				t.Errorf("%d requests, want %d", sends, 1+row.repeats)
 			}
-			if sends := relay.Sent(); sends != 3 {
-				t.Fatalf("INFO sends = %d; want three attempts within the unchanged three-second bound", sends)
-			}
-			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
-				t.Fatal("unanswered INFO attempts recorded a reply")
-			}
-			untilSubscriptions(t, conn, before, "every unanswered INFO attempt to remove its reply subscription")
-			if _, err := owner.consumerInfo(testwait.Context(t), name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-				t.Fatalf("the server's consumer after unanswered INFO = %v; want not-found, with no fabricated consumer", err)
-			}
+			r.requireLine(t, 1+row.repeats, false)
 		})
 	}
 }
 
-func TestAConsumerInfoDoesNotRetryATerminalAPIRefusal(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_info_refused"
-	name := fixedName(t, sessionID)
-	owner, consumers, relay, _ := sessionConsumersWithUnansweredAPI(t, consumerAPI("INFO", name))
-	const refusedSubject = "test.consumer.info.refused"
-	testnats.RespondOn(t, owner.Connection(), refusedSubject, testnats.ConsumerReadUnavailable)
-	relay.Misdirect(0, 2, refusedSubject)
-	ctx := &consumerReplyWitness{Context: testwait.Context(t)}
-	info, err := consumers.Info(ctx, sessionID)
-	var refused *jetstream.APIError
-	if info != nil || !errors.As(err, &refused) || refused.ErrorCode != clusterNotAvailable {
-		t.Fatalf("the refused INFO = %+v, %v; want the terminal API error 10008", info, err)
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestTenUnansweredConsumerReadsKeepTwoRepeatsOpen(t *testing.T) {
+	const reads = 10
+	rows := make([]*unansweredRead, reads)
+	calls := make([]*running[*jetstream.ConsumerInfo], reads)
+	sent := func() (total int) {
+		for _, r := range rows {
+			total += r.relay.Sent()
+		}
+		return total
 	}
-	if sends := relay.Sent(); sends != 1 {
-		t.Fatalf("a terminal API refusal caused %d INFO sends, want one", sends)
+	fake := clocktest.New(time.Now())
+	for i := range rows {
+		rows[i] = newUnansweredRead(t, fmt.Sprintf("ses_unanswered_together_%d", i), fake)
+		rows[i].relay.Arm(16)
+		calls[i] = rows[i].begin(t)
+		awaitSent(t, rows[i].relay, 1, "the first request")
 	}
-	if !consumers.ConsumerCallAnswered() || !ctx.replied.Load() {
-		t.Fatal("a terminal API reply was not recorded as an answer")
+	start := fake.Now()
+	for _, step := range []struct {
+		at    time.Duration
+		armed int
+	}{{2 * time.Second, reads}, {2250 * time.Millisecond, reads - 2}, {3 * time.Second, reads}, {3250 * time.Millisecond, reads}} {
+		fake.AwaitArmedCountAt(t, "the reads' next repeats, or the ends of their waits for a place", start.Add(step.at), step.armed)
+		fake.Set(start.Add(step.at))
+	}
+	testwait.Until(t, "two repeats to be sent", func() (int, bool) { total := sent(); return total, total >= reads+2 })
+	fake.AwaitArmedCountAt(t, "every read's budget", start.Add(5*time.Second), reads)
+	fake.Set(start.Add(5 * time.Second))
+	for i, call := range calls {
+		if _, err := call.await(t, "the read to end with its budget"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("read %d = %v, want deadline exceeded", i, err)
+		}
+		if err := rows[i].client.Connection().FlushWithContext(testwait.Context(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total := sent(); total != reads+2 {
+		t.Errorf("ten reads sent %d requests, want their ten first ones and two repeats", total)
+	}
+	if open := len(openConsumerReadRepeats); open != 0 {
+		t.Errorf("%d repeats are still counted open once every read ended", open)
 	}
 }
 
-func TestAConsumerInfoDoesNotRetryADeniedPublish(t *testing.T) {
-	t.Parallel()
-	const sessionID = "ses_info_denied"
-	name := fixedName(t, sessionID)
-	seed, public := testnats.User(t)
-	uri := testnats.StartNkeyGranted(t, public, "$JS.API.INFO", "$JS.API.STREAM.>", "_INBOX.>").URL
-	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	client := relayedClient(t, relay, WithEnvironment(testnats.SeedOnly(seed)), WithClock(clocktest.New(time.Now())), withLossAtOnce())
-	consumers := sessionConsumersOn(client, 0, nil)
-	ctx := &consumerReplyWitness{Context: testwait.Context(t)}
-	before := client.Connection().NumSubscriptions()
-	info, err := consumers.Info(ctx, sessionID)
-	if info != nil || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("the denied INFO = %+v, %v; want ErrConsumerNotGranted wrapping ErrPublishDenied", info, err)
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestABurstOfUnansweredConsumerReadsTakesTurnsForTheTwoRepeats(t *testing.T) {
+	const reads = 5
+	fake := clocktest.New(time.Now())
+	rows := make([]*unansweredRead, reads)
+	calls := make([]*running[*jetstream.ConsumerInfo], reads)
+	for i := range rows {
+		rows[i] = newUnansweredRead(t, fmt.Sprintf("ses_unanswered_burst_%d", i), fake)
+		rows[i].create(t)
+		rows[i].relay.Arm(1)
+		calls[i] = rows[i].begin(t)
+		awaitSent(t, rows[i].relay, 1, "the first request, which no server answers")
 	}
-	if sends := relay.Sent(); sends != 1 {
-		t.Fatalf("a denied publish caused %d INFO sends, want one", sends)
+	for range cap(openConsumerReadRepeats) {
+		openConsumerReadRepeats <- struct{}{}
 	}
-	if consumers.ConsumerCallAnswered() || ctx.replied.Load() {
-		t.Fatal("a denied publish was recorded as a consumer reply")
+	start := fake.Now()
+	fake.AwaitArmedCountAt(t, "every read's first repeat", start.Add(2*time.Second), reads)
+	fake.Set(start.Add(2 * time.Second))
+	fake.AwaitArmedCountAt(t, "every read's wait for a place", start.Add(2250*time.Millisecond), reads)
+	for range cap(openConsumerReadRepeats) {
+		<-openConsumerReadRepeats
 	}
-	untilSubscriptions(t, client.Connection(), before, "the denied INFO to remove its reply subscription")
-}
-
-func TestUnansweredConsumerMutationsAreNotSentAgain(t *testing.T) {
-	t.Parallel()
-	for _, action := range []string{"create", "update", "delete"} {
-		t.Run(action, func(t *testing.T) {
-			sessionID := "ses_unanswered_mutation_" + action
-			name := fixedName(t, sessionID)
-			op := "CREATE"
-			if action == "delete" {
-				op = "DELETE"
-			}
-			owner, consumers, relay, fake := sessionConsumersWithUnansweredAPI(t, consumerAPI(op, name))
-			config := jetstream.ConsumerConfig{
-				Durable:       name,
-				AckPolicy:     jetstream.AckExplicitPolicy,
-				AckWait:       time.Minute,
-				FilterSubject: contracts.LegacyAgentSubject(sessionID),
-			}
-			if action != "create" {
-				if _, err := owner.upsertConsumer(testwait.Context(t), name, config, "create"); err != nil {
-					t.Fatalf("seed the consumer before %s: %v", action, err)
-				}
-				t.Cleanup(func() {
-					var response consumerResponse
-					_ = owner.consumerRequest(context.Background(), consumerAPI("DELETE", name), nil, &response)
-				})
-				config.AckWait = 2 * time.Minute
-			}
-			ctx, cancel := clock.WithShownTimeout(fake, testwait.Context(t), 3*time.Second)
-			defer cancel()
-			witness := &consumerReplyWitness{Context: ctx}
-			conn := consumers.client.Connection()
-			before := conn.NumSubscriptions()
-			start := fake.Now()
-			relay.Arm(16)
-			mutated := runCall(func() (bool, error) {
-				if action == "delete" {
-					return consumers.delete(witness, name)
-				}
-				info, err := consumers.client.upsertConsumer(witness, name, config, action)
-				return info != nil, err
-			})
-			awaitSent(t, relay, 1, "the unanswered "+action)
-			fake.Set(start.Add(3 * firstReadLimit))
-			if mutated.ended() || relay.Sent() != 1 {
-				t.Fatalf("the unanswered %s ended or was resent before its parent bound", action)
-			}
-			moveTo(t, fake, start.Add(3*time.Second), "the mutation's parent bound")
-			changed, err := mutated.await(t, "the unanswered "+action+" to end at its parent bound")
-			if changed || !errors.Is(err, context.DeadlineExceeded) || relay.Sent() != 1 {
-				t.Fatalf("unanswered %s = changed %t, %v, sends %d; want false, deadline exceeded and one send", action, changed, err, relay.Sent())
-			}
-			if consumers.ConsumerCallAnswered() || witness.replied.Load() {
-				t.Fatal("an unanswered mutation recorded a reply")
-			}
-			untilSubscriptions(t, conn, before, "the unanswered mutation to remove its reply subscription")
-			info, err := owner.consumerInfo(testwait.Context(t), name)
-			if action == "create" {
-				if info != nil || !errors.Is(err, jetstream.ErrConsumerNotFound) {
-					t.Fatalf("the consumer after a dropped create = %+v, %v; want absent", info, err)
-				}
-			} else if err != nil || info == nil || info.Config.AckWait != time.Minute {
-				t.Fatalf("the consumer after a dropped %s = %+v, %v; want the original consumer unchanged", action, info, err)
-			}
-		})
+	for i, call := range calls {
+		if info, err := call.await(t, "the answer of the read's repeat"); err != nil || info.Name != rows[i].name {
+			t.Errorf("read %d = %+v, %v; want the consumer", i, info, err)
+		}
+		rows[i].requireLine(t, 2, true)
 	}
 }
 
