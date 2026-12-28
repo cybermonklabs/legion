@@ -36,9 +36,8 @@ type PendingCatchupRequest struct {
 }
 
 type FrameAcceptanceContext struct {
-	Session       string
-	RoleMailboxes []string
-	Pending       *PendingCatchupRequest
+	Session string
+	Pending *PendingCatchupRequest
 }
 
 func readPredecessorSeqs(r *recordReader, what string, raw json.RawMessage, least uint64) []PredecessorSeq {
@@ -303,8 +302,6 @@ func BuildInheritedReadAnswer(request string, predecessors []PredecessorSeq, sou
 
 func AcceptFrameMailbox(f Frame, c FrameAcceptanceContext) bool {
 	switch {
-	case f.Mailbox == MailboxKindRole:
-		return slices.Contains(c.RoleMailboxes, f.Subject)
 	case f.Mailbox != MailboxKindSession || f.MailboxSession == "":
 		return false
 	case f.MailboxSession == c.Session:

@@ -1,6 +1,6 @@
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
-import { isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
+import { compareUtf8, isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 
 export const ENVOY_CONTEXT_DOMAIN = "envoy-context-v1" as const;
@@ -38,20 +38,9 @@ export interface EnvoyContextAuthority {
   readonly on_behalf_of: string;
 }
 
-function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
-    if (difference !== 0) return difference;
-  }
-  return a.length - b.length;
-}
-
 export function contextId(sid: string, authority: EnvoyContextAuthority): string {
   refuseIllFormed(authority.projects);
-  const unique = [...new Set(authority.projects)]
-    .map((project) => ({ project, bytes: textBytes(project) }))
-    .sort((left, right) => compareBytes(left.bytes, right.bytes))
-    .map(({ project }) => project);
+  const unique = [...new Set(authority.projects)].sort(compareUtf8);
   return sha256Hex(
     contextText(sid, {
       scope: authority.scope,

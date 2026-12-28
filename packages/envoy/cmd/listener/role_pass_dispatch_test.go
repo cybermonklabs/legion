@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,7 +106,12 @@ func TestDispatchsEnvelopeIsStoredAsItWasSent(t *testing.T) {
 func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
-	kept := passEvent(passRole)
+	hoursOld := func(role string) contracts.Envelope {
+		item := passEvent(role)
+		item.IssuedAt -= (3 * time.Hour).Milliseconds()
+		return item
+	}
+	kept := hoursOld(passRole)
 	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(passRole), kept, bus.KeptAttemptMsgID(kept.DedupeKey, passRole, 1)); err != nil {
 		t.Fatalf("keep the event as Dispatch's outbox does: %v", err)
 	}
@@ -114,7 +120,7 @@ func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 
 	const heldRole = "legion-infra-infra-10-reviewer"
 	rig.claimed(t, passHolder, heldRole, "INFRA")
-	forwarded := passEvent(heldRole)
+	forwarded := hoursOld(heldRole)
 	sent, subject := forwarded, contracts.LegacyAgentSubject(passHolder)
 	sent.DedupeKey = contracts.RoleForwardDedupeKey(forwarded, passHolder)
 	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), subject, sent, bus.ForwardMsgID(sent.DedupeKey, subject)); err != nil {
@@ -122,6 +128,9 @@ func TestACopyThatDispatchStoredItselfIsNotStoredAgain(t *testing.T) {
 	}
 	rig.send(t, passOf(t, passDispatch(), forwarded)).requireOwnRepeat(t, "the forwarded event", forwarded.EventID)
 	rig.one(t, subject)
+	if again := rig.keptCopies(t, heldRole); len(again) != 0 {
+		t.Fatalf("the listener stored the forwarded event again, on the role's kept lane: %+v", again)
+	}
 }
 
 func TestAnEventUnderAMentionsKeyIsAnsweredWithTheMentionThatIsStored(t *testing.T) {
@@ -252,12 +261,14 @@ func TestAnEnvelopeThatIsNeitherAPostNorAnEventOfDispatchsIsRefused(t *testing.T
 	t.Parallel()
 	rig := newPassRig(t)
 	post, event := passPost(passRole), passEvent(passRole)
-	eventUnderAPostsKey, postUnderAnEventsKey, agents, marked := event, post, event, event
+	eventUnderAPostsKey, postUnderAnEventsKey, agents, marked, badPost, words := event, post, event, event, event, event
 	eventUnderAPostsKey.DedupeKey, postUnderAnEventsKey.DedupeKey = post.DedupeKey, event.DedupeKey
 	agents.Source, marked.Role = "agent", passRole
+	badPost.SourceEventID, words.SourceEventID = "dispatch-post:bad", "an event"
 	for name, item := range map[string]contracts.Envelope{
 		"an event under a post's key": eventUnderAPostsKey, "a post under an event's key": postUnderAnEventsKey,
 		"an agent's message": agents, "a role-marked message": marked,
+		"an event named as a post that is none": badPost, "an event named by words": words,
 	} {
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, name+", from Dispatch", http.StatusBadRequest)
 	}
@@ -393,7 +404,7 @@ func TestALaterAttemptIsKeptUnderItsOwnID(t *testing.T) {
 	rig.send(t, request).require(t, "a session's attempt", http.StatusBadRequest)
 }
 
-func (r *passRig) claimedBeforeTheKeep(t *testing.T) (claim func()) {
+func (r *passRig) claimedBeforeTheKeep(t *testing.T, then ...func()) (claim func()) {
 	t.Helper()
 	keeping, claimed := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -412,6 +423,9 @@ func (r *passRig) claimedBeforeTheKeep(t *testing.T) (claim func()) {
 	return func() {
 		testwait.Receive(t, "the event's keep, after the lookup found no holder", keeping)
 		r.claimed(t, passHolder, passRole, "INFRA")
+		for _, act := range then {
+			act()
+		}
 		release()
 	}
 }
@@ -487,4 +501,96 @@ func TestAKeptEventWhoseHandOverOutlastsItsWaitIsAnsweredMaybeStored(t *testing.
 	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 	rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the event again", item.EventID)
 	rig.one(t, contracts.LegacyAgentSubject(passHolder))
+}
+
+type bucketOfTwoClaims struct {
+	natsgo.KeyValue
+	claims [2]natsgo.KeyValueEntry
+	reads  *atomic.Int64
+}
+
+func (kv bucketOfTwoClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return kv.claims[kv.reads.Add(1)%2], nil
+}
+
+func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
+	t.Parallel()
+	storedClaim := func(t *testing.T, bucket natsgo.KeyValue) natsgo.KeyValueEntry {
+		t.Helper()
+		keys, err := bucket.Keys()
+		if err != nil || len(keys) != 1 {
+			t.Fatalf("the claims' bucket holds the keys %v (%v), want the role's alone", keys, err)
+		}
+		claim, err := bucket.Get(keys[0])
+		if err != nil {
+			t.Fatalf("read the role's claim: %v", err)
+		}
+		return claim
+	}
+	for _, row := range []struct {
+		name, holder, line string
+		unsettle           func(t *testing.T, rig *passRig, bucket natsgo.KeyValue)
+	}{
+		{"no read of the claim succeeds", passHolder, "listener kept role drain left the lane to the role's next claim",
+			func(t *testing.T, rig *passRig, _ natsgo.KeyValue) { failRoleClaimReads(t, rig.deps.registry) }},
+		{"each read of the claim names another holder than the last", passOther, "listener kept role drain left the lane: the role's claim no longer names its holder",
+			func(t *testing.T, rig *passRig, bucket natsgo.KeyValue) {
+				first := storedClaim(t, bucket)
+				rig.released(t, passHolder, passRole)
+				rig.claimed(t, passOther, passRole, "INFRA")
+				setRegistryRoleKV(t, rig.deps.registry, bucketOfTwoClaims{KeyValue: bucket,
+					claims: [2]natsgo.KeyValueEntry{storedClaim(t, bucket), first}, reads: &atomic.Int64{}})
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			delivery := *rig.deps.delivery
+			delivery.clock = clocktest.New(time.Now())
+			rig.deps.delivery = &delivery
+			bucket := registryRoleKV(t, rig.deps.registry)
+			claim := rig.claimedBeforeTheKeep(t, func() { row.unsettle(t, rig, bucket) })
+			item := passEvent(passRole)
+			answered := rig.start(t, passOf(t, passDispatch(), item))
+			claim()
+			answer := receivePassed(t, "the event", answered).require(t, "the event", http.StatusServiceUnavailable)
+			if answer.refusal.Code != listenerwire.CodeMaybeStored {
+				t.Fatalf("the event was answered %s, want the code %s", answer.body, listenerwire.CodeMaybeStored)
+			}
+			if !strings.Contains(rig.harness.logs.String(), row.line) {
+				t.Fatalf("the listener did not log %q, so the row proves another end of the hand-over", row.line)
+			}
+			rig.one(t, bus.KeptRoleSubject(passRole))
+			setRegistryRoleKV(t, rig.deps.registry, bucket)
+			rig.send(t, passOf(t, passDispatch(), item)).requireOwnRepeat(t, "the event again", item.EventID)
+			rig.one(t, contracts.LegacyAgentSubject(row.holder))
+		})
+	}
+}
+
+func TestAPostHandedOverAgainGoesPastItsWithdrawnForward(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	const a, b, role = "ses_pass_late_a", "ses_pass_late_b", "pass-late"
+	const message = "a post whose late forward was withdrawn"
+	post := passPost(role)
+	post.PayloadSummary = message
+	asDispatch := http.NewServeMux()
+	asDispatch.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		rig.mux.ServeHTTP(w, r.WithContext(withVerifiedPrincipal(r.Context(), rigDispatchPrincipal)))
+	})
+	withdrawn := withdrawLateForwardOf(t, rig, asDispatch, routedBody(t, post, map[string]any{"dispatch_post": deliveredPost}), a, b, role, message)
+	back := comeBack(t, rig, a, role, message, withdrawn.seq, true)
+
+	met := metrics.New()
+	pass := newRolePass(rig.deps, newRolePassGauge(met), newListenerRequests(met), rig.cfg().logger)
+	answer := &passedAnswer{header: http.Header{}}
+	pass.publish(answer, encodedPass(t, passOf(t, passDispatch(), post)), rig.deps.clk().Now())
+	read, err := readPassed(answer.status, 0, answer.body.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	read.require(t, "the post handed over again", http.StatusOK).requireOwnRepeat(t, "the post handed over again", withdrawn.eventID)
+	heardOnce(t, back, a+", after the hand-over", message, withdrawn.eventID)
 }

@@ -75,6 +75,10 @@ const (
 	LegacySessionIDMaxBytes   = 253
 )
 
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = 3997
+
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
 // Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives

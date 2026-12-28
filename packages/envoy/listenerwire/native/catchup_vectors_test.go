@@ -88,7 +88,6 @@ func checkCatchupFrame(t *testing.T, v catchupFrameVector) native.Frame {
 	t.Helper()
 	in := v.Input
 	built, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind: native.FrameKindCatchup,
 		Stored: native.StoredCopy{
 			Subject: in.Stored.Subject, Sequence: in.Stored.Sequence,
 			StoredAt: time.Unix(0, in.Stored.StoredAtNs), Headers: headersOf(in.Stored.Headers).Map(),
@@ -162,9 +161,8 @@ type inheritedReadVectors struct {
 	Acceptance []struct {
 		Name    string `json:"name"`
 		Context struct {
-			Session       string   `json:"session"`
-			RoleMailboxes []string `json:"role_mailboxes"`
-			Pending       *struct {
+			Session string `json:"session"`
+			Pending *struct {
 				Kind    string   `json:"kind"`
 				Request string   `json:"request"`
 				Covered []string `json:"covered"`
@@ -391,7 +389,7 @@ func inheritedReadPageCountsItsNext(t *testing.T) {
 func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 	var vectors inheritedReadVectors
 	readVectors(t, "inherited-read", &vectors)
-	atLeast(t, "acceptance cases", len(vectors.Acceptance), 13)
+	atLeast(t, "acceptance cases", len(vectors.Acceptance), 10)
 	for _, v := range vectors.Acceptance {
 		t.Run(v.Name, func(t *testing.T) {
 			frame, err := native.DecodeFrame(headersOf(v.Headers).Map(), nil)
@@ -402,17 +400,17 @@ func TestInheritedReadFrameAcceptanceVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := native.FrameAcceptanceContext{Session: v.Context.Session, RoleMailboxes: v.Context.RoleMailboxes}
+			c := native.FrameAcceptanceContext{Session: v.Context.Session}
 			if p := v.Context.Pending; p != nil {
 				c.Pending = &native.PendingCatchupRequest{Kind: p.Kind, Request: p.Request, Covered: p.Covered}
 			}
 			if got := native.AcceptFrameMailbox(frame, c); got != v.Accepted {
 				t.Fatalf("frame acceptance = %t, want %t", got, v.Accepted)
 			}
-			if v.Accepted && frame.Mailbox == native.MailboxKindSession && frame.MailboxSession != c.Session {
-				frame.Kind = native.FrameKindRole
+			if v.Accepted && frame.MailboxSession != c.Session {
+				frame.Kind = native.FrameKindRepublished
 				if native.AcceptFrameMailbox(frame, c) {
-					t.Fatal("a role frame takes a foreign session mailbox")
+					t.Fatal("a republished frame takes a foreign session mailbox")
 				}
 			}
 		})

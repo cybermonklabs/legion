@@ -53,15 +53,6 @@ const (
 var roleDeliveryModes = []string{RoleDeliveryOrdinary, RoleDeliveryConnectedOnly}
 
 const (
-	RoleHolderLive         = "live"
-	RoleHolderUnresponsive = "unresponsive"
-	RoleHolderGone         = "gone"
-)
-
-// roleHolderStates is every word, in ROLE_HOLDER_STATES's order.
-var roleHolderStates = []string{RoleHolderLive, RoleHolderUnresponsive, RoleHolderGone}
-
-const (
 	RoleSendOutcomeDelivered   = "delivered"
 	RoleSendOutcomeStored      = "stored"
 	RoleSendOutcomeRefused     = "refused"

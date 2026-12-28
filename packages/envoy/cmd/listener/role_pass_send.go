@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -112,10 +115,10 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		return request, nil, nil
 	}
 	vouched := &vouchedSend{envelope: envelope, attempt: 1}
-	switch bus.ClassifyKeptCopy(envelope) {
-	case bus.KeptCopyOutbox:
+	switch kind := bus.ClassifyKeptCopy(envelope); {
+	case kind == bus.KeptCopyOutbox && namesDispatchEvent(envelope):
 		request.Handoff = new(false)
-	case bus.KeptCopyDispatchDelivery:
+	case kind == bus.KeptCopyDispatchDelivery:
 	default:
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
@@ -128,6 +131,11 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		}
 	}
 	return request, vouched, nil
+}
+
+func namesDispatchEvent(envelope contracts.Envelope) bool {
+	_, err := strconv.ParseUint(envelope.SourceEventID, 10, 63)
+	return err == nil
 }
 
 func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequest, error) {
@@ -160,28 +168,32 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 }
 
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
-	keep := bus.ForwardKeep(s.item.Topic, s.retention)
+	retention := bus.ForwardKeep(s.item.Topic, s.retention)
 	if s.vouched == nil {
-		return keepForNextHolder(*s.d.delivery, s.role, s.item, keep)
+		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
 	}
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {
 		return keptRoleCopy{}, err
 	}
-	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), keep)
+	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
-	ended := make(chan error, 1)
+	ended := make(chan bool, 1)
 	if !startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-		ended <- errors.Join(drainKeptRoleReported(ctx, cfg, role), ctx.Err())
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
+		defer cancel()
+		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now)
+		reportKeptRoleDrain(cfg, role, err)
+		ended <- err == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
 	}) {
 		return false
 	}
 	wait, cancel := cfg.clk().WithTimeout(context.Background(), keptHandOverWait)
 	defer cancel()
 	select {
-	case err := <-ended:
-		return err == nil
+	case settled := <-ended:
+		return settled
 	case <-wait.Done():
 		return false
 	}

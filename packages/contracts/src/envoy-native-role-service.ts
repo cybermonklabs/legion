@@ -3,6 +3,7 @@ import { decodeEnvelope } from "./envelope";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { MARK_PROJECTS_MAX } from "./envoy-native-marks";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
+import { ROLE_HOLDER_STATES, type RoleHolderState } from "./envoy-native-roles";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
   ENVOY_INBOX_ROOT,
@@ -41,8 +42,6 @@ export const ROLE_SCOPE_KINDS = ["named", "person", "public", "none", "results",
 export type RoleScopeKind = (typeof ROLE_SCOPE_KINDS)[number];
 export const ROLE_DELIVERY_MODES = ["ordinary", "connected_only"] as const;
 export type RoleDeliveryMode = (typeof ROLE_DELIVERY_MODES)[number];
-export const ROLE_HOLDER_STATES = ["live", "unresponsive", "gone"] as const;
-export type RoleHolderState = (typeof ROLE_HOLDER_STATES)[number];
 export const ROLE_SEND_OUTCOMES = [
   "delivered",
   "stored",

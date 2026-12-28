@@ -41,14 +41,15 @@ body: |-
   `envoy-transfer-key-v1`, the session id and the transfer id (`envoyTransferTkey`) and `<topic>`
   the subject's topic digest;
   `src/envoy-native-catchup.ts` encodes and decodes inherited-read progress reports, the tail
-  check's predecessor-mail flag, and inherited-read requests and paged answers. `buildInheritedReadAnswer` uses the stored-read page budget
+  check's predecessor-mail flag, and inherited-read requests and paged answers.
+  `buildInheritedReadAnswer` uses the stored-read page budget
   and names the first predecessor left out; `acceptFrameMailbox` allows another session's mailbox
   only in a catch-up frame of the pending inherited read that covered it. Decoded session frames
   expose `mailbox_session` and `mailbox_context`. The tail answer's `restored_through` piece
   (`decodeRestoredThrough`, `encodeRestoredThrough`) accepts an absent field for an unrestored
   identity and refuses a value above the answer's tail;
   `src/envoy-native-digest.ts` computes the publication digest
-  over a kinded publication id (a `Nats-Msg-Id` or a stream position), the gap digests, the copy id,
+  over a kinded publication id (a `Nats-Msg-Id` or a stream position), the copy id,
   the fan-out marker id's digest and the digest a key names its texts by (`textDigest`);
   `src/envoy-native-frames.ts` builds the copy header with its
   `Envoy-Session-Contexts`, the fan-out marker header with the marker's id
@@ -59,7 +60,7 @@ body: |-
   and service-frame bounds as functions of the context cap and the stage budgets, with
   `NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES`, 87,197 bytes, the least source limit of
   ENVOY_NOTIFICATIONS, which admits a sourced head of 82,589 bytes under a 4,608-byte header
-  block, its subject not counted; `src/envoy-native-context-records.ts` builds the keys of a
+  block, its subject not counted; and `src/envoy-native-context-records.ts` builds the keys of a
   context's records in `envoy_context_records` and their subjects (the head key `h.<sid>.<ctx>`,
   as long as its head subject, the sync key `h.sync`, and `<ckey>.topic.<topic>`,
   `<ckey>.authority.<n>` and `<ckey>.staged.<change>.<n>`, where `<ckey>` is the length-prefixed

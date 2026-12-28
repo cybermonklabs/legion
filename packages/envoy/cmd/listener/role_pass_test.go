@@ -661,7 +661,7 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 func TestAHandOverFromAPushConsumerIsIgnored(t *testing.T) {
 	t.Parallel()
 	rig := newPassRig(t)
-	request := encodedPass(t, passOf(t, passDispatch(), passEnvelope(passRole, "dispatch", "", "dispatch-"+id.New(), "through a push consumer")))
+	request := encodedPass(t, passOf(t, passDispatch(), passEvent(passRole)))
 	js := rig.harness.client.JS()
 	const lane = "notifications.team.pass-forgery"
 	if _, err := js.Publish(lane, request); err != nil {
@@ -879,7 +879,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		rig.loseAKeepsAck(t)
 		exceptions := exceptionProbe(t, rig.harness.client)
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept, and not acknowledged"))
-		rig.requireMaybeStored(t, "the send", request, rig.send(t, request))
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeBusUnavailable, sendDeliveryFailed)
 		stored := rig.one(t, bus.KeptRoleSubject(passRole))
 		if _, err := exceptions.NextMsg(100 * time.Millisecond); !errors.Is(err, natsgo.ErrTimeout) {
 			t.Fatalf("the send raised an exception that says it reached nobody (%v)", err)
@@ -914,10 +914,33 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 				rig.claimed(t, row.next, passRole, "INFRA")
 			}
 			release()
-			rig.requireMaybeStored(t, "the send", row.request, receivePassed(t, "the send", answered))
+			rig.requireMaybeStored(t, "the send", row.request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
 			rig.one(t, contracts.LegacyAgentSubject(passHolder))
 		})
 	}
+	t.Run("a forward, and the next holder has another sender's message under the id", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		key := "shared-" + id.New()
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		rig.send(t, passOf(t, passSession(passOther, "INFRA"), passEnvelope(passRole, "agent", passOther, key, "the first sender's words"))).
+			require(t, "the first sender's send", http.StatusOK)
+		rig.logsRead = rig.harness.logs.Len()
+		rig.released(t, passHolder, passRole)
+		const next = "ses_pass_next"
+		rig.claimed(t, next, passRole, "INFRA")
+		stored, release := rig.loseAForwardsAck(t)
+		request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, key, "the second sender's words"))
+		answered := rig.start(t, request)
+		testwait.Receive(t, "the forward that is stored", stored)
+		rig.released(t, next, passRole)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		release()
+		rig.requireMaybeStored(t, "the send", request, receivePassed(t, "the send", answered), outcomeBusUnavailable, sendDeliveryFailed)
+		if held := rig.one(t, contracts.LegacyAgentSubject(next)); held.PayloadSummary != "the second sender's words" {
+			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", next, held.PayloadSummary)
+		}
+	})
 	t.Run("a forward that the stream holds already and nobody can read", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
@@ -928,7 +951,7 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		}
 		rig.deps.delivery = &delivery
 		request := passOf(t, passSession(passSender, "INFRA"), words("held already"))
-		rig.requireMaybeStored(t, "the send", request, rig.send(t, request))
+		rig.requireMaybeStored(t, "the send", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
 	})
 	t.Run("control: a keep that went nowhere", func(t *testing.T) {
 		t.Parallel()
@@ -953,5 +976,38 @@ func TestASessionsHandOverIsReadByItsExactlyNamedMembers(t *testing.T) {
 	rig.send(t, request).require(t, "the send", http.StatusAccepted)
 	if stored := rig.one(t, bus.KeptRoleSubject(passRole)); stored.Source != "agent" || stored.PayloadSummary != "an agent's words" {
 		t.Fatalf("the stream holds source %q and summary %q, want the ones under the exact names", stored.Source, stored.PayloadSummary)
+	}
+}
+
+func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller native.VerifiedDelegatedCaller
+		item   contracts.Envelope
+	}{
+		{"a session's message", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "origin-"+id.New(), "from a session")},
+		{"Dispatch's post", passDispatch(), passPost(passRole)},
+		{"Dispatch's event", passDispatch(), passEvent(passRole)},
+	} {
+		for _, held := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, held %t", row.name, held), func(t *testing.T) {
+				t.Parallel()
+				rig := newPassRig(t)
+				subject, status := bus.KeptRoleSubject(passRole), http.StatusAccepted
+				if held {
+					subject, status = contracts.LegacyAgentSubject(passHolder), http.StatusOK
+					rig.claimed(t, passHolder, passRole, "INFRA")
+				}
+				rig.send(t, passOf(t, row.caller, row.item)).require(t, "the hand-over", status)
+				stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
+				if err != nil || len(stored) != 1 {
+					t.Fatalf("%s holds %d copies (%v), want 1", subject, len(stored), err)
+				}
+				if origin := stored[0].Keep.Origin; origin != row.item.Topic {
+					t.Fatalf("the copy on %s names the origin %q, want %q", subject, origin, row.item.Topic)
+				}
+			})
+		}
 	}
 }

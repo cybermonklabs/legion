@@ -2,7 +2,7 @@ kind: Added
 body: |-
   `RoleDeadLetterSubject` builds a role's dead letters, `notifications.envoy.deadletter.r.<project>.<role>`
   (`RoleDeadLetterPrefix`), under `RoleMailboxSubject`'s grammar. A role-form `DeadLetter` carries
-  the holder pair of the refusal (`DeadLetterHolder`), `DeadLetterIdentity` of a role-form record is
+  the role's holder at the refusal and its epoch (`DeadLetterHolder`), `DeadLetterIdentity` of a role-form record is
   its mailbox stream identity, mailbox subject and sequence, and `DecodeDeadLetter` and
   `EncodeDeadLetter` refuse a recipient that `RoleDeadLetterSubject` refuses.
   `CatchupVisibilitySubject`, `notifications.envoy.catchup.visibility`, and

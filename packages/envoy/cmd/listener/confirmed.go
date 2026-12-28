@@ -230,6 +230,9 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
 		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
 			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+		if s.record.turned {
+			s.settle(sendDeliveryFailed)
+		}
 		return
 	}
 	keepable := s.keep && roleKeepable(result)
@@ -272,7 +275,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, s.role) {
-				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and the hand-over of the role's kept lane did not end within %s",
+				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return
 			}

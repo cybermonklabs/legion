@@ -89,18 +89,12 @@ func (e *Engine) nudge(ctx context.Context, f rolelease.Facts, mail []rolelease.
 	return e.wakeRole(ctx, *n, f.Now)
 }
 
-type rolePush struct {
-	Protocol    int    `json:"protocol"`
-	Role        string `json:"role"`
-	HolderEpoch uint64 `json:"holder_epoch"`
-}
-
 func (e *Engine) push(ctx context.Context, n rolelease.Nudge) error {
 	subject, err := native.SessionLiveSubject(n.Session, n.Context)
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(rolePush{Protocol: native.RoleCallProtocol, Role: n.Role.Name, HolderEpoch: n.Epoch})
+	body, err := native.EncodeRolePush(native.RolePush{Role: n.Role.Name, HolderEpoch: n.Epoch})
 	if err != nil {
 		return err
 	}
