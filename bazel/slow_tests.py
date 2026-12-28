@@ -862,8 +862,11 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
                             f"time ({WHOLE}) moves only from another such row")
         elif case == TARGET:
-            old, kept, dest = before.get(test_before.get(origin[0])), test_now.get(origin[0]), test_now.get(path_of(label))
-            if old is None or not above(old) or (kept is not None and above(now[kept])):
+            # The source is the base graph's test at the row's source path. It is kept only when that label
+            # is still in the head graph: a test moved to another package at the same path is the destination.
+            source_test, dest = test_before.get(origin[0]), test_now.get(path_of(label))
+            old = before.get(source_test)
+            if old is None or not above(old) or (source_test in now and above(now[source_test])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "
                                 "at the change base that this change removes or cuts")
             elif dest is not None and (SIZES.index(now[dest][0]) > SIZES.index(old[0]) or now[dest][2] > old[2]):

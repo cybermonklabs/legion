@@ -1208,7 +1208,20 @@ class Limits(unittest.TestCase):
                 ("source kept above, in the other spelling", [keep, rule("//pkg/old:slow", "small", "eternal"),
                                                               rule("//pkg:second", "small", "eternal")],
                  [keep, rule("//pkg/old:slow", "small", "eternal")], "//pkg:second\t-\t-\tmoved from //pkg:old/slow\n",
-                 "", "which is no test above 60 s at the change base that this change removes or cuts")):
+                 "", "which is no test above 60 s at the change base that this change removes or cuts"),
+                # A package move keeps the report path: the base's test is gone, and the head's is the destination.
+                ("package move at one path", [keep, rule("//pkg/sub:second", "small", "eternal")],
+                 [keep, rule("//pkg:sub/second", "small", "eternal")], "//pkg/sub:second\t-\t-\tmoved from //pkg:sub/second\n",
+                 "", None),
+                ("package move at one path, back", [keep, rule("//pkg:sub/second", "small", "eternal")],
+                 [keep, rule("//pkg/sub:second", "small", "eternal")], "//pkg:sub/second\t-\t-\tmoved from //pkg/sub:second\n",
+                 "", None),
+                ("package move at one path, above its source", [keep, rule("//pkg/sub:second", "medium", "eternal")],
+                 [keep, rule("//pkg:sub/second", "small", "eternal")], "//pkg/sub:second\t-\t-\tmoved from //pkg:sub/second\n",
+                 "", "//pkg/sub:second (medium, 4300 s) is above //pkg:sub/second (small, 4300 s)"),
+                ("an unchanged test moves its limit to itself", [keep, old], [keep, old],
+                 "//pkg:old_slow\t-\t-\tmoved from //pkg:old_slow\n", "",
+                 "which is no test above 60 s at the change base that this change removes or cuts")):
             with self.subTest(name):
                 problems = self.check(head_rules, base_rules, {ROWS_FILE: LISTED + head_rows},
                                       {ROWS_FILE: LISTED + base_rows})
