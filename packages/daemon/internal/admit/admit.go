@@ -513,9 +513,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		released, err := a.applyOwedPass(ctx, tx, owed)
 		return released, nil, err
 	}
-	if adoption, ok := fact.(intake.ChildAdoption); ok {
-		return a.adoptChildren(ctx, tx, adoption)
-	}
 	if position, ok := fact.(intake.DispatchConsumerPosition); ok {
 		released, err := a.release(ctx, tx, position)
 		return released, nil, err

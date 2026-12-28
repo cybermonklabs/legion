@@ -119,8 +119,8 @@ func TestTaskPlanReviewReportRequiresItsBoundCommit(t *testing.T) {
 			wantStatus(t, "refuse a configured reviewer's report without the reviewed commit",
 				f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 			facts.Commit = lifecycleNextHead
-			wantStatus(t, "refuse a configured reviewer's report for a different head",
-				f.submit(t, attempt, binding, worker, facts), http.StatusConflict)
+			// A current checker that names another commit is an input error (taskReportDecision).
+			requireRefused(t, f.submit(t, attempt, binding, worker, facts), http.StatusBadRequest, "RUN_REPORT_INPUT")
 			facts.Commit = taskWorkflowHead
 			receipt := f.reportFor(t, attempt, binding, worker, facts)
 			audit := taskAttemptIn(t, f.workflow(t), attempt)

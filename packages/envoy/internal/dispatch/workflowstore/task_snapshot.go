@@ -1608,6 +1608,7 @@ func (w *TaskWorkflow) derive() {
 			}
 		}
 	}
+	unfinished := w.currentChangeUnfinished()
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if w.deriveGeneratedTaskSlot(slot) {
@@ -1628,7 +1629,8 @@ func (w *TaskWorkflow) derive() {
 			if task.TaskKey() == slot.Key {
 				slot.Role = task.Role
 			}
-			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task)
+			slot.Ready = w.Open && slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && w.ReadyToTake(slot, *task) &&
+				(w.FixesDefect(slot) == "" || !unfinished)
 		}
 	}
 }
@@ -1637,6 +1639,30 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.TeamRun = held.TeamRun
 	slot.LaunchReady = w.LaunchAllowed(held)
 	slot.ReleaseRequired = w.RevokedByFold(held)
+}
+
+// currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
+// change does not start while any current task is unfinished, including a waiting task). The next
+// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
+// A current task is finished once it is cancelled or closed, its pass stands, or its work is delivered.
+func (w *TaskWorkflow) currentChangeUnfinished() bool {
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled || slot.ClosedAt != nil || w.FixesDefect(slot) != "" {
+			continue
+		}
+		if _, generated := generatedTaskOf(slot.Key); generated {
+			continue
+		}
+		task := w.PlanTask(slot.ID)
+		if task == nil || task.TaskKey() != slot.Key || task.Role == "retro" {
+			continue
+		}
+		if a := w.TaskResultAttempt(slot); a == nil || !a.PassStands && !a.Delivered {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {

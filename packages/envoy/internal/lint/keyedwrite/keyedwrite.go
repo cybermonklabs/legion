@@ -148,7 +148,7 @@ var WritingSQLFunctions = []string{
 	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe",
-	"check_scope_owe_applicability", "check_scope_owe_document_version", "check_scope_owe_head",
+	"check_scope_owe_applicability", "check_scope_owe_document_version", "check_scope_owe_former_head", "check_scope_owe_head",
 	"check_scope_owe_issue", "check_scope_owe_link", "check_scope_owe_pull", "check_scope_owe_repo_window",
 	"check_scope_owe_window_repository", "check_states_owe",
 	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",

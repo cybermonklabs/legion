@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -563,6 +564,16 @@ func (r *stepRecordsRig) token(role claim.Role) claim.Token {
 func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
+	if role != claim.RoleArchitect {
+		for _, step := range r.cfg.Projects[r.cfg.Project].RunsByDefault() {
+			if step.Role == string(role) {
+				task := dispatch.WorkflowTask{ID: step.Role, Role: step.Role, Agent: step.Key}
+				agent := taskAgentKey(dispatch.WorkflowSnapshot{}, dispatch.WorkflowAttempt{TaskKey: importedTaskKey(task), Definition: task})
+				token, err = claim.AgentToken(r.project, issue, claim.Agent(agent))
+				break
+			}
+		}
+	}
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1330,13 +1341,23 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	var err error
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
-		return applied > before
+		return applied > before || c.tookTaskLaunch(prompt.DeliveryID)
 	}) {
-		c.r.t.Fatalf("the daemon applied no fact that %s took delivery %s within %s of the turn's start", c.token, prompt.DeliveryID, stepRecordsWait)
+		c.r.t.Fatalf("the daemon applied no fact and stored no task launch confirmation that %s took delivery %s within %s of the turn's start",
+			c.token, prompt.DeliveryID, stepRecordsWait)
 	}
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+func (c *stepClaimant) tookTaskLaunch(delivery string) bool {
+	stored, found, err := c.r.st.ReadClaim(context.Background(), c.token)
+	if err != nil || !found {
+		return false
+	}
+	p := stored.Pending
+	return p != nil && p.ID == delivery && p.TaskLaunch != nil && !p.ConfirmedAt.IsZero()
 }
 
 func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {

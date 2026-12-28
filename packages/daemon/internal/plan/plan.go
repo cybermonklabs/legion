@@ -428,7 +428,7 @@ func CanMoveBack(from, to phase.Phase) bool {
 	case phase.Implementing:
 		return to == phase.Planning || to == phase.Implementing || to == phase.Step
 	case phase.Planning, phase.Testing, phase.Reviewing, phase.Accepting:
-		return from != to
+		return from != to || phase.IsMovePair(from, to)
 	case phase.Step, phase.Retro, phase.Merging:
 		return true
 	default:

@@ -245,6 +245,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			err = q.applyTaskChildResult(ctx, snapshot, hint)
 		case hint.Lifecycle && !resumed:
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint)
+		case !hint.Lifecycle && taskSnapshotStops(snapshot):
+			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
+			err = q.recoverTaskStopFromRead(ctx, snapshot)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -292,6 +295,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	if err := q.applyTriageLabel(ctx, hint); err != nil {
+		return errors.Join(err, foldErr)
+	}
+	if err := q.applyApprovalHandover(ctx, hint); err != nil {
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
@@ -1081,12 +1087,15 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue, recovered bool) (bool, error) {
 	parked := dispatch.Parked(snapshot.Status) || snapshot.Status == "triage"
 	stop := taskLifecycleStops(snapshot, change)
-	resume := change.Resumed && !parked
+	ownResume, err := q.sessionResumesOwnStop(ctx, snapshot, change)
+	if err != nil {
+		return false, err
+	}
+	resume := (change.Resumed || ownResume) && !parked
 	// The daemon's own todo names no person in its event. It resumes a stop only as the write a
 	// person asked for, which the apply transaction's own-write attribution settles.
 	asked := false
 	if snapshot.Open && !stop && !resume && change.OwnTodo && !parked {
-		var err error
 		if asked, err = q.personMayHaveAskedTodo(ctx, fact); err != nil {
 			return false, err
 		}
@@ -1117,7 +1126,6 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
 	event := intake.DispatchEventID(hint.Event)
-	var err error
 	var targets, walked, joined []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
@@ -1193,13 +1201,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if marking, _, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
 				return err
 			}
-			changed, err = records.MarkStopped(ctx, tx, marking, hint.Issue)
+			changed, err = records.MarkStoppedBy(ctx, tx, marking, hint.Issue, change.Actor)
 			if err == nil && fact.Seq > 0 {
 				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
 			}
 			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
 				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
 			}
+		} else if resumeStopped && ownResume && !change.Resumed {
+			// A session's todo clears only the stop that session made on that child itself (R35, R36).
+			changed, err = records.ResumeOwnStop(ctx, tx, hint.Issue, change.Actor)
 		} else if resumeStopped {
 			issue, _ := settled.(intake.DispatchIssue)
 			// Own-write attribution has settled the fact: only the write a person asked for clears the stop.
@@ -1263,7 +1274,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", event, fact, handlers...); err != nil {
+	source := "dispatch"
+	if hint.Event == 0 {
+		// A stop taken from a read of current facts has no Dispatch event: it is applied once per
+		// issue revision it read.
+		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
+	}
+	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
 		if errors.Is(err, errTaskStopOutdated) {
 			q.work.log.Info("issue worker: a stop older than the issue's current run leaves that run", "issue", hint.Issue,
 				"seq", fact.Seq, "event_id", event)
@@ -1317,6 +1334,122 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 		newest := askers[len(askers)-1]
 		return newest.Person != "" && newest.Status == "todo", nil
 	})
+}
+
+// sessionResumesOwnStop reports whether a session's todo on a child clears a stop: only the stop that
+// session made on that child itself (R35). It clears no stop that reached the child from above it,
+// and none a person, the controller or a read of Dispatch made (R36).
+func (q *taskIssueQueue) sessionResumesOwnStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, change intake.TaskIssueLifecycle) (bool, error) {
+	if !change.SessionResume || !snapshot.Open || snapshot.Parent == nil {
+		return false, nil
+	}
+	return store.ReadOnly(ctx, q.work.pool, "read the stop a session's todo may clear", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		by, actor, err := q.work.records.IssueStop(ctx, tx, snapshot.Issue)
+		return by == snapshot.Issue && actor == change.Actor, err
+	})
+}
+
+// taskStopReadSource is the source of a stop the daemon took from a read of Dispatch's current facts.
+const taskStopReadSource = "dispatch-stop-read"
+
+// taskSnapshotStops reports whether the workflow Dispatch shows stops local work: an open issue at a
+// parked status or triage, or without its legion label (R36).
+func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
+	return snapshot.Open && (dispatch.Parked(snapshot.Status) || snapshot.Status == "triage" || !snapshot.Labeled)
+}
+
+// recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
+// was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
+// the issue and its open descendants as the delivered event would have (recoverTaskStop).
+func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	local, err := q.recordedForStop(ctx, snapshot.Issue)
+	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
+		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
+		return err
+	}
+	issue, err := q.work.dispatch.IssueRow(ctx, snapshot.Issue)
+	if err != nil {
+		return err
+	}
+	if issue.Key != snapshot.Issue || issue.LastSeq != snapshot.Revision || issue.Status != snapshot.Status || issue.HandedOver != snapshot.Labeled {
+		return fmt.Errorf("Dispatch shows %s at revision %d with status %s, not as its workflow at revision %d with status %s; read it again",
+			issue.Key, issue.LastSeq, issue.Status, snapshot.Revision, snapshot.Status)
+	}
+	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue))
+	return err
+}
+
+// recordedForStop reads the issue a recovered stop would stop: one this project records at work, that
+// no stop holds yet. It returns nil for any other.
+func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*record.Issue, error) {
+	local, err := store.ReadOnly(ctx, q.work.pool, "read the issue before taking its stop from a read", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, key)
+	})
+	if err != nil || local == nil || local.Project != q.work.dispatchProject || local.StoppedBy != "" || record.OutOfWorkflow(local.Status) {
+		return nil, err
+	}
+	return local, nil
+}
+
+// recoverTaskStop stops an issue whose stop Dispatch's current facts show and no delivered event
+// applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
+// at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
+// event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
+func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
+	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
+		return false, nil
+	}
+	local, err := q.recordedForStop(ctx, snapshot.Issue)
+	if err != nil || local == nil || !local.Behind(fact.Seq) {
+		return false, err
+	}
+	change := intake.TaskIssueLifecycle{Parked: dispatch.Parked(snapshot.Status) || snapshot.Status == "triage",
+		RemovedLabel: local.HandedOver && !snapshot.Labeled && !fact.HandedOver}
+	if !taskLifecycleStops(snapshot, change) {
+		return false, nil
+	}
+	change.Actor = record.StopActorDispatch
+	if change.Parked {
+		change.Actor = stopActorOfRead(snapshot, *local)
+	}
+	hint := intake.IssueHint{Issue: snapshot.Issue, Revision: fact.Seq, Kind: "issue.updated", Lifecycle: true}
+	// The read is Dispatch's issue at the workflow's revision, applied as that revision's fact: an
+	// observed view of a recorded issue applies nothing (intake.settleObserved).
+	fact.Observed, fact.Delivered = false, nil
+	if snapshot.Parent == nil {
+		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, fact.Seq)
+		if err != nil {
+			return false, err
+		}
+		fact.TaskRootHistory = history
+	}
+	if q.work.log != nil {
+		q.work.log.Info("workflow: took a stop from Dispatch's current facts, which no delivered event applied",
+			"issue", snapshot.Issue, "revision", fact.Seq, "status", snapshot.Status, "labeled", snapshot.Labeled, "actor", change.Actor)
+	}
+	if _, err := q.applyTaskLifecycle(ctx, snapshot, hint, change, fact, false); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// stopActorOfRead names who made a stop taken from a read. The workflow names who set the current
+// status, a current fact (R53), when it names a move this record has not seen; the stop keeps that
+// actor, as the delivered event's stop would. Otherwise the read does not say who made the move, and
+// the stop keeps record.StopActorDispatch, which no session can clear: a lost notification must not
+// weaken a person's or the controller's stop (R35, R36).
+func stopActorOfRead(snapshot dispatch.WorkflowSnapshot, local record.Issue) string {
+	if snapshot.People == nil {
+		return record.StopActorDispatch
+	}
+	status := snapshot.People.Status
+	source := status.Changed
+	if status.Value != snapshot.Status || status.IssueRevision != snapshot.Revision || source == nil ||
+		source.Sequence <= local.LastDispatchSeq || source.Sequence > snapshot.Revision {
+		return record.StopActorDispatch
+	}
+	controller := status.WriterRole != nil && *status.WriterRole == record.StopActorController
+	return record.StopActorOf(source.Actor.Kind, source.Actor.ID, controller)
 }
 
 type taskLifecycleWrite func(context.Context, pgx.Tx) error

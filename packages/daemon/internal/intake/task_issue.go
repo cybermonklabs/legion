@@ -66,6 +66,13 @@ type TaskIssueLifecycle struct {
 	// stop holds only what lies beneath the child: that parent may resume the child it parked, which
 	// a mark on the child refuses (rerun_child, CHILD_STOPPED).
 	ParentParked bool
+	// Actor names who made the move (record.StopActorOf): the actor a stop keeps, and the session
+	// whose own stop a session's todo may clear.
+	Actor string
+	// SessionResume is a session's move of the issue to todo. It clears only the stop that session
+	// made on that issue itself (record.ResumeOwnStop), never a person's, the controller's or
+	// another's (R35).
+	SessionResume bool
 }
 
 type taskLifecyclePayload struct {
@@ -457,19 +464,27 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
 	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
+	actor := dispatch.Actor(event.Actor)
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true
+		// Dispatch lets only a person or the project's controller remove the label.
+		change.Actor = record.StopActorOf(actor.Kind, actor.ID, personOf(actor) == "")
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
 		return change, issue, nil
 	}
-	personOrController := personOf(dispatch.Actor(event.Actor)) != "" || payload.StatusRole == "controller"
+	controller := payload.StatusRole == "controller"
+	personOrController := personOf(actor) != "" || controller
+	change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
 	// Dispatch names the managing parent only on the park of the child's active work that it verified
 	// for that parent's proven session (DispatchIssue.ManagingParentPark), a move to backlog.
 	change.ParentParked = issue.ManagingParentPark && payload.Status == "backlog"
-	change.Parked = (personOrController || change.ParentParked) && taskIssueParked(payload.Status)
+	// Dispatch decides who may park an issue, so each park it accepted stops work, a session's too
+	// (R36). The actor it keeps decides who may clear the stop.
+	change.Parked = taskIssueParked(payload.Status)
 	change.Resumed = personOrController && payload.Status == "todo"
+	change.SessionResume = !personOrController && payload.Status == "todo" && record.SessionStop(change.Actor)
 	change.Reopened = change.Resumed && slices.Contains(payload.Changed, "closed_at")
 	change.OwnTodo = event.daemonActor() && payload.Status == "todo"
 	return change, issue, nil

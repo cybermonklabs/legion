@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -128,7 +129,8 @@ func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {
 	r.t.Helper()
 	key := issue.key
 	r.exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ($1, 1, 1, 'owner', $2, $3, now() - interval '4 hours')`, key, "plan-"+key, string(r.tokenOf(key, claim.RoleArchitect)))
+		values ($1, 1, 1, 'owner', $2, $3, now() - interval '4 hours')`, key, uuid.NewSHA1(uuid.NameSpaceURL, []byte("plan-"+key)).String(),
+		string(r.tokenOf(key, claim.RoleArchitect)))
 	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass, rounds, backward_moves)
 		values ($1, 1, 'a', 1, $2, 'running', 'step', 2, 1, 1, '{"reviewing-implementing": 1}')`, key, releaseBeforeTaskText)
 	r.exec(`insert into plan_steps (issue, generation, task, position, role, type)

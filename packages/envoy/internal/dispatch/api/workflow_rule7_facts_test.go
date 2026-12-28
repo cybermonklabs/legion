@@ -118,14 +118,23 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	if before.Admission == nil || !before.Admission.Eligible {
 		t.Fatalf("fixture must begin eligible with both dependencies closed: %+v", before.Admission)
 	}
-	var sequence int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
-		t.Fatal(err)
+	// Each blocker write moves the candidate's eligibility, so Dispatch appends an
+	// issue.eligibility_changed notice to the candidate, which takes its next revision (R68,
+	// events.IssueEligibilityNotices). Each checked write names the revision after the newest one,
+	// so the admission check, not the revision, answers it.
+	readSequence := func() int64 {
+		t.Helper()
+		var sequence int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		return sequence
 	}
 	writeRule7Issue(t, rig, second, map[string]any{"status": "in_progress"})
 	if got := readRule7(t, rig, key); !slices.Equal(got.Admission.BlockedBy, []string{second}) {
 		t.Fatalf("first blocker must remain closed and second must be open: %+v", got.Admission)
 	}
+	sequence := readSequence()
 	var switched bool
 	var switchErr error
 	hook := func(query pgx.TraceQueryStartData) {
@@ -150,6 +159,7 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 	}
 	wantStatus(t, "refuse admission from a mixture of blocker states", response, http.StatusConflict)
 	writeRule7Issue(t, rig, first, map[string]any{"status": "done"})
+	sequence = readSequence()
 	wantStatus(t, "confirm admission after both blockers close",
 		rig.serve(rig.request(t, apiRoute{routeRow: routeRow{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}},
 			tourRequest{As: rig.daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true}}, "")),

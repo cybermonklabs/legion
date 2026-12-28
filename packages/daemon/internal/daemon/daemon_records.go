@@ -32,7 +32,11 @@ func ProjectRecords(project string) record.Store {
 }
 
 func (s projectRecords) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
-	changed, err := s.Store.MarkStopped(ctx, tx, keys, by)
+	return s.MarkStoppedBy(ctx, tx, keys, by, record.StopActorUnnamed)
+}
+
+func (s projectRecords) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
+	changed, err := s.Store.MarkStoppedBy(ctx, tx, keys, by, actor)
 	if err == nil && s.starts != nil {
 		for _, key := range changed {
 			if start, active := s.starts.Load(key); active {

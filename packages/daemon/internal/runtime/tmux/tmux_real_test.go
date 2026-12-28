@@ -1627,11 +1627,14 @@ func TestRealTmuxReconcilesAWindowWhoseReportWasLost(t *testing.T) {
 	ctx := testwait.Context(t)
 	spec := r.spec("LEGION-1", "LEGION-9", claim.RoleReviewer)
 	base := r.rt.run
-	dropped := false
+	crashed := false
 	r.rt.run = func(ctx context.Context, argv []string) (result, error) {
+		if crashed {
+			return result{}, errors.New("the daemon crashed before it read the new-window report")
+		}
 		res, err := base(ctx, argv)
-		if err == nil && !dropped && verb(argv) == "new-window" {
-			dropped = true
+		if err == nil && verb(argv) == "new-window" {
+			crashed = true
 			return res, errors.New("the new-window report was lost")
 		}
 		return res, err

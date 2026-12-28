@@ -48,6 +48,8 @@ type cutWindow struct {
 	bot   bool
 	heads map[string]string
 	peer  string
+	// base is the protected base commit that a GitHub pull_request event names as base.sha.
+	base string
 }
 
 func newCutWindow(t *testing.T, bot bool, before cutPull) (*cutWindow, delivery.TestIntake) {
@@ -59,7 +61,7 @@ func newCutWindow(t *testing.T, bot bool, before cutPull) (*cutWindow, delivery.
 	}
 	base := h.Origin.SHA("main")
 	twenty := h.Commit(base, "the work of #20", map[string]string{"s.txt": "twenty\n"})
-	w := &cutWindow{h: h, bot: bot, heads: map[string]string{
+	w := &cutWindow{h: h, bot: bot, base: base, heads: map[string]string{
 		"x":  twenty,
 		"xb": h.Commit(twenty, "more of the work of #20", map[string]string{"s.txt": "twenty, more\n"}),
 	}}
@@ -146,9 +148,12 @@ func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map
 		"sender":     map[string]any{"login": "alice"},
 		"pull_request": map[string]any{
 			"id": mergewindowtest.PullRequestID(20), "number": 20, "title": p.title, "body": p.body, "html_url": "https://github.com/" + cutRepo + "/pull/20",
-			"user":  map[string]any{"login": "alice"},
-			"head":  map[string]any{"sha": head, "ref": "branch-20", "repo": headRepo},
-			"base":  map[string]any{"ref": baseOf(p), "repo": map[string]any{"id": mergewindowtest.RepositoryID, "full_name": cutRepo}},
+			"user": map[string]any{"login": "alice"},
+			"head": map[string]any{"sha": head, "ref": "branch-20", "repo": headRepo},
+			// GitHub's pull_request event always carries base.sha; the listener passes it on as
+			// base_sha (contracts/normalize.go), and the head row keeps it as its base observation.
+			// An event write without it leaves the row owed a read (ListStalePullRequestHeads).
+			"base":  map[string]any{"ref": baseOf(p), "sha": w.base, "repo": map[string]any{"id": mergewindowtest.RepositoryID, "full_name": cutRepo}},
 			"state": "open", "draft": false, "merged": false, "updated_at": cutAt(e.at).Format(time.RFC3339),
 		},
 	}

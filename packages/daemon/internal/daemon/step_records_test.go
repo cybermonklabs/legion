@@ -274,6 +274,7 @@ func seedPredecessorStepWalk(t *testing.T) *stepRecordsRig {
 				StartedAt: started, Mark: record.RunOpen, StartCommit: stepRecordsHead}
 			if prior.result != "" {
 				run.Mark, run.EndCommit = record.RunEnded, stepRecordsHead
+				run.Session, run.Model = "ses-"+string(prior.role), stepRecordsModel
 			}
 			if err := putLegacyStepRun(ctx, tx, version, branch, run); err != nil {
 				return err

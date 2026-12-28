@@ -537,6 +537,11 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 	if got, want := withoutWorkID(t, planner.owed(t)), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
 		t.Fatalf("the child's planner, its stopped architect's start queued, is told %+v, want %+v", got, want)
 	}
+	// The outbox records the start against the claim as it runs the row (outbox.go, Machine.StartedBy), then finishes
+	// the row. That start is written after the operator's stop, so it lifts the stop (R36).
+	if err := machine.StartedBy(h.ctx, startRow, nil); err != nil {
+		t.Fatalf("record the queued start of the child architect: %v", err)
+	}
 	if _, err := h.store.Pool().Exec(h.ctx, `delete from outbox where id = $1`, startRow); err != nil {
 		t.Fatalf("finish the queued start of the child architect: %v", err)
 	}
