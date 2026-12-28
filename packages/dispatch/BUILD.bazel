@@ -1286,7 +1286,7 @@ e2e_import_closure(
     stack = "real",
 )
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 21
+_MULTIPROCESS_DASHBOARD_SHARDS = 28
 
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
