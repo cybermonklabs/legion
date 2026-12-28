@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  An `edited` pull request envelope at the head and base the intake last read the commits of takes
-  those commit messages and reads none from GitHub.
-time: 2026-12-16T21:29:38Z
-custom:
-  Issue: INFRA-4192

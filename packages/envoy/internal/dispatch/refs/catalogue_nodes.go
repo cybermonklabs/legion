@@ -11,14 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes))
+var _ = declareNodeKind(graphstore.KindLensKind, resolvedKind(loadLensKindNodes).withAccess(everyReader))
 
 func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, graphstore.KindLensKind, "held.id", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4"),
-		graphstore.KindLensKind, ids, graphstore.StateGone, VisibilityArg(who))
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindLensKind, "held", "$4")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load lens_kind nodes: %w", err)
 	}
@@ -40,9 +44,14 @@ func loadLensKindNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	return rows.Err()
 }
 
-var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes))
+var _ = declareNodeKind(graphstore.KindConstraint, authoredKind(loadConstraintNodes).withAccess(storeSourceReadable(graphstore.KindConstraint)))
 
 func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, graphstore.KindConstraint, "held.id", false)
+	if err != nil {
+		return err
+	}
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
@@ -58,8 +67,7 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			order by newest.to_id
 			limit 1
 		) placed on true
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4"),
-		graphstore.KindConstraint, ids, graphstore.StateGone, VisibilityArg(who))
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindConstraint, "held", "$4")+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load constraint nodes: %w", err)
 	}

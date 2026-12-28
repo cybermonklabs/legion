@@ -113,7 +113,6 @@
 ["TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut"]	300
 ["TestAChecksTextAndARequirementsTextKeepADispatchAddress"]	300
 ["TestAChecksTextAndARequirementsTextKeepALinksText"]	300
-["TestAChildIsNeverWiderThanItsParent"]	300
 ["TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress"]	300
 ["TestAChildsResultOnTheParentsTabAsksGitHubNothing"]	300
 ["TestAChildsSessionRecordsAParentsCheckUnderItsRoleOnTheChild"]	300
@@ -331,7 +330,6 @@
 ["TestADocumentSocketAdmitsABrokerTokenAsItsSession"]	300
 ["TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt"]	300
 ["TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList"]	300
-["TestADocumentSocketClosesWhenTheBrokerRevokesItsToken"]	300
 ["TestADocumentSocketOutlivesItsHeartbeatsWhileItsCookieResolves"]	300
 ["TestADocumentSocketReadsItsProjectOncePerRoomReadInterval"]	300
 ["TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser"]	300
@@ -1683,7 +1681,6 @@
 ["TestAnAgentsConversationListsItsFilesNewestFirst"]	300
 ["TestAnAgentsConversationListsOnlyItsNewestFiles"]	300
 ["TestAnAgentsConversationOwnsTheFilesUploadedToIt"]	300
-["TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID"]	300
 ["TestAnAgentsListDuringAShutdownDrainListsAHealthyListenersSessions"]	300
 ["TestAnAgentsListWhoseRequestEndsWhileItWaitsOnTheFetchAnswers503"]	300
 ["TestAnAgentsOwnRewordAndFollowAreStillTheSessionsOwnAct"]	300
@@ -1791,7 +1788,6 @@
 ["TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault"]	300
 ["TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFault"]	300
 ["TestAnAttemptNumberAboveTheColumnsRangeIsNotFoundNotAFaultUnderV2"]	300
-["TestAnAuthorOnlyNodeIsAnsweredToItsAuthorAndToNobodyElse"]	300
 ["TestAnAuthorWritesACheckSubjectAndProgram"]	300
 ["TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles"]	300
 ["TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit"]	300
@@ -2324,7 +2320,6 @@
 ["TestCreateAskOnProjectDocumentSuggests"]	300
 ["TestCreateAskRefusesUnsupportedKinds"]	300
 ["TestCreateCommentRejectsReplySuggestions"]	300
-["TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs"]	300
 ["TestCreateExistingExternalIssueAnswersNoCheckWasMade"]	300
 ["TestCreateExternalIssueIsIdempotentDuringConcurrentCreation"]	300
 ["TestCreateIssueByHumanAssignsCreatorLowercased"]	300
@@ -2768,7 +2763,6 @@
 ["TestFileUploadNamesTheTokenOfTheVersionItReplaces"]	300
 ["TestFileUploadNamingABlocksBaseIsRefused"]	300
 ["TestFileUploadNeedsNoBase"]	300
-["TestFindNodeUnderIssueDecodesTheStoreAddress"]	300
 ["TestFirstFileUploadNamingABaseIsRefused"]	300
 ["TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith"]	300
 ["TestFirstLineTreesRespectTheTextStart"]	300
@@ -4036,7 +4030,6 @@
 ["TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch"]	300
 ["TestTheIssueListAnswersWhatMainsStatementDid"]	300
 ["TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered"]	300
-["TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates"]	300
 ["TestTheIssueReadForNoCountSendsNoCountStatement"]	300
 ["TestTheIssueReadRefusesAnyCountFormButNone"]	300
 ["TestTheIssueReadV2NotesItsShape"]	300
@@ -4074,7 +4067,6 @@
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
-["TestTheListingAtACutReadsBlocksInProportionToItsPage"]	300
 ["TestTheListingReadsOpenAsksThroughTheirIndex"]	300
 ["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300

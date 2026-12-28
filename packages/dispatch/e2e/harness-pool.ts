@@ -44,7 +44,7 @@ const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.me
 
 function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
   const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
-  if (server === "" || env.DISPATCH_E2E_IDENTITY === "iap") return undefined;
+  if (server === "") return undefined;
   if (harnessProcessCount === 2 && !servesThisTree("b")) return undefined;
   const settings = Object.fromEntries(
     Object.entries(env).filter(([name]) => !/^(DISPATCH|ENVOY|NATS)_/.test(name))
