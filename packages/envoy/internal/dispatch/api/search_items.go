@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -27,9 +28,9 @@ const (
 // until ctx ends. A statement that queued a row notifies that channel at its commit (migration
 // 20261222175301_search_items_queue_notify), as every commit that appends an event does, and
 // events.LogWaker signals it with no notification for as long as the queue holds a row. So the
-// worker also wakes on events that queued nothing: before each batch a pass reads the queue's newest
-// row (store.NewestQueuedSearchItem), which takes no lock, and ends where there is none. Between
-// passes it sends no statement. The boot registers
+// worker also wakes on events that queued nothing: before each batch a pass reads the queue
+// (store.SearchItemsQueued), which takes no lock, and ends where it holds no row. Between passes it
+// sends no statement. The boot registers
 // wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
 // process while the hub had no connection are drained then. Every process whose roles include
@@ -54,16 +55,22 @@ const (
 // counts' walk, a recount of the word counts by hand, a search's own drain where no worker runs, and
 // the worker of a release before the lease during a roll.
 //
-// A read or a batch that fails is logged and the queue rows stay, since they go only with a
-// batch's commit, and the worker tries again after a wait that starts at searchItemsWorkerRetry and
-// doubles with each failure up to searchItemsWorkerRetryMax. A pass refused between two failures leaves
-// that wait as it was, so the wait keeps growing while two workers fail on the same row and nothing
-// else is written. The rows that stay keep waking the worker, so a wake inside that wait starts a pass
-// only where the queue holds other work (store.SearchItemsQueuedBeside): after a row that failed alone,
-// any row of an item that has not failed alone since the last pass that succeeded, those queued before
-// the failure included, and after any other failure, such a row queued since. A row that another
-// process moved to the queue's end is therefore no new work, and neither is a new write of an item that
-// failed alone, which waits for the retry. ctx ending is how the loop stops and is no failure.
+// The item of a row that the statement_timeout ends alone goes on a list of this process, and the pass
+// goes on with the rows of other items. The list has one wait, which starts at searchItemsWorkerRetry
+// and doubles up to searchItemsWorkerRetryMax, since each try of such a row holds the search items lock
+// for the whole time limit. Until the wait ends, no batch takes a row of a listed item, one that a new
+// write queued included. The pass after it takes the items off the list one at a time, the one listed
+// first before the others, each after the batches of the rows before it, up to the first row that is
+// ended alone again: that item goes back to the list's end, and the next wait starts. The rows of
+// other items wait for none of this.
+//
+// After any other failure of a read or a batch, which is logged, the queue rows stay, since they go
+// only with a batch's commit, and the worker tries again after a wait of its own that grows the same
+// way until a pass succeeds. The rows that stay keep waking the worker, so a wake inside that wait
+// starts a pass only where the queue is not as the worker read it before the batch that failed
+// (store.SearchItemsQueue): a row joined it, or another process wrote one. A pass that another
+// process's batch refused leaves both waits as they were. ctx ending is how the loop stops and is no
+// failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -77,80 +84,100 @@ const (
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
-	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
-	var pause searchItemsPause
-	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
-		if c.Now().Before(pause.until) {
-			if work, err := database.SearchItemsQueuedBeside(ctx, pause.after, pause.kinds, pause.ids); err != nil || !work {
-				return pause.until
-			}
-		}
-		drain, newest, err := drainSearchItemsQueue(ctx, database)
-		if drain == searchItemsDrainFailed && ctx.Err() == nil {
-			pause.failed(c.Now().Add(retry.Next()), newest, err)
-			return pause.until
-		}
-		if drain == searchItemsHeldElsewhere {
-			return c.Now().Add(searchItemsWorkerRetry)
-		}
-		retry.Reset()
-		pause = searchItemsPause{}
-		return time.Time{}
-	}}
+	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: newSearchItemsPasses(database, c).pass}
+}
+
+type searchItemsPasses struct {
+	database *store.Store
+	clock    clock.Clock
+
+	listed      []store.SearchItemKey
+	listedUntil time.Time
+	listedRetry duty.Backoff
+
+	pause      searchItemsPause
+	pauseRetry duty.Backoff
 }
 
 type searchItemsPause struct {
-	until      time.Time
-	after      int64
-	kinds, ids []string
+	until  time.Time
+	queue  store.SearchItemsQueue
+	beside []store.SearchItemKey
 }
 
-func (p *searchItemsPause) failed(until time.Time, newest int64, err error) {
-	p.until, p.after = until, newest
-	var alone *store.SearchItemEndedAloneError
-	if !errors.As(err, &alone) {
-		return
-	}
-	p.after = 0
-	for i, id := range p.ids {
-		if id == alone.ID && p.kinds[i] == alone.Kind {
-			return
-		}
-	}
-	p.kinds, p.ids = append(p.kinds, alone.Kind), append(p.ids, alone.ID)
+func newSearchItemsPasses(database *store.Store, c clock.Clock) *searchItemsPasses {
+	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
+	return &searchItemsPasses{database: database, clock: c, listedRetry: retry, pauseRetry: retry}
 }
 
-func drainSearchItemsQueue(ctx context.Context, database *store.Store) (drain searchItemsDrain, newest int64, err error) {
-	followedUp := false
-	for ctx.Err() == nil {
-		newest, err = database.NewestQueuedSearchItem(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: the search items worker could not read its queue; it reads again at its retry", "error", err)
-			}
-			return searchItemsDrainFailed, 0, err
+func (p *searchItemsPasses) pass(ctx context.Context) time.Time {
+	if p.clock.Now().Before(p.pause.until) {
+		if queue, err := p.database.SearchItemsQueued(ctx, p.pause.beside...); err != nil || queue == p.pause.queue {
+			return p.pause.until
 		}
-		if newest == 0 {
-			return searchItemsDrained, 0, nil
-		}
-		taken, more, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+	}
+	switch p.drain(ctx) {
+	case searchItemsHeldElsewhere:
+		return p.clock.Now().Add(searchItemsWorkerRetry)
+	case searchItemsDrainFailed:
+		return p.pause.until
+	}
+	p.pause = searchItemsPause{}
+	p.pauseRetry.Reset()
+	return p.listedUntil
+}
+
+func (p *searchItemsPasses) drain(ctx context.Context) searchItemsDrain {
+	due := !p.clock.Now().Before(p.listedUntil)
+	for followedUp := false; ctx.Err() == nil; {
+		queue, err := p.database.SearchItemsQueued(ctx, p.listed...)
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: a search items worker batch failed; its queue rows wait for the worker's retry", "error", err)
+			return p.failed(ctx, err, queue)
+		}
+		var taken int
+		var more bool
+		if queue.Rows > 0 {
+			var held bool
+			taken, more, held, err = p.database.TryDrainSearchItemsQueue(ctx, versions.HeadForm, p.listed...)
+			var alone *store.SearchItemEndedAloneError
+			if errors.As(err, &alone) {
+				slog.Error("dispatch: the time limit ended a search item's row alone; the row waits for the retry of such rows", "error", err)
+				p.listed, due = append(slices.Clip(p.listed), alone.Item), false
+				if now := p.clock.Now(); !now.Before(p.listedUntil) {
+					p.listedUntil = now.Add(p.listedRetry.Next())
+				}
+				continue
 			}
-			return searchItemsDrainFailed, newest, err
+			if err != nil {
+				return p.failed(ctx, err, queue)
+			}
+			if !held {
+				return searchItemsHeldElsewhere
+			}
 		}
 		switch {
-		case !held:
-			return searchItemsHeldElsewhere, newest, nil
 		case more:
 		case taken > 0 && !followedUp:
 			followedUp = true
+		case due && len(p.listed) > 0:
+			p.listed, followedUp = p.listed[1:], false
 		default:
-			return searchItemsDrained, newest, nil
+			if len(p.listed) == 0 {
+				p.listedUntil = time.Time{}
+				p.listedRetry.Reset()
+			}
+			return searchItemsDrained
 		}
 	}
-	return searchItemsDrainFailed, newest, ctx.Err()
+	return searchItemsDrainFailed
+}
+
+func (p *searchItemsPasses) failed(ctx context.Context, err error, queue store.SearchItemsQueue) searchItemsDrain {
+	if ctx.Err() == nil {
+		slog.Error("dispatch: the search items worker failed; the queue's rows wait for its retry", "error", err)
+	}
+	p.pause = searchItemsPause{until: p.clock.Now().Add(p.pauseRetry.Next()), queue: queue, beside: p.listed}
+	return searchItemsDrainFailed
 }
 
 // The build before this one runs this fill under the same name, so the two builds of a roll take

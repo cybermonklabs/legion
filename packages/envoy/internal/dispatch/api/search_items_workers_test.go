@@ -458,7 +458,7 @@ func TestASearchWorkerPassSendsNoBatchOverAnEmptyQueue(t *testing.T) {
 	searchItemsCommit(t, database, "queue one comment", []searchItemsStatement{insertSearchComment(key.id, "The only comment queued.")})
 	worker := newSearchWorkerProcess(t, database, "search-worker")
 
-	if drain, _, _ := drainSearchItemsQueue(ctx, worker.database); drain != searchItemsDrained {
+	if drain := drainSearchItemsQueue(ctx, worker.database); drain != searchItemsDrained {
 		t.Fatalf("the pass over one queued comment ended %d, want it drained (%d)", drain, searchItemsDrained)
 	}
 	if tries := worker.statements.tries.Load(); tries != 1 {

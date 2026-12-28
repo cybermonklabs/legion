@@ -267,12 +267,17 @@ func TestAStallIsProvenAtEachLookFor250MsAndThenFourTimesASecond(t *testing.T) {
 
 func TestTheEndOfAWriteThatHeldTheHorizonIsFoundInTime(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct{ held, within time.Duration }{
-		{lookEvery, lookEvery},
-		{3 * lookEvery, lookEvery},
-		{time.Second, 300 * time.Millisecond},
+	for _, c := range []struct {
+		how          string
+		end          func(pgx.Tx, context.Context) error
+		held, within time.Duration
+	}{
+		{"committed", pgx.Tx.Commit, lookEvery, lookEvery},
+		{"rolled back", pgx.Tx.Rollback, lookEvery, lookEvery},
+		{"committed", pgx.Tx.Commit, 3 * lookEvery, lookEvery},
+		{"committed", pgx.Tx.Commit, time.Second, 300 * time.Millisecond},
 	} {
-		t.Run(fmt.Sprintf("held for %v", c.held), func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s after %v", c.how, c.held), func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			ctx := testwait.Context(t)
@@ -281,8 +286,8 @@ func TestTheEndOfAWriteThatHeldTheHorizonIsFoundInTime(t *testing.T) {
 			insertHorizonEvent(ctx, t, older)
 			newest := commitHorizonEvent(ctx, t, rig.database)
 			rig.wakesOver(t, c.held)
-			if err := older.Commit(ctx); err != nil {
-				t.Fatalf("commit the older write: %v", err)
+			if err := c.end(older, ctx); err != nil {
+				t.Fatalf("end the older write: %v", err)
 			}
 
 			ended, readers := rig.clock.Now(), 0
@@ -292,6 +297,10 @@ func TestTheEndOfAWriteThatHeldTheHorizonIsFoundInTime(t *testing.T) {
 			}
 			if safe := rig.horizon.Proven(); safe != newest || readers != len(rig.readers) {
 				t.Fatalf("%v after the older write ended the horizon stands at %d and %d of %d readers were woken, want %d and all", rig.clock.Now().Sub(ended), safe, readers, len(rig.readers), newest)
+			}
+			rig.nextLook(t)
+			if readers := rig.woken(); readers != 0 {
+				t.Fatalf("a read that found nothing new woke %d readers", readers)
 			}
 		})
 	}
@@ -397,27 +406,6 @@ func TestARolledBackWriteWakesNoReader(t *testing.T) {
 	}
 	if wakes := rig.wakesOver(t, 500*time.Millisecond); wakes != 0 {
 		t.Fatalf("a write that was open and then rolled back woke the readers %d times", wakes)
-	}
-}
-
-func TestAReleasedHorizonWakesTheReadersThatStoppedBelowIt(t *testing.T) {
-	t.Parallel()
-	rig := newWakeRig(t)
-	ctx := testwait.Context(t)
-	older := rig.commitAboveAnOpenWrite(ctx, t)
-	rig.nextLook(t)
-	rig.woken()
-
-	if err := older.Rollback(ctx); err != nil {
-		t.Fatalf("roll the older write back: %v", err)
-	}
-	rig.nextLook(t)
-	if readers := rig.woken(); readers != len(rig.readers) {
-		t.Fatalf("the end of the write that held the horizon woke %d readers, want %d", readers, len(rig.readers))
-	}
-	rig.nextLook(t)
-	if readers := rig.woken(); readers != 0 {
-		t.Fatalf("a read that found nothing new woke %d readers", readers)
 	}
 }
 

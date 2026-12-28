@@ -245,8 +245,9 @@ type process struct {
 // dispatch_legion_state, delivery_changes, dispatch_workflow_plans and dispatch_workflow_runs.
 // There is no minimum gap. A change during a pass earns the next pass when the current one
 // returns, with attempts to take the lease spaced by duty.Jittered(PassRetry) if it is busy.
-// A failed pass retries after PassRetry; a held observation retries after heldRetry, doubling
-// up to PassRetry. A nonzero Deps.LeaseRetry replaces PassRetry in each of these waits.
+// With no wake before, a failed pass retries after PassRetry, and a held observation after
+// heldRetry, doubling up to PassRetry. A nonzero Deps.LeaseRetry replaces PassRetry in each of these
+// waits.
 // Otherwise there is no timer. A pass that finds no new work stamps only its cursors, and one that
 // finds every feed at its head and nothing else moved reads its head probes and writes nothing
 // (idlePass). A held observation leaves that feed's CursorAge stamp at the last pass that held

@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
 	"time"
 
@@ -15,42 +17,45 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const newestQueuedSearchItemQuery = `select coalesce(max(id), 0) from search_items_queue`
+// SearchItemKey names a searched item: the kind and the id of its row in search_items.
+type SearchItemKey struct{ Kind, ID string }
 
-// NewestQueuedSearchItem is the id of the newest row of the search items queue, and 0 where the
-// queue is empty.
-func (s *Store) NewestQueuedSearchItem(ctx context.Context) (int64, error) {
-	var newest int64
-	if err := s.Pool.QueryRow(ctx, newestQueuedSearchItemQuery).Scan(&newest); err != nil {
-		return 0, fmt.Errorf("read the newest row of the search items queue: %w", err)
+func searchItemKeyColumns(items []SearchItemKey) (kinds, ids []string) {
+	for _, item := range items {
+		kinds, ids = append(kinds, item.Kind), append(ids, item.ID)
 	}
-	return newest, nil
+	return kinds, ids
 }
 
-const searchItemsQueuedBesideQuery = `
-	select exists (select from search_items_queue q
-	 where q.id > $1 and not exists (select from unnest($2::text[], $3::text[]) as beside (kind, id)
-	                                  where beside.kind = q.kind and beside.id = q.item_id))`
+const searchItemsQueuedQuery = `
+	select coalesce(max(q.id), 0), count(*) from search_items_queue q
+	 where not exists (select from unnest($1::text[], $2::text[]) as beside (kind, id)
+	                    where beside.kind = q.kind and beside.id = q.item_id)`
 
-// SearchItemsQueuedBeside is whether the search items queue holds a row with an id above after of
-// an item other than those that kinds and ids name in pairs.
-func (s *Store) SearchItemsQueuedBeside(ctx context.Context, after int64, kinds, ids []string) (bool, error) {
-	var queued bool
-	if err := s.Pool.QueryRow(ctx, searchItemsQueuedBesideQuery, after, kinds, ids).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether the search items queue holds a row above %d beside %d items: %w", after, len(ids), err)
+// SearchItemsQueue is what one read of the search items queue found: the id of its newest row and
+// how many rows it holds, both 0 where it holds none. A row takes its id before its write commits, so
+// a row that joins the queue can leave Newest as it was, and changes Rows.
+type SearchItemsQueue struct{ Newest, Rows int64 }
+
+// SearchItemsQueued reads the search items queue without the rows of the items in beside. It takes no
+// lock.
+func (s *Store) SearchItemsQueued(ctx context.Context, beside ...SearchItemKey) (queue SearchItemsQueue, err error) {
+	kinds, ids := searchItemKeyColumns(beside)
+	if err := s.Pool.QueryRow(ctx, searchItemsQueuedQuery, kinds, ids).Scan(&queue.Newest, &queue.Rows); err != nil {
+		return SearchItemsQueue{}, fmt.Errorf("read the search items queue beside %d items: %w", len(beside), err)
 	}
-	return queued, nil
+	return queue, nil
 }
 
 // SearchItemEndedAloneError is the failure of a worker's batch of one row that the statement_timeout
 // ended. It names the row's item, whose row the batch moved to the queue's end.
 type SearchItemEndedAloneError struct {
-	Kind, ID string
-	err      error
+	Item SearchItemKey
+	err  error
 }
 
 func (e *SearchItemEndedAloneError) Error() string {
-	return fmt.Sprintf("write the search item of %s %s alone, which now waits at the queue's end: %v", e.Kind, e.ID, e.err)
+	return fmt.Sprintf("write the search item of %s %s alone, which now waits at the queue's end: %v", e.Item.Kind, e.Item.ID, e.err)
 }
 
 func (e *SearchItemEndedAloneError) Unwrap() error { return e.err }
@@ -67,16 +72,19 @@ const SearchItemsQueueBatch = 500
 const SearchItemsQueueBatchTarget = 2 * time.Second
 
 const drainSearchItemsQueueQuery = `
-	delete from search_items_queue
-	 where id <= (select max(id) from (select id from search_items_queue order by id limit $1) as batch)
-	returning kind, item_id`
+	with beside as (select * from unnest($2::text[], $3::text[]) as item (kind, id))
+	delete from search_items_queue q
+	 where q.id <= (select max(id) from (
+	           select o.id from search_items_queue o
+	            where not exists (select from beside where beside.kind = o.kind and beside.id = o.item_id)
+	            order by o.id limit $1) as batch)
+	   and not exists (select from beside where beside.kind = q.kind and beside.id = q.item_id)
+	returning q.kind, q.item_id`
 
 const deleteSearchItemsQuery = `
 	delete from search_items s
 	 using unnest($1::text[], $2::text[]) as gone (kind, id)
 	 where s.kind = gone.kind and s.id = gone.id`
-
-type searchItemKey struct{ kind, id string }
 
 const moveSearchItemToQueueEndQuery = `update search_items_queue set id = default where kind = $1 and item_id = $2`
 
@@ -91,7 +99,7 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for {
-		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false)
+		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false, nil)
 		drained += taken
 		if err != nil || !more {
 			return drained, err
@@ -134,8 +142,10 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // the same batch again, so the next asks for at most half of them: it answers no row, more, and no
 // error. Where one row alone is ended, its batch moves it to the queue's end before it lets the lease
 // and the search items lock go, so no other process takes it first and the rows behind it are next.
-// It then fails with a SearchItemEndedAloneError, which names its item. The move queues no row, so it wakes no worker. Any
-// other failure leaves the queue and the size as they were.
+// It then fails with a SearchItemEndedAloneError, which names its item. The move notifies no channel.
+// Any other failure leaves the queue and the size as they were.
+//
+// The batch leaves the rows of the items in beside where they are, and takes the oldest of the others.
 //
 // Holding the lease, the batch takes the search items lock as every writer of search_items does
 // (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
@@ -145,13 +155,13 @@ const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_sessi
 // The transaction sets its idle timeout (SearchItemsWorkerIdleTimeout, or s.SearchItemsWorkerIdle
 // where a test sets one) before it tries for the lease, so no moment of it holds the lease without
 // the timeout.
-func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error) {
-	return s.drainSizedSearchItemsBatch(ctx, form, true)
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form, beside ...SearchItemKey) (taken int, more, held bool, err error) {
+	return s.drainSizedSearchItemsBatch(ctx, form, true, beside)
 }
 
-func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool) (taken int, more, held bool, err error) {
+func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool, beside []SearchItemKey) (taken int, more, held bool, err error) {
 	asked := max(int(s.searchItemsQueueRows.Load()), 1)
-	taken, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, asked, worker)
+	taken, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, asked, worker, beside...)
 	if !held || err != nil && (taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
 		return 0, false, held, err
 	}
@@ -177,7 +187,7 @@ func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
 	return NextTimedBatch(taken, SearchItemsQueueBatch, held, SearchItemsQueueBatchTarget, false)
 }
 
-func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int, worker bool) (taken int, held bool, took time.Duration, err error) {
+func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int, worker bool, beside ...SearchItemKey) (taken int, held bool, took time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -202,7 +212,7 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 	if err != nil {
 		return 0, true, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
 	}
-	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows)
+	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows, beside...)
 	switch {
 	case failed == nil:
 		if err := savepoint.Commit(ctx); err != nil {
@@ -211,12 +221,12 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 	case batch.Taken == 1 && ReadCancellation(ctx, failed) == TimedOut:
 		err := savepoint.Rollback(ctx)
 		if err == nil {
-			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
+			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.Kind, batch.first.ID)
 		}
 		if err != nil {
-			return 0, true, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+			return 0, true, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.Kind, batch.first.ID, err)
 		}
-		failed = &SearchItemEndedAloneError{Kind: batch.first.kind, ID: batch.first.id, err: failed}
+		failed = &SearchItemEndedAloneError{Item: batch.first, err: failed}
 	default:
 		return batch.Taken, true, 0, failed
 	}
@@ -229,29 +239,31 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
 type SearchItemsBatch struct {
 	Taken int
-	first searchItemKey
+	first SearchItemKey
 }
 
 // DrainSearchItemsQueueIn runs one batch of the search items worker, of at most rows queue rows, in
 // tx, a transaction of the caller's that the caller commits: the batch holds the search items lock
 // until tx ends, and the queue rows it takes go only with tx's commit. It takes the rows up to the
-// batch's last id, one range of the primary key, and joins no list of them: the queue is almost empty
+// batch's last id, one range of the primary key, but those of the items in beside, and joins no list
+// of the rows it takes: the queue is almost empty
 // most of the time, and with statistics or a plan from then PostgreSQL can read such a list again for
 // each row of a backlog. It tries for no worker's lease, so a caller other than the worker, as
 // cmd/dispatch-seed is, waits for the search items lock whoever holds it.
-func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
+func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int, beside ...SearchItemKey) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err
 	}
-	queued, err := tx.Query(ctx, drainSearchItemsQueueQuery, rows)
+	kinds, ids := searchItemKeyColumns(beside)
+	queued, err := tx.Query(ctx, drainSearchItemsQueueQuery, rows, kinds, ids)
 	if err != nil {
 		return batch, fmt.Errorf("take the search items queue: %w", err)
 	}
 	claimed := map[string][]string{}
-	seen := map[searchItemKey]bool{}
+	seen := map[SearchItemKey]bool{}
 	for queued.Next() {
-		var key searchItemKey
-		if err := queued.Scan(&key.kind, &key.id); err != nil {
+		var key SearchItemKey
+		if err := queued.Scan(&key.Kind, &key.ID); err != nil {
 			queued.Close()
 			return batch, fmt.Errorf("read a search items queue row: %w", err)
 		}
@@ -263,7 +275,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			continue
 		}
 		seen[key] = true
-		claimed[key.kind] = append(claimed[key.kind], key.id)
+		claimed[key.Kind] = append(claimed[key.Kind], key.ID)
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
@@ -285,13 +297,9 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		items = append(items, read...)
 	}
 	for _, item := range items {
-		delete(seen, searchItemKey{item.kind, item.id})
+		delete(seen, SearchItemKey{item.kind, item.id})
 	}
-	var goneKinds, goneIDs []string
-	for key := range seen {
-		goneKinds = append(goneKinds, key.kind)
-		goneIDs = append(goneIDs, key.id)
-	}
+	goneKinds, goneIDs := searchItemKeyColumns(slices.Collect(maps.Keys(seen)))
 	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
 		return batch, err
 	}

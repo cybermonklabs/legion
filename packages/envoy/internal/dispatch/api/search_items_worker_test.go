@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -330,9 +332,9 @@ func TestAWorkerPassDrainsRowsOneFullBatchCannotWrite(t *testing.T) {
 	}
 }
 
-// A row that the time limit ends even alone fails the worker's pass and moves behind the others, so
-// the next pass writes them. The batch still holds the worker's lease when it sends the move, so no
-// other process's worker takes the row first.
+// A row that the time limit ends even alone moves behind the others, and a pass goes on with them. The
+// batch still holds the worker's lease when it sends the move, so no other process's worker takes the
+// row first.
 //
 // Negative control: a batch that tries for the lease inside its savepoint has given it back by then,
 // since the savepoint is rolled back before the move.
@@ -354,21 +356,28 @@ func TestAWorkerPassMovesARowItCannotWriteBehindTheOthers(t *testing.T) {
 			leaseAtMove = append(leaseAtMove, held)
 		}))
 	})
-	for pass, want := range [][]string{{"first", "second", "slow"}, {"slow"}} {
-		if drain, _, _ := drainSearchItemsQueue(ctx, worker); drain != searchItemsDrainFailed {
-			t.Errorf("pass %d over a row that cannot be written ended %d, want it failed (%d)", pass+1, drain, searchItemsDrainFailed)
-		}
+	requireQueued := func(when string, want ...string) {
+		t.Helper()
 		var queued []string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.body order by q.id), '{}')
 			from search_items_queue q join comments c on c.id::text = q.item_id`).Scan(&queued); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(queued, want) {
-			t.Fatalf("pass %d left the queue %v, want %v", pass+1, queued, want)
+			t.Fatalf("%s left the queue %v, want %v", when, queued, want)
 		}
 	}
+	var alone *store.SearchItemEndedAloneError
+	if _, _, _, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm); !errors.As(err, &alone) {
+		t.Fatalf("a batch of the row that cannot be written answered %v, want that the limit ended it alone", err)
+	}
+	requireQueued("the batch", "first", "second", "slow")
+	if drain := drainSearchItemsQueue(ctx, worker); drain != searchItemsDrained {
+		t.Errorf("the pass ended %d, want it drained (%d)", drain, searchItemsDrained)
+	}
+	requireQueued("the pass", "slow")
 	if !slices.Equal(leaseAtMove, []bool{true, true}) {
-		t.Errorf("another connection read the worker's lease as held %v when each pass moved the row, want it held at both", leaseAtMove)
+		t.Errorf("another connection read the worker's lease as held %v at each move of the row, want it held at both", leaseAtMove)
 	}
 }
 
@@ -392,6 +401,10 @@ func seedSearchItemsTheLimitEnds(t *testing.T, database *store.Store, most int, 
 		searchItemsSQL(`insert into comments (issue_key, author, body)
 			select 'SRCH-1', $1, body from unnest($2::text[]) with ordinality as c (body, n) order by n`, searchItemsAuthorJSON, comments),
 	})
+}
+
+func drainSearchItemsQueue(ctx context.Context, database *store.Store) searchItemsDrain {
+	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
 }
 
 type steppedSearchWorker struct {
@@ -424,6 +437,16 @@ func (w *steppedSearchWorker) wakeAfter(t *testing.T, span time.Duration) {
 	w.wake <- struct{}{}
 	w.wait = w.run.Next(t, "the worker's wait for the pass that a wake owes")
 	w.passesThrough(t, w.fake.Now())
+}
+
+func (w *steppedSearchWorker) wakesFor(t *testing.T, span time.Duration) {
+	t.Helper()
+	for end := w.fake.Now().Add(span); w.fake.Now().Before(end); {
+		w.wakeAfter(t, 0)
+		at := w.fake.Now().Add(500 * time.Millisecond)
+		w.passesThrough(t, at)
+		w.fake.Advance(at.Sub(w.fake.Now()))
+	}
 }
 
 // A drain that fails is tried again after 1, 2, 4 and 8 s, though the queue rows it left wake the
@@ -461,13 +484,7 @@ func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
 	rename("search_items", "search_items_away")
 	comment("A comment about the quokka.")
 	worker := startSteppedSearchWorker(t, &store.Store{Pool: storetest.Traced(t, database.Pool, sent, nil)})
-	start := worker.fake.Now()
-	for worker.fake.Now().Before(start.Add(15 * time.Second)) {
-		worker.wakeAfter(t, 0)
-		at := worker.fake.Now().Add(500 * time.Millisecond)
-		worker.passesThrough(t, at)
-		worker.fake.Advance(at.Sub(worker.fake.Now()))
-	}
+	worker.wakesFor(t, 15*time.Second)
 	if n := drains(); n != 5 {
 		t.Errorf("a drain that fails was tried %d times in 15 s of wakes, want 5: at once and after 1, 2, 4 and 8 s", n)
 	}
@@ -502,44 +519,179 @@ func TestAFailingDrainKeepsItsPauseWhileTheQueueWakesTheWorker(t *testing.T) {
 	}
 }
 
-// A row that cannot be written holds up the rows behind it for one try of its own and not for its
-// retry's wait. The worker has failed on the row alone three times and waits 4 s. A row that joins the
-// queue starts a pass, which fails on the older row first and moves it to the queue's end. The new row
-// was queued before that failure, and the next wake's pass writes it all the same.
+const batchesTheLimitEnded = `select case when is_called then last_value else 0 end from batches_the_limit_ended`
+
+// A row takes its id before its write commits, so one can join the queue below the newest row that a
+// failed batch saw, in the pause or while that batch runs. It ends the pause as any new row does.
 //
-// Negative control: a pause that counts only rows queued since the last failure, as it does after any
-// other failure, leaves the new row for the retry, 8 s later.
+// Negative controls: a pause that looks for an id above the newest one leaves both rows for the
+// retry, and so does one that reads the queue after the batch failed, for the row that committed
+// while the batch ran.
+func TestARowThatCommitsLateEndsTheWorkersPause(t *testing.T) {
+	t.Parallel()
+	for _, during := range []string{"the pause", "the batch that fails"} {
+		t.Run(during, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := storetest.Open(t)
+			seedSearchItemsParent(t, database)
+			drainSearchItems(t, ctx, database)
+			rename := func(from, to string) {
+				t.Helper()
+				if _, err := database.Pool.Exec(ctx, `alter table `+from+` rename to `+to); err != nil {
+					t.Fatalf("rename %s to %s: %v", from, to, err)
+				}
+			}
+			late, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer late.Rollback(ctx)
+			if err := searchItemsRun(ctx, late, []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment that commits late.")}); err != nil {
+				t.Fatalf("write the comment that commits late: %v", err)
+			}
+			searchItemsCommit(t, database, "write a comment behind the open one", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the quokka.")})
+			rename("search_items", "search_items_away")
+
+			var commitInBatch atomic.Bool
+			worker := startSteppedSearchWorker(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, searchWorkerSent(func(sql string) {
+					if strings.Contains(sql, "insert into search_items ") && commitInBatch.CompareAndSwap(true, false) {
+						if err := late.Commit(ctx); err != nil {
+							t.Errorf("commit the open write while the batch runs: %v", err)
+						}
+					}
+				}))
+			}))
+			worker.passesThrough(t, worker.fake.Now().Add(time.Second))
+			commitInBatch.Store(during == "the batch that fails")
+			worker.passesThrough(t, worker.fake.Now().Add(2*time.Second))
+			if pause := worker.wait.At.Sub(worker.fake.Now()); pause != 4*time.Second || commitInBatch.Load() {
+				t.Fatalf("after its third failure the worker waits %v and the open write still waits for a batch: %v, want 4s and false", pause, commitInBatch.Load())
+			}
+			if during == "the pause" {
+				if err := late.Commit(ctx); err != nil {
+					t.Fatalf("commit the open write in the pause: %v", err)
+				}
+			}
+			rename("search_items_away", "search_items")
+
+			worker.wakeAfter(t, time.Second)
+			if queued := countRows(t, database, `select count(*) from search_items_queue`); queued != 0 || worker.wait.OK {
+				t.Errorf("a wake after the late commit left %d rows in the queue and the worker waits %+v, want none and a rest", queued, worker.wait)
+			}
+		})
+	}
+}
+
+// Two workers and two rows that the limit ends alone. Each worker tries both rows once, and then one
+// of them at each of its retries, after 1, 2, 4 and 8 s, though the other worker moves the rows behind
+// each other meanwhile and the rows wake both workers.
+//
+// Negative controls: a worker whose batch takes a listed row of the other's, or that forgets which
+// rows it listed, tries one at each second.
+func TestTwoWorkersPauseOverTheRowsThatNeitherCanWrite(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow one", "slow two")
+	workers := []*steppedSearchWorker{
+		startSteppedSearchWorker(t, &store.Store{Pool: database.Pool}),
+		startSteppedSearchWorker(t, &store.Store{Pool: database.Pool}),
+	}
+	for range 60 {
+		for _, worker := range workers {
+			worker.wakesFor(t, 500*time.Millisecond)
+		}
+	}
+	if tries := countRows(t, database, batchesTheLimitEnded); tries != 12 {
+		t.Errorf("two workers tried two rows that cannot be written %d times in 30 s of wakes, want 12: each row once and four retries for each worker", tries)
+	}
+}
+
+// Three rows that the limit ends alone share one wait: once the worker knows all three, it tries one
+// of them after 1, 2, 4 and 8 s, so it holds the search items lock for one of them in each wait. A row
+// that a try writes leaves the list, though another row ended that round of tries: the next write of
+// its item is written at the next wake. A retry that writes them all clears the list, and the wait of
+// the next such row starts at 1 s.
+//
+// Negative controls: a retry that takes the whole list off at once tries all three each time; a list
+// that keeps the items whose rows a retry wrote leaves the next write for a retry; and a wait that
+// stays once the list is empty leaves the worker no rest.
+func TestRowsThatCannotBeWrittenShareOneWait(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedSearchItemsTheLimitEnds(t, database, 0, "slow one", "slow two", "slow three")
+	worker := startSteppedSearchWorker(t, &store.Store{Pool: database.Pool})
+	worker.wakesFor(t, 15*time.Second)
+	if tries := countRows(t, database, batchesTheLimitEnded); tries != 7 {
+		t.Errorf("three rows that cannot be written were tried %d times in 15 s of wakes, want 7: each once and one at each of four retries", tries)
+	}
+
+	edit := func(from, to string) {
+		t.Helper()
+		searchItemsCommit(t, database, "edit the comment "+from, []searchItemsStatement{searchItemsSQL(`update comments set body = $2 where body = $1`, from, to)})
+	}
+	written := func(text string) bool {
+		t.Helper()
+		return countRows(t, database, `select count(*) from search_items where kind = 'comment' and text = $1`, text) == 1
+	}
+	edit("slow two", "quick two")
+	worker.wakesFor(t, 10*time.Second)
+	if written("quick two") {
+		t.Error("the edit of a listed item was written before the list's retry")
+	}
+	worker.wakesFor(t, 10*time.Second)
+	if !written("quick two") {
+		t.Fatal("the list's retry left the row that it can write now")
+	}
+	edit("quick two", "quicker two")
+	worker.wakesFor(t, time.Second)
+	if !written("quicker two") {
+		t.Error("the next write of an item that a retry wrote still waits")
+	}
+
+	edit("slow one", "quick one")
+	edit("slow three", "quick three")
+	worker.wakesFor(t, time.Minute)
+	if !written("quick one") || !written("quick three") || worker.wait.OK {
+		t.Errorf("a minute after each row can be written the worker waits %+v, want both rows written and a rest", worker.wait)
+	}
+	searchItemsCommit(t, database, "write one more comment that cannot be written", []searchItemsStatement{insertSearchComment(uuid.NewString(), "slow four")})
+	worker.wakeAfter(t, time.Second)
+	if pause := worker.wait.At.Sub(worker.fake.Now()); pause != time.Second {
+		t.Errorf("the first row that the limit ends after a retry that wrote them all waits %v, want 1s", pause)
+	}
+}
+
+// A row that cannot be written holds up no other. The worker has failed on the row alone three times
+// and waits 4 s. The next wake's pass writes a row that joins the queue behind it, tries the older row
+// no sooner, and leaves its retry as it was.
+//
+// Negative control: a pass that takes the oldest row, listed or not, fails on it again before it
+// writes the new one.
 func TestARowBehindOneThatCannotBeWrittenIsWrittenAtTheNextWake(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsTheLimitEnds(t, database, 0, "slow")
 	worker := startSteppedSearchWorker(t, database)
 	worker.passesThrough(t, worker.fake.Now().Add(3*time.Second))
-	written := func() (n int) {
-		t.Helper()
-		if err := database.Pool.QueryRow(testwait.Context(t), `select count(*) from search_items where kind = 'comment'`).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	id := uuid.NewString()
-	searchItemsCommit(t, database, "write a comment behind the one that cannot be written", []searchItemsStatement{insertSearchComment(id, "A comment about the numbat.")})
+	retryAt := worker.wait.At
+	searchItemsCommit(t, database, "write a comment behind the one that cannot be written", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the numbat.")})
 
 	worker.wakeAfter(t, time.Second)
-	if n, pause := written(), worker.wait.At.Sub(worker.fake.Now()); n != 0 || pause != 8*time.Second {
-		t.Fatalf("after the pass that the new row started search_items holds %d comments and the worker waits %v, want none and 8s", n, pause)
+	if n := countRows(t, database, `select count(*) from search_items where kind = 'comment'`); n != 1 {
+		t.Errorf("a wake after a row joined the queue behind one that cannot be written search_items holds %d comments, want the new one", n)
 	}
-	worker.wakeAfter(t, time.Second)
-	if n := written(); n != 1 {
-		t.Errorf("a wake after the row ahead failed again search_items holds %d comments, want the one behind it", n)
+	if tries := countRows(t, database, batchesTheLimitEnded); tries != 3 || !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
+		t.Errorf("the pass that wrote the new row left the older one tried %d times and the worker waiting %+v, want 3 times and the retry at %v", tries, worker.wait, retryAt)
 	}
 }
 
-// A row that failed alone here and that another process then moved to the queue's end is no new work,
-// though its id is the queue's newest: a wake in the pause leaves it and the retry as they were.
+// A row that this worker listed and that another process then moved to the queue's end is no new work,
+// though its id is the queue's newest: it ends no pause that began beside it.
 //
-// Negative control: a pause that forgets which items failed alone takes the moved row and fails on it
-// again.
+// Negative control: a pause that counts the listed rows starts a pass, which fails and moves the retry
+// on.
 func TestARowThatAnotherProcessMovedStartsNoPass(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -547,27 +699,23 @@ func TestARowThatAnotherProcessMovedStartsNoPass(t *testing.T) {
 	seedSearchItemsTheLimitEnds(t, database, 0, "slow")
 	worker := startSteppedSearchWorker(t, database)
 	worker.passesThrough(t, worker.fake.Now().Add(3*time.Second))
+	if _, err := database.Pool.Exec(ctx, `alter table search_items rename to search_items_away`); err != nil {
+		t.Fatal(err)
+	}
+	searchItemsCommit(t, database, "write a comment whose batch fails", []searchItemsStatement{insertSearchComment(uuid.NewString(), "A comment about the numbat.")})
+	worker.wakeAfter(t, time.Second)
+	worker.passesThrough(t, worker.wait.At)
 	retryAt := worker.wait.At
-	newest := func() int64 {
-		t.Helper()
-		id, err := database.NewestQueuedSearchItem(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return id
+	if pause := retryAt.Sub(worker.fake.Now()); pause != 2*time.Second {
+		t.Fatalf("after its second failure the worker waits %v, want 2s", pause)
 	}
-	before := newest()
-	if drain, _, _ := drainSearchItemsQueue(ctx, &store.Store{Pool: database.Pool}); drain != searchItemsDrainFailed {
-		t.Fatalf("another process's pass over the row ended %d, want it failed (%d)", drain, searchItemsDrainFailed)
-	}
-	moved := newest()
-	if moved <= before {
-		t.Fatalf("the other process left the row at %d, want it moved behind %d", moved, before)
+	if _, err := database.Pool.Exec(ctx, `update search_items_queue set id = default where item_id = (select id::text from comments where body = 'slow')`); err != nil {
+		t.Fatalf("move the listed row as another process does: %v", err)
 	}
 
 	worker.wakeAfter(t, time.Second)
-	if at := newest(); at != moved || !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
-		t.Errorf("after a wake the row stands at %d and the worker waits %+v, want it left at %d and the retry at %v", at, worker.wait, moved, retryAt)
+	if !worker.wait.OK || !worker.wait.At.Equal(retryAt) {
+		t.Errorf("a wake after the move left the worker waiting %+v, want the retry at %v that it had", worker.wait, retryAt)
 	}
 }
 
