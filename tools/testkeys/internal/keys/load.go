@@ -46,6 +46,7 @@ type pkgState struct {
 	outside []string
 	err     error
 	shape   string
+	ofFiles shapeEntry
 	key     string
 	sum     *summary.Summary
 	parsed  bool
@@ -139,19 +140,31 @@ func asking(states []*pkgState, f func(*pkgState)) {
 
 // summaries gives each of the repository's own packages its summary: from the store where the
 // store holds one made from the package's files and the shapes of its imports, and from its
-// source where it does not. The run parses each of them for its shape, which is in the keys of
-// its importers, so it knows every key before it asks the store and asks for all of them at once:
-// the reads do not wait one for another down the imports. A package whose summary the store
-// holds is not type-checked, and the types its importers need come from its export data. So a
-// commit type-checks the packages it changes and those that depend on them, and no others.
-// Reading a file to hash it, or parsing it for its shape, is not analysis.
+// source where it does not. The shape of each package of our own, which is in the keys of its
+// importers, comes from one stored object under the hash of the package's files, or from parsing
+// the files where that object has no shape of them. So the run knows every key before it asks
+// the store, and asks for all of them at once: the reads do not wait one for another down the
+// imports. A package whose summary the store holds is not type-checked, and the types its
+// importers need come from its export data. So a commit parses or type-checks the packages it
+// changes and those whose summaries depend on them, and no others.
 func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 	fset := token.NewFileSet()
-	r.each(func(*pkgState) bool { return true }, func(st *pkgState) { r.keyOf(fset, st) })
+	var stored shapesRecord
+	if !r.readRecord(ctx, r.shapesKey(), &stored) || stored.Format != shapesFormat {
+		stored.Shapes = nil
+	}
+	r.each(func(*pkgState) bool { return true }, func(st *pkgState) { r.keyOf(fset, st, stored.Shapes) })
+	kept := map[string]shapeEntry{}
 	for _, st := range r.states {
 		if st.err != nil {
 			return nil, st.err
 		}
+		if st.pkg.Own {
+			kept[st.inputs] = st.ofFiles
+		}
+	}
+	if !maps.Equal(kept, stored.Shapes) {
+		r.keepRecord(ctx, r.shapesKey(), &shapesRecord{Format: shapesFormat, Shapes: kept})
 	}
 	r.lookUp(ctx)
 	r.plan(ctx)
@@ -164,9 +177,10 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 		if st.pkg.Own {
 			out = append(out, st.sum)
 		}
-		if st.check != checkNothing {
+		if st.parsed || st.check != checkNothing {
 			r.analysed = append(r.analysed, st.pkg.ID)
-		} else if st.pkg.Own {
+		}
+		if st.pkg.Own && st.check == checkNothing {
 			r.stats.FromStore++
 		}
 	}
@@ -174,8 +188,9 @@ func (r *run) summaries(ctx context.Context) ([]*summary.Summary, error) {
 }
 
 // keyOf names the record of a package by its files and the shapes of its imports, and gives the
-// package its own shape, made from its files where it is one of our own.
-func (r *run) keyOf(fset *token.FileSet, st *pkgState) {
+// package its own shape. That of one of our own takes the shape of its files from shapes, where
+// the entry under the hash of its files is for its path, and from parsing them where not.
+func (r *run) keyOf(fset *token.FileSet, st *pkgState, shapes map[string]shapeEntry) {
 	key := []string{packageFormat, r.e.Analyser, r.variant, st.inputs}
 	parts := []string{"shape/v2", r.variant, st.pkg.ID, st.pkg.Path, st.pkg.Name, st.pkg.GoVersion, st.pkg.Module}
 	for _, d := range st.deps {
@@ -183,12 +198,22 @@ func (r *run) keyOf(fset *token.FileSet, st *pkgState) {
 	}
 	st.key = store.Key(key...)
 	if st.pkg.Own {
-		if st.parse(fset, st.files); st.err != nil {
-			return
+		st.ofFiles = shapes[st.inputs]
+		if st.ofFiles.Path != st.pkg.Path || st.ofFiles.Shape == "" {
+			if st.parse(fset, st.files); st.err != nil {
+				return
+			}
+			st.ofFiles = shapeEntry{Path: st.pkg.Path, Shape: summary.Shape(fset, st.files)}
 		}
-		parts = append(parts, summary.Shape(fset, st.files))
+		parts = append(parts, st.ofFiles.Shape)
 	}
 	st.shape = store.Key(parts...)
+}
+
+// shapesKey names the stored shapes of the binary's packages of our own: by the tool, the build
+// settings that choose the files and the binary's test packages.
+func (r *run) shapesKey() string {
+	return store.Key(append([]string{shapesFormat, r.e.Analyser, r.variant}, r.testPaths()...)...)
 }
 
 // lookUp takes the summary of each of our own packages from the store where it holds one, under

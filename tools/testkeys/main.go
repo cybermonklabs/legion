@@ -197,7 +197,7 @@ func printStats(w io.Writer, s keys.Stats) {
 	if s.KeysFromStore {
 		source = "read from the store"
 	}
-	fmt.Fprintf(w, "testkeys: %d packages, %d of them our own: %d type-checked, %d summaries read from the store; keys %s; %.1fs", s.Packages, s.Own, s.Analysed, s.FromStore, source, s.Seconds)
+	fmt.Fprintf(w, "testkeys: %d packages, %d of them our own: %d parsed or type-checked, %d summaries read from the store; keys %s; %.1fs", s.Packages, s.Own, s.Analysed, s.FromStore, source, s.Seconds)
 	if s.StoreErrors > 0 {
 		fmt.Fprintf(w, "; %d store calls failed", s.StoreErrors)
 	}
@@ -210,7 +210,7 @@ func keysCommand(ctx context.Context, root string, args []string, stdout, stderr
 	c.register(fs)
 	asJSON := fs.Bool("json", false, "print the keys and the run's counts as JSON")
 	decls := fs.Bool("decls", false, "also print the content key of each declaration of the package under test")
-	analysed := fs.String("analysed", "", "write to this file the ID of each package the run type-checked, one per line")
+	analysed := fs.String("analysed", "", "write to this file the ID of each package the run parsed or type-checked, one per line")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

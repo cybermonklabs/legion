@@ -161,12 +161,12 @@ The command:
 - the state a subtest leaves to a later subtest of the same test through a package-level variable. A closure that uses a variable the code around it declares is in the key of every subtest of that scope; a package-level variable is not, and the report of tests that share state is over top-level tests alone (below).
 
 The store keeps the analysis of each package under the hashes of its files and the shapes of what it imports: their source without function bodies.
-A run type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
-It parses each package of the repository's own modules for its shape, so it knows every record's key from the files alone and asks the store for all of them at once, twelve at a time, rather than one package after the packages it imports.
-For every other package it reads the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed and, if it is one of our own, parsed.
+A run parses or type-checks the packages it has no stored analysis of, which are the changed packages and those that depend on them, and no others.
+The shapes of the repository's own packages are kept together in one record of the binary, each under the hash of its package's files, and a run parses only the packages whose files that record has no shape of. So it knows every record's key after one read and asks the store for all of them at once, twelve at a time, rather than one package after the packages it imports.
+For every other package it reads the summary, and the types its importers need come from the export data the record holds, so an unchanged package is only hashed.
 An importer takes its imports' types from export data also when the same run type-checked them, so that one package is one set of types in a run, whatever the store held.
 A record is named by the build as well: another build tag, or the race detector, reads none of a plain build's records.
-`keys -analysed FILE` writes the ID of every package a run type-checked, and `keys -json` holds the same list.
+`keys -analysed FILE` writes the ID of every package a run parsed or type-checked, and `keys -json` holds the same list.
 
 Without `LEGION_PLATFORM`, on a developer's machine for one, the keys are local: `keys`, `explain` and `check` work and say so, and `ci` compares no key and writes no pass. A local key is never equal to a CI key, since the platform is part of every key.
 

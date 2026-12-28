@@ -38,6 +38,20 @@ type keysetRecord struct {
 	Groups []Group   `json:"groups,omitempty"`
 }
 
+const shapesFormat = "shapes/v1"
+
+// shapesRecord holds the shapes of a binary's packages of our own, each under the hash of the
+// package's files, so a run parses only the packages whose files it has not seen.
+type shapesRecord struct {
+	Format string                `json:"format"`
+	Shapes map[string]shapeEntry `json:"shapes"`
+}
+
+type shapeEntry struct {
+	Path  string `json:"path"`
+	Shape string `json:"shape"`
+}
+
 type envelope struct {
 	Key    string `json:"key"`
 	Record any    `json:"record"`

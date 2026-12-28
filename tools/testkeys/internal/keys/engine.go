@@ -74,8 +74,8 @@ type Engine struct {
 }
 
 // Stats counts the work of a run: the packages of the binary, those of the repository's own
-// modules, the packages it type-checked, the summaries it read from the store, the store calls
-// that failed, whether the keys themselves came from the store, and the run's seconds.
+// modules, the packages it parsed or type-checked, the summaries it read from the store, the
+// store calls that failed, whether the keys themselves came from the store, and the run's seconds.
 type Stats struct {
 	Packages      int     `json:"packages"`
 	Own           int     `json:"own"`
@@ -97,7 +97,7 @@ type TestKey struct {
 
 // Result is the keys of one binary's tests and the groups of its tests that share state. Binary
 // names the binary by the hash of its settings and of all its packages' inputs. Analysed names
-// every package the run type-checked, by the go command's ID for it. Graph and
+// every package the run parsed or type-checked, by the go command's ID for it. Graph and
 // Summaries are what made the keys, when the run computed them rather than read them.
 type Result struct {
 	Tests     []TestKey

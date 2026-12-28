@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
-	"github.com/sjawhar/legion/tools/testkeys/internal/summary"
 )
 
 func analysed(res *Result) []string {
@@ -76,6 +75,9 @@ func TestAnEditAnalysesItsPackageAndThoseThatDependOnItAndNoOther(t *testing.T) 
 			kept := c.run(e)
 			if got := analysed(kept); !slices.Equal(got, tc.analysed) {
 				t.Errorf("the run after the edit analysed %v, want %v", got, tc.analysed)
+			}
+			if _, rec, _ := shapesOf(t, e, c); len(rec.Shapes) != kept.Stats.Own {
+				t.Errorf("after the edit the store keeps %d shapes, want one for each of the %d packages of our own", len(rec.Shapes), kept.Stats.Own)
 			}
 			fresh := *e
 			fresh.Fresh = true
@@ -379,10 +381,14 @@ func TestADamagedOrForeignRecordMakesTheRunAnalyseAgain(t *testing.T) {
 			},
 		},
 		{
-			name: "a record of another package",
-			write: func(st store.Store, key string, _ []byte) {
-				_ = st.Put(context.Background(), key, written(t, key, record{Format: packageFormat, Shape: "shape",
-					Summary: &summary.Summary{Format: summary.Format, Path: "example.com/fixture/other"}}))
+			name: "a record of another package, with the shape of lib's files",
+			write: func(st store.Store, key string, was []byte) {
+				var rec record
+				if err := decode(was, &envelope{Record: &rec}); err != nil {
+					t.Fatal(err)
+				}
+				rec.Summary.Path = "example.com/fixture/other"
+				_ = st.Put(context.Background(), key, written(t, key, rec))
 			},
 		},
 		{
@@ -465,7 +471,7 @@ func recordKeys(t *testing.T, e *Engine, c *checkout) map[string]string {
 	fset := token.NewFileSet()
 	out := map[string]string{}
 	for _, st := range r.states {
-		r.keyOf(fset, st)
+		r.keyOf(fset, st, nil)
 		if st.pkg.Own {
 			out[st.pkg.ID] = st.key
 		}
@@ -505,44 +511,132 @@ func TestTheAnalysedListNamesEveryPackageTheRunRead(t *testing.T) {
 	}
 }
 
-// heldReads holds every read until the test lets them all go, and then holds nothing.
+// heldReads answers the first read, that of the stored shapes, and holds every read after it until
+// the test lets them all go.
 type heldReads struct {
-	held    atomic.Int64
+	reads   atomic.Int64
 	release chan struct{}
 }
 
 func (h *heldReads) Get(context.Context, string) ([]byte, bool, error) {
-	h.held.Add(1)
-	<-h.release
+	if h.reads.Add(1) > 1 {
+		<-h.release
+	}
 	return nil, false, nil
 }
 
 func (h *heldReads) Put(context.Context, string, []byte) error { return nil }
 
 // A record's key comes from files alone, the package's own and those of what it imports, so a run
-// asks for every record at once, StoreCalls at a time, and no read waits for the answer about the
-// package below it. Here each package imports the one before it.
+// asks for every record at once, twelve at a time, and no read waits for the answer about the
+// package below it. Here each of 30 packages imports the one before it.
 func TestARunAsksForTheRecordsOfItsPackagesAtOnce(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{}
-	for i := range StoreCalls + 1 {
+	for i := range 30 {
 		src := fmt.Sprintf("package p%d\n\nfunc N() int { return 0 }\n", i)
 		if i > 0 {
 			src = fmt.Sprintf("package p%d\n\nimport \"example.com/fixture/chain/p%d\"\n\nfunc N() int { return p%[2]d.N() + 1 }\n", i, i-1)
 		}
 		files[fmt.Sprintf("chain/p%d/p%[1]d.go", i)] = src
 	}
-	files[fmt.Sprintf("chain/p%d/p%[1]d_test.go", StoreCalls)] = fmt.Sprintf("package p%d\n\nimport \"testing\"\n\nfunc TestN(t *testing.T) { _ = N() }\n", StoreCalls)
+	files["chain/p29/p29_test.go"] = "package p29\n\nimport \"testing\"\n\nfunc TestN(t *testing.T) { _ = N() }\n"
 	c := newCheckout(t, files)
-	c.pkg = fmt.Sprintf("./chain/p%d", StoreCalls)
+	c.pkg = "./chain/p29"
 	bin := c.load(golist.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		st := &heldReads{release: make(chan struct{})}
 		go (&Engine{Store: st, Analyser: "test", NeedGraph: true}).Run(context.Background(), bin)
 		synctest.Wait()
-		if got := st.held.Load(); got != StoreCalls {
-			t.Errorf("with no read answered the store holds %d reads, want %d", got, StoreCalls)
+		if got := st.reads.Load() - 1; got != 12 {
+			t.Errorf("with no read answered the store holds %d reads, want 12", got)
 		}
 		close(st.release)
 	})
+}
+
+// countedReads counts the reads of a run that find nothing.
+type countedReads struct {
+	store.Store
+	misses atomic.Int64
+}
+
+func (c *countedReads) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	b, ok, err := c.Store.Get(ctx, key)
+	if !ok {
+		c.misses.Add(1)
+	}
+	return b, ok, err
+}
+
+// Only a package of our own has a summary, so a run at a tree whose records are all stored finds
+// each record it asks for.
+func TestARunAsksTheStoreOnlyForWhatItCanHold(t *testing.T) {
+	t.Parallel()
+	c := newCheckout(t)
+	e := engine()
+	c.run(e)
+	counted := *e
+	reads := &countedReads{Store: e.Store}
+	counted.Store = reads
+	kept := c.run(&counted)
+	if got := reads.misses.Load(); got != 0 || kept.Stats.FromStore != kept.Stats.Own {
+		t.Errorf("the run asked for %d records the store could not hold, and read %d summaries of the %d packages of our own, want none and all",
+			got, kept.Stats.FromStore, kept.Stats.Own)
+	}
+}
+
+// shapesOf gives the store key of the shapes of the checkout's binary, what the store holds under
+// it, and the hash of lib's files.
+func shapesOf(t *testing.T, e *Engine, c *checkout) (string, *shapesRecord, string) {
+	t.Helper()
+	r := &run{e: e, bin: c.load(golist.Options{Tags: c.tags}), own: map[string]bool{}, headers: map[string]string{}}
+	r.variant = variantOf(r.bin)
+	if err := r.read(); err != nil {
+		t.Fatal(err)
+	}
+	var rec shapesRecord
+	if !r.readRecord(context.Background(), r.shapesKey(), &rec) {
+		t.Fatal("the store holds no shapes of the binary")
+	}
+	i := slices.IndexFunc(r.states, func(st *pkgState) bool { return st.pkg.Path == "example.com/fixture/lib" })
+	return r.shapesKey(), &rec, r.states[i].inputs
+}
+
+// A shape is kept under the hash of its package's files, and believed only for that package. A
+// wrong shape under the right hash cannot be told from the files without parsing them; it
+// disagrees with the shape in lib's summary record, so the run analyses lib and its importer
+// again with nothing changed, which a comparison with a run from nothing finds.
+func TestAStoredShapeIsBelievedOnlyForItsOwnPackage(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		plant    func(*shapeEntry)
+		analysed []string
+	}{
+		{"the shape of another package", func(e *shapeEntry) { e.Path = "example.com/fixture/app" }, []string{"example.com/fixture/lib"}},
+		{"another shape under lib's hash", func(e *shapeEntry) { e.Shape = store.Key("another shape") },
+			[]string{"example.com/fixture/app [example.com/fixture/app.test]", "example.com/fixture/lib"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newCheckout(t)
+			e := engine()
+			first := c.run(e)
+			key, rec, lib := shapesOf(t, e, c)
+			entry := rec.Shapes[lib]
+			tc.plant(&entry)
+			rec.Shapes[lib] = entry
+			if err := e.Store.Put(context.Background(), key, written(t, key, rec)); err != nil {
+				t.Fatal(err)
+			}
+			kept := c.run(e)
+			if got := analysed(kept); !slices.Equal(got, tc.analysed) {
+				t.Errorf("with nothing changed the run analysed %v, want %v", got, tc.analysed)
+			}
+			if got := changedTests(first, kept); len(got) != 0 {
+				t.Errorf("the keys changed for %v", got)
+			}
+		})
+	}
 }
