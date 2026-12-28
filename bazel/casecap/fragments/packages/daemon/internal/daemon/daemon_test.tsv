@@ -691,7 +691,6 @@
 ["TestAWaitingReviewerTakesNoPacedWake"]	120
 ["TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
-["TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
 ["TestAWholeMergeAnswerRecordsTheMergeAndStopsTheReader"]	120
 ["TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued"]	120
@@ -1153,7 +1152,6 @@
 ["TestRuntimeAKeptReviewWhoseReadFailsUntilTheBoundIsDeletedAndCounted"]	120
 ["TestRuntimeEachPullRequestABootReadsIsRecordedAtItsOwnRead"]	120
 ["TestSandboxOptionsCarryTheAgentSecretsBlock"]	120
-["TestSandboxOptionsCarryTheProjectsSlackChannels"]	120
 ["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120
 ["TestSiblingTestersAtTheirOwnCommitsFinish"]	120
 ["TestSiblingTestersOfDifferentNeedsFinish"]	120
@@ -1242,7 +1240,6 @@
 ["TestTheControllerSeesAnOverdueTaskMergeWithoutDeliveries"]	120
 ["TestTheControllerTickQueuesOneWakeWhileASlotIsFree"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
-["TestTheControllersLaunchNamesTheProjectsSlackChannels"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120
 ["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120
 ["TestTheCopyHoldsLabelsAndRank"]	120

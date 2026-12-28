@@ -1,0 +1,15 @@
+# nats-step-read-takes-role-lease-keys: step-read registers --role-lease-keys as barrier-read does, so the flag is no usage error there.
+# package: ./infra/cmd/envoy-infra/
+# must fail: TestTheStepReadCommandRunsTheRead
+--- a/packages/envoy/infra/barrierread/command.go
++++ b/packages/envoy/infra/barrierread/command.go
+@@ -67,9 +67,7 @@
+ 	fs.StringVar(&target.Context, "context", "", "the kubeconfig context")
+ 	fs.StringVar(&target.Kubectl, "kubectl", "kubectl", "the kubectl to run")
+ 	required := []string{"namespace", "statefulset", "configmap", "auth-deployment", "auth-floor"}
+-	if name == "barrier-read" {
+ 		fs.BoolVar(&in.RoleLeaseKeys, "role-lease-keys", false, "hold every static user to the role-lease keys too")
+-	}
+ 	if name == "step-read" {
+ 		fs.StringVar(&in.RenderRelease, "render-release", "", "the version of the envoy-infra plugin the step's apply runs")
+ 		fs.StringVar(&in.ExpectedRender, "expected-render", "", "the file that holds the auth.conf the step's apply writes")

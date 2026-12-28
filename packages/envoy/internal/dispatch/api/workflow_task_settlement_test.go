@@ -60,6 +60,16 @@ func (f taskSettlementFixture) workflow(t *testing.T) workflowstore.TaskWorkflow
 	return decodeBody[workflowstore.TaskWorkflow](t, wantStatus(t, "read the task workflow after settlement", f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
 }
 
+func (f taskSettlementFixture) workflowWithPlan(t *testing.T) (workflowstore.TaskWorkflow, string) {
+	t.Helper()
+	response := wantStatus(t, "read the selected plan and task workflow", f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)
+	wire := decodeBody[report.IssueWorkflowSnapshot](t, response)
+	if wire.Plan == nil || wire.Plan.ID == "" {
+		t.Fatalf("the workflow response names no selected plan: %s", response.Body)
+	}
+	return decodeBody[workflowstore.TaskWorkflow](t, response), wire.Plan.ID
+}
+
 func (f taskSettlementFixture) reportFor(t *testing.T, attempt, binding string, worker tourCaller, facts report.Facts) report.Receipt {
 	t.Helper()
 	result := decodeBody[report.Receipt](t, wantStatus(t, "record the bound attempt's report", f.submit(t, attempt, binding, worker, facts), http.StatusOK))
@@ -149,6 +159,27 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 	workflow := f.workflow(t)
 	if len(workflow.Attempts) != 1 || !workflow.Attempts[0].PassStands || len(workflow.FailureRounds) != 0 {
 		t.Fatalf("the current test did not settle after a basis-only publication: %+v", workflow)
+	}
+}
+
+func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
+	f := newTaskSettlementFixture(t, joinedTask(), map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
+	joined := f.take(t, "join", f.team)
+	f.reportJoin(t, joined, taskWorkflowHead, taskWorkflowHead)
+	attempt := f.take(t, "test", f.team)
+	tester := f.worker(t, "session-tester")
+	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "no", reason: "no_result", version: 1})
+	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Tested the original input", Commit: taskWorkflowHead, Body: "{}"})
+	f.requireStoredDecision(t, receipt.ID, "waiting")
+	release := closeReportedTask(t, f, "join", joined)
+	wantStatus(t, "release the exact input before the test checks settle", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon,
+		report.TaskOpenInput{TeamRun: f.team, ReleaseID: release.ReleaseID, Ended: release.Launches}), http.StatusOK)
+	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "yes", version: 1})
+	f.requireStoredDecision(t, receipt.ID, "stale")
+	got := taskAttemptIn(t, f.workflow(t), attempt)
+	if got.PassStands || got.Report == nil || got.Report.ID != receipt.ID {
+		t.Fatalf("the newly passing check replaced or revived the report at obsolete inputs: %+v", got)
 	}
 }
 

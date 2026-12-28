@@ -87,8 +87,16 @@ GitHub's queue capacity, concurrent builds and the merge-window queue cap are se
 `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` name the secrets broker the merge bot takes its GitHub tokens from, set together or not at all.
 The component renders `brokerUrl` in `DISPATCH_BROKER_URL` and `brokerProxyUrl` in `DISPATCH_BROKER_PROXY_URL`, as given.
 It mounts the key `ca.crt` of the ConfigMap `brokerCaConfigMap` names, in Dispatch's namespace, read-only at `/etc/dispatch/broker-ca/ca.crt`, and renders that path in `DISPATCH_BROKER_CA_FILE`: the airlock authority's certificate, which the proxy's certificate for each GitHub host chains to.
-Unset is the default: the component renders none of the three and mounts nothing.
-Each URL must be an absolute http(s) URL with no user, password, query or fragment, `brokerUrl` an https URL or http on a loopback host (Dispatch sends its identity token there) with no path (Dispatch builds every broker request on it), and the ConfigMap's name a Kubernetes object name; the component refuses a partial set, either URL or the name otherwise, and the three with `clusterOnly`, naming the input and never its value.
+With the three inputs unset, the component mounts no broker certificate and sets no broker environment variables.
+Each URL must be an absolute HTTP or HTTPS URL with no user, password, query or fragment.
+`brokerUrl` must use HTTPS or loopback HTTP, with no path.
+`brokerCaConfigMap` must be a Kubernetes object name.
+The optional `brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
+Set it only with all three broker inputs, and use a nonblank value.
+The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
+Omit it to leave that variable unset.
+It grants no permissions and does not change the Dispatch image.
+The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them, and Dispatch refuses to start while a profile its mode needs is not served (the merge bot site guide describes the profiles).
 
 `mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
@@ -395,8 +403,7 @@ instance running it ([Upgrade the database major version
 in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
 Dispatch needs `POSTGRES_17` or later:
 Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
-so an instance on it cannot take the flag the component declares,
-and without that flag Dispatch's migrations cannot create `pg_textsearch`
+so an instance on it cannot take the flag the component declares
 ([A cluster and a database instance the component does not make](gcp-dispatch.md#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.
@@ -1008,13 +1015,29 @@ issuer URL that is not https or holds a user, a query or a fragment. Dispatch re
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
 Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
-workload that can get a token for that audience under that issuer — while no subject list names an
-entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
-among them (an issue's create and status, a message), and that actor holds no scope, so the
-audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
-kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
-behaves today: neither variable renders and no token is verified.
+workload that can get a token for that audience under that issuer. Such a caller is a service actor
+that names no person, holds no scope and proves no session, so it reaches every route whose caller
+rule admits a credential that names no person: `callerNone` and `callerSignedIn`, which admit every
+caller that resolves, the writes among them (an issue's status, a message); `callerIssueCreator`,
+an issue's create, which admits every caller with `DISPATCH_ISSUE_CREATE_SCOPE` off, and with it on
+only a credential that holds `person` or `issue-create`, which such a token never holds;
+`callerUnscoped`, which refuses only a credential that names one project; `callerBearer`, which
+refuses only a person at a browser; `callerAuthor`, since a workload names an author;
+`callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body
+names; `callerLegionDaemon`, `callerRoleHolderDaemon` and `callerStepWriter`, the writes of an
+issue's records, when its body names the daemon session of the issue's project,
+`legion-daemon:<project>`;
+`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+`callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
+`DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
+`DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
+Dispatch checks the subject against no list, so the audience is the whole of the bound; while a
+list names any, Dispatch answers every subject no list names 401 on every route, and a listed one
+401 on every route but those its list is for. Beside named entries, Dispatch admits a token only
+as an entry of a subject list, so with none listed it admits no token of them.
+Pick an audience no other workload of the cluster asks the kubelet for, and leave `oidcAudience`
+unset where no caller needs it, which is the default: neither variable renders and no token is
+verified.
 
 `sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
 and `POST /api/v2/session-moves/assign`. Each entry has the form

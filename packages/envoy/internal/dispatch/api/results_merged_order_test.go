@@ -473,7 +473,7 @@ func TestResultsSelectionFollowsAJoinerLearnedByRefreshingTheInput(t *testing.T)
 				rig.github.setPull(1358, afterMergePull(issue, 1358, headCommit, "legion/"+issue,
 					"main", integrationCommit, mergedOrderT1), 0)
 
-				reader := newComparisonReader(t.Context(), rig.served, noCommitNamed, nil)
+				reader := newComparisonReader(rig.served, noCommitNamed, false, nil)
 				var got mergeAnswer
 				if mode == "after_merge" {
 					got = reader.afterMergeIn(t.Context(), issue, repo, false).merge
