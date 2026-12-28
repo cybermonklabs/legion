@@ -1,0 +1,4 @@
+unbound app TestAnOperationThatNoBindingBindsIsRefused
+dropped-line app TestTheJoinedDocumentHoldsEachOperationOnce
+served-whole app TestTheServedDocumentHoldsTheOperationsTheServerRegistered
+also-a-row app TestTheJoinedDocumentHoldsEachOperationOnce
