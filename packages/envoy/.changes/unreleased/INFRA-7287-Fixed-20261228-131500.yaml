@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A websocket that ends while Dispatch checks its caller again keeps the pooled connection of that check's statement, as an aborted request does. Before, each such check closed its connection. The socket's access-log line does not change.
+time: 2026-12-28T13:15:00Z
+custom:
+  Issue: INFRA-7287

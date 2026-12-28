@@ -425,6 +425,41 @@ func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
 	}
 }
 
+// Control: Detached that keeps no context for ClientEnded answers false in the first two rows.
+func TestAMaskedContextEndsWithTheContextItWasMadeFrom(t *testing.T) {
+	canceled := func(ctx context.Context) context.Context {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		return ctx
+	}
+	for _, test := range []struct {
+		name  string
+		of    func(r *http.Request) context.Context
+		ended bool
+	}{
+		{"a masked context that its handler ended on a live request", func(r *http.Request) context.Context { return Detached(canceled(r.Context())) }, true},
+		{"a context masked twice", func(r *http.Request) context.Context { return Detached(Detached(canceled(r.Context()))) }, true},
+		{"a worker's own cancel below a live masked context", func(r *http.Request) context.Context { return canceled(Detached(r.Context())) }, false},
+		{"a worker's own cancel on work that goes on after its request", func(r *http.Request) context.Context {
+			return canceled(Detached(context.WithoutCancel(canceled(r.Context()))))
+		}, false},
+		{"a masked context that no request made", func(*http.Request) context.Context { return Detached(canceled(context.Background())) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var ended, marked bool
+			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				ctx := test.of(r)
+				ended = ClientEnded(ctx)
+				MarkClientEnded(ctx)
+				marked = MarkedClosedByClient(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if ended != test.ended || marked {
+				t.Errorf("ClientEnded, and the line marked closed by its client = %v, %v, want %v, false", ended, marked, test.ended)
+			}
+		})
+	}
+}
+
 type writerWithoutReadFrom struct {
 	header http.Header
 	body   bytes.Buffer

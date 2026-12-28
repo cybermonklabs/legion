@@ -530,6 +530,70 @@ type heldCancels struct {
 	letting sync.Once
 }
 
+// A socket's credential check runs beside its handler, on a context that masks the socket's line
+// (accesslog.Detached). When the client leaves, the handler returns while the request's own context
+// is still live. A statement of the check that runs then keeps its pooled connection, and the
+// socket's line keeps the status that its handler answered.
+//
+// Controls: accesslog.ClientEnded false for a masked context closes the connection, and so does
+// one that reads the request's context there, since that context has not ended.
+//
+//nolint:paralleltest // a cancel answered after store.AbortedStatementBound closes its connection, which the parallel tests' load could cause.
+func TestASocketsCheckKeepsItsPooledConnectionWhenItsClientLeaves(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	logged, logger := serverLog()
+	_, database, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
+	served := directServer(deps)
+	served.socketCheckBound = pastTheRun
+	pool := storetest.SingleConnection(t, database).Pool
+	backend := func() (pid uint32) {
+		if err := pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the check's backend: %v", err)
+		}
+		return pid
+	}
+	before := backend()
+	checked := make(chan error, 1)
+	left := make(chan struct{})
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(func(check *http.Request) error {
+		_, err := pool.Exec(check.Context(), `select pg_sleep(3600)`)
+		checked <- err
+		return err
+	}, nil, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		<-left
+	}), nil, logger, nil)
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		socket.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/live", nil))
+	}()
+	first := opened.Add(deps.CredentialCheck)
+	fake.AwaitArmedAt(t, "the socket's first check", first)
+	fake.Set(first)
+	testwait.Until(t, "the check's statement to run", func() (string, bool) {
+		var state string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce((select state from pg_stat_activity where pid = $1 and query like 'select pg_sleep%'), 'absent')`, before).Scan(&state); err != nil {
+			t.Fatalf("read the check's statement: %v", err)
+		}
+		return state, state == "active"
+	})
+	close(left)
+	testwait.Receive(t, "the socket's handler to return", returned)
+	if err := testwait.Receive(t, "the check's statement to end with its socket", checked); err == nil {
+		t.Fatal("the check's statement ended with its result, want it canceled")
+	}
+	if after := backend(); after != before {
+		t.Errorf("the check's pool runs its next statement on backend %d, want backend %d, whose statement the socket's end canceled", after, before)
+	}
+	lines := accessLines(t, logged)
+	if len(lines) != 1 || !strings.Contains(lines[0], " status=200 ") {
+		t.Errorf("the socket's access-log lines = %q, want one with status=200", lines)
+	}
+}
+
 func TestHeldCancelObserverRefusesProtectedAndRemoteFixturesBeforeDial(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
