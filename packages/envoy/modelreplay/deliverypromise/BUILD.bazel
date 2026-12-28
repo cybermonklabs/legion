@@ -1,17 +1,61 @@
 load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+# keep
+_OUTCOME_TRACES = [
+    "deliveredTrace",
+    "retentionTrace",
+    "storeLossTrace",
+    "contextRetiredTrace",
+    "repositoryWithheldTrace",
+    "restartTrace",
+    "forcedRestartTrace",
+]
+
+# keep
+[
+    genrule(
+        name = "outcome_trace_" + module,
+        srcs = [
+            "outcome-trace.sh",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
+        ],
+        outs = ["outcome-traces/%s.tar" % module],
+        cmd = " ".join([
+            "bash $(location outcome-trace.sh)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_row)",
+            "$(location //bazel/tools:quint_evaluator)",
+            "$(location //bazel/tools:quint_evaluator_row)",
+            "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
+            module,
+            "0x51a7 300 60 $@",
+        ]),
+        tags = ["block-network"],
+        tools = [
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_evaluator",
+            "//bazel/tools:quint_evaluator_row",
+            "//bazel/tools:quint_row",
+        ],
+    )
+    for module in _OUTCOME_TRACES
+]
+
+# keep
+filegroup(
+    name = "outcome_traces",
+    srcs = [":outcome_trace_" + module for module in _OUTCOME_TRACES],
+)
+
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
     case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
-    data = [
-        "//:bazel_pins",  # keep
-        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
-    ],
+    data = [":outcome_traces"],  # keep
+    env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
-    tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
 )
 
@@ -47,6 +91,7 @@ _REPLAY = model_go_case_cap(
             "//tools/models/cmd/models",
         ] + ([
             ":deliverypromise_test_inner",
+            ":outcome_traces",
             ":test_files",
             "//:bazel_pins",
             "//bazel/go:test2json",
@@ -58,6 +103,7 @@ _REPLAY = model_go_case_cap(
             "GIT_CONFIG_NOSYSTEM": "1",
             "MODELS_JOB_LIMIT": "16",
         } | (_REPLAY.env | {
+            "LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)",
             "MODELS_GO_TEST_BINARY": json.encode({
                 "binary": "$(rlocationpath :deliverypromise_test_inner)",
                 "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",

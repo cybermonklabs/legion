@@ -243,7 +243,8 @@ The `ci` simulation of the `restore` and `restartRestore` profiles with that cha
 
 ## Traces
 
-[`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) runs each trace module of the model with `modelreplay.Quint`, seed `0x51a7`, 300 samples and 60 steps, and reads the ITF trace it writes through `modelreplay.ReadITF`.
+Under Bazel, a genrule for each trace module (`outcome_trace_<module>` in [the package's BUILD file](../../../packages/envoy/modelreplay/deliverypromise/BUILD.bazel)) runs [`outcome-trace.sh`](../../../packages/envoy/modelreplay/deliverypromise/outcome-trace.sh). It checks the pinned Quint and evaluator, runs the module with seed `0x51a7`, 300 samples and 60 steps, refuses a run that tries to download a tool or writes other than one trace, and archives the trace with the options it ran with.
+[`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) reads each archive that `LEGION_TEST_DELIVERY_PROMISE_TRACES` names, refuses one whose options differ from its own, and reads the trace through `modelreplay.ReadITF`; without that variable it runs each trace module with `modelreplay.Quint` itself.
 A trace module starts from one profile and stops the system once a settled session holds a message with its outcome, then repeats that state, so the longest trace, which Quint writes, reached the outcome.
 `restartTrace` starts from `restartRestore`, whose D1 and D2 are delivered from the start, so it stops only at a settled state after the restore, and the test checks that its trace takes the restart, the restore and a step of the rebuild, in that order, before it stops.
 `forcedRestartTrace` stops only after a restore stopped the owner (`fencedOutSeen`, a variable of that module alone), a restore below the restart's mailbox fence and a settled delivery, and the test requires a second `restartOwner` after `restore`, before the rebuild.

@@ -1,14 +1,23 @@
 package deliverypromise
 
 import (
+	"archive/tar"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
+
+const tracesEnv = "LEGION_TEST_DELIVERY_PROMISE_TRACES"
 
 var outcomes = []struct {
 	module, profile, outcome string
@@ -24,13 +33,22 @@ var outcomes = []struct {
 }
 
 func TestEachOutcomeTraceDecodes(t *testing.T) {
-	quint := modelreplay.Quint(t)
+	archives := strings.Fields(os.Getenv(tracesEnv))
+	var quint modelreplay.QuintRunner
+	if len(archives) == 0 {
+		quint = modelreplay.Quint(t)
+	}
 	for _, want := range outcomes {
 		t.Run(want.module, func(t *testing.T) {
 			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60}
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-			traces := quint.Run(t, opts)
+			var traces []modelreplay.Trace
+			if len(archives) == 0 {
+				traces = quint.Run(t, opts)
+			} else {
+				traces = readArchive(t, archives, opts)
+			}
 			if len(traces) != opts.Traces {
 				t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 			}
@@ -73,6 +91,58 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 			t.Logf("%s: settled with outcome %q at state %d of %d", traces[0].Name, want.outcome, stopped, len(traces[0].States))
 		})
 	}
+}
+
+func readArchive(t *testing.T, archives []string, opts modelreplay.RunOptions) []modelreplay.Trace {
+	t.Helper()
+	i := slices.IndexFunc(archives, func(path string) bool { return filepath.Base(path) == opts.Module+".tar" })
+	if i < 0 {
+		t.Fatalf("%s names no %s.tar: %q", tracesEnv, opts.Module, archives)
+	}
+	path := archives[i]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(os.Getenv("TEST_SRCDIR"), path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	reader := tar.NewReader(f)
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s",
+		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	header, err := reader.Next()
+	if err != nil {
+		t.Fatalf("read %s options.txt, want %q: %v", path, want, err)
+	}
+	if header.Name != "options.txt" {
+		t.Fatalf("%s starts with %q, want options.txt containing %q", path, header.Name, want)
+	}
+	raw, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read %s options.txt: %v", path, err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != want {
+		t.Fatalf("%s holds a trace of quint run %s, want %s", path, got, want)
+	}
+	var traces []modelreplay.Trace
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		trace, err := modelreplay.ReadITF(reader)
+		if err != nil {
+			t.Fatalf("model replay unavailable: %s: %v", header.Name, err)
+		}
+		trace.Name = header.Name
+		t.Logf("read %s: %d states", trace.Name, len(trace.States))
+		traces = append(traces, trace)
+	}
+	return traces
 }
 
 func profileOf(state modelreplay.State) (string, error) {
