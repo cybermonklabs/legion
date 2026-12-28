@@ -459,6 +459,7 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	unreadable              unreadableSeries
 	finishedTakeovers       finishedTakeovers
+	subjectGuard            JetStreamAPI
 
 	recovering int32
 	stopCh     chan struct{}
@@ -647,6 +648,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
+	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -2308,6 +2310,9 @@ var ErrCursorMoved = errors.New("the cursor moved under this write")
 func (c *Client) PublishCursorAt(ctx context.Context, subject string, data []byte, expected uint64) (uint64, error) {
 	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
 	if err != nil {
+		if expected == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
 		return 0, cursorMoved(err)
 	}
 	return ack.Sequence, nil
@@ -2534,11 +2539,9 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		response, err := f.replies.NextMsgWithContext(bounded)
 		if err != nil {
 			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
-				response = readyReply(f.replies)
-				if response == nil {
+				if response, err = readyReply(f.replies); response == nil && err == nil {
 					return StoredAck{}, named
 				}
-				err = nil
 			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
 				break
 			}

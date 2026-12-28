@@ -276,7 +276,13 @@ func requireReaperUnreadableMetrics(t *testing.T, registry *metrics.Registry, wr
 				fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", count),
 			}
 		}
+		for _, series := range bus.ClientUnreadableSeries(writer) {
+			if series.Writer != writer && series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the configured stream/writer series %q", samples, want)
 		}
