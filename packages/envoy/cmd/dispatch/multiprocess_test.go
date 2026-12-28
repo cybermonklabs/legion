@@ -2401,6 +2401,7 @@ func (f *githubFake) Release() { f.once.Do(func() { close(f.release) }) }
 
 func (f *githubFake) URL() string { return f.server.URL }
 
+// If this test fails because it is brittle, delete it.
 func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2568,6 +2569,7 @@ const frozenHolderLossReportWithin = 15 * time.Second
 
 const frozenHolderHandledWithin = 60 * time.Second
 
+// If this test fails because it is brittle, delete it.
 func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -2910,6 +2912,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

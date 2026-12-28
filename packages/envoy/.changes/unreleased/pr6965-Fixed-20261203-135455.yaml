@@ -2,12 +2,13 @@ kind: Fixed
 body: |-
   A process whose NATS connection goes silent now gives the outbox's publisher hold up as soon as
   its scan knows NATS is lost. Before, a batch that had begun its check of the connection at that
-  moment held the release until the check's whole 2-second wait ended, because that check could
-  not be stopped. So the other process took the hold later than it should. The check now stops
-  when the scan ends the batch, and the batch gives back the sends NATS did not acknowledge, as a
-  failed check has it do. Where another batch's failure on the database ended the scan, the scan
-  still waits for the check's answer, at most those 2 seconds, so the hold is given up then and not
-  one scan later.
+  moment held the release until the check's whole wait ended. So the other process took the hold
+  later than it should. The batch now stops waiting for its check when the scan ends the batch, and
+  gives back the sends NATS did not acknowledge, as a failed check has it do. The check itself runs
+  on and ends by itself. Where another batch's failure on the database ended the scan, the scan
+  still waits for the check's answer, so the hold is given up then and not one scan later. That can
+  take about 4 seconds: 2 to get a connection where the batch has none yet, and 2 for the server's
+  answer.
 time: 2026-12-03T13:54:55Z
 custom:
     Issue: pr6965
