@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { endedAs } from "@legion/test-fixtures/child-ending";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -181,8 +182,8 @@ export function tail(file: string, lines: number): string {
 }
 
 function exitOf(what: string, child: Subprocess, log: string, lines: number): string | undefined {
-  if (child.exitCode === null && child.signalCode === null) return undefined;
-  return `${what} exited (${child.exitCode ?? child.signalCode}): ${tail(log, lines)}`;
+  const ended = endedAs(child);
+  return ended === undefined ? undefined : `${what} exited (${ended}): ${tail(log, lines)}`;
 }
 
 export function throwIfExited(stack: EnvoyStack, doing: string): void {
@@ -316,8 +317,8 @@ function serving(
 ): () => Promise<boolean> {
   const checks = stopped ?? new AbortController().signal;
   return async () => {
-    const status = child.exitCode ?? child.signalCode;
-    if (status !== null) {
+    const status = endedAs(child);
+    if (status !== undefined) {
       throw new PartNotReady(what, { kind: "exited", status }, tail(log, tailLines));
     }
     if (checks.aborted) throw new PartNotReady(what, { kind: "stopped" }, "");

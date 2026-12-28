@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
+import { endedAs } from "@legion/test-fixtures/child-ending";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
@@ -251,11 +252,11 @@ function startStalledSession(
         await session.kill();
         throw new Error(`waiting for the stalled session's registration and claim: ${exited}`);
       }
-      if (child.exitCode !== null || child.signalCode !== null) {
+      const ended = endedAs(child);
+      if (ended !== undefined) {
         await session.kill();
-        const code = child.exitCode ?? child.signalCode;
         throw new Error(
-          `the stalled session exited (${code}) before it claimed ${config.role}: ${errors}`
+          `the stalled session exited (${ended}) before it claimed ${config.role}: ${errors}`
         );
       }
       return false;

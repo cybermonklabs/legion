@@ -13,6 +13,7 @@ import {
 import { connect } from "node:net";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { endedAs } from "@legion/test-fixtures/child-ending";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -153,10 +154,11 @@ function accepts(path: string): Promise<boolean> {
 
 async function untilAccepting(run: Spawned): Promise<void> {
   await until(`the proxy's socket ${run.socket} to accept a connection`, () => {
-    if (run.child.exitCode !== null || run.child.signalCode !== null) {
+    const ended = endedAs(run.child);
+    if (ended !== undefined) {
       const { stdout, stderr } = written(run);
       throw new Error(
-        `dispatch proxy exited ${run.child.exitCode ?? run.child.signalCode} before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(stdout)}; standard error: ${JSON.stringify(stderr)}`
+        `dispatch proxy exited (${ended}) before its socket ${run.socket} accepted a connection; standard output: ${JSON.stringify(stdout)}; standard error: ${JSON.stringify(stderr)}`
       );
     }
     return accepts(run.socket);
@@ -165,10 +167,9 @@ async function untilAccepting(run: Spawned): Promise<void> {
 
 async function untilMade(path: string, run: Spawned): Promise<void> {
   await until(`${path} to be made`, () => {
-    if (run.child.exitCode !== null || run.child.signalCode !== null) {
-      throw new Error(
-        `dispatch proxy exited ${run.child.exitCode ?? run.child.signalCode} before ${path} was made`
-      );
+    const ended = endedAs(run.child);
+    if (ended !== undefined) {
+      throw new Error(`dispatch proxy exited (${ended}) before ${path} was made`);
     }
     return existsSync(path);
   });
