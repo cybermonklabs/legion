@@ -394,6 +394,24 @@ test("exits with 128 plus the number of a real-time signal, which Bun names by i
   expect(existsSync(run.socket)).toBe(false);
 }, 45_000);
 
+test("exits with 192 when real-time signal 64, which Bun names by its number, ended its command", async () => {
+  useRowGuard(TEST_MAIN_GUARD_MS);
+  const broker = stubBroker(3600);
+  const dispatch = stubDispatch();
+  const run = spawnProxy(podProxyEnvironment(broker.url, dispatch.url), () => [
+    "bash",
+    "-c",
+    "kill -64 $$",
+  ]);
+  const { code, stdout, stderr } = await exitOf(run);
+  expect({ code, stdout, last: lastLine(stderr) }).toEqual({
+    code: 192,
+    stdout: "",
+    last: exitLine(0, 1, 0),
+  });
+  expect(existsSync(run.socket)).toBe(false);
+}, 45_000);
+
 test(
   "answers 127 for a command that does not exist and 126 for one that is not executable",
   async () => {
