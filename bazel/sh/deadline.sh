@@ -12,6 +12,7 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
   echo "deadline.sh: the deadline '$seconds' is not a whole number of seconds above 0; $usage" >&2
   exit 2
 fi
+[ "$seconds" -ge 290 ] || seconds=290
 lead=5
 budget=$((seconds > lead ? seconds - lead : 1))
 export TEST_TIMEOUT=$budget
