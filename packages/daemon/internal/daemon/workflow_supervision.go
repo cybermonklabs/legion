@@ -94,7 +94,6 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 		return
 	}
 	w.readied.add(c.Token)
-	w.readiedEntries.add(c.Token)
 }
 
 func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
