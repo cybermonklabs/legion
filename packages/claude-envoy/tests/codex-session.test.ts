@@ -21,7 +21,7 @@ import type { Subprocess } from "bun"
 import { sessionAdmission } from "../src/channel-connection"
 import type { ChannelConnection, ChannelTopicSubscription } from "../src/channel-topics"
 import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
-import { codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
+import { askSideQuestion, codexProcessEnv, fitArgument, queueMessage } from "../src/codex/codex-cli"
 import type { CodexInboxItem } from "../src/codex/codex-inbox"
 import { withSharedCodexMutation } from "../src/codex/codex-owner"
 import { processStarted, processStartedLater } from "../src/codex/codex-process-reads"
@@ -243,8 +243,9 @@ describe("the Codex session record", () => {
   })
 
   test("the codex process is the nearest ancestor named codex, else the parent", () => {
+    const processParent = 600
     const parents = new Map([
-      [process.ppid, 500],
+      [processParent, 500],
       [500, 400],
     ])
     const names = new Map([[500, "codex"]])
@@ -252,14 +253,16 @@ describe("the Codex session record", () => {
       codexProcessId(
         (pid) => names.get(pid),
         (pid) => parents.get(pid),
+        processParent,
       ),
     ).toBe(500)
     expect(
       codexProcessId(
         () => "bash",
         () => undefined,
+        processParent,
       ),
-    ).toBe(process.ppid)
+    ).toBe(processParent)
   })
 })
 
@@ -278,14 +281,15 @@ function listedAs(pid: number, argv: readonly string[]): boolean {
 }
 
 async function untilListedAs(child: Subprocess, argv: readonly string[]): Promise<void> {
-  while (!listedAs(child.pid, argv)) {
+  await until(`the machine to list ${JSON.stringify(argv)} as running`, () => {
+    if (listedAs(child.pid, argv)) return true
     if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         `${JSON.stringify(argv)} ended (${child.exitCode ?? child.signalCode}) before the machine listed it as running`,
       )
     }
-    await Bun.sleep(5)
-  }
+    return false
+  })
 }
 
 function fakeConnection() {
@@ -786,7 +790,7 @@ describe("the Codex router of a person's messages", () => {
   test("a BTW answer that landed with no answer back is followed by no error reply", async () => {
     const { replies, router, warned, warnings } = await harness("unused", { repliesLand: true })
     expect(await router.route(frame("btw", "which file?"))).toBe(true)
-    await warned
+    await settled("the router's warning about the BTW answer that landed", warned)
     expect(replies).toEqual([{ body: "answer to which file?" }])
     expect(warnings).toEqual([
       `a BTW answer to message ${MESSAGE} landed on Dispatch, which gave no copy of its answer — ${REPLY_LANDED.message}`,
@@ -799,7 +803,7 @@ describe("the Codex router of a person's messages", () => {
       repliesLand: true,
     })
     expect(await router.route(frame("steer", "/model gpt-y"))).toBe(true)
-    await warned
+    await settled("the router's warning about the / reply that landed", warned)
     expect(replies).toEqual([
       { body: `/model was not run: ${CODEX_COMMAND_REFUSAL}`, command_outcome: "refused" },
     ])
@@ -971,7 +975,73 @@ describe("codex queue", () => {
       "--message=- item\n- two",
     ])
   })
+
+  test("queues to the Legion worker's Unix app server", async () => {
+    const command = join(root, "codex-remote")
+    writeFileSync(
+      command,
+      '#!/bin/sh\n[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = unix:///worker/bridge.sock ]\n',
+      { mode: 0o755 },
+    )
+    await queueMessage(
+      {
+        codexHome: root,
+        env: { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" },
+        executable: command,
+      },
+      "thread-1",
+      "message",
+    )
+  })
+
+  test("refuses a network endpoint for the Legion worker", async () => {
+    await expect(
+      queueMessage(
+        {
+          codexHome: root,
+          env: { LEGION_CODEX_QUEUE_REMOTE: "ws://127.0.0.1:31415" },
+          executable: "/nonexistent/codex",
+        },
+        "thread-1",
+        "message",
+      ),
+    ).rejects.toThrow("must name an absolute Unix socket")
+  })
 })
+
+test.each([false, true])(
+  "a side question keeps its read-only profile (managed=%s)",
+  async (managed) => {
+    const calls = join(directory, `side-calls-${managed}`)
+    const executable = join(directory, `side-codex-${managed}`)
+    writeFileSync(
+      executable,
+      `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" > '${calls}'
+IFS= read -r initialize
+printf '%s\\n' '{"id":1,"result":{}}'
+IFS= read -r initialized
+IFS= read -r fork
+printf '%s\\n' "$fork" >> '${calls}'
+printf '%s\\n' '{"id":2,"result":{"thread":{"id":"side"}}}'
+IFS= read -r turn
+printf '%s\\n' '{"id":3,"result":{"turn":{"id":"answer"}}}' \\
+  '{"method":"item/completed","params":{"threadId":"side","item":{"type":"agentMessage","text":"fixture answer"}}}' \\
+  '{"method":"turn/completed","params":{"threadId":"side","turn":{"id":"answer","status":"completed"}}}'
+`,
+      { mode: 0o755 },
+    )
+    const env = managed ? { LEGION_CODEX_QUEUE_REMOTE: "unix:///worker/bridge.sock" } : {}
+    expect(
+      await askSideQuestion({ env, executable, codexHome: directory }, "parent", "side question"),
+    ).toBe("fixture answer")
+    const [argv, fork] = readFileSync(calls, "utf8").split("\n")
+    expect(argv?.includes("--strict-config")).toBe(managed)
+    expect(argv?.includes('default_permissions="legion_side"')).toBe(managed)
+    expect(JSON.parse(fork ?? "").params.sandbox).toBe(managed ? undefined : "read-only")
+  },
+)
 
 describe("the Codex thread a tool call comes from", () => {
   test("is only the _meta threadId Codex sends, never alternate turn metadata", () => {
@@ -1065,7 +1135,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the prior-incarnation mutation holding the gate", entered.promise)
     const replacement = { ...run.record, generation: "current-load" }
     const published = writeSharedCodexRecord(run.file, replacement)
     const collected = run.collect(candidates)
@@ -1229,7 +1299,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the resume-first mutation holding the gate", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     const collected = run.collect(candidates)
     release.resolve()
@@ -1250,7 +1320,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("collection entering removeRecord", entered.promise)
     const resumed = writeSharedCodexRecord(run.file, { ...run.record, generation: "load-b" })
     release.resolve()
     await Promise.all([collected, resumed])
@@ -1294,7 +1364,7 @@ describe("collection of shared Codex records", () => {
         await release.promise
       },
     )
-    await entered.promise
+    await settled("the registrar entering its gate-held callback", entered.promise)
     await markSharedCodexThreadEnded(run.file, run.record.generation)
     const candidates = await run.scan()
     expect(candidates.endedRegistrations).toEqual([])
@@ -1321,7 +1391,7 @@ describe("collection of shared Codex records", () => {
         await rm(file)
       },
     })
-    await entered.promise
+    await settled("the winning collection entering removeRecord", entered.promise)
     let posts = 0
     const registrar = (async () => {
       if (
@@ -1477,7 +1547,7 @@ describe("collection of shared Codex records", () => {
         active--
       }
     })
-    await entered.promise
+    await settled("the large scan's held first record read", entered.promise)
     expect(reads).toBe(1)
     release.resolve()
     expect((await scan).live.size).toBe(65)
@@ -1539,7 +1609,7 @@ describe("shared Codex marker scan I/O", () => {
       readEnded,
     )
     try {
-      await entered.promise
+      await settled("the marker scan's held first ended-marker read", entered.promise)
       expect(reads).toBe(1)
       expect(markers).toBe(1)
       release.resolve()
@@ -1552,7 +1622,7 @@ describe("shared Codex marker scan I/O", () => {
       ).rejects.toThrow("marker I/O failed")
     } finally {
       release.resolve()
-      await scanning.catch(() => undefined)
+      await settled("the marker scan to end", scanning).catch(() => undefined)
     }
   })
 })

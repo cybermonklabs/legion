@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -44,16 +44,9 @@ func Settings() secretstore.Settings {
 
 func UseFake(t *testing.T, o *gcp.Options, f *FakeSecretManager) {
 	t.Helper()
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
 	server := grpc.NewServer(grpc.UnaryInterceptor(f.Intercept))
 	secretmanagerpb.RegisterSecretManagerServiceServer(server, f)
-	go server.Serve(lis)
-	t.Cleanup(server.Stop)
-
-	UseDialTo(o, lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	UseDialTo(o, testgrpc.Serve(t, server), grpc.WithTransportCredentials(insecure.NewCredentials()))
 }
 
 func UseDialTo(o *gcp.Options, target string, opts ...grpc.DialOption) {

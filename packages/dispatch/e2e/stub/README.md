@@ -61,17 +61,14 @@ The four
 tables of `page-structure.ts`, and code in `page-words.ts`, stay shared. A key that two files give
 fails `page-words.test.ts`, which names the key and both files.
 
-The stubbed layer reads three variables of its own, and a run that is not recording needs none
-of them. `DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows meet the real harness and write
-what they fetched (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_PORT` moves the static file
-server off 4319, which is what a second checkout on one machine needs, since the server refuses
-to reuse one already listening rather than serve another checkout's build. And
-`DISPATCH_E2E_STUB_RECORDINGS` points a run at a set of recordings other than the committed
-one, which the nightly's re-record job uses so that it can see a committed recording no row
-writes any more. A fourth, `DISPATCH_E2E_STUB_ONLY=1`, is how the config carries "this run is
-the stubbed layer alone" to the rest of the run; set by hand it tells `globalSetup` to start no
-stack at all, for the whole run and real-stack projects included, which then find no server to
-address.
+Normal stub runs need no environment variables. Playwright starts the static server on a port
+assigned by the operating system and passes that port to its workers. The server exits when
+Playwright closes its input pipe.
+
+`DISPATCH_E2E_STUB_RECORD=1` makes the stubbed rows use the real harness and write what they
+fetch (`bun run e2e:stub:record`). `DISPATCH_E2E_STUB_RECORDINGS` points a run at a recordings
+directory other than the committed one. `DISPATCH_E2E_STUB_ONLY=1` tells `globalSetup` not to
+start a real stack; do not set it for a run that includes real-stack projects.
 
 The nightly job re-records `stub` and `stub-phone`. Replace only those project
 directories with the matching directories from its `dispatch-browser-recordings-<attempt>`
