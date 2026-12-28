@@ -68,7 +68,7 @@ pipeline:
 output:
   sql_insert:
     driver: clickhouse
-    dsn: "clickhouse://${LEGION_READER_CLICKHOUSE_USER}:${LEGION_READER_CLICKHOUSE_PASSWORD}@${LEGION_READER_CLICKHOUSE_ADDRESS}/events?read_timeout=60s"
+    dsn: "clickhouse://${LEGION_READER_CLICKHOUSE_USER}:${LEGION_READER_CLICKHOUSE_PASSWORD}@${LEGION_READER_CLICKHOUSE_ADDRESS}/events?read_timeout=60s&insert_quorum=2"
     table: events.bus_in
     columns: [ stream, subject, body ]
     args_mapping: 'root = [ @legion_stream, @nats_subject, content().string() ]'
