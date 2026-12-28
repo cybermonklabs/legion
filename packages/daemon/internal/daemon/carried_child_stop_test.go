@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -95,6 +97,15 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	sup.deps.Clock, sup.deps.Timeouts.Stop, sup.deps.Store = machineClock, stopTimeout, trees
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
+	var reads struct {
+		sync.Mutex
+		keys []string
+	}
+	admission.UseTaskReader(func(key string) {
+		reads.Lock()
+		defer reads.Unlock()
+		reads.keys = append(reads.keys, key)
+	})
 	clock := start
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
@@ -153,8 +164,14 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	var starts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer' and payload->>'generation' = '2' and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&starts); err != nil || starts != 1 {
-		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want one", starts, err)
+		and payload->>'role' = 'implementer' and payload->>'generation' = '2'`, childKey).Scan(&starts); err != nil || starts != 0 {
+		t.Fatalf("the carry's promotion queued %d starts of the implementer at generation 2, %v; want none: the task workflow starts it once Dispatch confirms its custody", starts, err)
+	}
+	reads.Lock()
+	asked := slices.Clone(reads.keys)
+	reads.Unlock()
+	if !slices.Contains(asked, childKey) {
+		t.Fatalf("the carry's promotion asked for the task reads of %v; want one of %s, whose task workflow starts its implementer", asked, childKey)
 	}
 
 	run("the carry's rows while the implementer's turn runs")
@@ -204,25 +221,16 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	var task string
-	if err := pool.QueryRow(ctx, `select payload->>'task' from outbox where kind = 'supervise' and issue = $1
-				and payload->>'op' = 'start' and payload->>'role' = 'implementer' and (payload->>'generation')::int = 2
-				and coalesce(payload->>'task', '') <> ''`, childKey).Scan(&task); err != nil {
-		t.Fatalf("read the implementer's start at generation 2: %v", err)
-	}
-	if want := resumeTaskOf(t, pool, engine, childKey); !implementerStartHolds(task, want, claim.IssueBranch(childKey)) {
-		t.Fatalf("the implementer's start task = %q, want %q with the implementer's branch preparation", task, want)
-	}
 	run("the carry's rows once the implementer has stopped")
 	if spawns := launchesOf("Spawn", architect); len(spawns) != 1 || spawns[0].Spec.Tree != childKey {
 		t.Fatalf("the architect's launches = %+v; want one, in tree %s", spawns, childKey)
 	}
-	resumes := launchesOf("Resume", implementer)
-	if len(resumes) != 1 || resumes[0].Spec.Tree != childKey || resumes[0].Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
-		t.Fatalf("the implementer's resumes = %+v; want its session resumed once, in tree %s", resumes, childKey)
+	if resumes, spawns := launchesOf("Resume", implementer), launchesOf("Spawn", implementer); len(resumes) != 0 || len(spawns) != 0 {
+		t.Fatalf("the carry's rows launched the implementer: resumes %+v, spawns %+v; want none, its task workflow launches it in tree %s", resumes, spawns, childKey)
 	}
-	if got := machine.Claim(); got.Tree != childKey {
-		t.Fatalf("the implementer's claim names tree %s, want %s", got.Tree, childKey)
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Tree != rootKey ||
+		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
+		t.Fatalf("the implementer after the old tree's suspend = %+v; want it suspended in tree %s with its session kept", got, rootKey)
 	}
 }
 
