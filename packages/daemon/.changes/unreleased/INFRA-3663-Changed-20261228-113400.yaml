@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `GITHUB_READ` grant of a push's shared leak check now names the worker's issue in its
+    `--reason` when `LEGION_ISSUE` holds one. When the broker runs no check, the guard's fallback
+    line now ends with the broker's own `agent-secrets:` lines, so the line says why there was no
+    grant; no other line of the run reaches it. Codex's Legion MCP server is now passed
+    `LEAK_CHECK_READ_TARGET`, so a push that server runs takes the read grant as a pane's push does.
+time: 2026-12-28T11:34:00Z
+custom:
+    Issue: INFRA-3663
