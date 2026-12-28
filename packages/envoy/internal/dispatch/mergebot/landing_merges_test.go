@@ -1,15 +1,94 @@
 package mergebot_test
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
+
+type directRefusalWrites struct {
+	*landingGitHub
+	adapter mergebotgithub.LandWrites
+}
+
+func (w directRefusalWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	if number == 2 {
+		return w.adapter.SquashMerge(ctx, repo, number, head, message, workflows)
+	}
+	return w.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+}
+
+func TestMergeBotCountsAnAutoMergeAfterADefiniteDirectRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, forwarded string
+		status                int
+	}{
+		{"proxy_407", `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`, "false", http.StatusProxyAuthRequired},
+		{"proxy_407_outcome_unknown", `{"code":"GRANT_NOT_LIVE","message":"the grant expired while the proxy carried this call"}`, "unknown", http.StatusProxyAuthRequired},
+		{"github_405", `{"message":"Pull Request is not mergeable"}`, "", http.StatusMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.autoMerge[2] = true
+			var directCalls atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPut || req.URL.Path != "/repos/"+stagingRepo+"/pulls/2/merge" {
+					githubtest.Unexpected(t, w, req)
+					return
+				}
+				directCalls.Add(1)
+				if tc.status == http.StatusProxyAuthRequired {
+					w.Header().Set("Cipher-Proxy-Code", "GRANT_NOT_LIVE")
+					w.Header().Set("Cipher-Proxy-Forwarded", tc.forwarded)
+				}
+				http.Error(w, tc.body, tc.status)
+			}})
+			_, pem := githubtest.Key(t)
+			client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.direct", ID: mergewindow.MergeBotApp, PEM: pem}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.b.Writes = directRefusalWrites{g, mergebotgithub.NewLandWrites(client, r.p, stackGrants{})}
+			r.step(t)
+			if got := directCalls.Load(); got != 1 || !slices.Contains(g.calls, "auto-merge #2") {
+				t.Fatalf("fixture made %d direct requests or missed the auto-merge: calls=%v", got, g.calls)
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if tc.forwarded == "unknown" {
+				if err != nil || len(rows) != 2 || rows[1].Action != mergebot.MergeSuccessPosted ||
+					!rows[1].ConfirmedAt.IsZero() || !rows[1].Layers[0].DirectPending || !slices.Equal(g.applied, []int{1, 2}) {
+					t.Fatalf("an ambiguous proxy response lost its pending attempt: rows=%+v err=%v calls=%v", rows, err, g.calls)
+				}
+				r.step(t)
+				rows, err = r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+				if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() ||
+					rows[1].RefusedKind != mergebot.RefusedMergedOutside || !strings.Contains(landingFailure(t, r), noTrailers) ||
+					!slices.Equal(g.applied, []int{1, 2}) {
+					t.Fatalf("an ambiguous proxy response allowed a footerless squash to count: rows=%+v err=%v calls=%v", rows, err, g.calls)
+				}
+				return
+			}
+			if err != nil || len(rows) != 4 || rows[1].Action != mergebot.MergeFoundDone ||
+				rows[1].ConfirmedAt.IsZero() || rows[1].Layers[0].Commit != g.pulls[2].mergeCommit ||
+				rows[1].Layers[0].DirectPending || !landed(t, r) || landingFailure(t, r) != "" {
+				t.Fatalf("auto-merge did not count as found done and let the tested group land: rows=%+v err=%v failure=%q calls=%v",
+					rows, err, landingFailure(t, r), g.calls)
+			}
+		})
+	}
+}
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
 	t.Run("merged onto another parent", func(t *testing.T) {

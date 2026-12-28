@@ -183,13 +183,15 @@ func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path st
 		}
 	}
 	target := c.base + path
-	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,
+	body, status, headers, _, err := c.readRESTResponse(ctx, method, target, token,
 		restOptions{scope: c.TokenScope(token)}, encoded)
 	if err != nil {
 		return nil, err
 	}
 	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{
+			Status: status, Body: string(body), ProxyNotForwarded: headers.Get("Cipher-Proxy-Forwarded") == "false",
+		})
 	}
 	return body, nil
 }

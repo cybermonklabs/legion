@@ -209,6 +209,7 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 	}
 	status = http.StatusMethodNotAllowed
 	var refusal *mergebot.MergeRefusal
+	var notSent *mergebot.MergeNotSent
 	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); !errors.As(err, &refusal) {
 		t.Fatalf("a 405 = %v, want a refusal", err)
 	}
@@ -216,14 +217,18 @@ func TestLandWritesSquashMergesPinnedToTheTestedHead(t *testing.T) {
 		t.Fatalf("a squash merge with no message sent %v, want no commit_message", bodies[len(bodies)-1])
 	}
 	status = http.StatusBadGateway
-	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) {
+	if _, err := writes.SquashMerge(t.Context(), repo, 7, head, "", false); err == nil || errors.As(err, &refusal) || errors.As(err, &notSent) {
 		t.Fatalf("a 502 = %v, want an error of unknown outcome", err)
 	}
 }
 
-func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
+func TestLandWritesClassifyAnEndedGrantsProxyRefusalAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
+	forwarded := "false"
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusProxyAuthRequired && forwarded != "" {
+			w.Header().Set("Cipher-Proxy-Forwarded", forwarded)
+		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)
@@ -238,13 +243,22 @@ func TestLandWritesTakeAnEndedGrantsProxyAnswerAsUnknown(t *testing.T) {
 	}
 	for name, merge := range merges {
 		var refusal *mergebot.MergeRefusal
+		var notSent *mergebot.MergeNotSent
 		status = http.StatusProxyAuthRequired
-		if err := merge(); err == nil || errors.As(err, &refusal) {
-			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want an error of unknown outcome", name, err)
+		if err := merge(); !errors.As(err, &notSent) || errors.As(err, &refusal) {
+			t.Fatalf("%s answered 407 GRANT_NOT_LIVE = %v; want a request never sent", name, err)
 		}
 		status = http.StatusMethodNotAllowed
-		if err := merge(); !errors.As(err, &refusal) {
+		if err := merge(); !errors.As(err, &refusal) || errors.As(err, &notSent) {
 			t.Fatalf("%s answered 405 = %v; want a refusal", name, err)
+		}
+	}
+	status = http.StatusProxyAuthRequired
+	for _, forwarded = range []string{"unknown", "true", ""} {
+		var refusal *mergebot.MergeRefusal
+		var notSent *mergebot.MergeNotSent
+		if err := merges["squash merge"](); err == nil || errors.As(err, &notSent) || errors.As(err, &refusal) {
+			t.Errorf("direct 407 with Cipher-Proxy-Forwarded %q = %v; want unknown outcome", forwarded, err)
 		}
 	}
 }

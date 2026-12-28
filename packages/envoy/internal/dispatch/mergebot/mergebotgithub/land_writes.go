@@ -63,6 +63,9 @@ func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, he
 		return "", err
 	}
 	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
+	if proxyRefusedBeforeForwarding(err) {
+		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
+	}
 	return commit, call.mergeFailure(err)
 }
 
@@ -78,6 +81,13 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head, 
 		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
+}
+
+func proxyRefusedBeforeForwarding(err error) bool {
+	var status *githubapp.StatusError
+	var tunnel *brokertokens.TunnelRefused
+	return errors.As(err, &tunnel) ||
+		errors.As(err, &status) && status.Status == http.StatusProxyAuthRequired && status.ProxyNotForwarded
 }
 
 func notSent(err error) bool {
