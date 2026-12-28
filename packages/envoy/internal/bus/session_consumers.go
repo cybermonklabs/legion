@@ -1399,14 +1399,14 @@ func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string
 		return 0, fmt.Errorf("bus: read the read floor for session %s's first own message: %w", sessionID, err)
 	}
 	subjects := SessionOwnSubjects(sessionID)
-	none := state.lastSeq + 1
-	first, err := FirstStoredOf(subjects, none, func(subject string) (StoredMessage, error) {
+	found, err := FirstStoredOf(subjects, math.MaxUint64, func(subject string) (StoredMessage, error) {
 		return s.client.NextStoredMessageAbove(ctx, floor, subject, floor.Seq)
 	})
 	if err != nil {
 		return 0, err
 	}
-	if first < none || floor.Seq <= max(floor.First, 1) {
+	first := min(found, state.lastSeq+1)
+	if found != math.MaxUint64 || floor.Seq <= max(floor.First, 1) {
 		return first, nil
 	}
 	held, err := s.client.subjectMessages(ctx, subjects)
