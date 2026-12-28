@@ -760,21 +760,27 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // (pgmigrate.ResetSession), which ends the settings PinSession and the step left on it, and
 // returns the connection to the pool. A connection whose unlock fails is closed and the unlock's
 // error returned, as freeKeyThenClose does. A connection whose reset fails after the key was
-// freed is closed, and the step's own result stands.
+// freed is closed, and the step's own result stands. The close stays deferred until the release,
+// so a panic in the unlock or the reset closes the connection too.
 func (s *Store) freeKeyThenRelease(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
+	released := false
+	defer func() {
+		if !released {
+			closeAndDrop(ctx, pooled, s.lockTimeout())
+		}
+	}()
 	if err := s.freeKey(pooled.Conn(), key, name); err != nil {
-		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return err
 	}
 	reset, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
 	if err := pgmigrate.ResetSession(reset, pooled.Conn()); err != nil {
-		slog.Warn("dispatch: the reset after "+name+" was freed failed; its connection leaves the pool",
+		slog.Error("dispatch: the reset after "+name+" was freed failed; its connection leaves the pool",
 			"key", key, "error", err)
-		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return nil
 	}
 	pooled.Release()
+	released = true
 	return nil
 }
 
@@ -941,9 +947,12 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return false, err
 	}
+	// Only a return of the step that says it succeeded gives the connection back; an error, or a
+	// panic, which leaves succeeded false, closes it.
+	succeeded := false
 	defer func() {
 		free := s.freeKeyThenClose
-		if err == nil {
+		if succeeded {
 			free = s.freeKeyThenRelease
 		}
 		if keyErr := free(ctx, pooled, key, keyName); keyErr != nil {
@@ -959,6 +968,7 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
 	if applied {
+		succeeded = true
 		return false, nil
 	}
 	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
@@ -972,5 +982,6 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err := pgmigrate.Record(ctx, conn, versionTable, migration); err != nil {
 		return false, err
 	}
+	succeeded = true
 	return true, nil
 }

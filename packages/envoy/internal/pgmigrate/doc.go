@@ -234,9 +234,10 @@
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
-// it holds the migration key's session advisory lock on a connection of its own through the
-// statement and separate version insert, then frees the key and resets the connection back into
-// the pool, or closes it after a failure. Both admitted statements are idempotent,
+// it holds the step's session advisory key (the migration key, or the deferred index key for a
+// deferred build) on a connection of its own through the statement and separate version insert,
+// then frees the key and resets the connection back into the pool, or closes it after a failure.
+// Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version

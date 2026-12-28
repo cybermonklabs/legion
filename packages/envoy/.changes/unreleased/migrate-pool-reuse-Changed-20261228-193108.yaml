@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   Dispatch's migrate now gives the connection of a concurrent index migration back to its pool when the migration succeeds, as it does for every other migration: it frees the migration key, resets the session (`DISCARD ALL`) and releases the connection.
   Before, it closed that connection, so the next migration opened a new one, about 100 new connections in a full migrate of an empty database.
-  The connection of a migration that fails, and a connection whose reset fails, are still closed.
+  The connection of a concurrent index migration that fails, and a connection whose reset fails, are still closed.
 time: 2026-12-28T19:31:08Z
 custom:
-    Issue: migrate-pool-reuse
+    Issue: INFRA-9347
