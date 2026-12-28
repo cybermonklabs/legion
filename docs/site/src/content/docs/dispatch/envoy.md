@@ -916,9 +916,9 @@ notification topic.
   messages on the session's inbox topic, `notifications.agent.<session_id>`, and on the topics it
   follows, such as an issue's `notifications.dispatch.issue.<KEY>.>` or a team's
   `notifications.team.<name>`, up to 72 hours old.
-  When the stream was recreated, or the consumer was created below the stream's oldest message, the session is told once that messages may be missing.
-  The session is also told when the next sequence after its resume point on the current stream is below the stream's first sequence.
-  This resume-point gap is told once for each stream and resume point.
+  A message the session had not finished when it left the stream is told: the session hears once that messages may be missing, at its next registration or with its next message.
+  A session that was owed nothing is told nothing, however long it was away.
+  The session is also told where the stream was made again, and where messages left the stream before the listener could read whom they were for, as after an outage of the listener longer than a day; there a session can be told although it lost nothing.
 - **Nothing runs late:** a person's Send or Aside, a Steer or a BTW that comes back this way is
   shown as a message only, since a person's input run late could act on an old instruction. The
   session does not take it as the person's turn and does not answer a BTW. A BTW that comes back

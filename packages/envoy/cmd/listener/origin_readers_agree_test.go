@@ -161,3 +161,31 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		})
 	}
 }
+
+func TestARecordJudgesACopyOfEachOriginAsItsDeliveryDoes(t *testing.T) {
+	t.Parallel()
+	const reader, previous = "ses_agreement_recorded", "ses_agreement_previous"
+	own, projects, at := contracts.LegacyAgentSubject(reader), []string{"ACME"}, time.Now()
+	repositories := &edgeRepositories{now: func() time.Time { return at }, answers: map[string]repositoryAnswer{
+		"ACME": {repositories: []string{"acme/pub"}, readAt: at},
+	}}
+	rules, items, judged := newRulesBothWays(t, reader), firsts{}, map[frameAction]int{}
+	bodies := []agreementBody{{"agent", "text"}, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}
+	for _, item := range agreementItems(t, reader, previous, bodies) {
+		if item.Role != "" && item.Role != "ACME.reviewer" || !items.add("item", item.Topic+" "+item.Role+" "+item.Payload) {
+			continue
+		}
+		data := marshalListenerEnvelope(t, item)
+		for _, subject := range []string{own, item.Topic} {
+			judged[rules.message(t, repositories, projects, bus.SessionMessage{Subject: subject, Data: data}).action]++
+		}
+	}
+	data := marshalListenerEnvelope(t, listenerTestEnvelope(own, "agreement"))
+	for _, origin := range agreementOrigins(previous) {
+		msg := bus.SessionMessage{Subject: own, Header: natsgo.Header{native.HeaderOriginSubject: {origin}}, Data: data}
+		judged[rules.message(t, repositories, projects, msg).action]++
+	}
+	if judged[framePass] == 0 || judged[frameDrop] == 0 {
+		t.Errorf("the rows are judged %v, want some that pass and some that are withheld", judged)
+	}
+}
