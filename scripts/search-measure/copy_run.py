@@ -41,7 +41,6 @@ from quality_set import REFERENCE_SET_ISSUE, SetRefused, item_key
 
 HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
-NO_IDENTITY = "build-no-identity"
 CONTAINER = "copy-run"
 SET_PART_SIZE = 100_000
 ENVIRONMENT_LIMIT = 1_000_000
@@ -121,8 +120,20 @@ def _check_profile(value, rule, field):
             _check_profile(value[key], check, f"{field}.{key}")
 
 
+def _decode_profile(data):
+    def unique_fields(pairs):
+        fields = {}
+        for key, value in pairs:
+            if key in fields:
+                raise Refused(f"duplicate profile key {key!r}")
+            fields[key] = value
+        return fields
+
+    return _validate_profile(json.loads(data, object_pairs_hook=unique_fields))
+
+
 def load_profile(path):
-    return _validate_profile(_json(path))
+    return _decode_profile(Path(path).read_bytes())
 
 
 def _validate_profile(profile):
@@ -451,15 +462,21 @@ def _uses_metadata_token(spec):
 
 
 def service_account(profile, spec):
+    no_identity = profile["no_identity_service_account"]
+    if no_identity == "default":
+        raise Refused("profile.no_identity_service_account: cannot use the default account")
+    evaluation = profile["service_account"]
     models = _uses_azure(spec) or _uses_metadata_token(spec) or spec["cache"] is not None or any(
         copy_rates.embedder_kind(build["rows"]) in ("vertex", "vertex-endpoint")
         for build in spec["builds"])
     if spec["source"]["kind"] == "export" or models:
-        name = profile["service_account"]
-        if name in (NO_IDENTITY, "default"):
-            raise Refused(f"profile.service_account: {name} cannot serve an export or model-service run")
-        return name
-    return NO_IDENTITY
+        if evaluation in (no_identity, "default"):
+            raise Refused("profile.service_account: cannot use the no-identity or default account "
+                          "for an export or model-service run")
+        return evaluation
+    if no_identity == evaluation:
+        raise Refused("profile.no_identity_service_account: must differ from profile.service_account")
+    return no_identity
 
 
 def _git(runner, tree, *args, check=True):
@@ -1174,7 +1191,7 @@ def _profile_input(args, read_dispatch):
         issue, slug, version = match.groups()
         data = read_dispatch().get_bytes(f"/api/v1/issues/{issue}/artifacts/{slug}/versions/{version}")
         source = {"issue": issue, "artifact": slug, "version": int(version)}
-    return _validate_profile(json.loads(data)), source
+    return _decode_profile(data), source
 
 
 def run_command(args, *, tree=TREE, runner=None, client=None, env=None, out=print, entry_path=None,

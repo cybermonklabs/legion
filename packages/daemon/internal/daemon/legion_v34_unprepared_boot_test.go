@@ -790,14 +790,14 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	forward := []migrations.Migration{}
-	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql"} {
+	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql", "_refusal_keys.up.sql"} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			t.Fatalf("no embedded migration ends %s", suffix)
 		}
 		forward = append(forward, all[at])
 	}
-	for _, suffix := range []string{"_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
+	for _, suffix := range []string{"_refusal_keys.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
 		block := wayBackOf(t, suffix)
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, block, simple)
