@@ -295,6 +295,7 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
       .finally(() => inFlight.delete(operation));
     inFlight.add(operation);
   });
+  server.keepAliveTimeout = 0;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
