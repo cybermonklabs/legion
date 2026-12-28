@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -239,9 +240,10 @@ type closeCheckRead struct {
 }
 
 type closeCheckComparisons struct {
-	deploys  map[string]currentDeploysAnswer
-	commits  map[[3]string]comparedBranchCommit
-	defaults map[string]defaultBranchAnswer
+	deploys    map[string]currentDeploysAnswer
+	commits    map[[3]string]comparedBranchCommit
+	defaults   map[string]defaultBranchAnswer
+	containing map[[2]string][]workflowstore.ContainingMerge
 }
 
 func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit, readOnly bool) (*closeCheckRead, error) {
@@ -325,7 +327,7 @@ func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
 	if reader == nil {
 		return closeCheckComparisons{}
 	}
-	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits}
+	read := closeCheckComparisons{deploys: reader.deploys, commits: reader.commits, containing: reader.containingMerges}
 	if !reader.readOnly {
 		read.defaults = reader.defaults
 	}
@@ -333,6 +335,17 @@ func closeCheckComparisonsOf(reader *comparisonReader) closeCheckComparisons {
 }
 
 func (s *server) confirmCloseCheckComparisons(ctx context.Context, q queryer, read closeCheckComparisons) error {
+	for key, before := range read.containing {
+		now, err := childContainingMerges(ctx, q, key[0], key[1])
+		if err != nil {
+			return err
+		}
+		if !slices.EqualFunc(before, now, func(a, b workflowstore.ContainingMerge) bool {
+			return a.Pull == b.Pull && a.Head == b.Head && a.Finalized == b.Finalized && slices.Equal(a.Inputs, b.Inputs)
+		}) {
+			return errStaleCloseChecks
+		}
+	}
 	for repo, before := range read.deploys {
 		if before.err != nil {
 			continue

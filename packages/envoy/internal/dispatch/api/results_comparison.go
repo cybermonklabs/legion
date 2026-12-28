@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -53,6 +54,7 @@ type comparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
+	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer

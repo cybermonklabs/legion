@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const mergeLandings = 8
@@ -183,6 +184,13 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	if !set.read {
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
 	}
+	if len(set.pulls) == 0 && !linked {
+		pulls, read := c.childContainingPulls(ctx, issueKey, repo)
+		if !read {
+			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		}
+		set.pulls = pulls
+	}
 	absent := mergeAnswer{state: mergeAbsent}
 	if len(set.pulls) == 0 {
 		return afterMergeSelection{merge: absent}
@@ -192,6 +200,52 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: branchReadReason(read)}
 	}
 	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
+}
+
+func childContainingMerges(ctx context.Context, q queryer, issue, repository string) ([]workflowstore.ContainingMerge, error) {
+	project, _, err := issueProject(ctx, q, issue)
+	if err != nil || project == "" {
+		return nil, err
+	}
+	return workflowstore.ChildContainingMerges(taskDependencyContext(ctx, project), q, issue, repository)
+}
+
+func (c *comparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
+	q := c.server.deps.Store.Pool
+	candidates, err := childContainingMerges(ctx, q, issue, repo)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: read protected containing merges", "issue", issue, "error", err)
+		return nil, false
+	}
+	if len(candidates) == 0 {
+		return nil, true
+	}
+	var pulls []delivery.MergedPullRequest
+	for _, candidate := range candidates {
+		pull, held, err := delivery.MergedPullRequestOf(ctx, q, repo, candidate.Pull, c.answers)
+		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
+			return nil, false
+		}
+		carries := true
+		for _, input := range candidate.Inputs {
+			switch c.holds(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision) {
+			case delivery.HoldUnknown:
+				return nil, false
+			case delivery.DoesNotHold:
+				carries = false
+			}
+		}
+		if carries {
+			pulls = append(pulls, pull)
+		}
+	}
+	if len(pulls) != 0 {
+		if c.containingMerges == nil {
+			c.containingMerges = make(map[[2]string][]workflowstore.ContainingMerge)
+		}
+		c.containingMerges[[2]string{issue, repo}] = candidates
+	}
+	return pulls, true
 }
 
 type afterMergeStep struct {

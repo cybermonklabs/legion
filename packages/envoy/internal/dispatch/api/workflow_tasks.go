@@ -60,11 +60,15 @@ func (s *server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader := issueWriter{actor: caller, credential: caller.Credential, callerProject: project}
+	seen := referenceSeen(r.Context())
+	visibleTeam := func(teamProject string) bool {
+		return teamProject == answer.TaskWorkflow.Project || teamProject == project || seen(teamProject)
+	}
+	if err := answer.TaskWorkflow.ProjectNativeSteps(r.Context(), s.deps.Store.Pool, nil, visibleTeam); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if !reader.provesProjectDaemon(answer.TaskWorkflow.Project) {
-		seen := referenceSeen(r.Context())
-		visibleTeam := func(teamProject string) bool {
-			return teamProject == answer.TaskWorkflow.Project || teamProject == project || seen(teamProject)
-		}
 		answer.People.Waits = slices.DeleteFunc(answer.People.Waits, func(wait workflowstore.WorkflowWait) bool {
 			if wait.TaskWait == nil {
 				return false

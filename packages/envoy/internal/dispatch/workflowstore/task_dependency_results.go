@@ -611,6 +611,80 @@ func (r *dependencyResultsReader) attemptInputsStand(ctx context.Context, workfl
 	return true, nil
 }
 
+// ContainingMerge records the parent's protected finalization and the exact
+// child work its accepted attempt consumed.
+type ContainingMerge struct {
+	Pull      int
+	Head      string
+	Finalized TaskDependencyResult
+	Inputs    []TaskDependencyResult
+}
+
+// ChildContainingMerges reads candidates without claiming Git containment.
+// The caller must prove each input revision belongs to the exact landed merge.
+func ChildContainingMerges(ctx context.Context, q store.Queryer, child, repository string) ([]ContainingMerge, error) {
+	var parent string
+	if err := q.QueryRow(ctx, `select coalesce(parent_key, '') from issues where key = $1`, child).Scan(&parent); err != nil || parent == "" {
+		return nil, err
+	}
+	reader := newDependencyResultsReader(q)
+	owner, err := reader.workflow(ctx, parent)
+	if err != nil || owner == nil || !owner.Plan.TaskForm() {
+		return nil, err
+	}
+	if !slices.ContainsFunc(owner.Plan.Tasks, func(task PlanTask) bool { return task.ChildIssue == child }) {
+		return nil, nil
+	}
+	source, err := reader.workflow(ctx, child)
+	if err != nil || source == nil || !source.Plan.TaskForm() {
+		return nil, err
+	}
+	var inputs []TaskDependencyResult
+	for _, task := range source.Plan.Tasks {
+		slot := source.Slot(task.TaskKey())
+		if !task.ProducesWork() || source.Plan.SeparatelyMerges(task) || slot == nil || slot.Cancelled {
+			continue
+		}
+		input, err := reader.taskResult(ctx, child, task.TaskKey(), false)
+		if err != nil || input == nil {
+			return nil, err
+		}
+		if input.Revision == "" {
+			continue
+		}
+		// One protected pull can stand for the child only if all of the
+		// child's unmerged producing tasks belong to that repository.
+		if !strings.EqualFold(input.Repository, repository) {
+			return nil, nil
+		}
+		inputs = append(inputs, *input)
+	}
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	var candidates []ContainingMerge
+	for i := range owner.Attempts {
+		attempt := &owner.Attempts[i]
+		pull := owner.ReportedPull(attempt)
+		if pull == nil || pull.State != "merged" || !strings.EqualFold(pull.Repository, repository) {
+			continue
+		}
+		if slices.ContainsFunc(inputs, func(input TaskDependencyResult) bool {
+			return !slices.Contains(attempt.Definition.DependencyInputs, input)
+		}) {
+			continue
+		}
+		finalized, err := reader.protectedTaskFinalization(ctx, owner, attempt)
+		if err != nil {
+			return nil, err
+		}
+		if finalized != nil {
+			candidates = append(candidates, ContainingMerge{Pull: pull.Number, Head: pull.Head, Finalized: *finalized, Inputs: inputs})
+		}
+	}
+	return candidates, nil
+}
+
 func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue string) (*TaskDependencyResult, error) {
 	if result, read := r.closed[issue]; read {
 		return result, nil

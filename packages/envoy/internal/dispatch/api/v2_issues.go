@@ -1210,17 +1210,12 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.requireIssueV2(w, r, key) {
 		return nil, false
 	}
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := s.readIssueSteps(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	return issueStepTasks(key, plans[key].Versions, steps).Tasks, true
+	return read.Tasks, true
 }
 
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {

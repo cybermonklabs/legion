@@ -114,8 +114,8 @@ type PlanAttemptSummary struct {
 	State   string `json:"state" enum:"running,waiting"`
 }
 
-// StepRecord is the existing positional step read. A workflow snapshot includes
-// it only for a legacy attempt; task-form attempts hold their definition directly.
+// StepRecord describes a positional step or a confirmed native task attempt.
+// Native workflow snapshots keep the attempt's full task definition beside it.
 type StepRecord struct {
 	PlanDocument *StepPlanDocument `json:"plan_document"`
 	ID           string            `json:"id"`

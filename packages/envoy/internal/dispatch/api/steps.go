@@ -366,29 +366,58 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := s.readIssueSteps(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	q := s.deps.Store.Pool
+	steps, err := workflowstore.IssueSteps(ctx, q, key)
+	if err != nil {
+		return model.IssueSteps{}, err
 	}
 	if len(steps) == 0 {
 		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := q.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+			return model.IssueSteps{}, err
 		}
 		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
+			return model.IssueSteps{}, pgx.ErrNoRows
 		}
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return model.IssueSteps{}, err
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, plans[key].Versions, referenceSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	read := issueStepTasks(key, plans[key].Versions, steps)
+	tasks, recorded := make(map[string]int), make(map[string]bool)
+	for index, task := range read.Tasks {
+		tasks[task.Task] = index
+		for _, step := range task.Steps {
+			recorded[step.ID] = true
+		}
+	}
+	for _, step := range native {
+		if recorded[step.ID] {
+			continue
+		}
+		index, known := tasks[step.Task]
+		if !known {
+			index = len(read.Tasks)
+			tasks[step.Task] = index
+			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+		}
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
+	}
+	return read, nil
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
