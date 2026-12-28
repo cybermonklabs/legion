@@ -258,6 +258,9 @@ func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
 					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
+						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					}
 					if len(out.Broken) > 0 {
 						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
 					}

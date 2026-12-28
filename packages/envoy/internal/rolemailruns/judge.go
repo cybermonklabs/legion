@@ -192,7 +192,7 @@ func (w *world) judgeResent(l string) {
 			}
 			verb, _, _ := strings.Cut(k, " ")
 			switch {
-			case verb == native.RoleCallVerbClaim && (!r.wanted || r.barred || r.lost):
+			case verb == native.RoleCallVerbClaim && (!r.wanted || r.barred || r.lost || r.askUnclear):
 			case verb == native.RoleCallVerbRead && (w.rightsAt.Equal(upAt) || r.told != ToldHeld && r.askMode == ""):
 			case asksWho(verb):
 				who = verb
@@ -531,7 +531,7 @@ func (w *world) judgeLoss(c call, stands, counts bool) {
 		r.supersededOf, r.supersededAt = mark, time.Now()
 	}
 	r.mayLose = true
-	if left := c.verb == native.RoleCallVerbCatchup && !w.lastSent[c.key()].After(r.gaveUp); stands && !left {
+	if stands {
 		w.dead[fmt.Sprint(l, c.epoch)] = true
 	}
 	w.settled(l, "")
@@ -899,10 +899,12 @@ func (w *world) judgeQuiet() {
 		w.fail("the run", "%q did not come in its order, so the script did not bring about what it is for", want[w.inOrder])
 	}
 	if w.run.Stuck != "" && w.acted[w.run.Stuck] == 0 {
+		w.missed = true
 		w.fail("the run", "no %q went out, so none stayed without an answer", w.run.Stuck)
 	}
 	for _, a := range w.run.Faults {
 		if len(w.run.Faults) == 1 && w.acted[a.Call] == 0 {
+			w.missed = true
 			w.fail("the run", "the call %q never went out, or its fault found nothing to do", a.Call)
 		}
 	}

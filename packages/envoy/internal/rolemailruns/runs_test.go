@@ -74,6 +74,9 @@ func TestARunThatDoesNotReachItsSituationFails(t *testing.T) {
 			if len(out.Broken) != 1 || !strings.HasPrefix(out.Broken[0], "the run: ") {
 				t.Errorf("the run fails by %q, and it should by its situation alone", out.Broken)
 			}
+			if want := len(run.Faults) > 0 || run.Stuck != ""; out.Missed != want {
+				t.Errorf("the run says that it missed its call: %t, and it should say %t", out.Missed, want)
+			}
 		})
 	}
 }

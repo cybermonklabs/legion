@@ -12,12 +12,14 @@ import (
 )
 
 // Outcome is what one run showed: the statements that did not hold, all that happened, what the host
-// answered for each role, and each call that went out, such as "claim a 2", in order.
+// answered for each role, and each call that went out, such as "claim a 2", in order. Missed says that the
+// run did not reach its call or its fault, which a library with random pauses can do by chance.
 type Outcome struct {
 	Broken []string
 	Log    []string
 	Host   map[string]string
 	Calls  []Went
+	Missed bool
 }
 
 // Went is one call that went out, with the names of the faults that find something to do there.
@@ -65,7 +67,7 @@ func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (o
 		over.Store(true)
 		w.mu.Lock()
 		w.judgeQuiet()
-		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers()}
+		out = Outcome{Broken: w.broken, Log: w.log, Host: w.hostAnswers(), Missed: w.missed}
 		for _, a := range w.went {
 			out.Calls = append(out.Calls, Went{a.call, a.can})
 		}

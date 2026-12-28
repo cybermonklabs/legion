@@ -215,6 +215,13 @@ func (c *sample) send(k *call) *call {
 			k.try = 0
 			wait := max(time.Second, c.spread(retry))
 			k.r.waits[k.key] = time.Now().Add(wait)
+			if k.verb == native.RoleCallVerbCatchup && (k.r.leaving || !k.r.held) {
+				k.end()
+				if k.r.reading == k {
+					k.r.reading = nil
+				}
+				return
+			}
 			c.hold(k, wait)
 			if k.verb == native.RoleCallVerbClaim && !k.r.want {
 				k.r.dropWaitingClaim()
@@ -590,8 +597,10 @@ func (h *held) sendRelease() {
 		mode = native.RoleReleaseModeHandBack
 	}
 	if h.leaving {
-		h.leaving = false
+		reading := h.reading
+		h.leaving, h.reading = false, nil
 		h.drop()
+		h.reading = reading
 	}
 	h.asking = h.c.send(&call{r: h, verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease,
 		body: func() ([]byte, error) {
@@ -1078,10 +1087,10 @@ func (c *sample) beat() {
 			c.heartbeat()
 		}
 		for _, h := range c.order {
-			recent := time.Since(h.lastClaim) < 11*time.Minute && !c.breaks("asks only for the roles that it holds")
+			recent := time.Since(h.lastClaim) < 12*time.Minute && !c.breaks("asks only for the roles that it holds")
 			switch {
 			case h.asking != nil:
-			case h.held && time.Since(c.changed) < 11*time.Minute && !c.changed.IsZero() && !c.breaks("only reads the holder after new rights"):
+			case h.held && time.Since(c.changed) < 12*time.Minute && !c.changed.IsZero() && !c.breaks("only reads the holder after new rights"):
 				h.claim = true
 			case h.held || recent:
 				h.who = "heartbeat"

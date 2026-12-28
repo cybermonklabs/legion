@@ -127,6 +127,7 @@ type world struct {
 	count     map[string]int
 	went      []*at
 	inOrder   int
+	missed    bool
 	acted     map[string]int
 	lastFault time.Time
 
