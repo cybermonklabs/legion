@@ -147,11 +147,14 @@ def run(args):
         f"--repo_env=LEGION_BASE_SHA={base}", "--repo_env=LEGION_BASE_KIND=pull-request", "--repo_env=REGISTRY_MODE=head",
         f"--repo_env=REGISTRY_BASE_SHA={base}", f"--repo_env=REGISTRY_HEAD_SHA={request['tested_sha']}",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}", "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"]
+    trees = selection == "trees"
+    if trees:
+        selection, patterns = "browser", patterns.with_name("browser.txt")
     if selection == "stored":
         common.append("--keep_going")
     build = ["bazel", "build", *common, "--jobs=64", f"--target_pattern_file={patterns}", "--build_tag_filters=-manual",
         f"--build_event_json_file={output / 'build.json'}"]
-    test = ["bazel", "test", *common, f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--build_tests_only",
+    test = ["bazel", "test", *common, *(["--experimental_remote_merkle_tree_cache"] if trees else []), f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--build_tests_only",
         "--test_tag_filters=-manual", "--test_size_filters=small", "--test_timeout=60,300,900,4200",
         f"--build_event_json_file={output / 'bep.json'}", f"--execution_log_compact_file={output / 'test-exec.binpb.zst'}",
         f"--profile={output / 'test-profile.gz'}"]
