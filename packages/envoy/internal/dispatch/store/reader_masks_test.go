@@ -152,6 +152,7 @@ func TestTheReadLoginReadsNoEventOfAMergeBotsGroup(t *testing.T) {
 		(20, 1, 'merge_bot.group_recorded', '{"kind":"system","id":"merge-bot"}', '{}', false, 'PUB', null, '{}'),
 		(21, 1, 'merge_bot.other', '{"kind":"system","id":"merge-bot"}', '{}', false, 'PUB', null, '{}');
 		grant usage on schema public to dispatch_reader;
+		grant select(key,visibility) on public.projects to dispatch_reader;
 		grant dispatch_row_limited to dispatch_reader`)
 	shown := func(ddl string) []string {
 		t.Helper()
