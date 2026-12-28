@@ -21,7 +21,7 @@
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
 # (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
-# audit ef5557058a3cd347261639395bd0f4cbe56c88215a9e36c45a83f05e04880e67
+# audit 9d293fb25c33a6939090b3446ff1a9352a69758b6f6a5b9727d5dd6ce6ab35f4
 Batteries raw command:Batteries.Util.LibraryNote:library_note command:Batteries.Tactic.Alias:alias command:Batteries.Tactic.HelpCmd: command:Batteries.Tactic.HelpCmd:%23help command:Batteries.Tactic.Instances:%23instances command:Batteries.Tactic.Lemma:lemma command:Batteries.Tactic.Lint.Frontend:%23lint command:Batteries.Tactic.Lint.Frontend:%23list_linters command:Batteries.Tactic.OpenPrivate:open command:Batteries.Tactic.OpenPrivate:export command:Batteries.Tactic.PrintDependents:%23print command:Batteries.Tactic.PrintOpaques:%23print command:Batteries.Tactic.PrintPrefix:%23print command:Batteries.Tactic.ShowUnused:%23show_unused
 Batteries.Classes.Cast command:Batteries.Util.LibraryNote:library_note
 Batteries.Classes.Order raw

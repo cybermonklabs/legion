@@ -99,6 +99,9 @@ def environmentDeclarations (env : Environment) (fileMap : FileMap) : Array Envi
   return entries.qsort fun a b =>
     a.start.getD 0 < b.start.getD 0 || (a.start == b.start && a.name < b.name)
 
+def splitMutual (stx : Syntax) : Array Syntax :=
+  if stx.isOfKind ``Parser.Command.mutual then stx[1].getArgs else #[stx]
+
 def runFile (file : String) (cache : IO.Ref (Option (Array Import × Bool × Environment))) : IO FileResult := do
   let input ← IO.FS.readFile file
   let inputCtx := Parser.mkInputContext input file
@@ -112,8 +115,8 @@ def runFile (file : String) (cache : IO.Ref (Option (Array Import × Bool × Env
   let sorryWarnings := diagnostics.filterMap fun msg =>
     if msg.kind == `hasSorry then some (inputCtx.fileMap.ofPosition msg.pos).byteIdx else none
   let directives := #[header.raw[0], header.raw[1]] ++ header.raw[2].getArgs
-  let commands := (directives ++ result.commands.filter (fun cmd => !cmd.isOfKind ``Parser.Command.eoi)).filterMap
-    (fun cmd => commandResult cmd ranges sorryWarnings)
+  let commands := (directives ++ result.commands.filter (fun cmd => !cmd.isOfKind ``Parser.Command.eoi)).flatMap splitMutual
+  let commands := commands.filterMap (fun cmd => commandResult cmd ranges sorryWarnings)
   return {
     accepted := !messages.hasErrors
     commands

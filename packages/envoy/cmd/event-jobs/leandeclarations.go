@@ -26,6 +26,13 @@ type leanDeclarations struct {
 	count            uint32
 	termination      int
 	terminationCount uint32
+	decreasing       int
+	decreasingCount  uint32
+	derives          bool
+	mutual           bool
+	mutualColumn     int
+	mutualMembers    int
+	macros           map[string]string
 }
 
 func (d *leanDeclarations) read(t leanToken, rest []byte, interpolating bool) {
@@ -36,13 +43,13 @@ func (d *leanDeclarations) read(t leanToken, rest []byte, interpolating bool) {
 	switch t.kind {
 	case leanEnd:
 		d.finish()
-		if d.reason == "" && (d.wrapped || interpolating) {
+		if d.reason == "" && (d.wrapped || d.mutual || interpolating) {
 			d.reason = "unfinished Lean command"
 		}
 		return
 	case leanBlank:
 		if strings.HasPrefix(word, "/-!") {
-			if t.column != 0 || interpolating || d.wrapped {
+			if t.column != 0 || interpolating || d.wrapped || d.mutual {
 				d.reject(t, "unsupported Lean module documentation")
 			} else {
 				d.finish()
@@ -68,7 +75,7 @@ func (d *leanDeclarations) read(t leanToken, rest []byte, interpolating bool) {
 	}
 	d.previous = current
 	if interpolating {
-		if leanUncertainBodyWord(word) || t.kind == leanUncertain || t.kind == leanRaw {
+		if leanUncertainBodyWord(word) || strings.HasPrefix(word, "#") || t.kind == leanUncertain || t.kind == leanRaw {
 			d.reject(t, "unsupported Lean interpolation")
 		}
 		if t.kind == leanPlaceholder {
@@ -76,24 +83,21 @@ func (d *leanDeclarations) read(t leanToken, rest []byte, interpolating bool) {
 		}
 		return
 	}
-	if t.column == 0 && len(d.command) > 0 {
-		if len(d.brackets) != 0 {
-			d.reject(t, "column-zero token within Lean delimiters")
-			return
-		}
-		n, ok := leanDeclarationPrefix(d.command)
-		if word == "termination_by" && ok && n < len(d.command) && leanDeclarationWord(d.command[n].word) && d.termination == 0 {
-			d.termination, d.terminationCount = len(d.command), d.count
-		} else if !ok || n != len(d.command) {
-			d.finish()
+	if t.beginsLine && len(d.command) > 0 {
+		first := d.command[0]
+		if first.word == "mutual" || t.column == 0 || d.mutual && t.column <= d.mutualColumn {
+			d.boundary(current, rest)
 		}
 	}
 	if d.reason != "" {
 		return
 	}
 	if len(d.command) == 0 && t.column != 0 {
-		d.reject(t, "indented Lean command")
-		return
+		if !d.mutual || d.mutualColumn != 0 && t.column != d.mutualColumn {
+			d.reject(t, "indented Lean command")
+			return
+		}
+		d.mutualColumn = t.column
 	}
 	if close := leanClosingDelimiter(t); close != "" {
 		d.brackets = append(d.brackets, close)
@@ -111,6 +115,47 @@ func (d *leanDeclarations) read(t leanToken, rest []byte, interpolating bool) {
 	}
 }
 
+func (d *leanDeclarations) boundary(next leanDeclarationToken, rest []byte) {
+	i, prefix := leanDeclarationPrefix(d.command)
+	kind := ""
+	if prefix && i < len(d.command) {
+		kind = d.command[i].word
+	}
+	if n := len(d.brackets); n != 0 {
+		if n == 1 && next.word == d.brackets[0] &&
+			(next.word == ")" && kind == "open" || next.word == "}" && leanDeclarationWord(kind)) {
+			return
+		}
+		d.reject(next.leanToken, "column-zero token within Lean delimiters")
+		return
+	}
+	if leanDeclarationWord(kind) && d.decreasing == 0 {
+		switch next.word {
+		case "termination_by":
+			if d.termination == 0 {
+				d.termination, d.terminationCount = len(d.command), d.count
+				return
+			}
+		case "decreasing_by":
+			d.decreasing, d.decreasingCount = len(d.command), d.count
+			return
+		case "deriving":
+			lexer := leanLexer{rest: rest}
+			word, _, _ := lexer.word()
+			if leanDerivableDeclaration(kind) && word != "instance" {
+				return
+			}
+		case "where":
+			if leanDerivableDeclaration(kind) || kind == "class" {
+				return
+			}
+		}
+	}
+	if !prefix || i != len(d.command) {
+		d.finish()
+	}
+}
+
 func (d *leanDeclarations) reject(t leanToken, reason string) {
 	d.reason = fmt.Sprintf("%s at line %d", reason, t.line+1)
 }
@@ -125,17 +170,22 @@ func (d *leanDeclarations) finish() {
 		d.reject(head.leanToken, "unbalanced Lean delimiters")
 	case d.termination != 0 && !d.terminationAllowed():
 		d.reject(d.command[d.termination].leanToken, "unsupported Lean termination_by")
+	case d.decreasing != 0 && len(d.command) == d.decreasing+1:
+		d.reject(d.command[d.decreasing].leanToken, "unsupported Lean decreasing_by")
 	case !d.match(d.command):
 		d.reject(head.leanToken, "unsupported Lean "+leanCommandDescription(head.word))
 	}
 	d.command = d.command[:0]
 	d.count = 0
-	d.termination = 0
+	d.termination, d.decreasing = 0, 0
 }
 
 func (d *leanDeclarations) terminationAllowed() bool {
-	measure := d.command[d.termination:]
-	return len(measure) > 1 && leanOnOneLine(measure) && d.count == d.terminationCount &&
+	measure, count := d.command[d.termination:], d.count
+	if d.decreasing != 0 {
+		measure, count = d.command[d.termination:d.decreasing], d.decreasingCount
+	}
+	return len(measure) > 1 && leanOnOneLine(measure) && count == d.terminationCount &&
 		!slices.ContainsFunc(measure[1:], func(t leanDeclarationToken) bool {
 			return t.word == "termination_by" || t.word == "decreasing_by"
 		})
@@ -143,7 +193,7 @@ func (d *leanDeclarations) terminationAllowed() bool {
 
 func (d *leanDeclarations) match(tokens []leanDeclarationToken) bool {
 	if tokens[0].word == "noncomputable" && len(tokens) >= 2 && tokens[1].word == "section" {
-		return !d.wrapped && leanOnOneLine(tokens) && d.scope("section", tokens[2:])
+		return !d.wrapped && !d.mutual && leanOnOneLine(tokens) && d.scope("section", tokens[2:])
 	}
 	n, ok := leanDeclarationPrefix(tokens)
 	if !ok || n == len(tokens) {
@@ -156,20 +206,40 @@ func (d *leanDeclarations) match(tokens []leanDeclarationToken) bool {
 	if n != 0 {
 		return false
 	}
-	args := tokens[1:]
-	if len(args) > 1 && args[len(args)-1].word == "in" && leanOnOneLine(tokens) {
-		body := args[:len(args)-1]
-		if kind == "open" || kind == "set_option" {
-			d.wrapped = kind == "open" && leanNames(body) || kind == "set_option" && leanOption(body)
-			return d.wrapped
+	if d.mutual {
+		if kind != "end" || len(tokens) != 1 || tokens[0].column != 0 || d.mutualMembers == 0 {
+			return false
 		}
+		d.mutual, d.mutualColumn, d.mutualMembers = false, 0, 0
+		return true
+	}
+	args := tokens[1:]
+	if len(args) > 1 && args[len(args)-1].word == "in" {
+		body := args[:len(args)-1]
+		switch kind {
+		case "open":
+			d.wrapped = d.count == 0 && leanOpen(body)
+		case "set_option":
+			d.wrapped = leanOnOneLine(tokens) && leanOption(body)
+		case "omit":
+			d.wrapped = leanOnOneLine(tokens) && leanOmit(body, d.count)
+		case "attribute":
+			d.wrapped = leanOnOneLine(tokens) && len(body) == 5 &&
+				body[1].word == "local" && body[2].word == "irreducible" &&
+				leanSimpleAttribute(body, "[") == 4 && leanBareName(body[4])
+		default:
+			return false
+		}
+		return d.wrapped
 	}
 	if d.wrapped {
 		return false
 	}
 	switch kind {
-	case "local":
-		return leanStaticTactic(tokens)
+	case "open":
+		return d.count == 0 && leanOpen(args)
+	case "macro", "local", "scoped", "notation":
+		return kind == "local" && leanStaticTactic(tokens) || d.staticMacro(tokens)
 	case "variable":
 		// A binder can carry its placeholder into a later declaration's type.
 		return d.count == 0 && leanVariableBinders(args)
@@ -180,8 +250,20 @@ func (d *leanDeclarations) match(tokens []leanDeclarationToken) bool {
 	switch kind {
 	case "namespace", "section", "end":
 		return d.scope(kind, args)
-	case "open":
-		return leanOpen(args)
+	case "mutual":
+		d.mutual = len(args) == 0
+		return d.mutual
+	case "export":
+		return leanSelection(args)
+	case "include":
+		return leanNames(args)
+	case "deriving":
+		if len(args) < 4 || args[0].word != "instance" || args[len(args)-2].word != "for" ||
+			!leanBareName(args[len(args)-1]) || !leanDerivingClasses(args[1:len(args)-2]) || d.count != 0 {
+			return false
+		}
+		d.derives = true
+		return true
 	case "set_option":
 		return leanOption(args)
 	case "universe":
@@ -282,13 +364,53 @@ func leanNames(tokens []leanDeclarationToken) bool {
 }
 
 func leanOpen(tokens []leanDeclarationToken) bool {
-	if len(tokens) >= 4 && leanBareName(tokens[0]) && tokens[1].word == "(" && tokens[len(tokens)-1].word == ")" {
-		names := tokens[2 : len(tokens)-1]
-		return leanNames(names) && !slices.ContainsFunc(names, func(t leanDeclarationToken) bool {
-			return strings.Contains(t.word, ".")
-		})
+	if len(tokens) == 0 {
+		return false
 	}
-	return leanNames(tokens)
+	if tokens[0].word == "scoped" {
+		return leanOnOneLine(tokens) && leanNames(tokens[1:])
+	}
+	if len(tokens) >= 3 && tokens[1].word == "hiding" {
+		return leanOnOneLine(tokens) && leanBareName(tokens[0]) && leanNames(tokens[2:])
+	}
+	if leanSelection(tokens) {
+		return true
+	}
+	return leanOnOneLine(tokens) && leanNames(tokens)
+}
+
+func leanSelection(tokens []leanDeclarationToken) bool {
+	return len(tokens) >= 4 && leanBareName(tokens[0]) && tokens[1].word == "(" &&
+		tokens[len(tokens)-1].word == ")" && leanNames(tokens[2:len(tokens)-1])
+}
+
+func leanOmit(tokens []leanDeclarationToken, count uint32) bool {
+	return count == 0 && len(tokens) > 2 && tokens[0].word == "[" &&
+		leanGroupEnd(tokens) == len(tokens) && leanTerms(tokens, leanTermCommand)
+}
+
+func leanDerivableDeclaration(kind string) bool {
+	return kind == "structure" || kind == "inductive"
+}
+
+var leanCoreDeriving = map[string]bool{
+	"BEq": true, "DecidableEq": true, "FromJson": true, "Hashable": true,
+	"Inhabited": true, "LawfulBEq": true, "Lean.FromJson": true, "Lean.Server.RpcEncodable": true,
+	"Lean.ToExpr": true, "Lean.ToJson": true, "Lean.TypeName": true, "Nonempty": true,
+	"Ord": true, "ReflBEq": true, "Repr": true, "RpcEncodable": true, "SizeOf": true,
+	"ToExpr": true, "ToJson": true, "TypeName": true,
+}
+
+func leanDerivingClasses(tokens []leanDeclarationToken) bool {
+	if len(tokens)%2 != 1 {
+		return false
+	}
+	for i, token := range tokens {
+		if i%2 == 0 && !leanCoreDeriving[token.word] || i%2 == 1 && token.word != "," {
+			return false
+		}
+	}
+	return true
 }
 
 func leanOption(tokens []leanDeclarationToken) bool {
@@ -331,8 +453,9 @@ func leanSimpleAttribute(tokens []leanDeclarationToken, opener string) int {
 		return 0
 	}
 	if tokens[i].word == "simp" ||
-		opener == "[" && (i == 1 && (tokens[i].word == "irreducible" || tokens[i].word == "reducible") ||
-			tokens[1].word == "local" && (tokens[i].word == "irreducible" || tokens[i].word == "instance")) {
+		i == 1 && (tokens[i].word == "irreducible" || tokens[i].word == "instance_reducible" ||
+			opener == "[" && tokens[i].word == "reducible") ||
+		opener == "[" && tokens[1].word == "local" && (tokens[i].word == "irreducible" || tokens[i].word == "instance") {
 		return i + 2
 	}
 	return 0
@@ -369,6 +492,13 @@ func (d *leanDeclarations) declare(kind string, args []leanDeclarationToken) boo
 	if len(args) == 0 || args[len(args)-1].word == "in" {
 		return false
 	}
+	if d.mutual {
+		if d.command[0].column != d.mutualColumn || d.mutualColumn == 0 || d.wrapped ||
+			kind != "def" && kind != "theorem" && kind != "lemma" && kind != "inductive" {
+			return false
+		}
+		d.mutualMembers++
+	}
 	d.wrapped = false
 	declaration := sourceDeclaration{Kind: kind, Count: d.count}
 	if kind == "instance" && len(args) >= 3 && args[0].word == "(" && args[1].word == "priority" && args[2].word == ":=" {
@@ -379,12 +509,25 @@ func (d *leanDeclarations) declare(kind string, args []leanDeclarationToken) boo
 		args = args[end:]
 	}
 	if kind != "example" {
-		if name := args[0]; name.kind == leanName && name.isName() && name.word != "_" && name.word != "where" && !leanUncertainBodyWord(name.word) {
+		if name := args[0]; name.kind == leanName && name.isName() && name.word != "_" && name.word != "where" &&
+			(name.word == "stop" || !leanUncertainBodyWord(name.word)) {
 			full := leanQualifiedName(d.namespace, string(leanPlainName(name.text)))
 			declaration.Name = &full
 			args = args[1:]
 		} else if kind != "instance" || !strings.Contains(" ( [ { ⦃ : ", " "+name.word+" ") {
 			return false
+		}
+	}
+	if leanDerivableDeclaration(kind) {
+		for i, token := range args {
+			if token.word != "deriving" {
+				continue
+			}
+			if !leanOnOneLine(args[i:]) || !leanDerivingClasses(args[i+1:]) {
+				return false
+			}
+			d.derives, args = true, args[:i]
+			break
 		}
 	}
 	if !leanTerms(args, leanTermDeclaration) {
@@ -399,8 +542,8 @@ func leanUncertainBodyWord(word string) bool {
 	case "import", "module", "prelude", "deriving", "recall", "recall?", "end_local_scope", "declare_syntax_cat", "run_elab", "run_meta", "stop", "apply?", "exact?":
 		return true
 	}
-	return leanBoundaryWord(word) || strings.HasPrefix(word, "`") ||
-		strings.HasPrefix(word, "#") && len(word) > 1 || leanLastPartIsSorryAx(word)
+	head, _, _ := strings.Cut(word, ".")
+	return leanBoundaryWord(word) || leanHashCommands[head] || strings.HasPrefix(word, "`") || leanLastPartIsSorryAx(word)
 }
 
 func leanLastPartIsSorryAx(word string) bool {
@@ -422,10 +565,12 @@ func leanTerms(tokens []leanDeclarationToken, context leanTermContext) bool {
 		if t.word == "by" || depth == 0 && (t.word == ":=" || t.word == "|") {
 			signature = false
 		}
-		stopBinder := signature && t.word == "stop" && i > 0 && i+1 < len(tokens) && tokens[i+1].word == ":" &&
-			(tokens[i-1].word == "(" || tokens[i-1].word == "{")
-		if t.kind == leanUncertain || t.kind == leanRaw || !stopBinder && leanUncertainBodyWord(t.word) || t.word == "@[" ||
-			context == leanTermCommand && depth == 0 && t.word == "in" {
+		stopName := context != leanTermQuotation && t.word == "stop" && leanStopName(tokens, i, signature)
+		field := context != leanTermQuotation && i > 0 && t.kind == leanOther && t.isName() &&
+			tokens[i-1].word == "." && leanAdjacent(tokens[i-1], t) && !leanLastPartIsSorryAx(t.word)
+		if t.kind == leanUncertain || t.kind == leanRaw || !stopName && !field && leanUncertainBodyWord(t.word) || t.word == "@[" ||
+			context == leanTermCommand && depth == 0 && t.word == "in" ||
+			context == leanTermQuotation && strings.HasPrefix(t.word, "#") && len(t.word) > 1 {
 			return false
 		}
 		if leanClosingDelimiter(t.leanToken) != "" {
@@ -435,6 +580,22 @@ func leanTerms(tokens []leanDeclarationToken, context leanTermContext) bool {
 		}
 	}
 	return true
+}
+
+func leanStopName(tokens []leanDeclarationToken, i int, signature bool) bool {
+	if i == 0 || tokens[i].beginsLine {
+		return false
+	}
+	typed := i+1 < len(tokens) && tokens[i].line == tokens[i+1].line && tokens[i+1].word == ":"
+	switch tokens[i-1].word {
+	case "by", ";", "<;>", "·", "|", "=>":
+		return false
+	case "(", "{", "⦃", "[":
+		return signature && typed
+	case "have", "let", "fun", "λ", "obtain", "case":
+		return true
+	}
+	return typed || i+1 < len(tokens) && tokens[i].line == tokens[i+1].line && tokens[i+1].word == ":="
 }
 
 func leanClosingDelimiter(t leanToken) string {
@@ -558,4 +719,132 @@ func leanStaticTacticAtom(atom string) bool {
 		return false
 	}
 	return true
+}
+
+func (d *leanDeclarations) staticMacro(tokens []leanDeclarationToken) bool {
+	if d.count != 0 {
+		return false
+	}
+	if tokens[0].word == "local" || tokens[0].word == "scoped" {
+		tokens = tokens[1:]
+	}
+	if len(tokens) < 4 || tokens[0].word != "macro" && tokens[0].word != "notation" || tokens[1].kind != leanString {
+		return false
+	}
+	atom, plain := leanAtom(tokens[1].leanToken)
+	if _, exists := d.macros[atom]; exists || !plain || !leanStaticTacticAtom(atom) || atom == "id" {
+		return false
+	}
+	arrow := slices.IndexFunc(tokens, func(t leanDeclarationToken) bool { return t.word == "=>" })
+	if arrow < 2 || arrow == len(tokens)-1 {
+		return false
+	}
+	head, expression := tokens[2:arrow], tokens[arrow+1:]
+	notation := tokens[0].word == "notation"
+	category := "term"
+	if !notation {
+		n := len(head)
+		if n < 2 || head[n-2].word != ":" {
+			return false
+		}
+		category, head = head[n-1].word, head[:n-2]
+		if category != "term" && category != "tactic" || len(expression) < 4 ||
+			expression[0].word != "`" || expression[1].word != "(" || !leanAdjacent(expression[0], expression[1]) ||
+			leanGroupEnd(expression[1:]) != len(expression)-1 {
+			return false
+		}
+		expression = expression[2 : len(expression)-1]
+		if len(expression) >= 2 && expression[0].word == category && expression[1].word == "|" {
+			expression = expression[2:]
+		} else if category == "tactic" {
+			return false
+		}
+	}
+	parameters, valid := leanStaticParameters(head, notation)
+	if !valid {
+		return false
+	}
+	unary := ""
+	if category == "term" && len(parameters) == 1 && parameters[head[0].word] == "term" &&
+		(notation && len(head) == 1 || !notation && len(head) == 3) {
+		unary = "term"
+	}
+	if category == "tactic" && len(expression) > 0 && expression[0].word == "exact" {
+		category, expression = "term", expression[1:]
+	}
+	if rest, ok := d.staticExpression(expression, category, parameters, notation); !ok || len(rest) != 0 || len(parameters) != 0 {
+		return false
+	}
+	if d.macros == nil {
+		d.macros = make(map[string]string)
+	}
+	d.macros[atom] = unary
+	return true
+}
+
+func leanStaticParameters(head []leanDeclarationToken, notation bool) (map[string]string, bool) {
+	parameters := make(map[string]string)
+	for len(head) > 0 {
+		if head[0].kind == leanString {
+			atom, plain := leanAtom(head[0].leanToken)
+			if !plain || !slices.Contains([]string{",", "[", "]", "(", ")"}, atom) {
+				return nil, false
+			}
+			head = head[1:]
+			continue
+		}
+		name := head[0].word
+		if !leanBareName(head[0]) || strings.Contains(name, ".") || parameters[name] != "" {
+			return nil, false
+		}
+		if notation {
+			parameters[name], head = "term", head[1:]
+			continue
+		}
+		if len(head) < 3 || head[1].word != ":" {
+			return nil, false
+		}
+		switch head[2].word {
+		case "term", "tactic", "ident", "num":
+			parameters[name], head = head[2].word, head[3:]
+		default:
+			return nil, false
+		}
+	}
+	return parameters, true
+}
+
+func (d *leanDeclarations) staticExpression(tokens []leanDeclarationToken, category string, parameters map[string]string, notation bool) ([]leanDeclarationToken, bool) {
+	if len(tokens) == 0 {
+		return nil, false
+	}
+	word := tokens[0].word
+	if !notation && word == "$" {
+		if len(tokens) < 2 || !leanAdjacent(tokens[0], tokens[1]) {
+			return nil, false
+		}
+		tokens, word = tokens[1:], tokens[1].word
+	} else if !notation || parameters[word] == "" {
+		if word == "(" {
+			end := leanGroupEnd(tokens)
+			if end < 3 {
+				return nil, false
+			}
+			rest, ok := d.staticExpression(tokens[1:end-1], category, parameters, notation)
+			return tokens[end:], ok && len(rest) == 0
+		}
+		if category == "term" && word == "True.intro" {
+			return tokens[1:], true
+		}
+		if category == "term" && (word == "id" || d.macros[word] == "term") {
+			return d.staticExpression(tokens[1:], category, parameters, notation)
+		}
+		return nil, false
+	}
+	kind := parameters[word]
+	if kind != category && !(category == "term" && (kind == "ident" || kind == "num")) {
+		return nil, false
+	}
+	delete(parameters, word)
+	return tokens[1:], true
 }

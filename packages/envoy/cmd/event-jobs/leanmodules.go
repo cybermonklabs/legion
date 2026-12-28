@@ -15,18 +15,20 @@ import (
 var leanToolchainRoots = []string{"Init", "Lean", "Std", "Lake"}
 
 type leanModule struct {
-	imports       []string
-	raw           bool
-	rewrites      bool
-	interpolators []string
-	commands      []leanCommandGrammar
+	imports         []string
+	raw             bool
+	rewrites        bool
+	derivingHandler bool
+	interpolators   []string
+	commands        []leanCommandGrammar
 }
 
 type leanScope struct {
-	unknown       string
-	reasonCode    string
-	interpolators map[string]bool
-	commands      []leanCommandGrammar
+	unknown         string
+	reasonCode      string
+	interpolators   map[string]bool
+	commands        []leanCommandGrammar
+	derivingHandler bool
 }
 
 type leanModules struct {
@@ -57,6 +59,7 @@ func (s *leanScope) add(other *leanScope) {
 		s.unknown = other.unknown
 		s.reasonCode = other.reasonCode
 	}
+	s.derivingHandler = s.derivingHandler || other.derivingHandler
 	for _, command := range other.commands {
 		if !slices.Contains(s.commands, command) {
 			s.commands = append(s.commands, command)
@@ -95,6 +98,7 @@ func (m *leanModules) scope(module string) *leanScope {
 	case source == nil:
 		scope.unknown = "module " + module + " is not in the tree, or git cannot read it"
 	default:
+		scope.derivingHandler = source.derivingHandler
 		if source.rewrites {
 			scope.unknown = "module " + module + " can rewrite the placeholder"
 			scope.reasonCode = proofImportRewrite
@@ -182,7 +186,7 @@ func (m *leanModules) load() error {
 			source := scanLean(text, nil, nil)
 			m.sources[blobs[from+i]] = &leanModule{
 				imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators,
-				commands: source.commandGrammars,
+				commands: source.commandGrammars, derivingHandler: source.derivingHandler,
 			}
 		}
 	}

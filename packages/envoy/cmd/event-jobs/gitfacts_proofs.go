@@ -408,6 +408,9 @@ func (j *gitFactsJob) proofSource(ctx context.Context, read *repoRead, commit st
 		if reason := leanCommandReason(text, scope.commands); reason != "" {
 			return uncertain(proofLeanCommand, reason)
 		}
+		if source.derives && scope.derivingHandler {
+			return uncertain(proofLeanCommand, "its import closure registers a deriving handler")
+		}
 		if len(scope.interpolators) > 0 {
 			source = readLean(text, scope.interpolators)
 		}

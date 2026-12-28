@@ -30,6 +30,12 @@ func TestLeanReaderMatchesOracle(t *testing.T) {
 	for _, fixture := range leanOracleCases {
 		t.Run(fixture.name, func(t *testing.T) {
 			got := readLean([]byte(fixture.text), nil)
+			if fixture.certainty == "closure" || fixture.certainty == "deriving-closure" {
+				if !got.certain {
+					t.Fatalf("reader refused the fixture before checking its imports: %+v", got)
+				}
+				return
+			}
 			if !got.certain {
 				if fixture.certainty == "certain" {
 					t.Fatalf("reader refused an allowed fixture: %+v", got)
@@ -60,6 +66,51 @@ func TestLeanReaderMatchesOracle(t *testing.T) {
 				t.Errorf("declarations = %+v, Lean = %+v", declarations, fixture.declarations)
 			}
 		})
+	}
+}
+
+func TestLeanOracleImportClosure(t *testing.T) {
+	t.Parallel()
+	closure, err := os.ReadFile("testdata/lean-oracle/Closure.lean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newProofHistory(t, proofRepo, map[string]string{
+		"lakefile.toml":       "name = \"quartz\"\n\n[[lean_lib]]\nname = \"Quartz\"\n",
+		"Quartz/Closure.lean": string(closure),
+		"Quartz/Trail.lean":   "import Quartz.Closure\n",
+	})
+	additions := map[string]string{}
+	certain := map[string]bool{}
+	for _, fixture := range leanOracleCases {
+		switch fixture.certainty {
+		case "closure", "deriving-closure":
+		default:
+			if fixture.name != "r5-hash-iris" {
+				continue
+			}
+		}
+		path := "Quartz/" + fixture.name + ".lean"
+		additions[path] = strings.Replace(fixture.text, "import Closure\n", "import Quartz.Trail\n", 1)
+		certain[path] = fixture.certainty == "certain"
+	}
+	if len(additions) != 3 {
+		t.Fatalf("want two refusal controls and one accepted oracle side, got %d", len(additions))
+	}
+	sha := h.landed("Add samples", additions)
+	_, files, err := h.job(factsAt(3)).proofFiles(t.Context(), &repoRead{dir: h.remote.bare}, h.base, sha)
+	if err != nil || len(files) != len(additions) {
+		t.Fatalf("got %d evidence rows, error %v", len(files), err)
+	}
+	for _, file := range files {
+		wantCertain, ok := certain[file.NewPath]
+		if !ok {
+			t.Fatalf("unexpected evidence row %+v", file)
+		}
+		if wantCertain && (file.After == nil || *file.After != 0 || len(file.Declarations) != 1) ||
+			!wantCertain && (file.After != nil || file.Reason != proofLeanCommand) {
+			t.Errorf("certainty %t for %s, got %+v", wantCertain, file.NewPath, file)
+		}
 	}
 }
 

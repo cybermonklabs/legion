@@ -70,6 +70,18 @@ func leanCommandReason(text []byte, commands []leanCommandGrammar) string {
 				if command, found := atoms[word]; found {
 					return command.reason()
 				}
+				if word != "" && word[0] == '#' {
+					for {
+						dot := strings.LastIndexByte(word, '.')
+						if dot < 0 {
+							break
+						}
+						word = word[:dot]
+						if command, found := atoms[word]; found {
+							return command.reason()
+						}
+					}
+				}
 			}
 		}
 		prefixed = token.kind == leanPrefix

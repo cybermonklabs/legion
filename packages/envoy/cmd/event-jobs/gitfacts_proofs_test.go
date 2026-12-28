@@ -549,7 +549,6 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a file's own macros and notations", "local macro \"swap_regs \" \"[\" hs:term,* \"]\" : tactic => `(tactic| simp [$hs,*])\nlocal notation \"Idx\" => f\ninfixl:65 \" ⊎ \" => g\n" +
 			"notation:max (priority := low) \"●{\" a \"}\" => h a\nsyntax (name := b) \"b \" term:max (\" using \" term)? : term\nscoped elab \"c\" x:term : tactic => do\n  run x\n" +
 			"syntax pair := \"(\" term \"\\\\\" term \")\"\nmacro_rules | `(b $x) => `($x)\n/-- d -/\n@[simp] private theorem a : p := by sorry", 1},
-		{"a block comment left open", "/- sorry", 0},
 		{"a string", `"sorry" ++ s!"admit" ++ "-- /-" ++ sorry`, 1},
 		{"a string with escapes", `"\" sorry \\" sorry`, 1},
 		{"a string over lines", "\"a\nsorry\nb\" (by admit)", 1},
@@ -622,6 +621,13 @@ logNamedError a.b "{"sorry"}" logNamedErrorAt x a.b "{"sorry"}" logNamedWarning 
 				t.Errorf("placeholders of %q = %d, certain %v; want %d, certain", row.text, got, certain, row.want)
 			}
 		})
+	}
+}
+
+func TestLeanPlaceholdersRefuseUnclosedBlockComment(t *testing.T) {
+	t.Parallel()
+	if count, certain := leanPlaceholders([]byte("/- sorry")); count != 0 || certain {
+		t.Errorf("unclosed block comment gave %d placeholders and certainty %t", count, certain)
 	}
 }
 

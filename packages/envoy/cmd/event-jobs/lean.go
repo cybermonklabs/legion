@@ -77,6 +77,8 @@ type leanSource struct {
 	certain           bool
 	raw               bool
 	rewrites          bool
+	derives           bool
+	derivingHandler   bool
 	interpolators     []string
 	declarations      []sourceDeclaration
 	commandGrammars   []leanCommandGrammar
@@ -102,7 +104,11 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 	var declarations leanDeclarations
 	source := scanLean(text, interpolators, &declarations)
 	source.declarationReason = declarations.reason
-	source.certain = source.certain && declarations.reason == ""
+	source.derives = declarations.derives
+	if source.derives && source.derivingHandler {
+		source.declarationReason = "its own text registers a deriving handler"
+	}
+	source.certain = source.certain && source.declarationReason == ""
 	if source.certain {
 		source.declarations = declarations.list
 	}
@@ -132,6 +138,10 @@ func scanLean(text []byte, interpolators map[string]bool, declarations *leanDecl
 			continue
 		}
 		grammar.read(token, lexer.rest)
+		if !source.derivingHandler && bytes.Contains(token.text, []byte("registerDerivingHandler")) &&
+			string(leanLastPart(token.text)) == "registerDerivingHandler" {
+			source.derivingHandler = true
+		}
 		switch {
 		case !awaiting:
 		case len(arguments) > 0 && token.kind == arguments[0]:
