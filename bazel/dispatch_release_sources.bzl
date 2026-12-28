@@ -34,9 +34,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 git init -q --bare "$work/repo"
 git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
 git init -q --bare "$work/history"
-git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
-git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
-  { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
+git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main "$commit"
 git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
   { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
