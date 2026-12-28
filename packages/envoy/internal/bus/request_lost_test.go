@@ -867,6 +867,63 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 	}
 }
 
+type tryEndsClock struct{ clock.Clock }
+
+func (tryEndsClock) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	ended, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	return &endsOnceRead{Context: ended}, cancel
+}
+
+// endsOnceRead shows its end from the second read of Err on, as a try does whose time runs out
+// between a wait's own answer and the look at the try.
+type endsOnceRead struct {
+	context.Context
+	read bool
+}
+
+func (c *endsOnceRead) Err() error {
+	if !c.read {
+		c.read = true
+		return nil
+	}
+	return c.Context.Err()
+}
+
+func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		before func(t *testing.T, conn *nats.Conn, inbox string)
+		want   error
+		again  bool
+	}{
+		{name: "no answer came", before: func(*testing.T, *nats.Conn, string) {}, want: context.DeadlineExceeded, again: true},
+		{name: "the connection closed", before: func(_ *testing.T, conn *nats.Conn, _ string) { conn.Close() }, want: nats.ErrConnectionClosed},
+		{name: "nobody serves the subject", before: func(t *testing.T, conn *nats.Conn, inbox string) {
+			if err := conn.PublishRequest("notifications.test.nobody-serves", inbox, nil); err != nil {
+				t.Fatalf("ask a subject nobody serves: %v", err)
+			}
+			flushConn(t, "the request", conn)
+		}, want: nats.ErrNoResponders},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn := testnats.Connect(t, testnats.URL(t))
+			t.Cleanup(conn.Close)
+			inbox := conn.NewInbox()
+			replies, err := conn.SubscribeSync(inbox)
+			if err != nil {
+				t.Fatalf("subscribe the inbox: %v", err)
+			}
+			row.before(t, conn, inbox)
+			client := &Client{clock: tryEndsClock{clock.Real()}}
+			if reply, again, err := client.nextReply(testnats.Context(t), replies, time.Second); reply != nil || again != row.again || !errors.Is(err, row.want) {
+				t.Fatalf("a wait whose try ended right after it answered = %v, asked again %t, %v; want %t, %v", reply, again, err, row.again, row.want)
+			}
+		})
+	}
+}
+
 func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

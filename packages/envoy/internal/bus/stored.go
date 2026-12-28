@@ -651,7 +651,7 @@ func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait
 	try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 	defer cancel()
 	reply, err = replies.NextMsgWithContext(try)
-	return reply, err != nil && try.Err() != nil && ctx.Err() == nil, err
+	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
 }
 
 func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
