@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -17,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -321,9 +323,10 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
 	githubBase := drive.github.serve(t)
 	broker := ciphertokentest.NewStubBroker(t)
+	github := callerReadsGitHub(t, githubBase)
 	fakes := callerFakes{
-		GitHub:        callerReadsGitHub(t, githubBase),
-		GitHubOAuth:   githubBase,
+		GitHub:        github,
+		GitHubOAuth:   github,
 		Envoy:         callerReadsListener(t),
 		AgentSecrets:  newTourSecretsBroker(t).server.URL,
 		Broker:        broker.Server.URL,
@@ -510,18 +513,85 @@ func callerGitHubJSON(body string) http.HandlerFunc {
 	}
 }
 
+// callerReadsGitHub is the reads world's GitHub: the drive's, but for the merge window's
+// repository and for what the snippet pair reads (callerVisibilityPairs), which it answers as each
+// token's owner. It refreshes a pair member's GitHub account with an access token of the refresh
+// token's owner, and answers the private repository PRIVATE to the installation's token and to the
+// granted member's, and NOT_FOUND to any other token, as GitHub answers one it does not show the
+// repository to.
 func callerReadsGitHub(t *testing.T, drive string) string {
 	t.Helper()
 	base, err := url.Parse(drive)
 	if err != nil {
 		t.Fatalf("read the drive's GitHub address %q: %v", drive, err)
 	}
+	proxy := httputil.NewSingleHostReverseProxy(base)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/installation",
 		callerGitHubJSON(`{"id":77,"app_slug":"dispatch-test","permissions":{"actions":"read","contents":"read"}}`))
 	mux.HandleFunc("GET /repos/"+driveWindowRepo+"/actions/", callerGitHubJSON(`{"total_count":0,"workflow_runs":[]}`))
-	mux.Handle("/", httputil.NewSingleHostReverseProxy(base))
+	mux.HandleFunc("GET /repos/"+callerPrivateRepo+"/installation",
+		callerGitHubJSON(`{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read"}}`))
+	mux.HandleFunc("POST /login/oauth/access_token", func(w http.ResponseWriter, r *http.Request) {
+		form, err := url.ParseQuery(string(callerKeptBody(t, r)))
+		refresh := form.Get("refresh_token")
+		held := false
+		for _, reader := range callerGitHubReaders {
+			held = held || reader.refreshToken == refresh
+		}
+		if err != nil || !held || form.Get("grant_type") != "refresh_token" || form.Get("client_id") != driveAppClientID ||
+			form.Get("client_secret") != driveAppClientSecret {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":%q,"refresh_token_expires_in":15897600,"scope":"","token_type":"bearer"}`,
+			callerAccessTokenFor(refresh), refresh)
+	})
+	mux.HandleFunc("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Variables map[string]string `json:"variables"`
+		}
+		if json.Unmarshal(callerKeptBody(t, r), &request) != nil || request.Variables["owner"]+"/"+request.Variables["name"] != callerPrivateRepo {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if token != "ghs_fake_77" && token != callerAccessTokenFor(callerGrantedRefreshToken) {
+			WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{
+				"type": "NOT_FOUND", "path": []string{"repository"}, "message": "Could not resolve to a Repository with the name '" + callerPrivateRepo + "'.",
+			}}})
+			return
+		}
+		found := map[string]any{"databaseId": callerPrivateRepoID, "visibility": "PRIVATE"}
+		for index := 0; ; index++ {
+			ref, more := request.Variables["e"+strconv.Itoa(index)]
+			if !more {
+				break
+			}
+			var commit any
+			if ref == callerPrivateCommit && request.Variables["p"+strconv.Itoa(index)] == callerPrivatePath {
+				commit = map[string]any{"oid": callerPrivateCommit, "file": map[string]any{"object": map[string]any{
+					"byteSize": len(callerPrivateText), "isBinary": false, "isTruncated": false, "text": callerPrivateText,
+				}}}
+			}
+			found["c"+strconv.Itoa(index)] = commit
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"repository": found}})
+	})
+	mux.Handle("/", proxy)
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+}
+
+// callerKeptBody reads a request's body and gives the request a copy of it, so that it can still
+// be sent on.
+func callerKeptBody(t *testing.T, r *http.Request) []byte {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Errorf("read the body of %s %s: %v", r.Method, r.URL, err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	return raw
 }
 
 func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
