@@ -467,6 +467,7 @@ function restoreCallerOptions(nc: NatsConnection, timeout: number): void {
   const opened: ConnectionOptions & PatchedOptions = nc.options;
   opened.timeout = timeout;
   delete opened.abandonSignal;
+  delete opened.dialFailed;
 }
 
 interface PatchedOptions {
