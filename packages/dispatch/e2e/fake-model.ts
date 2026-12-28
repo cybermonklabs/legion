@@ -333,6 +333,7 @@ async function serveModel(
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: harnessPorts().fakeModel.port,
+  idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/v1/messages") {
