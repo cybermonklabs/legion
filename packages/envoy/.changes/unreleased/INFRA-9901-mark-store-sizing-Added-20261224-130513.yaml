@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  `topology.StoredRecordBytes` answers the bytes that nats-server's file store keeps for one message
-  of a given subject, header block and data.
-time: 2026-12-24T13:05:13Z
-custom:
-  Issue: INFRA-9901

@@ -1,12 +1,12 @@
 An end counts also in a log that came back from a backup.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -389,7 +389,7 @@
+@@ -391,7 +391,7 @@
      val newest = x.newest.get(op.s)
      val isAnswered = op.answer.id == op.mark.id and op.answer.st == "none"
      if (op.mark.st != "stands") "missing"
--    else if (entry.st == "end" and entry.log == x.ids.get("log")) "ended"
-+    else if (entry.st == "end") "ended"
+-    else if (entry.st == "end" and entry.log == x.ids.get("log") and op.mark.rev > 0) "ended"
++    else if (entry.st == "end" and op.mark.rev > 0) "ended"
      else if (op.answer.id == op.mark.id and op.answer.st != "none") op.answer.st
-     else if (op.answer.id != op.mark.id and op.n > LINE) "refused"
      else if (not(isListed(x, op.s))) "waits"
+     else if (isAnswered and op.answer.stores != op.id) "waits"

@@ -36,7 +36,7 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
-		"Reads for which the stream's leader lists a message on the subject that it does not return, by stream and writer")
+		"Reads of a value that the stream's leader lists and does not return, or that the reader cannot decode, by stream and writer")
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
@@ -61,6 +61,11 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
+}
+
+// CountUnreadable counts one value of stream that writer read and could not use.
+func (api JetStreamAPI) CountUnreadable(stream, writer string) {
+	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -105,36 +110,37 @@ type SubjectRead struct {
 }
 
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+	stored, err := listedValue(ctx, api, stream, subject, writer)
+	return SubjectRead{Listed: stored.Seq > 0, Seq: stored.Seq, Marker: stored.Marker}, err
+}
+
+func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)
 		defer cancel()
 	}
-	read, err := readSubjectOnce(ctx, api, stream, subject)
+	stored, err := listedValueOnce(ctx, api, stream, subject)
 	if !errors.Is(err, jetstream.ErrMsgNotFound) {
-		return read, err
+		return stored, err
 	}
-	read, err = readSubjectOnce(ctx, api, stream, subject)
+	stored, err = listedValueOnce(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
-		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
+		api.CountUnreadable(stream, writer)
+		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
-	return read, err
+	return stored, err
 }
 
-func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
+func listedValueOnce(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
 	listed, err := subjectListed(ctx, api, stream, subject)
 	if err != nil {
-		return SubjectRead{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
+		return StreamValue{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, subject, err)
 	}
 	if !listed {
-		return SubjectRead{}, nil
+		return StreamValue{}, nil
 	}
-	read, err := lastOnSubject(ctx, api, stream, subject)
-	if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
-		return SubjectRead{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
-	}
-	return read, err
+	return lastStored(ctx, api, stream, subject)
 }
 
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
@@ -145,14 +151,6 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 		return false, err
 	}
 	return info.State.Subjects[subject] > 0, nil
-}
-
-func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
-	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
-	if err != nil {
-		return SubjectRead{}, err
-	}
-	return SubjectRead{Listed: true, Seq: stored.Seq, Marker: stored.Marker}, nil
 }
 
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {

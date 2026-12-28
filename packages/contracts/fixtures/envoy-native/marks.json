@@ -299,15 +299,6 @@
           }
         },
         {
-          "name": "refused: the store has no room for a new mark",
-          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"refused\",\"reason\":\"no_room\"}",
-          "decoded": {
-            "id": "0123456789abcdef0123456789abcdef",
-            "state": "refused",
-            "reason": "no_room"
-          }
-        },
-        {
           "name": "the largest answer",
           "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740991,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
           "decoded": {

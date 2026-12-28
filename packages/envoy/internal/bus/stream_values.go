@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -19,13 +18,10 @@ import (
 // a caller of NextValue by ListSubjects: a value that the server cannot read hides all behind it.
 var ErrNoMessage = errors.New("bus: the stream's leader holds no such message")
 
-// StreamSummary is what a stream's leader says of it: its identity, its last sequence, and how many
-// of its MaxBytes it holds. MaxBytes is not positive for a stream without a limit.
+// StreamSummary is what a stream's leader says of it: its identity and its last sequence.
 type StreamSummary struct {
-	ID       string
-	LastSeq  uint64
-	Bytes    uint64
-	MaxBytes int64
+	ID      string
+	LastSeq uint64
 }
 
 // ReadStreamSummary reads the summary of stream from its leader.
@@ -38,7 +34,7 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 	if id == "" {
 		return StreamSummary{}, fmt.Errorf("bus: stream %s names no %s", stream, StreamIDMetadataKey)
 	}
-	return StreamSummary{ID: id, LastSeq: info.State.LastSeq, Bytes: info.State.Bytes, MaxBytes: info.Config.MaxBytes}, nil
+	return StreamSummary{ID: id, LastSeq: info.State.LastSeq}, nil
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
@@ -51,18 +47,18 @@ type StreamValue struct {
 }
 
 // LastValue reads the newest message on subject from the leader of stream. It answers the zero
-// StreamValue only where ReadSubject finds the subject empty, and *UnreadableSubjectError where the
-// leader lists a message that it does not return.
+// StreamValue only where the leader's index does not list the subject, and *UnreadableSubjectError where
+// the leader goes on listing a message that it does not return.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
-	request := lastStoredMessageRequest{LastFor: subject}
-	stored, err := storedValue(ctx, api, stream, request)
+	stored, err := lastStored(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		read, guardErr := ReadSubject(ctx, api, stream, subject, writer)
-		if guardErr != nil || !read.Listed {
-			return StreamValue{}, guardErr
-		}
-		stored, err = storedValue(ctx, api, stream, request)
+		return listedValue(ctx, api, stream, subject, writer)
 	}
+	return stored, err
+}
+
+func lastStored(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
+	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's last message on %s: %w", stream, subject, err)
 	}
@@ -83,35 +79,6 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		return StreamValue{}, fmt.Errorf("bus: read stream %s's next message on %s from sequence %d: %w", stream, filter, seq, err)
 	}
 	return stored, nil
-}
-
-// DirectValue reads the newest message on subject by a direct get, which any server that holds the stream
-// can answer, with an old value too. It is for a caller that may read its own subjects alone. It answers
-// ErrNoMessage where that server returns none.
-func DirectValue(ctx context.Context, api JetStreamAPI, stream, subject string) (StreamValue, error) {
-	failed := func(err error) (StreamValue, error) {
-		return StreamValue{}, fmt.Errorf("bus: read stream %s's value on %s: %w", stream, subject, err)
-	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("DIRECT.GET", stream)+"."+subject, nil)
-	if err != nil {
-		return failed(err)
-	}
-	switch status := answer.Header.Get("Status"); status {
-	case "":
-	case "404":
-		return failed(ErrNoMessage)
-	default:
-		return failed(fmt.Errorf("the answer is %s %s", status, answer.Header.Get("Description")))
-	}
-	seq, err := strconv.ParseUint(answer.Header.Get(jetstream.SequenceHeader), 10, 64)
-	if err != nil {
-		return failed(fmt.Errorf("the answer names no sequence: %w", err))
-	}
-	value := StreamValue{Subject: subject, Seq: seq, Marker: IsKeyMarker(answer.Header)}
-	if !value.Marker {
-		value.Data = append([]byte{}, answer.Data...)
-	}
-	return value, nil
 }
 
 // ListSubjects returns the subjects under filter that the leader of stream lists, in order. The index
@@ -136,8 +103,11 @@ func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) 
 	}
 }
 
-// IsKeyMarker reports whether header is that of a key-value message that deletes or purges its key.
-func IsKeyMarker(header nats.Header) bool { return kvOperation(header) != nats.KeyValuePut }
+func (api JetStreamAPI) ask(ctx context.Context, subject string, body []byte) (*nats.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	return api.Requests.RequestWithContext(ctx, subject, body)
+}
 
 type leaderAnswer struct {
 	Total  int
@@ -153,7 +123,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 			return leaderAnswer{}, err
 		}
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), body)
+	answer, err := api.ask(ctx, api.subject("STREAM.INFO", stream), body)
 	if err != nil {
 		return leaderAnswer{}, err
 	}
@@ -175,7 +145,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	if err != nil {
 		return StreamValue{}, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), body)
+	answer, err := api.ask(ctx, api.subject("STREAM.MSG.GET", stream), body)
 	if err != nil {
 		return StreamValue{}, err
 	}
@@ -203,7 +173,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
 		}
-		value.Marker = IsKeyMarker(header)
+		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
 	if !value.Marker {
 		value.Data = append([]byte{}, got.Message.Data...)

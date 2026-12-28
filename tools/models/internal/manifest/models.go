@@ -260,7 +260,7 @@ func (l Leg) Select(m Model) Model {
 		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.Kind == "hold" }
 	case PartScripted:
 		keepFault = func(f Fault) bool {
-			return f.InTest() && (l.Members == nil || slices.Contains(l.Members, f.Name))
+			return f.InTest() && (len(l.Members) == 0 || slices.Contains(l.Members, f.Name))
 		}
 	case PartFaults:
 		keepFault = func(f Fault) bool { return slices.Contains(l.Members, f.Name) }

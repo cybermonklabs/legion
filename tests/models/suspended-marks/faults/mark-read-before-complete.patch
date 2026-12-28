@@ -1,7 +1,7 @@
 A reader reads the mark first and `complete` after it.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -455,8 +455,8 @@
+@@ -458,8 +458,8 @@
      if (not(x.lease.get(s).held)) x
      else begin(x, "claim", { ...IDLE, kind: "claim", s: s, n: x.lease.get(s).rev })
    pure def claimStep(x: World, op: Op): World = {

@@ -1,7 +1,7 @@
 The read service writes an end that names an older sign-in.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -525,7 +525,7 @@
+@@ -528,7 +528,7 @@
    }
    pure def leaveStep(x: World, op: Op): World = {
      val entry = x.lists.get(op.s)

@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const marksConnectUsage = `  --servers is the hub's NATS URLs, comma-separated.
   --token-file holds an operator's token for the auth service, and --seed-file the nkey seed of a
     static user. Exactly one is required.
-  --inbox-prefix is the prefix of the command's reply inboxes, where the user may take no other.
+  --inbox-prefix is the prefix of the command's reply inboxes, where the user may take no other. With
+    --token-file it is an operator's, ` + natsgrant.OperatorInbox + `, unless it is given.
   Exit codes: 0 the store holds what the command is for; 1 a refusal or a failure; 2 usage.
 `
 
@@ -30,7 +32,8 @@ const marksEndUsage = `usage: envoy-infra fanout marks end --servers <urls> (--t
   ends the mark of each session named, whose owner does not end it: the session loses the roles that
     the mark kept, and its owner starts its agent if it still runs. For each it prints the mark that
     it read, writes the end on the condition that the mark is still that one, reads it back and
-    prints what the store holds. It goes on after one that fails, and exits 1 then.
+    prints what the store holds. One whose mark stands again by then fails. It goes on after one that
+    fails, and exits 1 then.
 ` + marksConnectUsage
 
 const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-gone --servers <urls> (--token-file <path> | --seed-file <path>) [--inbox-prefix <prefix>] <owner>
@@ -41,8 +44,6 @@ const marksCompleteUsage = `usage: envoy-infra fanout marks complete --owner-is-
   --owner-is-gone is required: an owner that still runs writes the key itself, once its marks are
     right.
 ` + marksConnectUsage
-
-const marksTimeout = time.Minute
 
 type marksCall struct {
 	program string
@@ -105,13 +106,14 @@ func marksCommand(ctx context.Context, program, usageText string, words, args []
 	if call.store, err = markstore.New(conn, "envoy-infra", nil); err != nil {
 		return call.fail(err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, marksTimeout)
-	defer cancel()
 	return act(ctx, call)
 }
 
 func connectMarks(servers, tokenFile, seedFile, inboxPrefix string) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-marks"), nats.Timeout(10 * time.Second), nats.MaxReconnects(0), nats.ReconnectBufSize(-1)}
+	if inboxPrefix == "" && tokenFile != "" {
+		inboxPrefix = natsgrant.OperatorInbox
+	}
 	if inboxPrefix != "" {
 		options = append(options, nats.CustomInboxPrefix(inboxPrefix))
 	}
@@ -150,7 +152,7 @@ func endMark(ctx context.Context, call marksCall, owner, session string) int {
 		return 0
 	case standing == marks.Absent:
 		return call.fail(fmt.Errorf("%s has no mark under this owner", session))
-	case reading.Mark.Data == nil:
+	case reading.Mark.Data == nil && !reading.Mark.IsUnreadable:
 		return call.fail(fmt.Errorf("%s has no mark in this store, and complete.%s does not name it: the owner writes its marks again when it starts, and marks complete is for an owner that is gone", session, owner))
 	}
 	if _, err := call.store.End(ctx, reading, native.MarkEndOperator, time.Now()); err != nil {
@@ -165,21 +167,19 @@ func writeComplete(ctx context.Context, call marksCall) int {
 	if err != nil {
 		return call.fail(err)
 	}
-	news, err := call.store.Since(ctx, markstore.Position{})
+	entries, err := call.store.MarksOf(ctx, owner)
 	if err != nil {
 		return call.fail(err)
 	}
 	fmt.Fprintf(call.stdout, "read: %s\n", describe(reading))
-	for _, entry := range news.Entries {
-		at := markstore.Reading{Owner: entry.Owner, Session: entry.Session, Store: reading.Store, Complete: reading.Complete, Mark: entry.Value}
-		if standing, _ := at.Judge(nil); entry.Owner == owner && standing.Counts() {
+	for _, entry := range entries {
+		at := markstore.Reading{Owner: owner, Session: entry.Session, Store: reading.Store, Complete: reading.Complete, Mark: entry.Value}
+		if standing, _ := at.Judge(nil); standing.Counts() {
 			fmt.Fprintf(call.stdout, "goes on counting: %s\n", describe(at))
 		}
 	}
-	for _, entry := range news.Unreadable {
-		if entry.Owner == owner {
-			fmt.Fprintf(call.stdout, "goes on counting: mark.%s.%s, which the server cannot read\n", owner, entry.Session)
-		}
+	if len(entries) == 0 && reading.Complete.Data == nil && !reading.Complete.IsUnreadable {
+		fmt.Fprintf(call.stderr, "%s: warning: the store holds no key of %s. After a loss it holds none of any owner, but a wrong name shows the same: it has to be one of ENVOY_MARK_OWNERS\n", call.program, owner)
 	}
 	if reading.IsComplete() {
 		fmt.Fprintln(call.stdout, "nothing to write")
@@ -197,6 +197,9 @@ func readBack(ctx context.Context, call marksCall, owner, session string) int {
 		return call.fail(fmt.Errorf("the write was taken, and could not be read back: %w", err))
 	}
 	fmt.Fprintf(call.stdout, "the store holds: %s\n", describe(reading))
+	if standing, _ := reading.Judge(marks.Owners{owner: {}}); session != "" && standing != marks.Ended || session == "" && !reading.IsComplete() {
+		return call.fail(errors.New("the write was taken, and the key does not read back as it was written: another write followed, or the server cannot read it"))
+	}
 	return 0
 }
 
@@ -205,6 +208,8 @@ func describe(reading markstore.Reading) string {
 		switch {
 		case reading.IsComplete():
 			return fmt.Sprintf("complete.%s names this store, %s", reading.Owner, reading.Store)
+		case reading.Complete.IsUnreadable:
+			return fmt.Sprintf("complete.%s in this store, %s, which the server cannot read", reading.Owner, reading.Store)
 		case reading.Complete.Data == nil:
 			return fmt.Sprintf("no complete.%s in this store, %s", reading.Owner, reading.Store)
 		default:
@@ -214,6 +219,8 @@ func describe(reading markstore.Reading) string {
 	key := fmt.Sprintf("mark.%s.%s", reading.Owner, reading.Session)
 	standing, mark := reading.Judge(marks.Owners{reading.Owner: {}})
 	switch {
+	case reading.Mark.IsUnreadable:
+		return key + ", which the server cannot read"
 	case reading.Mark.Data == nil:
 		return "no " + key
 	case standing == marks.Unknown:

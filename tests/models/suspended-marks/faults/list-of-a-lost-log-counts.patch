@@ -1,10 +1,10 @@
 Fan-out takes a list that the session stated in a lost log for a present one.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -392,7 +392,7 @@
-     else if (entry.st == "end" and entry.log == x.ids.get("log")) "ended"
+@@ -393,7 +393,7 @@
+     if (op.mark.st != "stands") "missing"
+     else if (entry.st == "end" and entry.log == x.ids.get("log") and op.mark.rev > 0) "ended"
      else if (op.answer.id == op.mark.id and op.answer.st != "none") op.answer.st
-     else if (op.answer.id != op.mark.id and op.n > LINE) "refused"
 -    else if (not(isListed(x, op.s))) "waits"
 +    else if (entry.st != "list") "waits"
      else if (isAnswered and op.answer.stores != op.id) "waits"

@@ -12,7 +12,6 @@ go_library(
         "fixed_infra-9512.go",
         "intake.go",
         "role_mail.go",
-        "stored_record_bytes.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",

@@ -36,9 +36,8 @@ export type MarkEndReason = (typeof MARK_END_REASONS)[number];
 /** What a service answers about a mark: nothing waits, something waits, or the mark keeps nothing. */
 export const ANSWER_STATES = ["none", "waits", "refused"] as const;
 export type AnswerState = (typeof ANSWER_STATES)[number];
-/** Why fan-out refuses a mark: its owner is not the one that the session signed in with, or the store
- *  is fuller than the line that keeps room for ends. */
-export const ANSWER_REFUSAL_REASONS = ["not_owner", "no_room"] as const;
+/** Why fan-out refuses a mark: its owner is not the one that the session signed in with. */
+export const ANSWER_REFUSAL_REASONS = ["not_owner"] as const;
 export type AnswerRefusalReason = (typeof ANSWER_REFUSAL_REASONS)[number];
 
 /** How long an end stays in the store: the `Nats-TTL` of its write. */

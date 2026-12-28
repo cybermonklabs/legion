@@ -62,11 +62,10 @@ var answerStates = []string{AnswerStateNone, AnswerStateWaits, AnswerStateRefuse
 // The reasons of a refusal. Generated from ANSWER_REFUSAL_REASONS.
 const (
 	AnswerRefusalNotOwner = "not_owner"
-	AnswerRefusalNoRoom   = "no_room"
 )
 
 // answerRefusalReasons is every reason, in ANSWER_REFUSAL_REASONS's order.
-var answerRefusalReasons = []string{AnswerRefusalNotOwner, AnswerRefusalNoRoom}
+var answerRefusalReasons = []string{AnswerRefusalNotOwner}
 
 // MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
 const MarkEndedTTLSeconds = 259200

@@ -11,7 +11,7 @@ module suspended_marks_acts {
 
   // One owner process p sets its mark on session a, hears both answers and freezes the agent.
   action marks(p: str): bool = do(suspend(w, p)).then(whole(mark(w, p), p))
-  action looks(f: str): bool = whole(look(compare(ask(w, f, false), f), f, "a"), f)
+  action looks(f: str): bool = whole(look(compare(ask(w, f), f), f, "a"), f)
   action answers(f: str): bool = looks(f).then(whole(judge(compareRoles(w), "a"), "judge"))
   action hearsAll(p: str): bool = whole(readAll(w, p), p)
   action gives(p: str): bool = do(giveUp(w, p))

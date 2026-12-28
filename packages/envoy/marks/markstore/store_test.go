@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -51,6 +52,13 @@ func over(t *testing.T, conn *nats.Conn) *markstore.Store {
 	store, err := markstore.New(conn, "markstore_test", nil)
 	require.NoError(t, err)
 	return store
+}
+
+func completeKey(t *testing.T) string {
+	t.Helper()
+	key, err := native.CompleteKey(owner)
+	require.NoError(t, err)
+	return key
 }
 
 func (r rig) make(t *testing.T, identity string, maxBytes int64) {
@@ -115,6 +123,8 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		r.set(t, "ses_a", second)
 		_, err = r.store.End(ctx, held, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged, "an end of the mark before")
+		_, err = r.store.Set(ctx, held, standsAs(first))
+		require.ErrorIs(t, err, markstore.ErrChanged, "a mark over one that has changed since")
 		standing, mark := r.standing(t, "ses_a")
 		require.Equal(t, marks.Stands, standing)
 		require.Equal(t, second, mark.ID)
@@ -146,21 +156,16 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.ErrorIs(t, err, markstore.ErrNoMark)
 	})
 
-	t.Run("a full store refuses a mark, and since says so before", func(t *testing.T) {
+	t.Run("a full store refuses a mark", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 20_000)
-		news, err := r.store.Since(ctx, markstore.Position{})
-		require.NoError(t, err)
-		require.True(t, news.HasRoom)
 		filler := strings.Repeat("x", 1_000)
 		for i := range 40 {
 			if _, err := r.js.Publish(fmt.Sprintf("$KV.%s.filler.%d", native.MarksBucket, i), []byte(filler)); err != nil {
 				break
 			}
 		}
-		news, err = r.store.Since(ctx, markstore.Position{})
-		require.NoError(t, err)
-		require.False(t, news.HasRoom)
+		var err error
 		for i := range 10 {
 			mark := standsAs(first)
 			mark.Title = strings.Repeat("t", native.MarkTitleMaxBytes)
@@ -214,7 +219,7 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 
 		quiet, err := r.store.Since(ctx, news.Next)
 		require.NoError(t, err)
-		require.Equal(t, markstore.News{Next: news.Next, HasRoom: true}, quiet)
+		require.Equal(t, markstore.News{Next: news.Next}, quiet)
 
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
@@ -235,16 +240,42 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		}
 	})
 
-	t.Run("a mark that cannot be decoded is unknown, and can be ended", func(t *testing.T) {
+	t.Run("a mark that cannot be decoded is unknown and counted, and can be ended", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 0)
 		r.complete(t)
+		registry := &metrics.Registry{}
+		counting, err := markstore.New(r.conn, "counting", bus.RegisterUnreadableSubjects(registry))
+		require.NoError(t, err)
+		counted := func() string {
+			_, err := counting.Read(ctx, owner, "ses_a")
+			require.NoError(t, err)
+			return string(registry.Text("envoy_unreadable_subject_total"))
+		}
+		require.Contains(t, counted(), `{stream="KV_envoy_session_marks",writer="counting"} 0`)
 		key, err := native.MarkKey(owner, "ses_a")
 		require.NoError(t, err)
 		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
 		require.NoError(t, err)
 		standing, _ := r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)
+		require.Contains(t, counted(), `writer="counting"} 1`)
+		news, err := counting.Since(ctx, markstore.Position{Store: "identity-a", Number: 1})
+		require.NoError(t, err)
+		require.False(t, news.IsWhole)
+		require.Contains(t, counted(), `writer="counting"} 3`, "one for Since and one for Read")
+		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+completeKey(t), []byte(`{"store":7}`))
+		require.NoError(t, err)
+		require.Contains(t, counted(), `writer="counting"} 5`)
+		for i, from := range []markstore.Position{{}, {Store: "identity-a", Number: 1}} {
+			news, err := counting.Since(ctx, from)
+			require.NoError(t, err)
+			require.True(t, news.IsWhole)
+			require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), fmt.Sprintf(`writer="counting"} %d`, 6+i), "one count for each call")
+		}
+		_, err = counting.MarksOf(ctx, owner)
+		require.NoError(t, err)
+		require.Contains(t, string(registry.Text("envoy_unreadable_subject_total")), `writer="counting"} 8`)
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
 		standing, mark := r.standing(t, "ses_a")
@@ -265,15 +296,34 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.Absent, standing)
 	})
 
+	t.Run("a reading of another connection ends no mark of a new store", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		r.make(t, "identity-a", 0)
+		former := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1)))
+		revision := r.set(t, "ses_a", first)
+		held, err := former.Read(ctx, owner, "ses_a")
+		require.NoError(t, err)
+		r.make(t, "identity-b", 0)
+		latter := over(t, testnats.Connect(t, cluster.URL(), nats.ReconnectBufSize(-1)))
+		require.Equal(t, revision, r.set(t, "ses_a", second), "the new store counts from 1 again")
+		_, err = latter.End(ctx, held, native.MarkEndResumed, time.Now())
+		require.ErrorIs(t, err, markstore.ErrReconnected)
+		standing, mark := r.read(t, "ses_a").Judge(owners)
+		require.Equal(t, marks.Stands, standing)
+		require.Equal(t, second, mark.ID)
+	})
+
 	t.Run("a key that the store lists and does not return is no missing mark", func(t *testing.T) {
 		r.make(t, "identity-a", 0)
 		r.complete(t)
 		key, err := native.MarkKey(owner, "ses_a")
 		require.NoError(t, err)
 		unreadable := "$KV." + native.MarksBucket + "." + key
+		unreadableComplete := "$KV." + native.MarksBucket + "." + completeKey(t)
 		relay := testnats.StartPublishRewriteRelayOn(t, cluster.URLs()[0], "$JS.API.STREAM.MSG.GET."+stream, func(data []byte) ([]byte, error) {
 			var request map[string]any
-			if err := json.Unmarshal(data, &request); err != nil || request["last_by_subj"] != unreadable {
+			if err := json.Unmarshal(data, &request); err != nil ||
+				request["next_by_subj"] == nil && request["last_by_subj"] != unreadable && request["last_by_subj"] != unreadableComplete {
 				return data, err
 			}
 			return []byte(`{"last_by_subj":"$KV.` + native.MarksBucket + `.nothing"}`), nil
@@ -282,17 +332,71 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		ctx := testwait.Context(t)
 		empty, err := behind.Read(ctx, owner, "ses_a")
 		require.NoError(t, err)
-		standing, _ := empty.Judge(owners)
+		standing, _ := empty.Judge(nil)
 		require.Equal(t, marks.Absent, standing)
 
 		r.set(t, "ses_a", first)
-		_, err = behind.Read(ctx, owner, "ses_a")
+		hidden, err := behind.Read(ctx, owner, "ses_a")
+		require.NoError(t, err)
+		standing, _ = hidden.Judge(nil)
+		require.Equal(t, marks.Unknown, standing)
+		_, err = behind.End(ctx, hidden, native.MarkEndOperator, time.Now())
 		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
-		_, err = behind.Set(ctx, empty, standsAs(second))
-		require.ErrorIs(t, err, bus.ErrUnreadableSubject, "a first write does not pass over it")
+		for _, at := range []markstore.Reading{empty, hidden} {
+			_, err = behind.Set(ctx, at, standsAs(second))
+			require.ErrorIs(t, err, bus.ErrUnreadableSubject, "a first write does not pass over it")
+			var refused *markstore.Refused
+			require.ErrorAs(t, err, &refused)
+		}
+
+		r.set(t, "ses_b", second)
+		before, err := r.store.Since(ctx, markstore.Position{})
+		require.NoError(t, err)
+		r.set(t, "ses_c", first)
+		for _, from := range []markstore.Position{{}, before.Next} {
+			news, err := behind.Since(ctx, from)
+			require.NoError(t, err)
+			require.True(t, news.IsWhole)
+			unknown := map[string]bool{}
+			for _, entry := range news.Entries {
+				unknown[entry.Session] = entry.IsUnreadable
+			}
+			require.Equal(t, map[string]bool{"ses_a": true, "ses_b": false, "ses_c": false}, unknown, "from %+v", from)
+		}
+
+		beside, err := behind.Read(ctx, owner, "ses_b")
+		require.NoError(t, err)
+		require.False(t, beside.IsComplete())
+		_, err = behind.SetComplete(ctx, beside)
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		_, err = behind.End(ctx, beside, native.MarkEndOperator, time.Now())
+		require.NoError(t, err, "an end needs no complete key")
 		standing, mark := r.standing(t, "ses_a")
 		require.Equal(t, marks.Stands, standing)
 		require.Equal(t, first, mark.ID)
+
+		for _, subject := range []string{unreadable, unreadableComplete} {
+			stored, err := r.js.GetLastMsg(stream, subject)
+			require.NoError(t, err)
+			require.NoError(t, r.js.DeleteMsg(stream, stored.Sequence))
+		}
+		_, err = behind.End(ctx, hidden, native.MarkEndOperator, time.Now())
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject, "an end of a mark that nobody has read")
+		_, err = behind.Set(ctx, hidden, standsAs(second))
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		_, err = behind.SetComplete(ctx, beside)
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		standing, _ = r.standing(t, "ses_a")
+		require.Equal(t, marks.Unknown, standing)
+		require.Zero(t, r.read(t, "ses_a").Mark)
+	})
+	t.Run("a first write while the store is gone is no refusal", func(t *testing.T) {
+		r.make(t, "identity-a", 0)
+		empty := r.read(t, "ses_a")
+		require.NoError(t, r.js.DeleteStream(stream))
+		var outage *markstore.Outage
+		_, err := r.store.Set(testwait.Context(t), empty, standsAs(first))
+		require.ErrorAs(t, err, &outage)
 	})
 }
 
@@ -300,7 +404,5 @@ func TestNewRefusesAConnectionThatSendsAgain(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	_, err := markstore.New(conn, "markstore_test", nil)
-	require.ErrorContains(t, err, "ReconnectBufSize")
-	_, err = markstore.NewOwner(conn, owner)
 	require.ErrorContains(t, err, "ReconnectBufSize")
 }

@@ -2047,7 +2047,7 @@
       "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go"],
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
         "main": "suspended_marks.qnt",
         "module": "suspended_marks",
@@ -2253,10 +2253,16 @@
           "tests": ["listOfALostLogCountsTest"]
         },
         {
-          "name": "marks-fill-the-last-tenth",
-          "patch": "tests/models/suspended-marks/faults/marks-fill-the-last-tenth.patch",
-          "violates": "endNotRefusedForGood",
-          "tests": ["marksFillTheLastTenthTest"]
+          "name": "missing-list-is-not-noticed",
+          "patch": "tests/models/suspended-marks/faults/missing-list-is-not-noticed.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["listEndsInAnOutageTest", "listJudgedBeforeTheMarkTest"]
+        },
+        {
+          "name": "slice-knows-no-mark-without-the-store",
+          "patch": "tests/models/suspended-marks/faults/slice-knows-no-mark-without-the-store.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["sliceStartsWithoutTheMarksTest"]
         },
         {
           "name": "renewal-ignores-an-unknown-mark",
@@ -2316,6 +2322,7 @@
               "part": "scripted",
               "members": [
                 "list-of-a-lost-log-counts",
+                "missing-list-is-not-noticed",
                 "renewal-ignores-an-unknown-mark",
                 "own-end-names-no-sign-in",
                 "own-end-of-a-lost-log",
@@ -2327,7 +2334,7 @@
               "part": "scripted",
               "members": [
                 "lost-wake-never-read-back",
-                "marks-fill-the-last-tenth",
+                "slice-knows-no-mark-without-the-store",
                 "owner-forgets-its-answers",
                 "place-names-no-mailbox",
                 "role-message-after-the-mark-was-read"
@@ -2350,7 +2357,7 @@
       "protocol": "This instance of the suspended-marks model is searched whole: one session, two suspends, an owner's process and its successor, one message and one loss of the store of marks.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go"],
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
         "main": "suspended_marks_small.qnt",
         "module": "suspended_marks_small",
@@ -2426,6 +2433,12 @@
           "tests": ["completeBeforeTheMarksTest"]
         },
         {
+          "name": "old-end-hits-the-next-mark",
+          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endAfterAQuietLossTest"]
+        },
+        {
           "name": "starting-agent-is-not-marked-again",
           "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
           "violates": "holdsAtEachStep",
@@ -2462,7 +2475,8 @@
                 "end-judged-before-the-key",
                 "end-before-the-agent-has-signed-in",
                 "freeze-by-an-old-process",
-                "mark-written-again-under-its-id"
+                "mark-written-again-under-its-id",
+                "old-end-hits-the-next-mark"
               ]
             },
             {
@@ -2480,10 +2494,10 @@
         },
         "deep": {
           "exhaustive": {
-            "workers": 2,
-            "heap": "2G",
+            "workers": 4,
+            "heap": "4G",
             "timeouts": {
-              "hold": "20m",
+              "hold": "60m",
               "witness": "10m",
               "fault": "10m",
               "transpile": "8m"
