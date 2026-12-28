@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -88,8 +87,8 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := rolestoretest.Configs()[rolestore.MailStream]
-	info, err := js.StreamInfo(rolestore.MailStream)
+	config := rolestoretest.Configs()[native.RoleMailboxStream]
+	info, err := js.StreamInfo(native.RoleMailboxStream)
 	if err != nil {
 		t.Fatal(err)
 	}

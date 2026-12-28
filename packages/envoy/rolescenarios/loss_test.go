@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,7 +101,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the outcomes", func(t *testing.T) {
 		l := newRig(t).twoRoles()
-		l.lose("KV_" + rolestore.OutcomesBucket)
+		l.lose("KV_" + bus.RoleOutcomesBucket)
 		if got := l.send(l.sender, l.running.role, "waits for running", "waits for running"); got.Result != rolelease.SendDelivered {
 			t.Errorf("the same send again hears %+v", got)
 		}
@@ -113,7 +112,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the mailboxes", func(t *testing.T) {
 		l := newRig(t).twoRoles()
-		l.lose(rolestore.MailStream)
+		l.lose(native.RoleMailboxStream)
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(restored, restored)
 		l.clock.Pass(11 * time.Second)
@@ -129,12 +128,12 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
 		l := newRig(t).twoRoles()
-		old := l.copyOf(rolestore.MailStream)
+		old := l.copyOf(native.RoleMailboxStream)
 		l.clock.Pass(time.Hour)
 		l.running.beat()
 		l.running.handles()
 		l.send(l.sender, l.running.role, "stored since", "stored since")
-		l.setBack(rolestore.MailStream, old)
+		l.setBack(native.RoleMailboxStream, old)
 		if got := l.send(l.sender, l.running.role, "stored since", "stored since"); got.Result != rolelease.SendDelivered {
 			t.Errorf("the send whose copy went with the store hears %+v on its next try", got)
 		}

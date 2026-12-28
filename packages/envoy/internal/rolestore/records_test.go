@@ -1,6 +1,7 @@
 package rolestore_test
 
 import (
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -57,14 +58,14 @@ func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
 		"the rest is unreadable":        {small: small, rest: small, fails: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r.empty(t, claimsStream)
+			r.empty(t, groupsStream)
 			for key, value := range map[string]string{bus.RoleGroupSmall: c.small, bus.RoleGroupRest: c.rest} {
 				switch value {
 				case "":
 				case "-":
-					r.drop(t, bus.RoleClaimBucket, key)
+					r.drop(t, bus.RoleGroupsBucket, key)
 				default:
-					r.put(t, bus.RoleClaimBucket, key, []byte(value))
+					r.put(t, bus.RoleGroupsBucket, key, []byte(value))
 				}
 			}
 			got, err := records.Read(t.Context())
@@ -103,8 +104,8 @@ func changedWhileRead(t *testing.T, r *rig) {
 		check          func(t *testing.T, stores roleservice.Stores, changed func() time.Time)
 	}{
 		"the store's clock is not older than the records": {
-			request: "$JS.API.STREAM.MSG.GET." + claimsStream, names: bus.RoleGroupRest,
-			set:    func(t *testing.T) { r.empty(t, claimsStream) },
+			request: "$JS.API.STREAM.MSG.GET." + groupsStream, names: bus.RoleGroupRest,
+			set:    func(t *testing.T) { r.empty(t, groupsStream) },
 			change: func(*testing.T) {},
 			check: func(t *testing.T, stores roleservice.Stores, changed func() time.Time) {
 				if got, err := stores.Groups.Read(t.Context()); err != nil || got.StoreTime.Before(changed()) {
@@ -203,17 +204,17 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 }
 
 func openRefuses(t *testing.T, r *rig, client *bus.Client) {
-	refused := func(t *testing.T, stream string) {
+	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
 		_, _, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
-		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) {
-			t.Errorf("Open says %v, want an error that names %s", err, stream)
+		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
+			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {
 		t.Run("without "+stream, func(t *testing.T) {
 			rolestoretest.Delete(t, r.conn, stream)
-			refused(t, stream)
+			refused(t, stream, "")
 			if info, err := r.js.StreamInfo(stream); err == nil {
 				t.Errorf("Open made %s", info.Config.Name)
 			}
@@ -221,20 +222,28 @@ func openRefuses(t *testing.T, r *rig, client *bus.Client) {
 		})
 	}
 	for name, c := range map[string]struct {
-		stream string
-		change func(*nats.StreamConfig)
+		stream, why string
+		change      func(*nats.StreamConfig)
 	}{
-		"mail that ends by its age":     {rolestore.MailStream, func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
-		"mail that makes room":          {rolestore.MailStream, func(c *nats.StreamConfig) { c.Discard = nats.DiscardOld }},
-		"outcomes that never end":       {outcomesStream, func(c *nats.StreamConfig) { c.MaxAge = 0 }},
-		"outcomes that end after a day": {outcomesStream, func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
+		"mail that ends by its age": {native.RoleMailboxStream, "after 72h", func(c *nats.StreamConfig) { c.MaxAge = 72 * time.Hour }},
+		"mail that makes room": {native.RoleMailboxStream, "to make room", func(c *nats.StreamConfig) {
+			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false
+		}},
+		"mail with two copies on a subject": {native.RoleMailboxStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"mail that a newer copy replaces":   {native.RoleMailboxStream, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
+		"mail that can be rolled up":        {native.RoleMailboxStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"outcomes that never end":           {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
+		"outcomes that end after a day":     {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
+		"leases that keep two values":       {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"links whose markers never end":     {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = false }},
+		"groups without a roll-up":          {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = false }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := rolestoretest.Configs()[c.stream]
 			c.change(&config)
 			rolestoretest.Delete(t, r.conn, c.stream)
 			rolestoretest.Make(t, r.cluster, r.conn, config)
-			refused(t, c.stream)
+			refused(t, c.stream, c.why)
 			r.lose(t, c.stream)
 		})
 	}

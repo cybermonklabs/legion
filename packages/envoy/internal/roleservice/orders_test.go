@@ -23,7 +23,10 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
+var (
+	orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
+	orderPart = flag.String("order-part", "1/1", "run this part of the seeds of TestTwoEnginesInEveryOrder, such as 2/4")
+)
 
 const (
 	orderSeeds  = 10_000
@@ -48,20 +51,24 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 		}
 		return
 	}
-	if seed, problem, order := firstProblem(t, nil); seed != 0 {
+	var part, parts uint64
+	if n, err := fmt.Sscanf(*orderPart, "%d/%d", &part, &parts); n != 2 || err != nil || part < 1 || part > parts {
+		t.Fatalf("-order-part=%s is no part, such as 2/4", *orderPart)
+	}
+	if seed, problem, order := firstProblem(t, nil, part, parts); seed != 0 {
 		t.Fatalf("seed %d: %s\n%s\nrun it again with -order-seed=%d", seed, problem, strings.Join(order[max(0, len(order)-60):], "\n"), seed)
 	}
 }
 
-// firstProblem plays the seeds until one shows a problem. The seed is 0 if none does.
-func firstProblem(t *testing.T, plant planted) (seed uint64, problem string, order []string) {
+// firstProblem plays one of the parts of the seeds until one shows a problem. The seed is 0 if none does.
+func firstProblem(t *testing.T, plant planted, part, parts uint64) (seed uint64, problem string, order []string) {
 	var found sync.Once
 	var over atomic.Bool
 	t.Run("seeds", func(t *testing.T) {
 		for shard := range uint64(orderShards) {
 			t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
 				t.Parallel()
-				for next := shard + 1; next <= orderSeeds && !over.Load(); next += orderShards {
+				for next := part + shard*parts; next <= orderSeeds && !over.Load(); next += orderShards * parts {
 					if p, o := playSeed(t, next, plant); p != "" {
 						found.Do(func() { seed, problem, order = next, p, o })
 						over.Store(true)
@@ -123,7 +130,7 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
-			seed, problem, _ := firstProblem(t, plant)
+			seed, problem, _ := firstProblem(t, plant, 1, 1)
 			if seed == 0 {
 				t.Errorf("%d seeds do not find it", orderSeeds)
 			}

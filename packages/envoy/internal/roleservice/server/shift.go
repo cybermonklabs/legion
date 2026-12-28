@@ -159,7 +159,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, client *bus.Client) (r
 	if err := s.follow(ctx, on, client.Connection()); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return rolestore.Open(ctx, client, s.Options.Logger)
+	return rolestore.Open(ctx, client, s.Options.Signals, s.Options.Logger)
 }
 
 // follow notes when the hub ends this connection of the shift.

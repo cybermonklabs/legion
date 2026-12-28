@@ -38,14 +38,14 @@ func TestHeld(t *testing.T, open func(t *testing.T) HeldRig) {
 	}
 	write := func(key, value string) {
 		t.Helper()
-		if landed, err := r.Leases.Write(t.Context(), key, []byte(value), revisions[key]); err != nil || !landed {
+		if landed, err := r.Leases.Write(t.Context(), key, Record(value), revisions[key]); err != nil || !landed {
 			t.Fatalf("write %s: %t, %v", key, landed, err)
 		}
 		record, err := r.Leases.Read(t.Context(), key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want[key], revisions[key] = value, record.Revision
+		want[key], revisions[key] = string(Record(value)), record.Revision
 	}
 
 	check("before the first lease")

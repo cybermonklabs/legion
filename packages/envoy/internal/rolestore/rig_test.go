@@ -22,8 +22,8 @@ import (
 const (
 	leasesStream   = "KV_" + bus.RoleLeasesBucket
 	linksStream    = "KV_" + bus.RoleSuccessionBucket
-	outcomesStream = "KV_" + rolestore.OutcomesBucket
-	claimsStream   = "KV_" + bus.RoleClaimBucket
+	outcomesStream = "KV_" + bus.RoleOutcomesBucket
+	groupsStream   = "KV_" + bus.RoleGroupsBucket
 	presenceStream = "KV_" + native.PresenceBucket
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
 )
@@ -33,14 +33,15 @@ const (
 func rights() []string {
 	allow := []string{
 		"$JS.API.INFO", // bustest.Client alone asks it
-		"$JS.API.STREAM.INFO." + rolestore.MailStream,
+		"$JS.API.STREAM.INFO." + native.RoleMailboxStream,
 		"$JS.API.STREAM.INFO." + bus.Stream,
 		"$JS.API.CONSUMER.CREATE." + leasesStream + ".>",
 		"$JS.API.CONSUMER.DELETE." + leasesStream + ".>",
 		"$JS.FC." + leasesStream + ".>",
 		"$KV." + bus.RoleLeasesBucket + ".>",
 		"$KV." + bus.RoleSuccessionBucket + ".>",
-		"$KV." + rolestore.OutcomesBucket + ".>",
+		"$KV." + bus.RoleOutcomesBucket + ".>",
+		"$KV." + bus.RoleGroupsBucket + ".>",
 		storetest.NoticeSubject,
 		storetest.PushSubject,
 	}
@@ -50,25 +51,28 @@ func rights() []string {
 	return allow
 }
 
-// rig is three servers with every store. Its own connection may do everything, and that of the service
-// has the rights alone.
+// rig is three servers with every store. Its own connection may do everything, that of the service has
+// the rights alone, and that of the reader may only read the groups, as a listener does.
 type rig struct {
 	cluster *testnats.Cluster
 	conn    *nats.Conn
 	js      nats.JetStreamContext
-	seed    string
+	service string
+	reader  string
 }
 
 func start(t *testing.T) *rig {
-	seed, service := testnats.User(t)
+	serviceSeed, service := testnats.User(t)
+	readerSeed, reader := testnats.User(t)
 	_, all := testnats.User(t)
-	r := &rig{seed: seed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	r := &rig{service: serviceSeed, reader: readerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
+  { nkey: %q, permissions: { publish: { allow: ["$JS.API.INFO", "$JS.API.STREAM.INFO.%s", "$JS.API.STREAM.MSG.GET.%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, all, all))}
 	r.conn = testnats.Connect(t, r.cluster.URL())
 	t.Cleanup(r.conn.Close)
 	var err error
@@ -103,16 +107,26 @@ func (r *rig) drop(t *testing.T, bucket, key string) {
 	rolestoretest.Drop(t, r.conn, bucket, key)
 }
 
-// client keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the
-// test, a read that nobody answers would stop the watch of the leases until the test ends.
 func (r *rig) client(t *testing.T, url string) *bus.Client {
 	t.Helper()
-	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(r.seed)))...)
+	return r.clientAs(t, url, r.service)
+}
+
+// clientAs keeps the limit that a deployed client has for the read of a bucket. With a limit as long as the
+// test, a read that nobody answers would stop the watch of the leases until the test ends.
+func (r *rig) clientAs(t *testing.T, url, seed string) *bus.Client {
+	t.Helper()
+	return bustest.Client(t, url, bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)))...)
 }
 
 func (r *rig) open(t *testing.T, client *bus.Client) roleservice.Stores {
 	t.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(t), client, nil, slog.New(slog.DiscardHandler))
+	return r.openWith(t, client, nil, slog.New(slog.DiscardHandler))
+}
+
+func (r *rig) openWith(t *testing.T, client *bus.Client, signals *roleservice.Signals, logger *slog.Logger) roleservice.Stores {
+	t.Helper()
+	stores, end, err := rolestore.Open(testwait.Context(t), client, signals, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

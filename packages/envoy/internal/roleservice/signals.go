@@ -23,6 +23,8 @@ type Signals struct {
 	clock                   *metrics.FloatGauge
 	side                    *metrics.FixedGauge
 	passedOver, ended       *metrics.FixedCounter
+	unreadableRecords       *metrics.FixedCounter
+	foreign                 *metrics.FixedCounter
 }
 
 // NewSignals registers the series. A process calls it once.
@@ -51,6 +53,27 @@ func NewSignals(registry *metrics.Registry) *Signals {
 			"Role messages that ended, by receipt, by refusal of the holder, or by age", metrics.Label{
 				Name: "how", Values: []string{endedByReceipt, endedByRefusal, endedByAge},
 			}),
+		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
+			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
+		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
+			"Reads of a record that the store lists and cannot return, or of which no good value is left"),
+	}
+}
+
+// Foreign counts a message that none of the service's programs stored, once the last good value of its
+// record stands again or once it is deleted from its mailbox. The log names the record. Without Signals it
+// counts nothing.
+func (s *Signals) Foreign() {
+	if s != nil {
+		s.foreign.Inc()
+	}
+}
+
+// UnreadableRecord counts a read of a record that the store lists and cannot return, or of which no good
+// value is left. The log names the record. Without Signals it counts nothing.
+func (s *Signals) UnreadableRecord() {
+	if s != nil {
+		s.unreadableRecords.Inc()
 	}
 }
 

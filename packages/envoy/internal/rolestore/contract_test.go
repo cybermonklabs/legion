@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -31,12 +33,14 @@ func TestStoreContract(t *testing.T) {
 		outcomesStream: func(s roleservice.Stores) roleservice.Bucket { return s.Outcomes },
 	} {
 		t.Run("bucket "+stream, func(t *testing.T) {
-			storetest.TestBucket(t, func(t *testing.T) roleservice.Bucket { return bucket(open(t, stream)) })
+			storetest.TestBucket(t, func(t *testing.T) roleservice.Bucket { return bucket(open(t, stream)) },
+				func(b roleservice.Bucket) { b.(*rolestore.Bucket).MarkerLife = time.Second })
 		})
 	}
+	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, claimsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {

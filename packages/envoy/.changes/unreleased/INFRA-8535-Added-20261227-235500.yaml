@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-role-service` serves roles itself. For each group of roles whose record names it
+  (`envoy_role_groups`), it decides who holds a role, gives each new holder a higher epoch, keeps the
+  role's messages in `ENVOY_ROLE_MAILBOXES` until the holder confirms them, wakes whoever can take them,
+  and tells the sender of each message that ends unread after 72 hours or that its holder refuses. It
+  answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` of a session, and `holders` and
+  `successors` of Dispatch. A send for any other role goes to a listener as before.
+
+  It needs the stores `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes`,
+  `envoy_role_groups` and `ENVOY_ROLE_MAILBOXES`, and creates none of them. Without them, or without a
+  group's record, it does what it did.
+time: 2026-12-27T23:55:00Z
+custom:
+  Issue: INFRA-8535

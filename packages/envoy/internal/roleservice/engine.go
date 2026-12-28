@@ -25,6 +25,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Signals are made once in a process, since a registry would write a second set beside the first.
 	Signals *Signals
+	// Charge takes one send off the limit of a session, or says how long the session has to wait for the
+	// next one. Every engine of a process has the same one. It is nil for no limit.
+	Charge func(session string) (wait time.Duration)
 }
 
 // Engine answers calls from the stores of one connection. Any number of engines can work on the same
@@ -34,6 +37,7 @@ type Engine struct {
 	now     func() time.Time
 	logger  *slog.Logger
 	signals *Signals
+	charge  func(session string) time.Duration
 	groups  *groups
 	mail    *rolemailbox.Box
 	// tidied is when the last hourly clean-up ran. The pass alone uses it.
@@ -44,7 +48,7 @@ type Engine struct {
 // New is an engine on these stores.
 func New(stores Stores, options Options) *Engine {
 	return &Engine{
-		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals,
+		stores: stores, now: options.Now, logger: options.Logger, signals: options.Signals, charge: options.Charge,
 		groups: newGroups(stores.Groups, options.Now),
 		mail:   newMail(stores, options),
 	}

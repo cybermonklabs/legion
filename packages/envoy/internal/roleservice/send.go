@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// SendRateLimited is the reason of an unavailable send whose session has used up its budget.
+// SendRateLimited is the reason of an unavailable send whose session has reached its limit.
 const SendRateLimited = "sender_rate_limited"
 
 // SendRequest is a send that the program has checked: its caller may send, and its envelope names this
@@ -63,12 +63,8 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	if err != nil {
 		return SendAnswer{}, err
 	}
-	if by.Kind == rolelease.CallerSession {
-		wait, err := e.stores.Budget.Take(ctx, by.Session)
-		if err != nil {
-			return SendAnswer{}, fmt.Errorf("the budget of session %s: %w", by.Session, err)
-		}
-		if wait > 0 {
+	if by.Kind == rolelease.CallerSession && e.charge != nil {
+		if wait := e.charge(by.Session); wait > 0 {
 			return SendAnswer{SendAnswer: rolelease.SendAnswer{
 				Result: rolelease.SendUnavailable, Reason: SendRateLimited, RetryAfterMs: uint64(max(wait.Milliseconds(), 1)),
 			}}, nil

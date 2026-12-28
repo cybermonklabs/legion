@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -189,7 +188,7 @@ func (r *rig) copyIDs() []string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(rolestore.MailStream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
+	info, err := js.StreamInfo(native.RoleMailboxStream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
 	if err != nil {
 		r.t.Fatal(err)
 	}

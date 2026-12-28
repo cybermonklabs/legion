@@ -559,6 +559,7 @@ func TestStoreContract(t *testing.T) {
 				store.Break(damaged, true)
 				return func() { store.Break(unopenable, false) }
 			},
+			Aim: func(_ *testing.T, subject string) { store.Aim(subject) },
 			StopLeader: func(*testing.T) func() {
 				store.StopLeader(true)
 				return func() { store.StopLeader(false) }

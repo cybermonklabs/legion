@@ -1,19 +1,50 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+# Each test starts three servers of its own, and all of them do not fit one test's minute.
+_PARTS = {
+    "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
+    "rolescenarios_order_test": [
+        "TestARoleMailboxIsReadInOrder",
+        "TestASilentHolderDelaysNobody",
+    ],
+    "rolescenarios_private_test": [
+        "TestAMessageWaitsUntilSomebodyKnowsItsProject",
+        "TestARoleMessageOfAPrivateProjectStaysPrivate",
+    ],
+    "rolescenarios_send_test": [
+        "TestAFullStoreRefusesInTheOpen",
+        "TestEverySendHasOneOutcome",
+        "TestTheLargestMessageCanBeRead",
+    ],
+}
 
 go_test(
     name = "rolescenarios_test",
     size = "small",
     srcs = ["lost_leases_test.go"],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _PARTS.values() for test in tests]),
+    ],  # keep
+    deadline = 60,  # keep
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/roleservice",
-        "//packages/envoy/internal/roleservice/storetest",
-        "//packages/envoy/internal/rolestore",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/rolelease",
-        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        of = "rolescenarios_test",
+        shared = True,
+    )
+    for name, tests in _PARTS.items()
+]

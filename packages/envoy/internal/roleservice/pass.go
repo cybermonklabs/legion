@@ -91,6 +91,14 @@ func (e *Engine) passMail(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list the waiting mail: %w", err)
 	}
+	for _, box := range boxes {
+		if box.Foreign > 0 {
+			e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+		}
+		for range box.Foreign {
+			e.signals.Foreign()
+		}
+	}
 	sights := make([]mailSight, len(boxes))
 	err = e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))

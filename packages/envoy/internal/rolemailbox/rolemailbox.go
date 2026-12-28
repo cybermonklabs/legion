@@ -32,6 +32,8 @@ var (
 	// ErrUnreadable says that a copy is stored and that the store cannot read it. Only a repair
 	// of the store, or a release that knows its form, brings it back.
 	ErrUnreadable = errors.New("role mailbox: the copy is stored but cannot be read")
+	// ErrForeign says that a message is no copy: nothing that Put stores looks like it.
+	ErrForeign = errors.New("role mailbox: the message is none of ours")
 	// ErrInvalid says that a request names no single copy. Nothing was sent.
 	ErrInvalid = errors.New("role mailbox: the request is not valid")
 )
@@ -111,6 +113,8 @@ type Mailbox struct {
 	// Due says that a copy is over the age limit, so that Expire has work.
 	Due        bool
 	Unreadable int
+	// Foreign counts the messages that were no copies. They are deleted already.
+	Foreign int
 }
 
 // End is how a copy ended without a receipt: by its age, or refused for the reason of its reader.
@@ -186,7 +190,8 @@ type Box struct {
 	// time counted at their longest.
 	Fits func(c Copy) int
 	// Note says what the caller has to know of a copy that waits. Copies with the same note share it in
-	// memory. An error counts the copy as unreadable.
+	// memory. An error counts the copy as unreadable. One that is ErrForeign makes Waiting delete it, since
+	// it stands in the way of the copy with its id.
 	Note func(c Copy) (string, error)
 
 	mu    sync.Mutex
@@ -300,10 +305,10 @@ func inStoredOrder(a, b Waits) int { return cmp.Compare(a.Sequence, b.Sequence) 
 // copy never changes, so each one is read once and then remembered: a call reads only what is new,
 // what it could not read before, and what looks due. Nothing may be ended by what Waiting says. No
 // call takes from another one a copy that it listed: the memory saves reads, and each call answers
-// from what it listed itself.
+// from what it listed itself. It deletes each message that is no copy.
 func (b *Box) Waiting(ctx context.Context, of Name) ([]Mailbox, error) { return b.look(ctx, of, true) }
 
-func (b *Box) look(ctx context.Context, of Name, dueAgain bool) ([]Mailbox, error) {
+func (b *Box) look(ctx context.Context, of Name, cleans bool) ([]Mailbox, error) {
 	subjects, err := b.list(ctx, of)
 	if err != nil {
 		return nil, err
@@ -328,15 +333,18 @@ func (b *Box) look(ctx context.Context, of Name, dueAgain bool) ([]Mailbox, erro
 	for i, subject := range subjects {
 		name, id, _ := Parse(subject)
 		sights[i] = b.known[name][id]
-		if sights[i].sequence == 0 || dueAgain && b.due(time.Unix(0, sights[i].first), now) {
+		if sights[i].sequence == 0 || cleans && b.due(time.Unix(0, sights[i].first), now) {
 			unknown, places = append(unknown, subject), append(places, i)
 		}
 	}
 	b.mu.Unlock()
-	unreadable := map[int]bool{}
-	err = b.read(ctx, unknown, func(i int, _ Copy, m memo, err error) {
+	unreadable, foreign := map[int]bool{}, map[int]uint64{}
+	err = b.read(ctx, unknown, func(i int, c Copy, m memo, err error) {
 		sights[places[i]] = m
 		unreadable[places[i]] = errors.Is(err, ErrUnreadable)
+		if cleans && errors.Is(err, ErrForeign) {
+			foreign[places[i]] = c.Sequence
+		}
 	})
 	if err != nil {
 		return nil, err
@@ -352,6 +360,10 @@ func (b *Box) look(ctx context.Context, of Name, dueAgain bool) ([]Mailbox, erro
 			boxes = append(boxes, Mailbox{Name: name})
 		}
 		box := &boxes[len(boxes)-1]
+		if sequence := foreign[i]; sequence > 0 && b.Store.End(ctx, subject, sequence) == nil {
+			box.Foreign++
+			continue
+		}
 		if m.sequence == 0 {
 			box.Unreadable++
 			continue
