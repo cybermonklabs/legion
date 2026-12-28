@@ -70,6 +70,7 @@ A ClickHouse service that restores a state keeps its server's files in a private
 A server gets that room where `/dev/shm` can hold it beside the room of every such server that already runs there, used or not.
 The launchers count and take the room under one lock, so of two that start together only one can take the last of it.
 Otherwise the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
+A container has 64 MiB of `/dev/shm` by default, room for one such server; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
