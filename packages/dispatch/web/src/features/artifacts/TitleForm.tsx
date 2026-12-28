@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type FormEvent,
   type ReactNode,
@@ -11,7 +12,7 @@ import {
 import { heldField } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
+import { dangerText, inputClasses } from "../../theme/shell-classes";
 
 interface TitleFieldsProps {
   readonly busyLabel: string;
@@ -98,14 +99,9 @@ function TitleFields({
       >
         {submitLabel}
       </RefusableButton>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
-        disabled={pending}
-        onClick={onCancel}
-        type="button"
-      >
+      <Button onClick={onCancel} pending={pending} variant="link">
         Cancel
-      </button>
+      </Button>
       {problem === undefined ? null : (
         <p className={`w-full text-sm ${dangerText}`} role="alert">
           {problem}

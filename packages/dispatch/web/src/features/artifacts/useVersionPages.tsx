@@ -1,3 +1,4 @@
+import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
@@ -45,18 +46,11 @@ export function useVersionPages(
     },
   });
   const afterOptions = !paged ? null : read.kind === "loading" ? (
-    <p className="px-3 py-2 text-sm" role="status">
+    <p className="px-2 py-1 text-sm" role="status">
       Loading versions…
     </p>
   ) : failed || query.hasNextPage ? (
-    // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
-    <button
-      className="min-h-11 w-full px-3 py-2 text-left text-sm refused:cursor-not-allowed refused:opacity-50"
-      {...button.props}
-      type="button"
-    >
-      {button.label}
-    </button>
+    <ListboxAction {...button.props}>{button.label}</ListboxAction>
   ) : null;
   return {
     afterOptions,
