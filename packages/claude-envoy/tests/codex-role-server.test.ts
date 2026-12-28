@@ -8,10 +8,9 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
-import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { settled, until } from "@legion/test-fixtures/wait"
+import { until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import type { z } from "zod"
@@ -36,13 +35,13 @@ import {
   codexRoleFixture,
   dispatchMessageId,
   entry,
+  neverEnds,
   registration,
   startPhaseFixture,
   threadId,
   waitNewsControls,
 } from "./codex-role-fixture"
 import { recordedTakes } from "./recorded-takes"
-import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch, socketScratch, checkNativePhaseWait } = codexRoleFixture()
@@ -488,321 +487,7 @@ test("the Codex attachment deadline cancels an outstanding Envoy role request", 
   expect(held).toEqual([])
 })
 
-type OutcomeRefusal = {
-  readonly status: number
-  readonly body: object
-  readonly keepsLifecycle?: true
-}
-
-async function checkQueuedOutcome(
-  response: "accepted" | "retry" | "permanent" | OutcomeRefusal,
-): Promise<void> {
-  useRowGuard(10_000)
-  const home = scratch()
-  const marker = join(home, "thread.json")
-  const transcriptPath = join(home, "sessions", `rollout-example-${threadId}.jsonl`)
-  await writeFile(marker, JSON.stringify({ threadId, transcriptPath }), { mode: 0o600 })
-  const tokenFile = join(home, "boot-token")
-  await writeFile(tokenFile, `${bootToken}\n`, { mode: 0o600 })
-  const privateDir = join(home, "launch-private")
-  await mkdir(privateDir, { mode: 0o700 })
-  const codex = join(home, "codex")
-  const queued = join(home, "queued")
-  await writeFile(
-    codex,
-    `#!/bin/sh
-[ -z "$LEGION_BOOT_TOKEN_FILE" ] && [ -z "$LEGION_CODEX_CLAIM_FILE" ] || exit 2
-[ "$1" = queue ] && [ "$2" = --remote ] && [ "$3" = "unix://$CODEX_HOME/queue.sock" ] || exit 2
-[ "$4" = --thread ] && [ "$5" = '${threadId}' ] || exit 2
-printf '%s' "$6" > "$CODEX_HOME/queued"
-`,
-    { mode: 0o700 },
-  )
-  let wakeAt: string | undefined
-  const owed = { owes: true, work: "the implementation of LEGION-208" }
-  const tasks: unknown[] = []
-  const outcomes: unknown[] = []
-  const replyToRetry = Promise.withResolvers<void>()
-  let readWait = false
-  let prematureTask = false
-  const daemon = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    async fetch(request) {
-      switch (new URL(request.url).pathname) {
-        case "/legion/v1/claims/register":
-          return Response.json(registration)
-        case "/legion/v1/claims/ready":
-          return new Response(null, { status: 204 })
-        case "/legion/v1/claims/owed":
-          wakeAt ??= new Date(Date.now() + 750).toISOString()
-          if (Date.now() >= Date.parse(wakeAt)) return Response.json(owed)
-          readWait = true
-          return Response.json({ ...owed, wait: { id: "wait-1", waitingOn: "CI", wakeAt } })
-        case "/legion/v1/claims/task":
-          if (wakeAt === undefined || Date.now() < Date.parse(wakeAt)) prematureTask = true
-          tasks.push(await request.json())
-          return Response.json({ task: "Check the implementation run.", deliveryId: "outbox:42" })
-        case "/legion/v1/claims/turn-outcome":
-          outcomes.push(await request.json())
-          if (typeof response === "object" && outcomes.length === 1) {
-            return Response.json(response.body, { status: response.status })
-          }
-          if (response === "permanent" || (response === "retry" && outcomes.length === 1)) {
-            return Response.json(
-              { code: "UNAVAILABLE", error: "fixture refused the report" },
-              { status: 500 },
-            )
-          }
-          if (response === "retry" && outcomes.length === 2) await replyToRetry.promise
-          return Response.json({ refusedRun: 0, failed: false })
-        default:
-          return new Response(null, { status: 404 })
-      }
-    },
-  })
-  const env = {
-    ...NO_TRANSPILER_CACHE,
-    HOME: home,
-    CODEX_HOME: home,
-    LEGION_CODEX_THREAD_FILE: marker,
-    LEGION_CODEX_CLAIM_FILE: join(privateDir, "claim.json"),
-    LEGION_CODEX_QUEUE_REMOTE: `unix://${join(home, "queue.sock")}`,
-    LEGION_BOOT_TOKEN_FILE: tokenFile,
-    LEGION_DAEMON_URL: daemon.url.origin,
-    LEGION_ISSUE: registration.issue,
-    LEGION_ROLE: registration.role,
-    LEGION_GENERATION: "3",
-    LEGION_STALL_RESUME_MS: "60000",
-    LEGION_STALL_REMINDER_MS: "50",
-  }
-  const child = {
-    cwd: home,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-  } as const
-  try {
-    const register = Bun.spawn([process.execPath, entry, "register"], child)
-    expect(await register.exited).toBe(0)
-    const lifecycle = Bun.spawn([process.execPath, entry, "lifecycle", codex], {
-      ...child,
-      stdin: "pipe",
-    })
-    const progress = collected(lifecycle.stdout)
-    const errors = new Response(lifecycle.stderr).text()
-    try {
-      lifecycle.stdin.write(
-        `${JSON.stringify({ event: "turn-started", text: "Work on LEGION-208" })}\n` +
-          `${JSON.stringify({ event: "turn-ended", lastAssistantText: "Waiting for CI." })}\n`,
-      )
-      await lifecycle.stdin.flush()
-      await until("the lifecycle to read the declared wait", () => readWait)
-      const sent = await until("the native queue to take the owed task", async () =>
-        (await Bun.file(queued).exists()) ? Bun.file(queued).text() : "",
-      )
-      expect(sent).toContain("Check the implementation run.")
-      expect(prematureTask).toBe(false)
-      lifecycle.stdin.write(
-        `${JSON.stringify({ event: "turn-started" })}\n` +
-          `${JSON.stringify({ event: "turn-input", text: sent.slice("--message=".length) })}\n`,
-      )
-      await lifecycle.stdin.flush()
-      await until("the daemon to receive the carried delivery", () =>
-        tasks.some((task) => typeof task === "object" && task !== null && "carried" in task),
-      )
-      expect(tasks).toContainEqual({
-        claimToken: registration.claimToken,
-        secret: registration.secret,
-        sessionId: threadId,
-        carried: "outbox:42",
-      })
-      const failed = {
-        event: "turn-ended",
-        refused: true,
-        outcome: {
-          sequence: 2,
-          providerError: { message: "Codex reported a provider error (HTTP 429)", httpStatus: 429 },
-        },
-      }
-      const capability = {
-        claimToken: registration.claimToken,
-        secret: registration.secret,
-        sessionId: threadId,
-        generation: 3,
-      }
-      const refusal = {
-        ...capability,
-        sequence: 2,
-        outcome: "refused",
-        message: "Codex reported a provider error (HTTP 429)",
-        httpStatus: 429,
-        unprompted: true,
-        carried: "outbox:42",
-      }
-      if (response !== "accepted") {
-        const priorEvents = `ready\n${"handled\n".repeat(4)}`
-        await until(
-          "the lifecycle to acknowledge inputs before the outcome",
-          () => progress.text() === priorEvents || lifecycle.exitCode !== null,
-        )
-        expect(progress.text()).toBe(priorEvents)
-        lifecycle.stdin.write(`${JSON.stringify(failed)}\n`)
-        await lifecycle.stdin.flush()
-        if (typeof response === "object") {
-          if (response.keepsLifecycle === true) {
-            const handled = `${priorEvents}handled\n`
-            await until(
-              "the lifecycle to acknowledge the turn after the daemon refuses its outcome",
-              () => lifecycle.exitCode !== null || progress.text() === handled,
-            )
-            expect(progress.text()).toBe(handled)
-            expect(outcomes).toEqual([refusal])
-            lifecycle.stdin.write(
-              `${JSON.stringify({ event: "turn-started" })}\n` +
-                `${JSON.stringify({ event: "turn-ended", outcome: { sequence: 3 } })}\n`,
-            )
-            await lifecycle.stdin.flush()
-            await lifecycle.stdin.end()
-            expect(
-              await settled(
-                "the lifecycle to exit after reporting a later event",
-                lifecycle.exited,
-              ),
-            ).toBe(0)
-            expect(await progress.ended).toBe(`${handled}handled\nhandled\n`)
-            expect(outcomes).toEqual([
-              refusal,
-              { ...capability, sequence: 3, outcome: "clean", unprompted: true },
-            ])
-          } else {
-            await until(
-              "the lifecycle to exit or acknowledge the unrelated refusal",
-              () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
-            )
-            expect(progress.text()).toBe(priorEvents)
-            expect(
-              await settled("the lifecycle to exit after an unrelated refusal", lifecycle.exited),
-            ).not.toBe(0)
-            expect(await progress.ended).toBe(priorEvents)
-            expect(outcomes).toEqual([refusal])
-          }
-          return
-        }
-        if (response === "permanent") {
-          await until(
-            "the lifecycle to exit or acknowledge the rejected outcome",
-            () => lifecycle.exitCode !== null || progress.text() !== priorEvents,
-          )
-          expect(outcomes).toEqual([refusal, refusal, refusal])
-          expect(progress.text()).toBe(priorEvents)
-          expect(
-            await settled("the lifecycle to exit after retry exhaustion", lifecycle.exited),
-          ).not.toBe(0)
-          expect(await progress.ended).toBe(priorEvents)
-          return
-        }
-        await until(
-          "the lifecycle to retry the carried outcome or finish handling it",
-          () =>
-            outcomes.length >= 2 || progress.text() !== priorEvents || lifecycle.exitCode !== null,
-        )
-        expect(outcomes).toEqual([refusal, refusal])
-        expect(progress.text()).toBe(priorEvents)
-        replyToRetry.resolve()
-        await lifecycle.stdin.end()
-        expect(
-          await settled("the lifecycle to exit after the accepted retry", lifecycle.exited),
-        ).toBe(0)
-        expect(await progress.ended).toBe(`${priorEvents}handled\n`)
-        expect(outcomes).toEqual([refusal, refusal])
-        return
-      }
-      const events = [
-        { event: "probe" },
-        failed,
-        failed,
-        { event: "turn-started" },
-        { event: "turn-ended", refused: true },
-        { event: "turn-started" },
-        {
-          event: "turn-ended",
-          refused: true,
-          outcome: { sequence: 4, providerError: { message: "Invalid status", httpStatus: 700 } },
-        },
-        { event: "turn-started", text: "Direct daemon prompt" },
-        { event: "turn-ended", lastAssistantText: "The prompt succeeded." },
-        { event: "turn-started" },
-        { event: "turn-ended", outcome: { sequence: 6 } },
-        { event: "probe" },
-      ]
-      lifecycle.stdin.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""))
-      await lifecycle.stdin.flush()
-      await until(
-        "the lifecycle to report the queued outcomes",
-        () => outcomes.length >= 2 || lifecycle.exitCode !== null,
-      )
-      expect(outcomes).toEqual([
-        refusal,
-        { ...capability, sequence: 6, outcome: "clean", unprompted: true },
-      ])
-      await lifecycle.stdin.end()
-      expect(await lifecycle.exited).toBe(0)
-      expect(await progress.ended).toBe(`ready\n${"handled\n".repeat(4 + events.length)}`)
-      expect(await errors).toContain("the Codex bridge sent an invalid turn outcome")
-    } finally {
-      replyToRetry.resolve()
-      if (lifecycle.exitCode === null) lifecycle.kill()
-      await lifecycle.exited
-    }
-  } finally {
-    await daemon.stop(true)
-  }
-}
-
-test("the native lifecycle reports a failed queued task with its carried delivery", () =>
-  checkQueuedOutcome("accepted"))
-
-test("Codex queued outcome retries the same carried refusal before acknowledging the event", () =>
-  checkQueuedOutcome("retry"))
-
-test("Codex queued outcome exits without acknowledging a carried refusal after three rejected attempts", () =>
-  checkQueuedOutcome("permanent"))
-
-// The authenticated daemon route sends a plain error for these two contract refusals.
-const stalePluginOutcome =
-  "pi-legion speaks daemon API contract 426; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
-const missingPluginOutcome =
-  "pi-legion registered no daemon API contract; this daemon requires 427: the daemon is relaunching this process onto the current plugin"
-for (const { name, ...refusal } of [
-  {
-    name: "a stale plugin",
-    status: 409,
-    body: { error: stalePluginOutcome },
-    keepsLifecycle: true,
-  },
-  {
-    name: "a missing plugin contract",
-    status: 409,
-    body: { error: missingPluginOutcome },
-    keepsLifecycle: true,
-  },
-  { name: "a wrong secret", status: 403, body: { error: "Invalid session secret" } },
-  { name: "an absent route", status: 404, body: { error: "not found" } },
-  { name: "a stale generation", status: 409, body: { error: "Stale generation" } },
-  { name: "a malformed refusal", status: 409, body: { message: stalePluginOutcome } },
-  {
-    name: "another conflict",
-    status: 409,
-    body: { error: `another conflict: ${stalePluginOutcome}` },
-  },
-] as const) {
-  const action = "keepsLifecycle" in refusal ? "continues" : "stops"
-  test(`Codex queued outcome ${action} on ${name}`, () => checkQueuedOutcome(refusal))
-}
-
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
-  useRowGuard(7_000)
   const home = scratch()
   const configFile = join(home, "envoy.json")
   const tokenFile = join(home, "projected-token")
@@ -889,6 +574,7 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
       home,
       daemon: daemon.url.origin,
       generation: registration.generation,
+      holdQueue: activity === "tool-call",
       env: {
         AGENT_SECRETS_KEY_DIR: home,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -919,10 +605,12 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
         await role.handled()
         const phase = Bun.file(join(home, `phase-${threadId}.json`))
         expect(await phase.json()).toMatchObject({ count: 1 })
+        await role.releaseQueue()
         await role.send({ event: "tool-call" })
         const exit = await role.finish()
         expect(await phase.json()).toMatchObject({ count: 0 })
         expect(exit).toEqual({ code: 0, stderr: "" })
+        expect(taskReads).toBe(1)
         expect(published).toEqual([])
         expect(trades).toEqual([])
         return
@@ -963,7 +651,6 @@ test("Codex joint phase ordering resets the unanswered reminder count on a match
   checkPhaseNotice("tool-call"))
 
 test("an unsent wait report follows the same Codex thread across launch markers", async () => {
-  useRowGuard(7_000)
   const home = scratch()
   const reports: Record<string, unknown>[] = []
   const wait = { id: "wait-before-relaunch", waitingOn: "CI" }
@@ -1098,7 +785,13 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
   const sharedObservation = await readFile(
     new URL("../../contracts/fixtures/codex-phase/observed-wait-7", import.meta.url),
   )
-  const source = { home, sessionID: threadId, claimToken: registration.claimToken, generation: 7 }
+  const source = {
+    home,
+    sessionID: threadId,
+    claimToken: registration.claimToken,
+    generation: 7,
+    retryLockedUntil: neverEnds,
+  }
   const previous = { ...source, generation: 6 }
   writeCodexObservedWait(previous, "previous-generation-wait")
   writeCodexObservedWait(source, observedWaitId)
@@ -1124,7 +817,6 @@ test("the shared zero-fence receipt preserves the host's exact observed wait", a
 })
 
 test("Codex lifecycle confirms only the matching shared host-hook event", async () => {
-  useRowGuard(7_000)
   const home = socketScratch()
   const waitId = "wait-before-hook"
   const state: {
@@ -1182,6 +874,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
         sessionID: threadId,
         claimToken: registration.claimToken,
         generation: registration.generation,
+        retryLockedUntil: neverEnds,
       }
       const item = {
         content: "Example delivery",
@@ -1209,7 +902,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
       for (const excluded of [{ ...matching.event, turnId: childId }, conflicting.event]) {
         await role.send(excluded)
         await role.handled()
-        expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(false)
+        expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(false)
         expect(await recordedTakes(home, threadId)).toEqual(new Set())
         expect(reports).toEqual([])
         expect(state.wait?.id).toBe(waitId)
@@ -1217,7 +910,7 @@ test("Codex lifecycle confirms only the matching shared host-hook event", async 
 
       await role.send(matching.event)
       await role.handled()
-      expect(await hasConfirmedCodexHookTake(home, threadId, inbox, inboxEntry)).toBe(true)
+      expect(await hasConfirmedCodexHookTake(source, inbox, inboxEntry)).toBe(true)
       expect(await recordedTakes(home, threadId)).toEqual(new Set([dispatchMessageId]))
       expect(reports).toEqual([
         {

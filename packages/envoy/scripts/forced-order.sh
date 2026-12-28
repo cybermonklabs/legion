@@ -27,7 +27,7 @@ go_seconds() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-tests <prefix> | -tests <test>/<subtest path>] [-norace] [-compile <dir> | -build-only <dir> | -binaries <dir>] <package>..." >&2
-  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <empty dir>" >&2
   exit 2
 }
 
@@ -113,7 +113,13 @@ if [ -n "$preparing" ]; then
   [ $# -eq 0 ] || usage
   [ -z "$output" ] && [ -z "$build_only" ] && [ -z "$binaries" ] || usage
   [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
-  prepare="$(cd "$prepare" && pwd)"
+  IFS= read -r -d '' resolved < <(realpath -ez -- "$prepare") ||
+    die "-prepare '$prepare': cannot resolve directory"
+  prepare="$resolved"
+  # Refuse existing destinations before any write can follow a link.
+  first_entry="$(find "$prepare" -mindepth 1 -maxdepth 1 -print -quit)" ||
+    die "-prepare '$prepare': cannot read directory"
+  [ -z "$first_entry" ] || die "-prepare '$prepare' must be empty"
 else
   [ $# -ge 1 ] || usage
 fi
@@ -196,9 +202,9 @@ follow() {
   events_dir="$work"
   if [ -n "${RUNNER_TEMP:-}" ]; then
     events_dir="$RUNNER_TEMP/go-test-events"
-    mkdir -p "$events_dir"
+    mkdir -p "$events_dir" || return
   fi
-  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+  events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX") || return
 
   {
     "$runner" "$@" |
@@ -251,7 +257,7 @@ follow() {
       statuses=("${PIPESTATUS[@]}")
       for status in "${statuses[@]}"; do
         if [ "$status" -ne 0 ]; then
-          exit "$status"
+          return "$status"
         fi
       done
     }
@@ -332,8 +338,10 @@ if [ -n "$binaries" ]; then
     done
     return "$status"
   }
-  follow run_given_binaries "$@"
-  exit
+  status=0
+  follow run_given_binaries "$@" || status=$?
+  "$here/go-test-report.sh" "$status" "${events:-/dev/null}" || status=$((status == 0 ? 1 : status))
+  exit "$status"
 fi
 
 workspace="$(go env GOWORK)"

@@ -560,7 +560,6 @@
 ["TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce"]	270
 ["TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath"]	270
 ["TestAnUnlistedGoogleIdentityIsRefused"]	270
-["TestAnUnreadableRoleFrameIsNamedInAFewDozenBytes"]	270
 ["TestAnUnsentCursorWriteIsSentAgainBeforeTheGuardIsTakenAgain"]	270
 ["TestAnUnsubscribeNamingTheClaimsProcessFreesTheRoleAndRemovesItsTopics"]	270
 ["TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole"]	270
@@ -802,7 +801,6 @@
 ["TestSubscribeHandler_RejectsEmptySessionID"]	270
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
-["TestTheAbsenceCensusSettingIsOffUnlessItNamesBothMachines"]	270
 ["TestTheBindLogsTheSentinelsRefusalOncePerChange"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270
 ["TestTheCILaneCheckHoldsARedeliveryPastTheWindowToBeStoredAnew"]	270

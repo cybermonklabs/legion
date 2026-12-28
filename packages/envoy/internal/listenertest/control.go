@@ -92,7 +92,7 @@ type Hold struct {
 
 // Boundary is what a relay's consumer start read, as relay-after-restart-before-pull's events
 // report it. LastSeq is the stream's last sequence the start read, the reading the relay's
-// boundary takes.
+// boundary takes, unless the start had messages put back and read a later delivered position.
 type Boundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`

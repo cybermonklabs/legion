@@ -192,7 +192,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}
 
 	work := t.TempDir()
@@ -524,7 +524,8 @@ func (r *rig) lastSeen(session string) int64 {
 }
 
 func (r *rig) roleHolder(token claim.Token) (holder, state string, err error) {
-	return notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
+	named, err := notify.New(r.listenerURL, r.listenerToken).RoleHolder(context.Background(), string(token))
+	return named.Session, named.State, err
 }
 
 func (r *rig) storedFor(session string) []storedMessage {

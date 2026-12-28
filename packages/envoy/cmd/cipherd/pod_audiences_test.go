@@ -141,9 +141,9 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		"BROKER_EXCHANGE_ACCOUNTS=" + podAccount + "=" + project + "=" + person,
 		"BROKER_EXCHANGE_READ_ACCOUNTS=" + readerAccount + "=" + readerService + "=" + readerSession,
 	})
-	readers := startBroker(t, brokerOptions{Env: settings})
+	readers := startBroker(t, brokerOptions{Binary: rig.binary, Env: settings})
 	readers.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "kubernetes": true})
-	logins := startBroker(t, brokerOptions{Env: slices.Concat(settings, []string{"BROKER_DATABASE_URL=" + storetest.URL(t)})})
+	logins := startBroker(t, brokerOptions{Binary: rig.binary, Env: slices.Concat(settings, []string{"BROKER_DATABASE_URL=" + storetest.URL(t)})})
 	base := "http://" + readers.Addr
 	live := newLiveBroker(readers.Addr, proofKey(t))
 	serial := 0
@@ -369,7 +369,8 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	}
 
 	t.Run("neither setting", func(t *testing.T) {
-		off := startBroker(t, brokerOptions{Env: []string{
+		off := startBroker(t, brokerOptions{Binary: rig.binary, Env: []string{
+			rig.giveUp,
 			"BROKER_DATABASE_URL=" + storetest.URL(t),
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
@@ -452,7 +453,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	var asked []string
 	readKeys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
 		asked = append(asked, issuer)
-		return issuerKeys(ctx, issuer)
+		return issuerKeys(nil)(ctx, issuer)
 	}
 
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
@@ -469,7 +470,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 		if identities.Pods == nil || len(tokens.Verifiers) == 0 {
 			t.Fatalf("the boot built pod verifier %#v and %d NATS verifiers, want both", identities.Pods, len(tokens.Verifiers))
 		}
-		hold := holdRoutes(cfg, &store.Store{}, "public", cfg.NATS.Services, tokens, nil)
+		hold := holdRoutes(cfg, &store.Store{}, "public", cfg.NATS.Services, tokens, identities.Registry.Callers(identity.UseAPI), nil)
 		if hold.OperatorToken == nil || hold.OperatorAccount.Address != operatorAccount {
 			t.Fatalf("the NATS writer hold was handed the operator %q and a token check %v, want %s with the NATS auth service's", hold.OperatorAccount.Address, hold.OperatorToken != nil, operatorAccount)
 		}

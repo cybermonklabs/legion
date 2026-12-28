@@ -30,7 +30,7 @@ func setupHeldNATS(t *testing.T) *bus.Client {
 
 func openKnown(t *testing.T, now func() time.Time) *KnownSessions {
 	t.Helper()
-	return openKnownOn(t, givenUpStartClient(t).Conn, now)
+	return openKnownOn(t, setupNATS(t).Conn, now)
 }
 
 func matchedIDs(known *KnownSessions, topic string) []string {
@@ -180,7 +180,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 func observedKnown(t *testing.T, now func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *holdingCache) {
 	t.Helper()
-	known := openKnownOn(t, givenUpStartClient(t).Conn, now, extra...)
+	known := openKnownOn(t, setupNATS(t).Conn, now, extra...)
 	held := &holdingCache{Cache: knownCache{known}}
 	rebuildWatcher(t, known, known.watch().KV(), held, append([]kvwatch.Option{kvwatch.WithLogger(known.log)}, known.watchOptions...)...)
 	return known, held
@@ -203,7 +203,7 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
-	waitClosed(t, delivered.done, "the watcher to deliver ses_old's write back to the copy")
+	testwait.Receive(t, "the watcher to deliver ses_old's write back to the copy", delivered.done)
 	clock.set(clock.Now().Add(KnownSessionRetention + time.Hour))
 	if _, ok := known.Get("ses_old"); ok {
 		t.Error("Get answered a record older than the retention")
@@ -319,23 +319,30 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 
 	fake := clocktest.New(time.Now())
-	rereadAt := fake.Now().Add(5 * time.Second)
+	after := func(d time.Duration, f func()) kvwatch.Timer { return fake.AfterFunc(d, f) }
+	const idle = 200 * time.Millisecond
 	known := newKnownSessions(client.Conn, knownSessionsOpts{
 		now: time.Now,
 		watch: []kvwatch.Option{
-			kvwatch.WithScanIdleTimeout(200 * time.Millisecond),
-			kvwatch.WithAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
-				return fake.AfterFunc(d, f)
-			}),
-			kvwatch.WithScanIdleAfterFunc(func(d time.Duration, f func()) kvwatch.Timer {
-				return time.AfterFunc(d, f)
-			}),
+			kvwatch.WithNow(fake.Now),
+			kvwatch.WithScanIdleTimeout(idle),
+			kvwatch.WithAfterFunc(after),
+			kvwatch.WithScanIdleAfterFunc(after),
 		},
 	})
 	t.Cleanup(known.StopWatch)
 	known.startWatch(bus.NewKeyValue(raw.Legacy(), &stallingFirstWatch{KeyValue: raw.WatchHandle(), after: 1}, raw.Streams()))
 	watcher := known.watch()
 
+	testwait.Until(t, "the first scan to deliver its one record", func() (int, bool) {
+		known.mu.RLock()
+		defer known.mu.RUnlock()
+		held := known.records.Len()
+		return held, held == 1
+	})
+	fake.AwaitArmedAt(t, "the first scan's idle limit", fake.Now().Add(idle))
+	fake.Advance(idle)
+	rereadAt := fake.Now().Add(5 * time.Second)
 	testwait.Until(t, "the watcher to become ready after the scan times out (else this test says nothing about a scan the idle timer ended)", func() (bool, bool) {
 		ready := watcher.Ready()
 		return ready, ready
@@ -358,14 +365,13 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	}
 }
 
-func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
+func knownOverGrant(t *testing.T, first, longest, refused time.Duration, clientNow func() time.Time, extra ...KnownSessionsOption) (*KnownSessions, *nats.Conn, *testnats.NkeyGrant, func() string) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, knownBucketGrant()...)
-	// A bus client reports a refusal immediately and selects the no-grant backoff.
 	client := bustest.Client(t, grant.URL, append(givenUpOptions(t),
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
-		bus.WithCopiedBucketNoGrantBackoff(first),
+		bus.WithCopiedBucketNoGrantBackoff(refused),
 		bus.WithReconnectErrClock(clientNow),
 	)...)
 	conn := bustest.Fixture(client.Conn)
@@ -380,9 +386,12 @@ func knownOverGrant(t *testing.T, first, longest time.Duration, clientNow func()
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	cacheReady(t, known)
+	cacheReady(t, "the known-session store's first servable read", known)
 	if !known.Opened() {
 		t.Fatal("the store does not report its bucket open before the grant is taken away")
+	}
+	if known.retryFirst != first {
+		t.Fatalf("a store given a first retry wait of %s has %s", first, known.retryFirst)
 	}
 	return known, conn, grant, logs.String
 }
@@ -407,7 +416,7 @@ func awaitKnown(t *testing.T, what string, holds func() bool) {
 // If this test fails because it is brittle, delete it.
 func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	t.Parallel()
-	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, time.Now)
+	known, conn, grant, logged := knownOverGrant(t, 200*time.Millisecond, time.Second, 400*time.Millisecond, time.Now)
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -446,8 +455,9 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 7 * time.Second
 	fake := clocktest.New(time.Now())
-	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 5*time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, logged := knownOverGrant(t, 5*time.Second, 11*time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -457,7 +467,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	grant.Grant(t, knownBucketGrant()...)
 	if err := known.Rewatch(testwait.Context(t), conn); err != nil {
@@ -467,7 +477,7 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	if moved == before {
 		t.Fatal("the move that succeeded left the watcher on the handle it had")
 	}
-	fake.Advance(5 * time.Second)
+	fake.Advance(refused)
 	awaitKnown(t, "the retry to end after a move that succeeded", func() bool {
 		return !repairRunning(known)
 	})
@@ -479,10 +489,13 @@ func TestAMoveThatSucceedsEndsTheStoresRetry(t *testing.T) {
 	}
 }
 
+// A refused move arms the retry at the grant's backoff and not at the store's own first wait.
+// The two have different lengths here, so the armed time tells which of them it was.
 func TestAStopEndsTheStoresRetry(t *testing.T) {
 	t.Parallel()
+	const refused = 400 * time.Millisecond
 	fake := clocktest.New(time.Now())
-	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, fake.Now, WithKnownSessionTimers(fake))
+	known, conn, grant, _ := knownOverGrant(t, 200*time.Millisecond, time.Second, refused, fake.Now, WithKnownSessionTimers(fake))
 	before := watchHandle(known)
 
 	grant.Grant(t, "nothing.this.store.uses")
@@ -495,7 +508,7 @@ func TestAStopEndsTheStoresRetry(t *testing.T) {
 	if !repairRunning(known) {
 		t.Fatal("no repair runs after a move that failed")
 	}
-	fake.AwaitArmedAt(t, "the retry after a move that failed", fake.Now().Add(known.retryFirst))
+	fake.AwaitArmedAt(t, "the retry after a refused move, at the grant's backoff", fake.Now().Add(refused))
 
 	known.StopWatch()
 	awaitKnown(t, "the retry to end at the stop", func() bool {
@@ -580,7 +593,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	release := func() { unlocked.Do(known.mu.Unlock) }
 	defer release()
 	grant.Grant(t, knownBucketGrant()...)
-	waitClosed(t, reading, "the store to install its first read of the bucket once the grant arrived")
+	testwait.Receive(t, "the store to install its first read of the bucket once the grant arrived", reading)
 	known.Disconnected()
 	release()
 	awaitKnown(t, "the first read of the bucket to end", known.watch().Ready)
@@ -655,7 +668,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, "the store to open the bucket", func() bool {
 		return known.watch() != nil
 	})
-	waitClosed(t, held.reached, "the first watch's create to reach the bucket")
+	testwait.Receive(t, "the first watch's create to reach the bucket", held.reached)
 	awaitKnown(t, "the repair that opened the bucket to retire while the first watch's create waits", func() bool {
 		return !repairRunning(known)
 	})
