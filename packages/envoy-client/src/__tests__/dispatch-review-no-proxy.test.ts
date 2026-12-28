@@ -89,29 +89,25 @@ function credential(route: ApproveRoute): RequestCredential {
 }
 
 for (const [named, set] of ENVIRONMENTS) {
-  test.serial(
-    `a person's review goes through Cipher's proxy under ${named}`,
-    async () => {
-      const { connects, ended } = await throughStubProxy(set, (route) =>
-        new DispatchClient("https://dispatch.example", credential(route), fetch, {
-          writeRetry: NO_WAIT,
-        })
-          .reviewArtifact("artifact-1", 3, { state: "approved" })
-          .then(
-            () => "recorded",
-            (error: unknown) =>
-              error instanceof DispatchServiceError
-                ? [error.code, error.status, error.fromDispatch]
-                : String(error)
-          )
-      );
-      expect({ connects, ended }).toEqual({
-        connects: ["dispatch.example:443"],
-        ended: ["GRANT_NOT_LIVE", 407, false],
-      });
-    },
-    15_000
-  );
+  test.serial(`a person's review goes through Cipher's proxy under ${named}`, async () => {
+    const { connects, ended } = await throughStubProxy(set, (route) =>
+      new DispatchClient("https://dispatch.example", credential(route), fetch, {
+        writeRetry: NO_WAIT,
+      })
+        .reviewArtifact("artifact-1", 3, { state: "approved" })
+        .then(
+          () => "recorded",
+          (error: unknown) =>
+            error instanceof DispatchServiceError
+              ? [error.code, error.status, error.fromDispatch]
+              : String(error)
+        )
+    );
+    expect({ connects, ended }).toEqual({
+      connects: ["dispatch.example:443"],
+      ended: ["GRANT_NOT_LIVE", 407, false],
+    });
+  });
 
   test.serial(
     `a fetch with the approve route's proxy option goes through Cipher's proxy under ${named}`,
@@ -126,8 +122,7 @@ for (const [named, set] of ENVIRONMENTS) {
         )
       );
       expect(connects).toEqual(["dispatch.example:443"]);
-    },
-    15_000
+    }
   );
 }
 
@@ -165,6 +160,5 @@ test.serial(
       ],
       connects: ["dispatch.example:443", "dispatch.example:443"],
     });
-  },
-  20_000
+  }
 );
