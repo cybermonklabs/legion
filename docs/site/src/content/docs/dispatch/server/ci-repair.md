@@ -80,23 +80,33 @@ A receipt whose read failed any other way counts as processed, as before, and wa
 A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim, as before.
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
 A receipt that inherits a claim takes its boundary, its time and `lease_through` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
-The read stores GitHub's answer in `ci_repair_outbox`, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; once the broker has stored the answer, the row is marked published and its answer cleared.
-The claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again, and so does a published row, as the record that the claim's answer was published.
-Each pass first publishes the answers the outbox still holds unpublished, oldest first and at most 1,000, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+The read stores GitHub's answer in `ci_repair_outbox`, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it.
+Once the broker has stored the answer, the row is marked published and its answer cleared.
+The claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+Each pass reads the notification stream's current incarnation before it publishes, and each answer the pass stores records it.
+The pass publishes the answers the outbox still holds unpublished, at most 1,000, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
-A stored answer whose publish fails, as when the broker refuses its subject, waits 5 minutes before a pass tries it again, twice as long after each further failure and at most an hour, and the pass goes on to the next answer; after 3 failures in a row, as when the broker refuses every publish, the pass publishes no more stored answers and leaves the rest to the next pass.
+Where a stored answer's publish fails, as when the broker refuses its subject, the subject's stored answers wait 5 minutes before a pass tries them again, twice as long after each further failure and at most an hour.
+The pass takes the answers whose publish failed fewest times first, tries no other answer of a subject whose publish failed, and goes on to the next subject's.
+After 3 subjects fail in a row, as when the broker refuses every publish, the pass publishes no more stored answers and leaves the rest to the next pass.
+A publish that lost the NATS connection ends the publishes, and the answers wait for the next pass.
 A stored answer that does not decode is set aside: no pass selects it again, and its claim gets back a lease from when the answer was stored.
-Before it publishes anything, the pass reads the copy stream's and the notification stream's current incarnations.
-It publishes no stored answer that the broker may have stored and forgotten: one stored 71 hours or more before, the 72-hour duplicate window less an hour's margin for the time a publish takes and a drift between the database's and the broker's clocks, or one stored before the notification stream's current incarnation was created, as the broker's clock gives that time and the database's the store's, so a skew between the two clocks moves that boundary by the skew.
+The pass publishes no stored answer that the broker may have stored and forgotten: one stored 71 hours or more before, the 72-hour duplicate window less an hour's margin for the time a publish takes and a drift between the database's and the broker's clocks, or one stored by a pass of an earlier notification stream incarnation.
 It deletes such a row and gives its claim back a lease from when the answer was stored, so the pass that finds the lease lapsed keeps the claim where the stream holds the answer and otherwise releases it and reads the object again.
 It publishes no stored answer of another copy stream incarnation than the current one, whose boundary names a sequence the CI intake no longer settles: it deletes the row and releases its claim.
-Each pass then looks for the answers of claims whose lease ended and whose receipts the answer has not settled, at most 100 lookups on the notification stream a pass.
-A published row stored 30 minutes or more before whose message the CI intake applied or parked is marked checked; for one it did not take, the pass looks for the answer on the stream.
-A claim of an uncovered receipt at `infinity` with no row at all, as when its stored row was lost, or as the lease the pass ends on finding a lapsed claim's answer leaves it, has its answer looked for on the stream too.
-Where the stream holds the answer, the row is marked checked, or a checked row is recorded for the claim, so no later pass looks again, and the claim stays; where it does not, the pass releases the claim under the object's lock, so its receipt is owed again and its object read once more, and logs `dispatch ci loss recovery: released an answered claim whose answer is lost`.
-So a claim whose answer is lost holds its receipt until the first pass that finds it with no row, or, after the broker loses a published answer the intake has not taken, until the first pass 30 minutes or more after the answer was stored.
+Before it publishes, each pass looks for the answers of claims whose lease ended and whose receipts the answer has not settled.
+A stored row whose message the CI intake applied or parked is marked checked, and its claim stays.
+For a published row whose message the intake has not taken, the pass looks for the answer on the notification stream 30 minutes after the publish, and every 30 minutes after that while the stream holds it.
+A claim of an uncovered receipt at `infinity` with no row but a set-aside one, as when its stored row was lost, or as the lease the pass ends on finding a lapsed claim's answer leaves it, has its answer looked for on the stream too, and where the stream holds it, the pass records a published row for the claim.
+A pass makes at most 100 such lookups, at most half of them for published rows.
+Where the stream does not hold the answer, the pass releases the claim under the object's lock, so its receipt is owed again and its object read once more, and logs `dispatch ci loss recovery: released an answered claim whose answer is lost`.
+So a claim whose answer is lost holds its receipt until the first pass that finds it with no row, or, after the broker loses a published answer the intake has not taken, until the first look after the loss, at most 30 minutes later while no more lookups are due than a pass makes.
+A claim with no row whose answer the intake applied without settling the receipt, as an answer of 404 does, is read once more after the stream loses the answer: no record names that answer's message.
 A pass deletes a published or checked row once its claim no longer stands at `infinity` short of its answer, as once the answer settles the receipt.
-To roll back past the release that added `ci_repair_outbox`, first stop every process of that release, then run the migration's down file (`20261228075538_ci_repair_outbox.down.sql`): it takes the table's lock, so it sees each answer still being stored, gives the claim of each row that is not checked back its lease from when the answer was stored, and drops the table, so the release before reads the object again once the lease lapses where the stream holds no answer.
+The pass runs under the delivery-reconcile lease, so none of its NATS calls waits for a connection that is down: each fails at once.
+The pass's reads end at the first read that lost the connection, which fails the pass, and a later pass publishes the answer such a read stored without reading the object again.
+To roll back past the release that added `ci_repair_outbox`, first stop every process of that release, then run the migration's down file (`20261228075538_ci_repair_outbox.down.sql`).
+The down file takes the table's lock, so it sees each answer still being stored, gives the claim of each row that is not checked back its lease from when the answer was stored, and drops the table, so the release before reads the object again once the lease lapses where the stream holds no answer.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
 An answer GitHub gave with a server error (5xx) settles no receipt and keeps its lease though the broker stores it, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
 A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
@@ -144,11 +154,17 @@ Only a matching answer applied by the CI intake covers it.
 
 - `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
 
-- `dispatch ci loss recovery: a stored answer's publish failed and waits` (WARN): the publish of a stored answer failed; the line names its failures so far and when a pass tries it again. `dispatch ci loss recovery: stored answers wait for the next pass` (WARN): 3 publishes in a row failed, so the pass published no more.
+- `dispatch ci loss recovery: a stored answer's publish failed, and its subject's answers wait` (WARN): the publish of a stored answer failed.
+  The line names the subject, how many of its stored answers wait, and the error.
 
-- `dispatch ci loss recovery: a stored answer does not decode and is set aside` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes or selects it again. Its claim has a lease again, so the first pass 30 minutes after the answer was stored releases the claim and reads the object again, unless the stream holds the answer. The row stays, with `state` `set_aside`, for an operator to read and delete.
+- `dispatch ci loss recovery: stored answers wait for the next pass` (WARN): the publishes of 3 subjects in a row failed, so the pass published no more stored answers.
 
-- `dispatch ci loss recovery: a stored answer is dropped` (WARN): a stored answer was deleted unpublished, for the `reason` the line names: the broker may have forgotten its message id, and its claim has a lease again, or it is of another copy stream incarnation, and its claim was released.
+- `dispatch ci loss recovery: a stored answer does not decode and is set aside` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes or selects it again.
+  Its claim has a lease again, so the first pass 30 minutes after the answer was stored releases the claim and reads the object again, unless the stream holds the answer.
+  The row stays, with `state` `set_aside`, for an operator to read and delete.
+
+- `dispatch ci loss recovery: a stored answer is dropped` (WARN): a stored answer was deleted unpublished, for the `reason` the line names.
+  For an answer older than the replay window or of another notification stream incarnation, the broker may have forgotten its message id, and its claim has a lease again; for one of another copy stream incarnation, its claim was released.
 
 - `dispatch ci loss recovery: released an answered claim whose answer is lost` (WARN): a claim whose lease ended had its answer neither stored to publish, taken by the CI intake, nor on the notification stream, so it was released and its receipt is owed again.
 

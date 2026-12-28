@@ -31,9 +31,9 @@ func TestTheCIRepairOutboxDownFileRestoresTheLeaseOfAnAnswerStoredWhileItRuns(t 
 	}
 	defer writer.Rollback(context.WithoutCancel(ctx))
 	if _, err := writer.Exec(ctx, `insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind,
-		object_id, context, attempt, stream_epoch, raw_stream, claimed_through)
+		object_id, context, attempt, stream_epoch, raw_stream, claimed_through, notification_epoch)
 		values ('repair:check_run:acme/app:7:1', 'notifications.github.acme.app.ci.repair', convert_to('{}', 'UTF8'),
-			'acme/app', 'abc123', 'check_run', 7, '', 0, 100, 'copies', 5)`); err != nil {
+			'acme/app', 'abc123', 'check_run', 7, '', 0, 100, 'copies', 5, 200)`); err != nil {
 		t.Fatalf("store the answer: %v", err)
 	}
 	if _, err := writer.Exec(ctx, `update ci_receipt_debts set claimed_at = 'infinity' where delivery_guid = 'delivery-1'`); err != nil {

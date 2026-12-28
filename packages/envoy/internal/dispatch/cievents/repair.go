@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -173,6 +175,11 @@ func (s *RepairStep) log() *slog.Logger {
 // the pass records and logs, for each installation, the objects it still owes and how long they
 // take to read at its allowance (RegisterMetrics), within 10 seconds of the reads; at an allowance
 // of 0, how long from the window's reset at CIRepairReadsPerPass a pass.
+//
+// The pass runs under the delivery-reconcile lease, so none of its NATS calls waits for a
+// connection that is down (bus.WithLockHeld): each fails at once, and the pass's reads end at the
+// first read that lost the connection, which fails the pass. An answer such a read stored is
+// published by a later pass (publishOutbox).
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
@@ -181,11 +188,16 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	s.unsettled.retire(start)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	if err := s.publishOutbox(ctx); err != nil {
-		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
-	}
+	ctx = bus.WithLockHeld(ctx)
 	if err := s.checkAnsweredClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: check answered claims", "error", err)
+	}
+	notifications, err := s.publishOutbox(ctx)
+	if err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
+	if notifications != 0 {
+		ctx = withNotificationEpoch(ctx, notifications)
 	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
