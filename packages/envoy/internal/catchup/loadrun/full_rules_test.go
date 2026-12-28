@@ -711,6 +711,44 @@ func fullStoredRun(t *testing.T, from time.Time, late float64) (*fullRun, *fullS
 	return r, seen, ledger
 }
 
+// TestFullStillAgain has part 6 run a second time where, and only where, the mailbox stood still for too short
+// a time, and no third time. The second pass counts from the first one's last search.
+func TestFullStillAgain(t *testing.T) {
+	untold := errors.New("the server opened none of the blocks of the trial")
+	for _, row := range []struct {
+		name            string
+		stood           []float64
+		trial           error
+		passes, missing int
+	}{
+		{"it stood still", []float64{8, 8}, nil, 1, 0},
+		{"too short, and then long enough", []float64{3.8, 8}, nil, 2, 0},
+		{"too short twice", []float64{3.8, 4.9, 8}, nil, 2, 1},
+		{"a trial that said nothing, and then long enough", []float64{0.6, 8}, untold, 2, 0},
+		{"a trial that said nothing, and was long enough", []float64{6, 8}, untold, 1, 0},
+	} {
+		r := fullRulesRun(t)
+		r.c, r.label, r.restarted = fullConfigOf(1, 1, 1), "always", time.Now()
+		var phases []string
+		since := r.restarted
+		r.standsStill(func(phase string, from time.Time) (time.Time, error) {
+			if !from.Equal(since) {
+				t.Errorf("%s: pass %d counts from %s, want %s", row.name, len(phases)+1, from, since)
+			}
+			stood, trial := row.stood[len(phases)], row.trial
+			if len(phases) != 0 {
+				trial = nil
+			}
+			phases = append(phases, phase)
+			since = since.Add(time.Minute)
+			return since, fullTooShort(stood, trial)
+		})
+		if len(phases) != row.passes || len(phases) == 2 && phases[0] == phases[1] || len(r.missing) != row.missing {
+			t.Errorf("%s: passes %q and missing %q, want %d and %d", row.name, phases, r.missing, row.passes, row.missing)
+		}
+	}
+}
+
 // TestFullStill has part 6 look at a copy whose answer never came and that the writer found stored, and no
 // copy may be without a time.
 func TestFullStill(t *testing.T) {

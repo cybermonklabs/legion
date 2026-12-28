@@ -25,8 +25,9 @@ const (
 
 	// fullStandsFor is how long the search of part 6 is to take: the part asks for 5 seconds, and its bound on a
 	// lost live text allows for 17.
-	fullStandsFor = 9 * time.Second
-	fullTrial     = 200
+	fullStandsFor   = 9 * time.Second
+	fullStandsLeast = 5 * time.Second
+	fullTrial       = 200
 )
 
 // fullBurst is 1,000 copies for one session within 10 seconds, stored in batches or, with single, one by
@@ -707,19 +708,55 @@ func fullStandBlocks(passed int, took time.Duration, opened int, dropped bool) (
 	return passed + int(math.Ceil(fullStandsFor.Seconds()*float64(opened)/took.Seconds())), nil
 }
 
-// partStill is part 6: a search over many blocks has the mailbox alone stand still, since the server holds
-// its lock while it reads one after the other.
+// fullTooShort is why a pass of part 6 in which the mailbox stood still for stood seconds does not count, or nil
+// where it does. trial is why its trial said nothing.
+func fullTooShort(stood float64, trial error) error {
+	switch {
+	case stood >= fullStandsLeast.Seconds():
+		return nil
+	case trial != nil:
+		return trial
+	}
+	return fmt.Errorf("the mailbox stood still for %.1f s, and part 6 asks for at least %g", stood, fullStandsLeast.Seconds())
+}
+
+// partStill is part 6. How long its search takes is up to the disk, which can be quicker than in the trial. So
+// where the mailbox stood still for too short a time the whole part runs once more, and that pass has to do.
+// All else is judged in both.
 func (r *fullRun) partStill() {
 	r.t.Helper()
+	r.standsStill(r.standStill)
+}
+
+func (r *fullRun) standsStill(pass func(phase string, since time.Time) (searched time.Time, short error)) {
+	r.t.Helper()
 	phase := r.label + " stands still"
+	searched, short := pass(phase, r.restarted)
+	if short == nil {
+		return
+	}
+	r.event("%s: %v, so the part runs once more", phase, short)
+	phase += " again"
+	if _, short = pass(phase, searched); short != nil {
+		r.lacks(r.c.Scale == 1, "%s: %v", phase, short)
+	}
+}
+
+// standStill is one pass of part 6: a search over many blocks has the mailbox alone stand still, since the server
+// holds its lock while it reads one after the other. A block whose subjects it still knows takes no time, so the
+// trial waits until it has forgotten those that it read before since. The answer is when the last search ended,
+// and why the pass does not count.
+func (r *fullRun) standStill(phase string, since time.Time) (searched time.Time, short error) {
+	r.t.Helper()
+	r.rebase()
 	// The blocks that a search opens are counted at n1.
 	r.place()
 	r.outOfMemory(phase, false)
 	began := time.Now()
 	finish := r.beside(phase)
-	time.Sleep(max(10*time.Second, fullForgets-time.Since(r.restarted)))
+	time.Sleep(max(10*time.Second, fullForgets-time.Since(since)))
 	perBlock := uint64(fullBlockBytes / fullCopySize(fullSubject(r.c.name(0), fullBeacon), 90, r.c.CopyBytes))
-	search := func(blocks int) (asked, answered time.Time, passed int) {
+	search := func(blocks int) (asked, answered time.Time, passed int, err error) {
 		start := r.beaconAt + 1
 		if back := uint64(blocks) * perBlock; r.beaconEnd > back+start {
 			start = r.beaconEnd - back
@@ -730,12 +767,12 @@ func (r *fullRun) partStill() {
 		found, err := fullSearch(ctx, r.conns[4], r.c, r.currentRows(), fullStandsStill, map[string]any{"next_by_subj": fullMailPrefix + "*." + fullBeacon, "seq": start})
 		answered = time.Now()
 		if err != nil {
-			r.t.Fatalf("%s: search from %d: %v", phase, start, err)
+			return asked, answered, 0, fmt.Errorf("the search from %d failed: %w", start, err)
 		}
 		if found.number != r.beaconEnd {
 			r.event("%s: the search from %d ended at %d, and not at %d", phase, start, found.number, r.beaconEnd)
 		}
-		return asked, answered, int((found.number - start) / perBlock)
+		return asked, answered, int((found.number - start) / perBlock), nil
 	}
 	opened := func(asked, answered time.Time) (count int, all bool) {
 		loads, all := r.files[0].loadsBetween(asked, answered)
@@ -743,31 +780,30 @@ func (r *fullRun) partStill() {
 	}
 	// Once the machine has dropped an opening, no later span counts as whole again.
 	_, before := opened(began, began)
-	asked, answered, passed := search(min(fullTrial, int((r.beaconEnd-r.beaconAt)/perBlock)/3))
+	asked, answered, passed, failed := search(min(fullTrial, int((r.beaconEnd-r.beaconAt)/perBlock)/3))
 	time.Sleep(5 * time.Second)
 	took := answered.Sub(asked)
 	cold, all := opened(asked, answered)
-	blocks, err := fullStandBlocks(passed, took, cold, before && !all)
-	if err != nil {
-		r.lacks(r.c.Scale == 1, "%s: %v", phase, err)
-		finish()
-		r.settled("6", phase, true)
-		return
+	from, ended := asked, answered
+	blocks, trial := fullStandBlocks(passed, took, cold, before && !all)
+	if trial == nil && failed == nil {
+		r.event("%s: a search over %d blocks took %s and opened %d, so one over %d is to take %s", phase, passed, took.Round(time.Millisecond), cold, blocks, fullStandsFor)
+		from, ended, passed, failed = search(blocks)
 	}
-	r.event("%s: a search over %d blocks took %s and opened %d, so one over %d is to take %s", phase, passed, took.Round(time.Millisecond), cold, blocks, fullStandsFor)
-	from, ended, passed := search(blocks)
 	time.Sleep(45 * time.Second)
-	cold, all = opened(from, ended)
-	more := ""
-	if !all {
-		more = " or more, since the machine has dropped openings"
+	if trial == nil && failed == nil {
+		cold, all = opened(from, ended)
+		more := ""
+		if !all {
+			more = " or more, since the machine has dropped openings"
+		}
+		r.event("%s: a search over %d blocks took %s and opened %d%s", phase, passed, ended.Sub(from).Round(time.Millisecond), cold, more)
 	}
-	r.event("%s: a search over %d blocks took %s and opened %d%s", phase, passed, ended.Sub(from).Round(time.Millisecond), cold, more)
 	_, until := finish()
 	ledger := r.settled("6", phase, true)
 	seen := r.see(began)
 	question := r.question("6")
-	r.judgeStill(phase, seen, ledger, from, ended)
+	stood := r.judgeStill(phase, seen, ledger, from, ended)
 	r.judgeKnown(phase, seen, ledger)
 	other := 0.0
 	for _, each := range seen.publishes {
@@ -782,6 +818,10 @@ func (r *fullRun) partStill() {
 	r.judgeAlerts("6", phase, began)
 	r.judgeLostStill(phase, seen, began, until)
 	r.judgeGaps(phase, began, map[int]int{})
+	if failed != nil {
+		return ended, failed
+	}
+	return ended, fullTooShort(stood, trial)
 }
 
 // judgeStill compares how long the copies that waited when the search ended took from then on until they were
@@ -808,9 +848,7 @@ func (r *fullRun) judgeStill(phase string, seen *fullSeen, ledger *fullLedger, f
 		}
 	}
 	r.report(question, phase+": longest time in which the mailbox confirmed no copy", stood, "s")
-	if stood < 5 {
-		r.lacks(r.c.Scale == 1, "%s: the mailbox stood still for %.1f s, and part 6 asks for at least 5", phase, stood)
-	} else {
+	if stood >= fullStandsLeast.Seconds() {
 		r.atLeast(question, phase+": copies that waited when the search ended", float64(waited), 1, "copies")
 	}
 	r.atMost(question, phase+": time from the end of the search until every copy that waited was stored", longest, 30, "s")
