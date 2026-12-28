@@ -45,6 +45,7 @@ func TestStreamLossMemoryKeepsThePresentEndWhenACheckEndsAtALoss(t *testing.T) {
 		if _, err := consumers.streamState(ctx); err != nil {
 			t.Fatalf("read the stream: %v", err)
 		}
+		consumers.awaitLossCheck(ctx, 0, lossCheckWait)
 	}
 	store("survives both losses")
 	lose := loseBackTo(t, uri)

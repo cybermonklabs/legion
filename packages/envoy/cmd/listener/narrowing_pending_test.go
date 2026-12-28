@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -142,6 +146,80 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 			t.Fatalf("the consumer of %s still filters on %v: the restart narrowed nothing", session, filters)
 		}
 		narrowed(t, rig.harness.logs.String()[before:], session, 2)
+	})
+
+	leavePastTheEnd := func(t *testing.T, session, kept string) (first uint64, waiting float64) {
+		t.Helper()
+		filteringOn(t, session, pairFoo, kept)
+		store(t, stored, session+"-1", session+"-2")
+		stream, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: stored})
+		if err != nil {
+			t.Fatalf("count the messages on %s: %v", stored, err)
+		}
+		name, _ := bus.SessionConsumerName(session)
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			t.Fatalf("read the consumer of %s: %v", session, err)
+		}
+		past := info.Config
+		past.DeliverPolicy, past.OptStartSeq = natsgo.DeliverByStartSequencePolicy, stream.State.LastSeq+5
+		maps.DeleteFunc(past.Metadata, func(key, _ string) bool { return strings.HasPrefix(key, "_nats.") })
+		if err := js.DeleteConsumer(bus.Stream, name); err != nil {
+			t.Fatalf("delete the consumer of %s: %v", session, err)
+		}
+		if _, err := js.AddConsumer(bus.Stream, &past); err != nil {
+			t.Fatalf("create the consumer of %s past the stream's end: %v", session, err)
+		}
+		return stream.State.FirstSeq, float64(stream.State.Subjects[stored])
+	}
+
+	t.Run("a restart of a consumer past the stream's end", func(t *testing.T) {
+		const (
+			session = "ses_narrowing_past_end"
+			kept    = "notifications.team.narrowing-kept-past-end"
+		)
+		first, waiting := leavePastTheEnd(t, session, kept)
+		before := rig.harness.logs.Len()
+		if _, err := rig.deps.consumers.consumers.RestartAtFloor(testwait.Context(t), session, sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})); err != nil {
+			t.Fatalf("restart the consumer of %s: %v", session, err)
+		}
+		if start := rig.startSeq(t, session); start != first {
+			t.Fatalf("the restart made the consumer of %s at %d, want the stream's first sequence %d", session, start, first)
+		}
+		narrowed(t, rig.harness.logs.String()[before:], session, waiting)
+	})
+
+	t.Run("a restart of a consumer past the stream's end that a pull request waits on", func(t *testing.T) {
+		const (
+			session = "ses_narrowing_past_end_waiting"
+			kept    = "notifications.team.narrowing-kept-past-end-waiting"
+		)
+		first, waiting := leavePastTheEnd(t, session, kept)
+		name, _ := bus.SessionConsumerName(session)
+		inbox := raw.NewInbox()
+		sub, err := raw.SubscribeSync(inbox)
+		if err != nil {
+			t.Fatalf("subscribe the pull's inbox: %v", err)
+		}
+		defer func() { _ = sub.Unsubscribe() }()
+		if err := raw.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, []byte(`{"batch":1}`)); err != nil {
+			t.Fatalf("send the pull request of %s: %v", session, err)
+		}
+		testwait.Until(t, "the pull request to wait on the consumer", func() (int, bool) {
+			info, err := js.ConsumerInfo(bus.Stream, name)
+			if err != nil {
+				return 0, false
+			}
+			return info.NumWaiting, info.NumWaiting == 1
+		})
+		before := rig.harness.logs.Len()
+		if _, err := rig.deps.consumers.consumers.RestartAtFloorDroppingRequests(testwait.Context(t), session, sessionConsumerFilter(session, []string{pairFoo, pairBar, kept})); err != nil {
+			t.Fatalf("restart the consumer of %s: %v", session, err)
+		}
+		if start := rig.startSeq(t, session); start != first {
+			t.Fatalf("the restart made the consumer of %s at %d, want the stream's first sequence %d", session, start, first)
+		}
+		narrowed(t, rig.harness.logs.String()[before:], session, waiting)
 	})
 
 	t.Run("a restart whose delete lands and whose create fails", func(t *testing.T) {

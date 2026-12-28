@@ -3,6 +3,7 @@ package bus
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -39,6 +40,7 @@ type pacedHub struct {
 	waiting  map[string]time.Time
 	withheld []withheldAnswer
 	unheard  bool
+	noCheck  bool
 	conns    []net.Conn
 }
 
@@ -108,14 +110,25 @@ func (h *pacedHub) relay(client net.Conn) {
 	}
 }
 
+func readOfALossCheck(subject string, request []byte) bool {
+	var read struct {
+		Seq   uint64 `json:"seq"`
+		Next  string `json:"next_by_subj"`
+		Last  string `json:"last_by_subj"`
+		Since string `json:"start_time"`
+	}
+	return subject == storedMessageAPI && json.Unmarshal(request, &read) == nil &&
+		(read.Last == SessionResumeSubjectPrefix+">" || read.Since != "" || read.Seq != 0 && read.Next == "" && read.Last == "")
+}
+
 func (h *pacedHub) passes(subject, reply string, payload []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fake == nil {
 		return true
 	}
-	if subject == storedMessageAPI {
-		subject += " " + strings.TrimSpace(string(payload))
+	if readOfALossCheck(subject, payload) {
+		return !h.noCheck
 	}
 	h.asked = append(h.asked, subject)
 	silent := h.silent != nil && h.silent(subject)
@@ -182,7 +195,9 @@ func (h *pacedHub) step() {
 	due := h.withheld[0].due
 	if at, ok := within(due.Sub(now)); ok && at.Before(due) {
 		h.fake.Set(at)
-		h.withheld, h.unheard = nil, false
+		if !h.noCheck {
+			h.withheld, h.unheard = nil, false
+		}
 		return
 	}
 	h.fake.Set(due)
@@ -196,6 +211,7 @@ type pacedCall struct {
 	limit, each time.Duration
 	atOnce      int
 	silent      func(subject string) bool
+	noCheck     bool
 }
 
 type paced[T any] struct {
@@ -212,7 +228,7 @@ func onPacedHub[T any](t *testing.T, hub *pacedHub, consumers *SessionConsumers,
 	defer cancel()
 	began := fake.Now()
 	hub.mu.Lock()
-	hub.fake, hub.each, hub.atOnce, hub.silent, hub.asked = fake, how.each, how.atOnce, how.silent, nil
+	hub.fake, hub.each, hub.atOnce, hub.silent, hub.noCheck, hub.asked = fake, how.each, how.atOnce, how.silent, how.noCheck, nil
 	hub.mu.Unlock()
 	running := runCall(func() (T, error) { return call(limitShown{limited, began.Add(how.limit)}) })
 	testwait.Until(t, "the call on the paced hub to end", func() (string, bool) {
@@ -244,22 +260,6 @@ func (l limitShown) Deadline() (time.Time, bool) { return l.at, true }
 
 func onSubject(prefix string) func(string) bool {
 	return func(subject string) bool { return strings.HasPrefix(subject, prefix) }
-}
-
-func readOfRecords(by, sessionID string) func(string) bool {
-	named := fmt.Sprintf("%q:%q", by, SessionResumeSubject(sessionID))
-	return func(request string) bool {
-		return strings.HasPrefix(request, storedMessageAPI+" ") && strings.Contains(request, named)
-	}
-}
-
-func once(matches func(string) bool) func(string) bool {
-	done := false
-	return func(request string) bool {
-		first := !done && matches(request)
-		done = done || first
-		return first
-	}
 }
 
 func onceOnSubject(prefix string, after int) func(string) bool {

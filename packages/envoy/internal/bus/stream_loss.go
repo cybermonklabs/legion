@@ -23,6 +23,11 @@ const (
 	lossesMost      = 16
 	rememberedMost  = 65
 	lossRestartsFor = 10 * time.Minute
+
+	callsAfterAKeep         = 17
+	callsAfterAListedKeep   = 1
+	callsAfterAFreshStart   = 14
+	callsAfterAFreshReplace = 12
 )
 
 var noLossCounts = time.Unix(math.MaxInt32<<8, 0)
@@ -37,6 +42,7 @@ type streamLosses struct {
 	unchecked []storedEnd
 
 	mu       sync.Mutex
+	answered *streamRead
 	streamID string
 	pulled   []storedEnd
 	second   int64
@@ -92,8 +98,28 @@ func (l *streamLosses) take(streamID string, end storedEnd) {
 	}
 }
 
-func (s *SessionConsumers) checkLosses(ctx context.Context, streamID string, end storedEnd) {
-	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), ctx, lossCheckWait)
+func (s *SessionConsumers) awaitLossCheck(ctx context.Context, callsAfter int, most time.Duration) {
+	s.losses.mu.Lock()
+	read := s.losses.answered
+	s.losses.mu.Unlock()
+	ctx, cancel := s.leaving(ctx, time.Duration(callsAfter)*read.took, most)
+	defer cancel()
+	select {
+	case <-read.checked:
+	case <-ctx.Done():
+	}
+}
+
+func (s *SessionConsumers) staysListed(ctx context.Context, read sessionStreamState, startSeq uint64, created time.Time) bool {
+	if startSeq > read.lastSeq+1 {
+		return false
+	}
+	s.awaitLossCheck(ctx, callsAfterAListedKeep, lossCheckWait)
+	return !s.judge(read, false, startSeq, datedStart{startSeq, created}).lost
+}
+
+func (s *SessionConsumers) checkLosses(streamID string, end storedEnd) {
+	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), lossCheckWait)
 	defer cancel()
 	l := &s.losses
 	select {

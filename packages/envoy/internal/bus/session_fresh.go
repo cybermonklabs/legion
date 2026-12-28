@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -248,6 +249,7 @@ func (s *SessionConsumers) judgeFreshStart(ctx context.Context, sessionID string
 	if source.present == seq {
 		return s.judge(read, past, seq)
 	}
+	s.awaitLossCheck(ctx, callsAfterAFreshStart, lossCheckWait)
 	oldest := s.judge(read, past, seq, datedStart{seq: seq})
 	if !oldest.lost {
 		return oldest
@@ -448,16 +450,18 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			if err != nil {
 				return SessionConsumerStart{}, err
 			}
+			s.awaitLossCheck(ctx, callsAfterAFreshReplace, lossCheckWait)
 			if found := s.judge(state, past, position, datedStart{position, info.Created}); found.lost || past {
 				judged = found
 			}
 		}
 		s.logRecreate(sessionID, info, cause)
 		startSeq := ackFloor(info) + 1
+		counted := cmp.Or(judged.start, startSeq)
 		if judged.lost {
 			startSeq = judged.start
 		}
-		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
+		passedOver, err := s.passedOverBy(ctx, name, info, filters, counted)
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -506,7 +510,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 		return SessionConsumerStart{}, false, err
 	}
 	startSeq := ackFloor(info) + 1
-	if startSeq > state.lastSeq+1 || s.judge(state, false, startSeq, datedStart{startSeq, info.Created}).lost {
+	if !s.staysListed(ctx, state, startSeq, info.Created) {
 		return SessionConsumerStart{}, false, nil
 	}
 	return SessionConsumerStart{Name: info.Name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq, CreatedAt: info.Created}.withPrior(info), true, nil

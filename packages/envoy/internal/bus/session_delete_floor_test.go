@@ -676,13 +676,15 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 		within   time.Duration
 		leaves   int
 		reads    float64
+		noCheck  bool
 	}{
 		{name: "a registration", each: 200 * time.Millisecond},
 		{name: "a restart from a start in memory", each: 300 * time.Millisecond, inMemory: true},
-		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: once(readOfRecords("next_by_subj", session)), within: 4*200*time.Millisecond + time.Second},
+		{name: "a registration whose walk gets no answer", each: 200 * time.Millisecond, silent: onceOnSubject(storedMessageAPI, 1), within: 4*200*time.Millisecond + time.Second},
 		{name: "a registration that still has its row and its entry to read and write", each: 250 * time.Millisecond, leaves: 7},
 		{name: "a registration that the walk would leave no time", each: 700 * time.Millisecond},
 		{name: "a registration on a hub that answers at once", reads: 16},
+		{name: "a registration at the slowest answers that its limit allows, while a check for lost messages gets none", each: 870 * time.Millisecond, noCheck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -698,7 +700,7 @@ func TestTheWalkOfASessionsRecordsIsBounded(t *testing.T) {
 				floor = named + 40 - i/2
 				s.storeRecord(t, owner, map[string]any{"floor": floor, "stream_id": streamID, "ends": fmt.Sprintf("position %d", i), "ends_at": named})
 			}
-			how, most := pacedCall{limit: registrationLimit, each: tc.each, silent: tc.silent}, floor+1
+			how, most := pacedCall{limit: registrationLimit, each: tc.each, silent: tc.silent, noCheck: tc.noCheck}, floor+1
 			call := func(ctx context.Context) (SessionConsumerStart, error) {
 				return registeredCreate(consumers.Prepare, 0)(ctx, session, s.filters, named+100)
 			}
@@ -920,18 +922,20 @@ func TestADeleteOnASlowHubEndsInsideItsLimit(t *testing.T) {
 		name           string
 		each           time.Duration
 		past, inMemory bool
+		noCheck        bool
 	}{
 		{name: "the consumer is within the end, and the read of the last record gets no answer"},
 		{name: "the start is in memory, and the read of the last record gets no answer", inMemory: true},
 		{name: "the consumer is within the end, each answer takes 850 ms, and that read gets none", each: 850 * time.Millisecond},
 		{name: "the consumer is past the end, and each answer takes 780 ms", each: 780 * time.Millisecond, past: true},
+		{name: "the consumer is past the end, each answer takes 780 ms, and a check for lost messages gets none", each: 780 * time.Millisecond, past: true, noCheck: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			hub := startPacedHub(t, uri)
 			serving, ending := sessionListener(t, uri, nil), pacedListener(t, hub, nil)
-			how := pacedCall{limit: limit, each: tc.each, silent: onSubject(storedMessageAPI)}
+			how := pacedCall{limit: limit, each: tc.each, silent: onSubject(storedMessageAPI), noCheck: tc.noCheck}
 			var owner *Client
 			var want uint64
 			var s pastEndSession

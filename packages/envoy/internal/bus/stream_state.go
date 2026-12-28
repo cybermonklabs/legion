@@ -28,11 +28,12 @@ const sessionStreamReadWait = 5 * time.Second
 const sessionStreamReadOverlap = 250 * time.Millisecond
 
 type streamRead struct {
-	client *Client
-	done   chan struct{}
-	state  sessionStreamState
-	lastAt time.Time
-	err    error
+	client        *Client
+	done, checked chan struct{}
+	state         sessionStreamState
+	lastAt        time.Time
+	took          time.Duration
+	err           error
 }
 
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
@@ -43,7 +44,7 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
 	if read == nil {
-		read = &streamRead{client: s.client, done: make(chan struct{})}
+		read = &streamRead{client: s.client, done: make(chan struct{}), checked: make(chan struct{})}
 		s.streamNext = read
 	}
 	start := !s.streamReading
@@ -86,14 +87,23 @@ func (s *SessionConsumers) readStreamStates() {
 }
 
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
-	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
-	defer cancel()
-	read.state, read.lastAt, read.err = s.client.readStreamState(ctx)
-	if read.err == nil {
-		s.checkLosses(ctx, read.state.id, storedEnd{seq: read.state.lastSeq, time: read.lastAt})
-		read.state = s.trailed(read.state)
+	defer close(read.checked)
+	clk := s.client.ownClock()
+	began := clk.Now()
+	ctx, cancel := clock.WithShownTimeout(clk, context.Background(), s.client.streamReadWait())
+	state, lastAt, err := s.client.readStreamState(ctx)
+	cancel()
+	read.state, read.lastAt, read.err, read.took = state, lastAt, err, clk.Now().Sub(began)
+	if err != nil {
+		close(read.done)
+		return
 	}
+	read.state = s.trailed(state)
+	s.losses.mu.Lock()
+	s.losses.answered = read
+	s.losses.mu.Unlock()
 	close(read.done)
+	s.checkLosses(state.id, storedEnd{seq: state.lastSeq, time: lastAt})
 }
 
 func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {

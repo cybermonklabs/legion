@@ -9,7 +9,10 @@ body: |-
   loss, `the stream lost its newest messages`. The records on
   `notifications.envoy.resume.<session id>` carry two new fields, `consumer_created` and `losses`;
   an older listener ignores them. A loss stays hidden where no listener involved had seen the lost
-  messages.
+  messages, and for one more look where the hub answers too slowly for the check. Where a relay
+  restart drops a topic from a consumer that stood past the stream's end, the listener now writes
+  the WARN line `listener left a topic out of the session's consumer filter` with the number of
+  messages it passes over; before, it counted none there and wrote no line.
 time: 2026-12-28T09:00:00Z
 custom:
   Issue: INFRA-8447
