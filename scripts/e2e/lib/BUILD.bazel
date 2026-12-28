@@ -18,7 +18,29 @@ tool_harness_test(
         "loopback_dsn_test.py",
         ":credential_guard",
     ],
-    tools = ["postgresql"],
+    tools = [
+        "loopback_libpq",
+        "postgresql",
+    ],
+)
+
+harness_test(
+    name = "parent_waits_junit_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "parent_waits_junit_test",
+    ],
+    data = [
+        "parent-waits-junit.py",
+        "parent_waits_junit_test.py",
+    ],
+)
+
+exports_files(
+    ["parent-waits-junit.py"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 bun_test(
@@ -168,6 +190,14 @@ harness_test(
         "omp-home.sh",
         "//scripts:e2e/dispatch-live-stop.sh",
     ],
+)
+
+harness_test(
+    name = "process_tree_test",
+    size = "small",
+    src = "process-tree.test.sh",
+    data = ["process-tree.sh"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 bun_script_test(
@@ -361,6 +391,24 @@ filegroup(
     name = "reads_delivery_rank",
     srcs = [":credential_guard"],
     visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
+    name = "reads_judge_policy",
+    testonly = True,
+    srcs = [
+        "install-key-file-model-route.sh",
+        "loopback-dsn.sh",
+        "model-endpoint.sh",
+        "omp-home.sh",
+        "port-file.sh",
+        "process-tree.sh",
+        "report-port.sh",
+        "rig.sh",
+        "row-waits.ts",
+        "until-true.ts",
+    ],
+    visibility = ["//packages/pi-legion:__pkg__"],
 )
 
 filegroup(
