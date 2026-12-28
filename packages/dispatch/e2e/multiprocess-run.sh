@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# line 535: the tree of the run with 4 jobs, second round
 set -euo pipefail
 
 if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
