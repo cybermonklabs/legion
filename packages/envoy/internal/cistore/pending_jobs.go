@@ -56,7 +56,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -85,7 +85,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if err != nil {
 			return err
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		_, err = kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -140,7 +140,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 		}
 		kv := s.kv()
 		var entry nats.KeyValueEntry
-		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err = kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}
@@ -166,7 +166,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			}
 		}
 		kv := s.kv()
-		listed, err := kvCall(ctx, s.logger, s.nextRewatch(), func() ([]string, error) {
+		listed, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) ([]string, error) {
 			state, err := kv.ReadStreamState(ctx)
 			if err != nil {
 				return nil, err
@@ -187,7 +187,7 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 			continue
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}

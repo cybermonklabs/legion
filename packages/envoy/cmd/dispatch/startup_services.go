@@ -133,7 +133,12 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	receiptsStopped := startup.runner.startTrackedJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
+	startup.closeReceipts = func() {
+		startup.cancel()
+		waitForJob(receiptsStopped)
+		receipts.Close()
+	}
 	gitHubConditional := githubapp.NewConditionalReads()
 
 	answersLatency := sessionanswers.NewLatency(time.Now)

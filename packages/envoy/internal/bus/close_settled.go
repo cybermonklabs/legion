@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"log/slog"
 	"time"
 
@@ -15,12 +16,45 @@ type closeWatch struct {
 	written <-chan struct{}
 }
 
-func (c *Client) runEventWork(work func()) {
+func (c *Client) eventContext() context.Context {
+	c.eventsMu.Lock()
+	defer c.eventsMu.Unlock()
+	if c.eventsCtx == nil {
+		c.eventsCtx, c.endEventsCtx = context.WithCancel(context.Background())
+	}
+	return c.eventsCtx
+}
+
+// EndEvents ends the client's reconnect and closed callback work before its connection is
+// captured (CaptureClose): it fences replacement dials, refuses later callback work, cancels the
+// work running and waits until each callback worker has returned. A lower call such a worker
+// left on its connection stays on that connection's transport owner.
+func (c *Client) EndEvents() {
+	c.dialAdmission.mu.Lock()
+	c.fenceDialsLocked()
+	c.dialAdmission.mu.Unlock()
+	c.events.stop()
+	c.eventContext()
+	c.eventsMu.Lock()
+	end := c.endEventsCtx
+	c.eventsMu.Unlock()
+	end()
+	c.events.join()
+}
+
+func (c *Client) runEventWork(work func(context.Context)) bool {
+	ctx := c.eventContext()
+	held := c.events.admit(ctx)
+	if held == nil {
+		return false
+	}
 	c.eventWork.Add(1)
 	go func() {
 		defer c.eventWork.Done()
-		work()
+		defer held.release()
+		work(ctx)
 	}()
+	return true
 }
 
 func (c *Client) closeHandled(nc *nats.Conn, written <-chan struct{}) {

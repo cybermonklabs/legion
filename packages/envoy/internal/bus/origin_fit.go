@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -44,8 +45,8 @@ func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPaylo
 	return without, true, nil
 }
 
-func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
-	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit())
+func (c *Client) fitForward(ctx context.Context, msg *nats.Msg, item contracts.Envelope, originDropped func(contracts.Envelope)) error {
+	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, c.payloadLimit(ctx))
 	if err != nil {
 		return err
 	}

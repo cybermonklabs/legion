@@ -798,7 +798,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 	if f.keptFor != "" {
 		return f.keep(ctx, deps, sender, item, handed)
 	}
-	return f.forward(deps, sender, item)
+	return f.forward(ctx, deps, sender, item, handed)
 }
 
 // forward is the one request a role destination makes of its holder's agent subject, which the
@@ -841,7 +841,7 @@ func (f *roleForward) send(ctx context.Context, deps Deps, sender bus.Sender, it
 // resolves the holder again, as a stale resolution's does. The copy stored on the previous holder's
 // subject stays there, and the next holder is forwarded the event under the same key the stream
 // and its host drop a repeat of, so it takes it once.
-func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envelope) <-chan error {
+func (f *roleForward) forward(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	if now := deps.now(); roles.ResolutionTooOld(f.resolvedAt, now) {
 		age := now.Sub(f.resolvedAt)
 		stale := make(chan error, 1)
@@ -855,8 +855,10 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 		Timeout: roleForwardAckTimeout,
 	})
 	answer := make(chan error, 1)
+	handed.relays.Add(1)
 	go func() {
-		err := <-stored
+		defer handed.relays.Done()
+		err := awaitAnswer(ctx, stored)
 		if now := deps.now(); err == nil && roles.ForwardStoredTooLate(f.resolvedAt, now, roleForwardAckTimeout) {
 			err = fmt.Errorf("forward to %s: %w (resolved %s before the stream stored it)",
 				f.holder, roles.ErrForwardStoredTooLate, now.Sub(f.resolvedAt).Round(time.Second))
@@ -906,8 +908,10 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	item.MentionDedupeKeys = f.settledKeys
 	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
 	answer := make(chan error, 1)
+	handed.relays.Add(1)
 	go func() {
-		err := <-stored
+		defer handed.relays.Done()
+		err := awaitAnswer(ctx, stored)
 		if err == nil {
 			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
 		}
@@ -1075,7 +1079,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped
-	if err := <-handover.forward(deps, sender, item); err != nil {
+	if err := <-handover.forward(ctx, deps, sender, item, handed); err != nil {
 		return fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
 	handed.handed(role, handover.holder, seq)
@@ -1106,10 +1110,13 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 //
 // Keeps of one role sit on one chain and are sent in turn, but the handover behind each keep runs
 // on a goroutine of its own (roleForward.keep) and the handovers of different roles run side by
-// side, so every read and write of the map takes the mutex.
+// side, so every read and write of the map takes the mutex. relays counts those goroutines and
+// the forwards' own (roleForward.forward): the pass that made the batch's sends waits for them
+// before it returns (wait), so no handover or answer of the batch runs after it.
 type keptHandovers struct {
-	mu    sync.Mutex
-	after map[string]keptHandover
+	mu     sync.Mutex
+	after  map[string]keptHandover
+	relays sync.WaitGroup
 }
 
 type keptHandover struct {
@@ -1119,6 +1126,10 @@ type keptHandover struct {
 
 func newKeptHandovers() *keptHandovers {
 	return &keptHandovers{after: map[string]keptHandover{}}
+}
+
+func (h *keptHandovers) wait() {
+	h.relays.Wait()
 }
 
 // handedTo is the lane sequence of the last copy of role this batch handed to holder itself, 0

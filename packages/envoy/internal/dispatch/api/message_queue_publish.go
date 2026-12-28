@@ -72,7 +72,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 	}
 	publishing, cancel := context.WithCancel(ctx)
 	var admitted atomic.Bool
-	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
+	duplicate, answered, err := bus.BoundedRetained(exit, publishing, &s.queuedPublishes, func(publishing context.Context) (bool, error) {
 		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
 			return false, errQueuedPublishNotStartedAtExit
 		}

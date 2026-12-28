@@ -208,6 +208,9 @@ func New(deps Deps) *Outbox {
 	if deps.relaying == nil {
 		deps.relaying = &relayingIntents{}
 	}
+	if deps.Intents != nil && deps.RelayWork == nil {
+		deps.RelayWork = &duty.Work{}
+	}
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),

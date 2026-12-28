@@ -47,11 +47,14 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 		}
 		kv := s.kv()
-		read := kv.Get
-		if fromLeader {
-			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
-		}
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
+		leader := fromLeader
+		entry, err := kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (nats.KeyValueEntry, error) {
+			if leader {
+				return kv.GetFromLeader(ctx, key)
+			}
+			entry, _, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+			return entry, err
+		})
 		var rev uint64
 		switch {
 		case err == nil:
@@ -104,7 +107,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		_, err = kvCall(ctx, s.nextRewatch(), func(ctx context.Context) (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -272,47 +275,36 @@ var errKVRewatched = errors.New("cistore: store rewatched before the KV call was
 
 var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 
-func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan struct{}, call func() (T, error)) (T, error) {
+func kvCall[T any](ctx context.Context, rewatched <-chan struct{}, call func(context.Context) (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, err)
 	}
-	type answer struct {
-		value    T
-		err      error
-		panicked any
-	}
-	answered := make(chan answer, 1)
+	callCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	watching, watched := make(chan struct{}), make(chan struct{})
 	go func() {
-		var a answer
-		defer func() {
-			if p := recover(); p != nil {
-				a = answer{panicked: p}
-			}
-			answered <- a
-		}()
-		a.value, a.err = call()
-	}()
-	giveUp := func(at string) {
-		go func() {
-			if a := <-answered; a.panicked != nil {
-				logger.Error("cistore: a KV call given up on at "+at+" panicked", slog.String("panic", fmt.Sprint(a.panicked)))
-			}
-		}()
-	}
-	select {
-	case a := <-answered:
-		if a.panicked != nil {
-			panic(a.panicked)
+		defer close(watched)
+		select {
+		case <-rewatched:
+			cancel(errKVRewatched)
+		case <-watching:
 		}
-		return a.value, a.err
-	case <-rewatched:
-		giveUp("a rewatch")
+	}()
+	defer func() {
+		close(watching)
+		<-watched
+	}()
+	value, err := call(callCtx)
+	switch {
+	case err == nil:
+		return value, nil
+	case errors.Is(context.Cause(callCtx), errKVRewatched):
 		return zero, errKVRewatched
-	case <-ctx.Done():
-		giveUp("its context's end")
+	case ctx.Err() != nil:
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, ctx.Err())
 	}
+	return value, err
 }
 
 func (s *Store) nextRewatch() <-chan struct{} {
