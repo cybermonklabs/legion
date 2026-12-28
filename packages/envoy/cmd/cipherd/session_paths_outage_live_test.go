@@ -107,6 +107,8 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	native.requireAdmittedOn(t, "native")
 	countNative, nativeRefused := countRefusals()
 	countReleased, releasedRefused := countRefusals()
+	var skipped atomic.Int64
+	native.now = func() time.Time { return time.Now().Add(time.Duration(skipped.Load())) }
 	client := native.client(t, s.brokers[1])
 	program := native.program(t, client, countNative)
 	var held atomic.Pointer[string]
@@ -129,14 +131,15 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	awaitRefusals(t, "the hub to refuse the program's token from before the outage twice, and then its token from the outage", nativeRefused, 3)
 	requireHeldToken(t, client, "during the outage", "", "try_again")
 	s.movePathTables(t, false)
-	back := time.Now()
+	back := native.now()
+	skipped.Store(int64(cipherclient.PathAskEvery))
 
 	if got := s.stored(t, fresh.name); got != "none" {
 		t.Errorf("after the outage %s has the stored path %s, want none: nobody was admitted", fresh.name, got)
 	}
 	awaitBackOn(t, releasedProgram, released.name, "legacy")
 	awaitBackOn(t, program, native.name, "native")
-	if took := time.Since(back); took > time.Minute {
+	if took := native.now().Sub(back); took > time.Minute {
 		t.Errorf("the programs were back on their paths %s after the outage, want one minute at most", took)
 	}
 	requireHeldToken(t, client, "after the outage", "native", "")
@@ -148,6 +151,8 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
 	session := s.session(t, "ses_host")
 	session.requireAdmittedOn(t, "native")
+	const clockRate = 10
+	session.clockRate = clockRate
 	host := session.startHost(t, s.brokers[1], false)
 	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
 	first, _ := host.admittedOn(t, "native", -1)
@@ -161,7 +166,8 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 	s.movePathTables(t, false)
 	back := time.Now()
 	host.admittedOn(t, "native", refused)
-	if took := time.Since(back); took > time.Minute {
+	const unwaited = cipherclient.PathAskEvery - cipherclient.PathAskEvery/clockRate
+	if took := time.Since(back) + unwaited; took > time.Minute {
 		t.Errorf("the host was back on its path %s after the outage, want one minute at most", took)
 	}
 	host.end(t)
