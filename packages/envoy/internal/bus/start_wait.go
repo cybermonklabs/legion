@@ -94,22 +94,21 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 
 func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, step streamStep, stream, want, waiting string, short func(*nats.StreamInfo) string) error {
 	behind := "no read of the stream answered yet"
+	var leaderless noLeaderAnswer
 	limits := readLimitOf(ctx)
 	for attempt := 1; ; attempt++ {
-		interval := bucketAppliedInterval
 		info, wait, answered, err := limitedRead(ctx, limits, func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 		switch {
 		case !answered && ctx.Err() != nil:
-			return fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx))
+			return leaderless.named(fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx)))
 		case !answered:
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
 		case unanswered(err) || errors.Is(err, ErrReconnecting):
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
-		case noLeader(err):
-			behind = "JetStream has no leader yet: " + err.Error()
-			interval = noLeaderInterval
+		case leaderless.drew(logger, stream+" STREAM.INFO", err):
+			behind = "JetStream has no leader yet"
 		case err != nil:
 			return fmt.Errorf("%s %s: read the stream: %w", step, stream, err)
 		default:
@@ -122,11 +121,11 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			logger.Warn(waiting,
 				slog.String("stream", stream),
 				slog.String("behind", behind),
-				slog.String("retry_in", interval.String()))
+				slog.String("retry_in", againAfter(err).String()))
 		}
 		awaitStreamReconnect(ctx, limits.clock, js, err)
-		if ended := pause(ctx, interval); ended != nil {
-			return fmt.Errorf("%s %s: %s when the wait ended: %s: %w", step, stream, want, behind, ended)
+		if ended := pause(ctx, againAfter(err)); ended != nil {
+			return leaderless.named(fmt.Errorf("%s %s: %s when the wait ended: %s: %w", step, stream, want, behind, ended))
 		}
 	}
 }
@@ -188,50 +187,87 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 }
 
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
+	return sentAgainWhile(ctx, logger, request, func(err error) bool { return NoLeader(err) || unanswered(err) }, send)
+}
+
+// AgainWhileNoLeader sends a request again each time a member answers it that JetStream has no
+// leader (NoLeader), 250 ms after that answer, until another answer comes, which it returns, or
+// ctx ends. The request must be one that may be done twice. A send that draws no answer is not
+// repeated. The error at ctx's end names the last such answer. The first one is logged at WARN
+// under request, by the logger of the client that owns conn.
+func AgainWhileNoLeader[T any](ctx context.Context, conn *nats.Conn, request string, send func() (T, error)) (T, error) {
+	return sentAgainWhile(ctx, clientOwning(conn).log(), request, NoLeader, send)
+}
+
+func sentAgainWhile[T any](ctx context.Context, logger *slog.Logger, request string, again func(error) bool, send func() (T, error)) (T, error) {
 	var last T
-	var lastErr, noLeaderAnswer error
+	var lastErr error
+	var leaderless noLeaderAnswer
 	unansweredSends := 0
 	for {
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
-			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, context.Cause(ctx))
+			return last, leaderless.named(unansweredUntil(unansweredSends, lastErr, context.Cause(ctx)))
 		}
-		interval := bucketAppliedInterval
-		switch {
-		case noLeader(err):
-			if noLeaderAnswer == nil {
-				warnNoLeader(logger, request, err)
+		if !again(err) {
+			if unanswered(err) {
+				err = leaderless.named(err)
 			}
-			noLeaderAnswer = err
-			interval = noLeaderInterval
-		case unanswered(err):
+			return answer, err
+		}
+		if !leaderless.drew(logger, request, err) {
 			unansweredSends++
 			last, lastErr = answer, err
 			logger.Warn("envoy nats stream request unanswered; sending it again",
 				slog.String("request", request), slog.Int("sent", unansweredSends), slog.String("error", err.Error()))
 			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
-		default:
-			return answer, err
 		}
-		if ended := pause(ctx, interval); ended != nil {
-			return last, sentAgainEnded(unansweredSends, lastErr, noLeaderAnswer, ended)
+		if ended := pause(ctx, againAfter(err)); ended != nil {
+			return last, leaderless.named(unansweredUntil(unansweredSends, lastErr, ended))
 		}
 	}
 }
 
-func warnNoLeader(logger *slog.Logger, request string, err error) {
-	logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
-		slog.String("request", request), slog.String("error", err.Error()),
-		slog.String("retry_in", noLeaderInterval.String()))
-}
-
-func noLeader(err error) bool {
+// NoLeader reports whether err is the answer "JetStream system temporarily unavailable" (error
+// code 10008), which a member of a cluster gives while it knows no JetStream leader. Each member
+// answers by its own view, so the leader may have done the request all the same: a caller sends
+// again only what may be done twice.
+func NoLeader(err error) bool {
 	var legacy nats.JetStreamError
 	if errors.As(err, &legacy) && legacy.APIError() != nil && legacy.APIError().ErrorCode == nats.JSErrCodeJetStreamNotAvailable {
 		return true
 	}
 	var modern jetstream.JetStreamError
 	return errors.As(err, &modern) && modern.APIError() != nil && modern.APIError().ErrorCode == jetstream.ErrorCode(nats.JSErrCodeJetStreamNotAvailable)
+}
+
+func againAfter(err error) time.Duration {
+	if NoLeader(err) {
+		return noLeaderInterval
+	}
+	return bucketAppliedInterval
+}
+
+type noLeaderAnswer struct{ err error }
+
+func (a *noLeaderAnswer) drew(logger *slog.Logger, request string, err error) bool {
+	if !NoLeader(err) {
+		return false
+	}
+	if a.err == nil {
+		logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+			slog.String("request", request), slog.String("error", err.Error()),
+			slog.String("retry_in", noLeaderInterval.String()))
+	}
+	a.err = err
+	return true
+}
+
+func (a *noLeaderAnswer) named(ended error) error {
+	if a.err == nil || NoLeader(ended) {
+		return ended
+	}
+	return fmt.Errorf("%w; an earlier answer was that JetStream had no leader: %w", ended, a.err)
 }
 
 func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
@@ -243,13 +279,8 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 	Reconnected(waitCtx, err)
 }
 
-func sentAgainEnded(sends int, last, noLeaderAnswer, ended error) error {
-	switch {
-	case noLeaderAnswer != nil && last == nil:
-		return fmt.Errorf("a send drew the answer that JetStream had no leader, and the wait then ended: %w: %w", noLeaderAnswer, ended)
-	case noLeaderAnswer != nil:
-		return fmt.Errorf("%d sends drew no answer and a send drew the answer that JetStream had no leader before the wait ended: %w: %w: %w", sends, last, noLeaderAnswer, ended)
-	case last == nil:
+func unansweredUntil(sends int, last, ended error) error {
+	if last == nil {
 		return fmt.Errorf("no send answered when the wait ended: %w", ended)
 	}
 	return fmt.Errorf("%d sends drew no answer when the wait ended: %w: %w", sends, last, ended)

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,27 +27,24 @@ func noLeaderReply(kind string) []byte {
 	return fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.stream_%s_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`, kind)
 }
 
-// The relay sends the start's first request of kind to a subject only the test's responder
-// hears, so the cluster never sees that send and the start passes only by sending it again.
-// Without thaw every later send goes there too, and the responder, which answers only the first,
-// stays subscribed: a request no one subscribes to draws "no responders" at once, which is
-// neither 10008 nor a send left unanswered. The responder is on the relay's member, so its
-// flushed subscription is there before the start's first send, with no route between them.
-func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, kind string, thaw bool, options ...ConnectOption) (*Client, error) {
+type noLeaderStart struct {
+	kind  string
+	relay *testnats.UnansweredRelay
+	logs  *logtest.Buffer
+	run   *running[*Client]
+}
+
+func beginMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, kind string, redirects int, options ...ConnectOption) *noLeaderStart {
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), "$JS.API.STREAM."+strings.ToUpper(kind)+"."+Stream)
 	responder := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(responder.Close)
 	redirected := "test.no-leader." + kind
-	refused := make(chan struct{})
+	var refused atomic.Bool
 	sub, err := responder.Subscribe(redirected, func(msg *nats.Msg) {
-		select {
-		case <-refused:
-			return
-		default:
+		if refused.CompareAndSwap(false, true) {
+			_ = msg.Respond(noLeaderReply(kind))
 		}
-		close(refused)
-		_ = msg.Respond(noLeaderReply(kind))
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -53,39 +53,30 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, kind string, 
 	if err := responder.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	sends := 1
-	if !thaw {
-		sends = 1 << 20
-	}
-	relay.Misdirect(0, sends, redirected)
+	relay.Misdirect(0, redirects, redirected)
 
 	logs := &logtest.Buffer{}
-	type started struct {
-		client *Client
-		err    error
+	options = answered(t, slices.Concat(options, []ConnectOption{WithLogger(slog.New(slog.NewJSONHandler(logs, nil)))})...)
+	return &noLeaderStart{kind: kind, relay: relay, logs: logs, run: runCall(func() (*Client, error) {
+		return ConnectOwningStream([]string{relay.URL()}, options...)
+	})}
+}
+
+func (s *noLeaderStart) await(t *testing.T) (*Client, error) {
+	t.Helper()
+	client, err := s.run.await(t, "the start to return")
+	if client != nil {
+		t.Cleanup(client.Close)
 	}
-	done := make(chan started, 1)
-	// The test's give-up is the guard unless options set one, so a start a leader answers ends on
-	// that answer and not at the bus's 36 s guard, which a loaded machine can pass first.
-	options = slices.Concat([]ConnectOption{WithStartHangGuard(testwait.UntilGiveUp(t))}, options,
-		[]ConnectOption{WithLogger(slog.New(slog.NewJSONHandler(logs, nil)))})
-	go func() {
-		client, err := ConnectOwningStream([]string{relay.URL()}, options...)
-		done <- started{client, err}
-	}()
-	result := testwait.Receive(t, "the start to return", done)
-	if result.client != nil {
-		t.Cleanup(result.client.Close)
+	if !strings.Contains(s.logs.String(), noLeaderWaitLine) {
+		t.Fatalf("the start whose %s drew 10008 ended with %v and logged no %q:\n%s", s.kind, err, noLeaderWaitLine, s.logs.String())
 	}
-	select {
-	case <-refused:
-	default:
-		t.Fatalf("the start returned before its %s drew the answer of a cluster with no JetStream leader: %v", kind, result.err)
-	}
-	if result.err == nil && !strings.Contains(logs.String(), noLeaderWaitLine) {
-		t.Fatalf("the start whose %s drew 10008 logged no %q:\n%s", kind, noLeaderWaitLine, logs.String())
-	}
-	return result.client, result.err
+	return client, err
+}
+
+func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, kind string, options ...ConnectOption) (*Client, error) {
+	t.Helper()
+	return beginMeetingNoLeader(t, cluster, kind, 1, options...).await(t)
 }
 
 func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceALeaderAnswers(t *testing.T) {
@@ -93,7 +84,7 @@ func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceALeaderAn
 	t.Run("a leader answers", func(t *testing.T) {
 		t.Parallel()
 		cluster, js := startClusterJetStream(t)
-		if _, err := startMeetingNoLeader(t, cluster, "create", true, WithReplicas(1)); err != nil {
+		if _, err := startMeetingNoLeader(t, cluster, "create", WithReplicas(1)); err != nil {
 			t.Fatalf("the start whose create met 10008: %v", err)
 		}
 		if info := testnats.AwaitSettledStream(t, js, Stream); info.Config.Replicas != 1 {
@@ -103,16 +94,14 @@ func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceALeaderAn
 	t.Run("no leader answers", func(t *testing.T) {
 		t.Parallel()
 		cluster := testnats.StartCluster(t, 3)
-		guard := 15 * time.Second
-		_, err := startMeetingNoLeader(t, cluster, "create", false, WithReplicas(1), WithStartHangGuard(guard))
-		var refusal *nats.APIError
-		switch {
-		case err == nil:
-			t.Fatal("the start on a cluster where no JetStream leader answered returned no error")
-		case !errors.Is(err, errHangGuard):
-			t.Fatalf("the start on a cluster where no JetStream leader answered answered %v, want its hang guard of %s to end it", err, guard)
-		case !errors.As(err, &refusal) || refusal.ErrorCode != nats.JSErrCodeJetStreamNotAvailable:
-			t.Fatalf("the start that its hang guard ended answered %v, want the error to name the cluster's answer that it had no leader (%d)", err, nats.JSErrCodeJetStreamNotAvailable)
+		began := time.Now()
+		fake := clocktest.New(began)
+		start := beginMeetingNoLeader(t, cluster, "create", 1<<20, WithReplicas(1), WithClock(fake), WithStartHangGuard(startHangGuard))
+		awaitSent(t, start.relay, 2, "the start to send its create again after the answer that JetStream has no leader")
+		endsOnlyAt(t, fake, began.Add(startHangGuard), "the start's hang guard", start.run.done)
+		_, err := start.await(t)
+		if !errors.Is(err, errHangGuard) || !NoLeader(err) {
+			t.Fatalf("the start on a cluster where no JetStream leader answered ended with %v, want its hang guard (%v) and the answer that JetStream has no leader (%d)", err, errHangGuard, nats.JSErrCodeJetStreamNotAvailable)
 		}
 	})
 }
@@ -120,11 +109,11 @@ func TestAStartWhoseCreateMeetsAClusterWithNoLeaderCreatesTheStreamOnceALeaderAn
 func TestAStartWhoseRaiseMeetsAClusterWithNoLeaderRaisesTheStreamOnceALeaderAnswers(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	startOnCluster(t, cluster, WithReplicas(1))
+	startOnCluster(t, cluster, answered(t, WithReplicas(1))...)
 	if info := testnats.AwaitSettledStream(t, js, Stream); info.Config.Replicas != 1 {
 		t.Fatalf("control: the first start left %d copies, want 1", info.Config.Replicas)
 	}
-	if _, err := startMeetingNoLeader(t, cluster, "update", true, WithReplicas(3)); err != nil {
+	if _, err := startMeetingNoLeader(t, cluster, "update", WithReplicas(3)); err != nil {
 		t.Fatalf("the start that raises the stream to three copies: %v", err)
 	}
 	if info := testnats.AwaitSettledStream(t, js, Stream); info.Config.Replicas != 3 {
@@ -132,15 +121,163 @@ func TestAStartWhoseRaiseMeetsAClusterWithNoLeaderRaisesTheStreamOnceALeaderAnsw
 	}
 }
 
+func noLeaderError() error {
+	return &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
+}
+
+type leaderlessThenSilent struct {
+	calls    atomic.Int32
+	silent   chan struct{}
+	released chan struct{}
+}
+
+func newLeaderlessThenSilent(t *testing.T) *leaderlessThenSilent {
+	l := &leaderlessThenSilent{silent: make(chan struct{}, 1), released: make(chan struct{})}
+	t.Cleanup(func() { close(l.released) })
+	return l
+}
+
+func (l *leaderlessThenSilent) answer() error {
+	switch l.calls.Add(1) {
+	case 1:
+		return noLeaderError()
+	case 2:
+		l.silent <- struct{}{}
+	}
+	<-l.released
+	return errors.New("the row ended")
+}
+
+type silentUpdates struct {
+	nats.JetStreamContext
+	*leaderlessThenSilent
+}
+
+func (js silentUpdates) UpdateStream(*nats.StreamConfig, ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return nil, js.answer()
+}
+
+func (js silentUpdates) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return servingStreamInfo(stream), nil
+}
+
+type silentReads struct {
+	nats.JetStreamContext
+	*leaderlessThenSilent
+}
+
+func (js silentReads) StreamInfo(string, ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return nil, js.answer()
+}
+
+func TestAWaitThatEndsInSilenceNamesTheEarlierAnswerThatJetStreamHasNoLeader(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_envoy_noleader_test"
+	logger := slog.New(slog.DiscardHandler)
+	for _, row := range []struct {
+		name string
+		wait func(ctx context.Context, answers *leaderlessThenSilent) error
+	}{
+		{"a request sent again", func(ctx context.Context, answers *leaderlessThenSilent) error {
+			_, err := sentAgain(ctx, logger, "a request", func() (struct{}, error) { return struct{}{}, answers.answer() })
+			return err
+		}},
+		{"a request sent again on that answer alone", func(ctx context.Context, answers *leaderlessThenSilent) error {
+			_, err := AgainWhileNoLeader(ctx, nil, "a request", func() (struct{}, error) { return struct{}{}, answers.answer() })
+			return err
+		}},
+		{"a stream's update", func(ctx context.Context, answers *leaderlessThenSilent) error {
+			raise := func(current *nats.StreamInfo) (nats.StreamConfig, bool) { return current.Config, true }
+			_, err := updateStream(ctx, logger, silentUpdates{leaderlessThenSilent: answers}, servingStreamInfo(stream), raise, func(*nats.StreamInfo) bool { return false })
+			return err
+		}},
+		{"the wait for a stream's leader", func(ctx context.Context, answers *leaderlessThenSilent) error {
+			return awaitStreamLeader(countedReads(ctx), logger, silentReads{leaderlessThenSilent: answers}, afterOpen, stream)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			answers := newLeaderlessThenSilent(t)
+			ctx, end := context.WithCancelCause(context.Background())
+			defer end(nil)
+			run := runCall(func() (struct{}, error) { return struct{}{}, row.wait(ctx, answers) })
+			testwait.Receive(t, "the request after the answer that JetStream has no leader", answers.silent)
+			end(errHangGuard)
+			if _, err := run.await(t, "the wait to end with its context"); !errors.Is(err, errHangGuard) || !NoLeader(err) {
+				t.Fatalf("the wait ended with %v, want its context's end (%v) and the earlier answer (%d)", err, errHangGuard, nats.JSErrCodeJetStreamNotAvailable)
+			}
+		})
+	}
+}
+
+type changedWhileLeaderless struct {
+	nats.JetStreamContext
+	refusedAt, readAt time.Time
+	sent              []nats.StreamConfig
+}
+
+func (js *changedWhileLeaderless) UpdateStream(config *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	js.sent = append(js.sent, *config)
+	if len(js.sent) == 1 {
+		js.refusedAt = time.Now()
+		return nil, noLeaderError()
+	}
+	return &nats.StreamInfo{Config: *config}, nil
+}
+
+func (js *changedWhileLeaderless) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	js.readAt = time.Now()
+	info := servingStreamInfo(stream)
+	info.Config.Description = "another build's"
+	return info, nil
+}
+
+func TestAnUpdateThatMeetsNoLeaderIsSentAgainFromAReadMadeAfterItsWait(t *testing.T) {
+	t.Parallel()
+	js := &changedWhileLeaderless{}
+	raise := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
+		raised := current.Config
+		raised.Replicas = 5
+		return raised, true
+	}
+	if _, err := updateStream(countedReads(testwait.Context(t)), slog.New(slog.DiscardHandler), js, servingStreamInfo("KV_envoy_noleader_test"), raise, func(*nats.StreamInfo) bool { return false }); err != nil {
+		t.Fatalf("the update that met 10008 once: %v", err)
+	}
+	if waited := js.readAt.Sub(js.refusedAt); waited < noLeaderInterval {
+		t.Fatalf("the update read the stream %s after the answer that JetStream has no leader, want the read after the wait of %s", waited, noLeaderInterval)
+	}
+	if len(js.sent) != 2 || js.sent[1].Description != "another build's" || js.sent[1].Replicas != 5 {
+		t.Fatalf("the update sent %+v, want a second send made from the read before it", js.sent)
+	}
+}
+
+func TestACreateWhoseReadOfTheStreamItFoundMeetsNoLeaderAnswersThat(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bucket = "envoy_create_meets_no_leader"
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatalf("make the bucket's stream with other settings: %v", err)
+	}
+	reads := &noLeaderFirstReads{JetStreamContext: js}
+	sent, err := createBucketStream(testwait.Context(t), conn, reads, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if sent || !NoLeader(err) {
+		t.Fatalf("the create whose read met 10008 = sent %t, %v; want that answer and no create on its way", sent, err)
+	}
+}
+
 type noLeaderFirstReads struct {
 	nats.JetStreamContext
-	// Atomic because a read the wait abandons at its limit runs on beside the next one.
 	reads atomic.Int32
 }
 
 func (r *noLeaderFirstReads) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
 	if r.reads.Add(1) == 1 {
-		return nil, &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeJetStreamNotAvailable, Description: "JetStream system temporarily unavailable"}
+		return nil, noLeaderError()
 	}
 	return servingStreamInfo(stream), nil
 }
@@ -149,8 +286,6 @@ func TestAWaitOnAStreamWhoseReadDrawsNoLeaderReadsItAgain(t *testing.T) {
 	t.Parallel()
 	for _, step := range []streamStep{afterCreate, afterRaise, afterOpen} {
 		reads := &noLeaderFirstReads{}
-		// Counted, so a read a loaded machine answers late is not abandoned at the first read
-		// limit and read again, which would fail the count.
 		if err := awaitStreamLeader(countedReads(t.Context()), slog.New(slog.DiscardHandler), reads, step, "KV_envoy_noleader_test"); err != nil {
 			t.Fatalf("after %s: the wait = %v, want nil once a read finds the stream's leader serving", step, err)
 		}
@@ -176,8 +311,8 @@ func TestNoLeaderReadsTheNoLeaderAnswerOfEitherClient(t *testing.T) {
 		{"no JetStream error", errors.New("nats: timeout"), false},
 		{"no error", nil, false},
 	} {
-		if got := noLeader(row.err); got != row.want {
-			t.Errorf("%s: noLeader(%v) = %t, want %t", row.name, row.err, got, row.want)
+		if got := NoLeader(row.err); got != row.want {
+			t.Errorf("%s: NoLeader(%v) = %t, want %t", row.name, row.err, got, row.want)
 		}
 	}
 }
@@ -202,7 +337,7 @@ func TestAStartWhoseMigrationPurgeMeetsNoLeaderRetriesIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add legacy consumer: %v", err)
 	}
-	client, err := startMeetingNoLeader(t, cluster, "purge", true, WithReplicas(1))
+	client, err := startMeetingNoLeader(t, cluster, "purge", WithReplicas(1))
 	if err != nil {
 		t.Fatalf("the start whose migration purge met 10008: %v", err)
 	}
@@ -219,9 +354,14 @@ func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	subject := createSubject(SessionBucket)
 	relay := testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), subject)
-	conn := testnats.Connect(t, relay.URL())
-	t.Cleanup(conn.Close)
-	js, err := jetStreamOn(conn, RequestTimeout)
+	logs := captureLogs()
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(logs.logger))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn := client.Connection()
+	js, err := jetStreamOn(conn, untilGiveUp(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,8 +371,6 @@ func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
 	const redirected = "test.create-answered-no-leader"
 	first := make(chan error, 1)
 	ctx := testnats.Context(t)
-	// The responder makes the redirected create itself before it answers 10008, so the call's
-	// own create lands although its answer says JetStream had no leader.
 	sub, err := responder.Subscribe(redirected, func(msg *nats.Msg) {
 		answer, requestErr := responder.RequestWithContext(ctx, subject, msg.Data)
 		if requestErr == nil {
@@ -264,5 +402,8 @@ func TestCreateMissingCopiedBucketMarksCreateAnsweredNoLeader(t *testing.T) {
 	}
 	if sends := relay.Sent(); sends != 2 {
 		t.Fatalf("creates sent = %d, want the redirected create and the retry", sends)
+	}
+	if answers := logs.recordsWithMsg(t, noLeaderWaitLine); len(answers) != 1 {
+		t.Fatalf("the create logged %q %d times, want once: the client read the 10008", noLeaderWaitLine, len(answers))
 	}
 }

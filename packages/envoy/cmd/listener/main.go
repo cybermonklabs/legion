@@ -1175,7 +1175,7 @@ func main() {
 	}
 	relayLog := newRelayLog(cfg.RelayLog, logger, process)
 	bindings := &bindEvidenceHolder{log: relayLog}
-	if at, err := client.StreamInfoTime(bus.Stream); err != nil {
+	if at, err := serverTimeAtStart(starting, client, start.clock); err != nil {
 		log.Fatalf("read the server's time at the listener's start: %v", err)
 	} else {
 		bindings.started(at)
@@ -1275,7 +1275,7 @@ func main() {
 	}
 	cacheReadyCancel()
 	if copiesEnabled {
-		epoch := &ciCopyEpoch{logger: logger}
+		epoch := &ciCopyEpoch{logger: logger, clock: start.clock}
 		if err := epoch.bind(starting, client.Conn); err != nil {
 			log.Fatalf("open the CI copy stream identity: %v", err)
 		}

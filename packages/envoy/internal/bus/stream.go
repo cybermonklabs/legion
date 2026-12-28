@@ -1337,9 +1337,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return info.Config.Subjects, nil
 	}
 	written := func(step string, write func() error) error {
-		_, err := sentAgain(ctx, logger, step, func() (struct{}, error) {
-			return struct{}{}, write()
-		})
+		_, err := sentAgainWhile(ctx, logger, step, NoLeader, func() (struct{}, error) { return struct{}{}, write() })
 		if err != nil && ctx.Err() != nil {
 			return fmt.Errorf("%s %s: %w", step, Stream, err)
 		}
@@ -1516,7 +1514,7 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
-	noLeaderLogged := false
+	var leaderless noLeaderAnswer
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1525,34 +1523,28 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
-		interval := bucketAppliedInterval
 		switch {
 		case !answered:
-			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
+			return result, leaderless.named(fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx)))
 		case overlapRefused(err):
 			overlaps++
-		case noLeader(err):
-			if !noLeaderLogged {
-				warnNoLeader(logger, name+" STREAM.UPDATE", err)
-			}
-			noLeaderLogged = true
-			interval = noLeaderInterval
+		case leaderless.drew(logger, name+" STREAM.UPDATE", err):
 		case !unanswered(err):
 			return result, err
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
+		if ended := pause(ctx, againAfter(err)); ended != nil {
+			return result, leaderless.named(fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended))
+		}
 		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
 		switch {
 		case readErr == nil && holds(again):
 			return result, nil
 		case readErr != nil:
-			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
+			return result, leaderless.named(fmt.Errorf("%w, and the read after it: %w", err, readErr))
 		case overlaps == overlapSends:
 			return result, err
-		}
-		if ended := pause(ctx, interval); ended != nil {
-			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
 		result.from = again
 	}
