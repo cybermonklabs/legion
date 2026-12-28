@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `roleReadSubject` builds the subject on which a service, a Legion daemon or a Dispatch, asks the
+  Envoy role service who holds a role: `envoy.roles.v1.read.<kind>.<identity>`.
+time: 2026-12-28T00:15:00Z
+custom:
+  Issue: INFRA-8526

@@ -231,6 +231,8 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	return published, r.noteRefusal(ctx, row, err)
 }
 
+// unreadEnd says that the send behind an answer is over while no session has its message: the side keeps the
+// message for the role's next session, or kept it and it ended unread. Nobody counts as told by such a send.
 func unreadEnd(taken notify.Published, published error) (outcome string, over bool) {
 	if ended := (*notify.EndedError)(nil); errors.As(published, &ended) {
 		return ended.Error(), true

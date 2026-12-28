@@ -231,6 +231,7 @@ type memStore struct {
 	writes     []string
 	failures   map[string]error
 	onPut      func(Claim)
+	// lostAnswer is the error of a PutClaim that the store has committed.
 	lostAnswer error
 	holds      map[Hold]claim.Token
 	left       map[string]bool
