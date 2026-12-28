@@ -68,7 +68,7 @@ A state is "stored" when the row of `check_states` of the check at the head hold
 
 A case reads the envelopes a write caused in a window that ends at the envelope of a later event of `ACME-1`: a comment the driver posts once it has read the state stored (the sentinel).
 A state event commits in the transaction that stores the state, so its id is below the sentinel's.
-The outbox sends an issue's events to the issue's topic family one at a time in id order (`planChains`' chain of `ownerTopicKey`, and `sendChains`, in `packages/envoy/internal/dispatch/outbox/batch.go`), so the state envelope comes before the sentinel's, whatever the timing.
+The outbox sends an issue's events to the issue's topic family in id order (`planChains`' chain of `ownerTopicKey` in `packages/envoy/internal/dispatch/outbox/plan_chains.go`, and `sendChains` in `batch.go` beside it), so the state envelope comes before the sentinel's, whatever the timing.
 The sentinel's envelope has 30 s to come; a window it does not end within them fails the case, since such a window shows nothing.
 "One envelope" of a check at a head is exactly one `check.state_changed` envelope in the window, of that check at that head: the schema reads its payload, which carries the state stored (its state, reason and roles, the pull requests `[70]` and the repository `acme/app`) and the head's set of checks, `k1` and `k2`; it names the system actor `dispatch-check-states`; and its event's seq in the issue's log, read from `events` by the event's id and carried by the envelope too, is the stored row's `event_seq`.
 "No envelope" is no `check.state_changed` envelope in the window.
