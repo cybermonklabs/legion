@@ -89,10 +89,13 @@ func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Cl
 	return send(t, client, request(t, row.method, ts.URL+path+row.query, strings.NewReader(row.body), headers))
 }
 
+// bucketIsolationBurst lets one address send each row once, and then sign in, approve and sign out.
+func bucketIsolationBurst() int { return len(bucketIsolationRows()) + 5 }
+
 func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 	t.Helper()
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 40}
+		d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: bucketIsolationBurst()}
 		d.IntrospectionLimit = &ratelimit.Limit{Every: time.Hour, Burst: 3}
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		d.APIAccounts[inCluster(reviewAccount)] = ciphertest.Caller(t, "access-review")
@@ -104,7 +107,7 @@ func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 
 func drainBucket(t *testing.T, ts *testServer, introspection bool, address string) {
 	t.Helper()
-	for range 41 {
+	for range bucketIsolationBurst() + 1 {
 		status, _, body := accountCall(t, ts, introspection, ts.uiToken, address)
 		if status == http.StatusTooManyRequests {
 			if decode[wireError](t, body).Code != "RATE_LIMITED" {
