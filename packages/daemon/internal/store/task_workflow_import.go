@@ -119,6 +119,7 @@ type LegacyTaskDelivery struct {
 	Entry                int64      `json:"entry"`
 	PhaseAssignmentEntry int64      `json:"phase_assignment_entry"`
 	Role                 string     `json:"role"`
+	Phase                string     `json:"phase"`
 	PlanTask             string     `json:"plan_task"`
 	NewsOnly             bool       `json:"news_only"`
 	CheckLook            int        `json:"check_look"`
@@ -420,7 +421,7 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 			}
 		}
 		if held.Run == "" && len(unknown) > 0 {
-			if len(unknown) != 1 || unknown[0].Generation != generation || c.Role != "" {
+			if len(unknown) != 1 || unknown[0].Generation != generation || c.Role != "" && !s.mergeLaunchInFlight(c, unknown[0]) {
 				return nil, fmt.Errorf("%w: session %s of %s has no exact binding or served entry for run %s (%d candidates)", ErrRetainedTaskInput, c.Session, issue, unknown[0].ID(issue), len(unknown))
 			}
 			held = LegacyTaskBinding{Run: unknown[0].ID(issue), Claim: c.Token, Number: c.Generation, Session: c.Session}
@@ -433,6 +434,25 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 		}
 	}
 	return live, nil
+}
+
+func (s LegacyTaskSource) mergeLaunchInFlight(c LegacyTaskClaim, run LegacyTaskRun) bool {
+	if c.Role != string(claim.RoleMerger) || run.Kind != "merge" || run.Role != c.Role {
+		return false
+	}
+	var inFlight []LegacyTaskDelivery
+	for _, d := range s.Deliveries {
+		if d.Claim == c.Token && d.ConfirmedAt == nil {
+			inFlight = append(inFlight, d)
+		}
+	}
+	if len(inFlight) != 1 {
+		return false
+	}
+	d := inFlight[0]
+	return d.ID != "" && !d.NewsOnly && d.CheckLook == 0 && d.RetroRun == 0 && d.QueuedAt != nil &&
+		d.Generation == 0 && d.Entry == 0 && d.PhaseAssignmentEntry == 0 && d.Phase == "merging" &&
+		(d.Role == "" || d.Role == c.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
