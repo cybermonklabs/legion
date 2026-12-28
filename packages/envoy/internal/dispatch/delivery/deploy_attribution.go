@@ -185,7 +185,7 @@ func (r *Reconcile) firstHoldingDeploy(
 			if err != nil {
 				return 0, passSpent, err
 			}
-			if refused.Refusal != "" {
+			if refused.Refusal != "" && candidate.commit == "" {
 				if refused.Refusal != RefusedCommitNotFound {
 					return 0, passUnanswered, nil
 				}
