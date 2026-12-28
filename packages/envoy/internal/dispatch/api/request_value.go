@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"mime"
 	"net/http"
 
@@ -21,7 +22,7 @@ func (s *server) withRequestValue(handler http.HandlerFunc) http.HandlerFunc {
 func (s *server) requestValue(r *http.Request) *routing.Request {
 	value := &routing.Request{
 		PathValue: r.PathValue, Headers: r.Header, Version: int(requestAPIVersion(r)),
-		Callers: s.requestCallers(r), ErrorWriter: s.writeHandlerError,
+		Callers: s.requestCallers(r), ErrorWriter: s.writeHandlerError, Problem: s.problemFor,
 	}
 	decoded, ok := decodedV2(r)
 	if !ok {
@@ -38,10 +39,11 @@ func (s *server) requestValue(r *http.Request) *routing.Request {
 	return value
 }
 
-// requestCallers resolves r's caller for a handler outside this package. Each refusal comes back as
-// the error whose answer the function of this package that writes it gives.
+// requestCallers resolves r's caller for a handler outside this package. A refusal that this
+// package's own form of the resolver writes comes back as an error, which the server's error writer
+// answers alike.
 func (s *server) requestCallers(r *http.Request) routing.Callers {
-	return routing.NewCallers(
+	callers := routing.NewCallers(
 		func() (any, bool, error) { return s.optionalActor(r) },
 		func(supplied any) (any, error) {
 			caller, human, ok := admittedCallerOf(r)
@@ -60,4 +62,20 @@ func (s *server) requestCallers(r *http.Request) routing.Callers {
 			return person, err
 		},
 	)
+	callers.Admitted = func() (any, bool, error) {
+		caller, human, ok := admittedCallerOf(r)
+		if !ok {
+			return nil, false, errNoAdmittedCaller
+		}
+		return caller, human, nil
+	}
+	callers.Principal = func(person string) (any, bool, bool, error) { return s.browserPrincipal(r, person) }
+	callers.Viewer = func(ctx context.Context) (any, error) {
+		caller, _, ok := admittedCallerOf(r)
+		if !ok {
+			return nil, errNoAdmittedCaller
+		}
+		return s.viewerAt(ctx, caller)
+	}
+	return callers
 }

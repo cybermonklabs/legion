@@ -61,11 +61,7 @@ func (next successor) whenNone(pattern string) successor {
 	return next
 }
 
-func testHookV2Pattern(pattern string) string {
-	rest := strings.TrimPrefix(pattern, "/api/v1")
-	rest = strings.Replace(rest, "/_test", "", 1)
-	return "/api/v2/_test" + rest
-}
+func testHookV2Pattern(pattern string) string { return routing.TestHookV2Path(pattern) }
 
 // ResourceKind is routing.ResourceKind: move 20261228030435-dispatch-route-policy put the declaration there.
 //
