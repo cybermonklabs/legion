@@ -75,8 +75,7 @@ func sweepDelete(what, table, key, expired string) sweepStatement {
 		match = "(" + key + ")"
 	}
 	return sweepStatement{what, fmt.Sprintf(`delete from %[1]s where %[2]s in (select %[3]s from %[1]s
-		where %[4]s order by expires_at limit $1)
-		and %[4]s`, table, match, key, expired)}
+		where %[4]s order by expires_at limit $1)`, table, match, key, expired)}
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
