@@ -96,8 +96,9 @@
     ],
     "paths": [
       "plugins/pi-dispatch/",
-      "packages/pi-shared/",
+      "packages/dispatch-client/",
       "packages/envoy-client/",
+      "packages/pi-shared/",
       "packages/contracts/",
       "packages/cipher-client/",
       "skills/asking-well/",
@@ -318,13 +319,13 @@
     "content_decision": true,
     "patch_paths": [
       "skills/agent-secrets/",
-      "scripts/cipher-pack-skills.sh",
+      "scripts/fronted-pack-skills.sh",
       "scripts/plugin-skills.ts"
     ],
     "paths": [
       "plugins/claude-code-cipher/",
       "skills/agent-secrets/",
-      "scripts/cipher-pack-skills.sh",
+      "scripts/fronted-pack-skills.sh",
       "scripts/plugin-skills.ts"
     ]
   },
@@ -333,13 +334,13 @@
     "content_decision": true,
     "patch_paths": [
       "skills/agent-secrets/",
-      "scripts/cipher-pack-skills.sh",
+      "scripts/fronted-pack-skills.sh",
       "scripts/plugin-skills.ts"
     ],
     "paths": [
       "plugins/codex-cipher/",
       "skills/agent-secrets/",
-      "scripts/cipher-pack-skills.sh",
+      "scripts/fronted-pack-skills.sh",
       "scripts/plugin-skills.ts"
     ]
   },
