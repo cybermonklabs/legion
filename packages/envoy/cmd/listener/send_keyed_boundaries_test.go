@@ -324,7 +324,7 @@ func TestALateForwardStoredCopyMismatchKeepsItsDiagnosticServerSide(t *testing.T
 					w: response, record: record, d: rig.deps, ctx: t.Context(), item: item,
 					role: role, holder: holder, shown: shown, arrived: time.Now(), attempts: 1,
 				}
-				forwarded := send.forwarded()
+				forwarded := send.forwardedTo(holder)
 				earlier := newEnvelope("agent", item.Topic, payload)
 				earlier.SourceSession = "ses_stored_copy_late_earlier_sender"
 				earlier.DedupeKey = roleForwardDedupePrefix + storedKey
