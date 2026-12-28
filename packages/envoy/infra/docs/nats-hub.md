@@ -1213,8 +1213,9 @@ this test decides is checked by a reviewer.
   well as forward.
   It edits the nats-server of `packages/envoy/go.mod`, `packages/daemon/go.mod` and `packages/envoy/infra/go.mod`, and the `go.mod` and `go.sum` files that `go work sync` changes; `testnats.HubImage`; and `testnats.Image`.
   `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
-  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds the server in the `ci_nats_hub` pull to them.
-  `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this repository builds to the release and commit that all three modules link.
+  `TestTheHubImageAnnouncesTheReplacedRelease` (the same package) holds `testnats.HubImage` to the release and commit that `packages/envoy/go.mod` links, and `TestTheHubHoldsTheAdmittedUsersCappedExpiry` (`packages/envoy/internal/cipher/natscallout`) holds that image's server to them.
+  Both run the image that the tree builds (`//bazel/images/nats-hub`), so they need no published image.
+  `//bazel/images/nats-hub:nats_hub_image_test` holds that image to the release and commit that all three modules link, and `testnats.HubImage` to the digest of its index.
   No test holds `testnats.Image` to the module's release, so the moving pull request's reviewer checks that one.
   The fault cases need no edit for the release: their backstop
   holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
@@ -1250,8 +1251,12 @@ this test decides is checked by a reviewer.
 - A move to a later cut of the same base release. The release line's pull request that moves the
   module's `replace` to the cut moves with it the stamp's value (`NATS_SERVER_GIT_COMMIT` in
   `bazel/go/nats_server_stamp.bzl`, the one value the repository's Go build stamps as the linked
-  nats-server's `gitCommit`) and `testnats.HubImage` with its `ci_nats_hub` pull and loader tag
-  (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  nats-server's `gitCommit`), the image's server and revision label
+  (`nats_hub_server_linux_*` in `bazel/archives.MODULE.bazel`, `bazel/images/nats-hub/BUILD.bazel`)
+  and `testnats.HubImage`, which takes the digest of the index that the tree then builds:
+  `nats_hub_image_test` prints it. `main` publishes that index after the merge, and refuses one that
+  `testnats.HubImage` does not name. Until it is published, a script that pulls the image
+  (`scripts/e2e/lib/nats-image.sh`) fails with "not found", and the hub's pin cannot move to it.
   While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
