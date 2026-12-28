@@ -1,40 +1,14 @@
 kind: Fixed
 body: |-
-  `merge-bot-check verdict-time` holds every decision of the day to the label its verdict needs, as
-  INFRA-7964's `c-verdict-time` states. A decision that found `merge-window:held` in need of repair,
-  such as after another writer's label-only change, now needs a label write by App 5341240, even
-  when its verdict did not change; before, only a changed verdict was checked, so an unrepaired
-  label passed. GitHub gives a label event's time only to the second and lists the events of a
-  second in order, so a write is after a decision only where its GitHub second starts at or after the
-  decision. Dispatch journals a write after GitHub answers it, so a journalled time only puts the
-  write before a later decision, never after one. A decision comes after its own label event, but the
-  journal names only that event's verb and a webhook time, so the event can be any label event, of
-  any label, that the timing join accepts for the row: same verb and head, within 2 seconds, on any
-  day. The decision now comes after only the events GitHub lists no later than its rows' events in
-  every distinct assignment of them; before, it came after the first events of the row's verb and
-  exact second, so another label's event, or a second's skew, could stand for a `merge-window:held`
-  event and hide a missing write. A write that GitHub lists before a decision's own label event no
-  longer repairs that decision. These orders leave each decision one or more places among the label
-  events. A decision is met in a place where the label already matches it, or where a write of the
-  needed kind by App 5341240 follows that place before the pull request's next decision that wants
-  the other state, is in a gap in another pull request's facts, or is on another head. It passes when
-  met in every place, fails when met in none, and reads UNKNOWN otherwise; before, any later write
-  answered every decision before it, however late. One write can meet several decisions, and a later
-  decision whose head is not read can close the window. The check reads GitHub first and then
-  Dispatch's decisions and label writes of the day before, the day and the day after, the decisions
-  by their event's time. Every decision it reads takes its place among the label events, closes
-  windows and ends gaps, even when decided after the day after, though only the day's decisions are
-  judged; before, a decision after midnight was left out or could not use its own label event, so a
-  write after it could meet an earlier decision, and a decision still pending when Dispatch was read
-  before GitHub could hide one. A place that only a write after the day after can meet reads
-  UNKNOWN, as the check reads no decision whose event came then.
-  A label event with no label name can be the held label's and now leaves the decision it can affect
-  UNKNOWN; before, it was left out. A day on which the labels route answers with no write is checked
-  too; before, it passed with no look at the timeline. An `unread` decision before its
-  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label
-  until the pull request's next decision or that `peer_read_until`: before, the check demanded its
-  removal; now a write of App 5341240 that GitHub shows inside the gap fails, even where another
-  write in the gap cannot be ordered, and one at or after the `peer_read_until` is outside it.
+  `merge-bot-check verdict-time` checks the held label for each decision whose source event is in
+  the day, including unchanged verdicts. It checks the label state at the decision or a repair by
+  GitHub App 5341240 before a later decision closes the window. It gives UNKNOWN when the label
+  events and Dispatch journal allow both a met and a missed decision. This includes a repair that
+  could have landed after a decision missing from the journal and a pre-gap request that could
+  have landed during a peer-read gap. The output names the clock skew assumptions and counts the
+  definite label verdicts that depend on them.
+  Live runs collect up to eight pull requests concurrently and retry the same page after a
+  GitHub rate limit.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964
