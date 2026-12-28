@@ -62,13 +62,19 @@ daemon_go_results() {
   ' "$log"
 }
 
+# daemon_go_batch_program is the batcher. It writes each batch as one line, a JSON object with one key,
+# daemon_go_batch, whose value is the list of the batch's lines: an event as its JSON object, any other line as
+# a JSON string. The key marks a batch for every reader (scripts/e2e/docs/daemon-go-job.md); no other line that
+# reaches stdout has it.
 daemon_go_batch_program='
 import json, os, select, signal, sys, time
 
+head, tail = b"{\"daemon_go_batch\":[", b"]}"
 line_max = 16383
 limit, window = min(int(sys.argv[1]), line_max + 1), float(sys.argv[2])
 source, out = sys.stdin.fileno(), sys.stdout.buffer
-batch, size, opened, pending, stopping = [], 2, None, b"", False
+frame = len(head) + len(tail)
+batch, size, opened, pending, stopping = [], frame, None, b"", False
 wake, woken = os.pipe()
 os.set_blocking(wake, False)
 os.set_blocking(woken, False)
@@ -86,8 +92,8 @@ def write(data):
 def flush():
     global batch, size, opened
     if batch:
-        write(b"[" + b",".join(batch) + b"]\n")
-    batch, size, opened = [], 2, None
+        write(head + b",".join(batch) + tail + b"\n")
+    batch, size, opened = [], frame, None
 
 def add(raw, newline=b"\n"):
     global size, opened
@@ -97,7 +103,7 @@ def add(raw, newline=b"\n"):
     except ValueError:
         event = False
     item = text.encode() if event else json.dumps(text).encode()
-    if len(item) + 2 > line_max:
+    if len(item) + frame > line_max:
         flush()
         write(raw + newline)
         return
@@ -166,10 +172,11 @@ daemon_go_stop() {
 # daemon_go_run_tests LOG ERR COMMAND... runs COMMAND, appends its stdout to LOG and its stderr to ERR, writes its
 # stdout to this shell's stdout in batches, and sets status to its exit status. The shell owns the three pipes,
 # so no stage blocks on an open, and a stage that cannot start closes its ends as it exits. The batcher says it
-# is ready only once it handles TERM, INT and HUP, and COMMAND starts only then. On one of those signals, the
-# runner stops COMMAND, has the batcher flush at once and after each read, waits until tee and the batcher have
-# written every line, and then raises the signal again. The runner sets no trap of its own for these signals,
-# so this function leaves them at their defaults when it returns.
+# is ready only once it handles TERM, INT and HUP, and COMMAND starts only then. A batcher that ends without
+# saying so leaves tee to write each line to stdout as it is, as before batching, with one warning. On one of
+# those signals, the runner stops COMMAND, has the batcher flush at once and after each read, waits until tee
+# and the batcher have written every line, and then raises the signal again. The runner sets no trap of its own
+# for these signals, so this function leaves them at their defaults when it returns.
 daemon_go_run_tests() {
   local log=$1 err=$2 pipes made=0 ready='' batcher teer='' tee_status=0 batch_status=0
   local events_r events_w batches_r batches_w ready_r ready_w
@@ -192,7 +199,17 @@ daemon_go_run_tests() {
   exec {batches_r}<&- {ready_w}>&-
   until read -r -n 1 -u "$ready_r" ready || [ "$?" -le 128 ]; do :; done
   exec {ready_r}<&-
-  [ -z "$ready" ] || daemon_go_batcher=$batcher
+  if [ "$ready" = r ]; then
+    daemon_go_batcher=$batcher
+  else
+    exec {batches_w}>&-
+    daemon_go_wait "$batcher" || batch_status=$?
+    batcher=''
+    exec {batches_w}>&1
+    [ -n "$daemon_go_stopped" ] ||
+      echo "the step's batcher did not start (exit $batch_status): its stdout gets each line of $log unbatched" >&2
+    batch_status=0
+  fi
   if [ -z "$daemon_go_stopped" ]; then
     (trap '' TERM INT HUP; exec tee -a -p "$log" <&"$events_r" >&"$batches_w" {events_r}<&- {events_w}>&- {batches_w}>&-) &
     teer=$!
@@ -204,7 +221,7 @@ daemon_go_run_tests() {
   if [ -n "$daemon_go_producer" ]; then daemon_go_wait "$daemon_go_producer" || status=$?; fi
   daemon_go_producer=''
   [ -z "$teer" ] || daemon_go_wait "$teer" || tee_status=$?
-  daemon_go_wait "$batcher" || batch_status=$?
+  [ -z "$batcher" ] || daemon_go_wait "$batcher" || batch_status=$?
   daemon_go_batcher=''
   trap - TERM INT HUP
   [ "$tee_status" -eq 0 ] || echo "step could not write its log: $log" >&2
