@@ -6,7 +6,7 @@ import { withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   type ColumnAlignment,
-  cellPositions,
+  cellAt,
   columnAlignmentOf,
   copySelection,
   DOM_GLOBALS,
@@ -52,13 +52,6 @@ function findText(view: EditorView, quote: string): { from: number; to: number }
   });
   if (found === undefined) throw new Error(`the document holds no ${JSON.stringify(quote)}`);
   return found;
-}
-
-function cellAt(view: EditorView, text: string): number {
-  const cell = cellPositions(view).find((candidate) => candidate.text === text);
-  if (cell === undefined)
-    throw new Error(`the table holds no cell reading ${JSON.stringify(text)}`);
-  return cell.pos;
 }
 
 function selectTarget(view: EditorView, target: PasteTarget): void {

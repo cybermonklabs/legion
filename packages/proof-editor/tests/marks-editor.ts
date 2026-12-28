@@ -1,4 +1,5 @@
-import { undoDepth } from "@milkdown/kit/prose/history";
+import { redoDepth, undoDepth } from "@milkdown/kit/prose/history";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorProps, EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
@@ -17,8 +18,13 @@ const KEYS = {
   "Mod-Shift-z": { key: "Z", keyCode: 90, ctrlKey: true, shiftKey: true },
   "Mod-Shift-z with Caps Lock": { key: "z", keyCode: 90, ctrlKey: true, shiftKey: true },
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
+  "Mod-a": { key: "a", keyCode: 65, ctrlKey: true, shiftKey: false },
+  "Mod-b": { key: "b", keyCode: 66, ctrlKey: true, shiftKey: false },
+  "Mod-i": { key: "i", keyCode: 73, ctrlKey: true, shiftKey: false },
+  "Mod-e": { key: "e", keyCode: 69, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  "Shift-Enter": { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: true },
   Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
   "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
   ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
@@ -27,6 +33,8 @@ const KEYS = {
   "Shift-ArrowUp": { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: true },
   "Shift-ArrowRight": { key: "ArrowRight", keyCode: 39, ctrlKey: false, shiftKey: true },
 } as const;
+
+export type Chord = keyof typeof KEYS;
 
 export function press(view: EditorView, key: string, held: KeyboardEventInit): boolean {
   const event = new window.KeyboardEvent("keydown", {
@@ -50,7 +58,7 @@ export function press(view: EditorView, key: string, held: KeyboardEventInit): b
   });
 }
 
-export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
+export function keyEvent(chord: Chord): KeyboardEvent {
   return new window.KeyboardEvent("keydown", {
     bubbles: true,
     cancelable: true,
@@ -58,10 +66,23 @@ export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
   });
 }
 
-export function pressKey(view: EditorView, chord: keyof typeof KEYS): KeyboardEvent {
+export function pressKey(view: EditorView, chord: Chord): KeyboardEvent {
   const event = keyEvent(chord);
   withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
   return event;
+}
+
+export function typeKeys(view: EditorView, text: string, time?: number): void {
+  for (const character of text) {
+    const { from, to } = view.state.selection;
+    const insert = () => {
+      const tr = view.state.tr.insertText(character, from, to);
+      return time === undefined ? tr : tr.setTime(time);
+    };
+    if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, character, insert))) {
+      view.dispatch(insert());
+    }
+  }
 }
 
 export function typeText(
@@ -77,11 +98,26 @@ export function typeText(
   if (!handled) view.dispatch(deflt());
 }
 
+export function texts(doc: ProseMirrorNode): string[] {
+  const out: string[] = [];
+  doc.descendants((node) => {
+    if (!node.isTextblock) return true;
+    out.push(node.textContent);
+    return false;
+  });
+  return out;
+}
+
+export async function microtasks(): Promise<void> {
+  for (let round = 0; round < 3; round += 1) await Promise.resolve();
+}
+
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;
-  press(chord: keyof typeof KEYS): void;
+  press(chord: Chord): void;
   depths(): { history: number; yjs: number };
+  redoDepths(): { history: number; yjs: number };
   readonly ydoc: Y.Doc;
 }
 
@@ -114,6 +150,10 @@ export async function withMarksEditor(
         depths: () => ({
           history: undoDepth(view.state),
           yjs: yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length ?? -1,
+        }),
+        redoDepths: () => ({
+          history: redoDepth(view.state),
+          yjs: yUndoPluginKey.getState(view.state)?.undoManager.redoStack.length ?? -1,
         }),
         handle,
         press: (chord) => {

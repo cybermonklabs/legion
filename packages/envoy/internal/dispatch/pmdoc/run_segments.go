@@ -64,6 +64,7 @@ type runSegments struct {
 	at                           []int
 	fused                        []bool
 	broken                       bool
+	baseEmails, moved            bool
 	groups                       []int
 	groupLabels, groupSignatures [][]string
 	readings                     []segmentReading
@@ -82,6 +83,7 @@ var segmentSeeds = [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()}
 
 type segmentReading struct {
 	depth   int
+	moved   bool
 	written []byte
 	cuts    []int
 }
@@ -92,7 +94,7 @@ type segmentRow struct {
 	fused    []int
 }
 
-func newRunSegments(nodes []*Node, prefix string) *runSegments {
+func newRunSegments(nodes []*Node, prefix string, baseEmails bool) *runSegments {
 	cuts := runCutsOf(nodes)
 	if len(cuts) == 0 {
 		return nil
@@ -101,6 +103,7 @@ func newRunSegments(nodes []*Node, prefix string) *runSegments {
 		nodes:        nodes,
 		prefix:       prefix,
 		cuts:         cuts,
+		baseEmails:   baseEmails,
 		fused:        make([]bool, len(cuts)+1),
 		groups:       []int{0},
 		readingOf:    map[segmentKey]int{},
@@ -254,15 +257,15 @@ func (s *runSegments) groupKey(group int, written []byte) (key segmentKey, start
 	return digest(group, inner, s.from+start, written[start:end]), start, end, inner
 }
 
-func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha256.Size]byte]int) int {
+func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha256.Size]byte]runReads) runReads {
 	if s.broken || len(s.at) != len(s.cuts) {
 		s.broken = true
-		return readBackReaderCount
+		return runReads{count: readBackReaderCount}
 	}
 	for _, at := range s.at {
 		if written[at-s.from] != ' ' {
 			s.broken = true
-			return readBackReaderCount
+			return runReads{count: readBackReaderCount}
 		}
 	}
 	row := segmentRow{spelling: spelling, readings: make([]int, len(s.groups))}
@@ -273,20 +276,22 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 			}
 		}
 	}
-	least := readBackReaderCount
+	least := runReads{count: readBackReaderCount}
 	for group := range s.groups {
 		key, start, end, inner := s.groupKey(group, written)
 		index, seen := s.readingOf[key]
 		if !seen {
-			depth, read := 0, false
+			var reads runReads
+			read := false
 			if s.readWhole() {
-				depth, read = whole[sha256.Sum256(written)]
+				reads, read = whole[sha256.Sum256(written)]
 			}
 			if !read {
-				depth = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group])
+				reads = readsBackUnder(written[start:end], s.prefix, s.groupLabels[group], s.groupSignatures[group], s.baseEmails)
 			}
-			reading := segmentReading{depth: depth}
-			if depth < readBackReaderCount {
+			s.moved = s.moved || reads.moved
+			reading := segmentReading{depth: reads.count, moved: reads.moved}
+			if reads.count < readBackReaderCount {
 				reading.written = append([]byte(nil), written[start:end]...)
 				reading.cuts = make([]int, len(inner))
 				for cut, at := range inner {
@@ -298,13 +303,14 @@ func (s *runSegments) read(written []byte, spelling runSpelling, whole map[[sha2
 			s.readingOf[key] = index
 		}
 		row.readings[group] = index
-		least = min(least, s.readings[index].depth)
+		least.count = min(least.count, s.readings[index].depth)
+		least.moved = least.moved || s.readings[index].moved
 	}
 	s.rows = append(s.rows, row)
 	return least
 }
 
-func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]int) bool {
+func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContext, labels, signature []string, whole map[[sha256.Size]byte]runReads) bool {
 	floor := crossingEscapes(s.nodes)
 	rows := s.rows
 	if floor == delimitersAsRuled && !s.broken {
@@ -357,18 +363,19 @@ func (r *renderer) spellBySegment(s *runSegments, from int, context inlineContex
 		return false
 	}
 	written := r.b.Bytes()[from:]
-	depth, read := whole[sha256.Sum256(written)]
+	reads, read := whole[sha256.Sum256(written)]
 	if !read && s.readWhole() && len(s.at) == len(s.cuts) {
 		key, _, _, _ := s.groupKey(0, written)
 		var index int
 		if index, read = s.readingOf[key]; read {
-			depth = s.readings[index].depth
+			reads = runReads{count: s.readings[index].depth, moved: s.readings[index].moved}
 		}
 	}
 	if !read {
-		depth = readsBackUnder(written, s.prefix, labels, signature)
+		reads = readsBackUnder(written, s.prefix, labels, signature, s.baseEmails)
+		s.moved = s.moved || reads.moved
 	}
-	return depth > 0
+	return reads.count > 0
 }
 
 func earliestDeepest(rows []segmentRow, floor delimiterEscapes, first, last int, depth func(segmentRow) int) (best, deepest int) {
@@ -410,9 +417,10 @@ func (s *runSegments) segmentDepth(reading segmentReading, first, last, segment 
 		nodes = s.nodesOf(segment, segment+1)
 		s.segmentNodes[segment] = nodes
 	}
-	depth := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes))
-	s.segmentReads[key] = depth
-	return depth
+	reads := readsBackUnder(written, s.prefix, referencedLabels(nodes), inlineSignature(nodes), s.baseEmails)
+	s.moved = s.moved || reads.moved
+	s.segmentReads[key] = reads.count
+	return reads.count
 }
 
 func crossingEscapes(nodes []*Node) delimiterEscapes {

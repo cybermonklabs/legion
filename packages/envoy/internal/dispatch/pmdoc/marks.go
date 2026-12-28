@@ -59,22 +59,22 @@ func sameWrittenMarks(left, right []Mark) bool {
 		return false
 	}
 	for index, mark := range left {
-		other := right[index]
-		if mark.Type != other.Type {
+		if !sameWrittenMark(mark, right[index]) {
 			return false
-		}
-		switch mark.Type {
-		case "strong", "emphasis":
-			if !sameAttrMap(mark.Attrs.carried, other.Attrs.carried, func(name string) bool { return name == "marker" }, sameCarriedValue) {
-				return false
-			}
-		default:
-			if !markAttrsEqual(mark.Attrs, other.Attrs) {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func sameWrittenMark(mark, other Mark) bool {
+	if mark.Type != other.Type {
+		return false
+	}
+	switch mark.Type {
+	case "strong", "emphasis":
+		return sameAttrMap(mark.Attrs.carried, other.Attrs.carried, func(name string) bool { return name == "marker" }, sameCarriedValue)
+	}
+	return markAttrsEqual(mark.Attrs, other.Attrs)
 }
 
 var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": true, "dispatchAsk": true}

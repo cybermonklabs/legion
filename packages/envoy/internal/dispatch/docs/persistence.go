@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -313,12 +314,16 @@ func ceilingOf(ceiling int64, recovering bool) *int64 {
 	return &ceiling
 }
 
-func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *model.Actor) error {
+func clearSettlementPending(ctx context.Context, tx pgx.Tx, room string, kept *model.Actor, links []liveRepairLink) error {
 	encoded, err := encodeActor(kept)
 	if err != nil {
 		return fmt.Errorf("encode the closed issue's document's edit source: %w", err)
 	}
-	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded)
+	repaired, err := encodeLiveRepairLinks(links)
+	if err != nil {
+		return err
+	}
+	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingStatement, room, encoded, repaired)
 }
 
 const clearSettlementPendingStatement = `
@@ -329,12 +334,87 @@ const clearSettlementPendingStatement = `
 		insert into doc_closed_edit_sources (artifact_id, last_actor)
 		select pending.artifact_id, $2::jsonb from pending where $2::jsonb is not null
 		on conflict (artifact_id) do update set last_actor = excluded.last_actor
+	), forgotten as (
+		delete from doc_closed_edit_sources
+		where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)
+	), repaired as (
+		insert into doc_live_repair_links (artifact_id, links)
+		select pending.artifact_id, $3::jsonb from pending where $3::jsonb is not null
+		on conflict (artifact_id) do update set links = excluded.links
 	)
-	delete from doc_closed_edit_sources
+	delete from doc_live_repair_links
+	where artifact_id = $1::uuid and $3::jsonb is null and exists (select 1 from pending)`
+
+func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string, links []liveRepairLink) error {
+	repaired, err := encodeLiveRepairLinks(links)
+	if err != nil {
+		return err
+	}
+	return writeExec(ctx, tx, "clear the document's pending settlement", clearSettlementPendingRowStatement, room, repaired)
+}
+
+const clearSettlementPendingRowStatement = `
+	with pending as (
+		delete from doc_settlements_pending where artifact_id = $1::uuid
+		returning artifact_id
+	), repaired as (
+		insert into doc_live_repair_links (artifact_id, links)
+		select pending.artifact_id, $2::jsonb from pending where $2::jsonb is not null
+		on conflict (artifact_id) do update set links = excluded.links
+	)
+	delete from doc_live_repair_links
 	where artifact_id = $1::uuid and $2::jsonb is null and exists (select 1 from pending)`
 
-func clearSettlementPendingRow(ctx context.Context, tx pgx.Tx, room string) error {
-	return writeExec(ctx, tx, "clear the document's pending settlement", `delete from doc_settlements_pending where artifact_id = $1::uuid`, room)
+type liveRepairLink struct {
+	BlockID string `json:"block_id"`
+	Text    string `json:"text"`
+	Target  string `json:"target"`
+}
+
+func encodeLiveRepairLinks(links []liveRepairLink) (any, error) {
+	if len(links) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(links)
+	if err != nil {
+		return nil, fmt.Errorf("encode the document's live repair links: %w", err)
+	}
+	return string(encoded), nil
+}
+
+func readLiveRepairLinks(ctx context.Context, q store.Queryer, room string) ([]liveRepairLink, error) {
+	var encoded []byte
+	err := q.QueryRow(ctx, `select links from doc_live_repair_links where artifact_id = $1::uuid`, room).Scan(&encoded)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the document's live repair links: %w", err)
+	}
+	var links []liveRepairLink
+	if err := json.Unmarshal(encoded, &links); err != nil {
+		return nil, fmt.Errorf("decode the document's live repair links: %w", err)
+	}
+	return links, nil
+}
+
+func dropLiveRepairLinks(ctx context.Context, tx pgx.Tx, room string, blocks []string) error {
+	return writeExec(ctx, tx, "drop the live repair links of the blocks a write changed", `
+		with remaining as (
+			select r.artifact_id, coalesce(jsonb_agg(link) filter (where not (link->>'block_id' = any($2::text[]))), '[]'::jsonb) as links
+			from doc_live_repair_links r cross join lateral jsonb_array_elements(r.links) link
+			where r.artifact_id = $1::uuid
+			group by r.artifact_id
+		), kept as (
+			update doc_live_repair_links r set links = remaining.links from remaining
+			where r.artifact_id = remaining.artifact_id and jsonb_array_length(remaining.links) > 0 and remaining.links <> r.links
+		)
+		delete from doc_live_repair_links r using remaining
+		where r.artifact_id = remaining.artifact_id and jsonb_array_length(remaining.links) = 0`, room, blocks)
+}
+
+func forgetLiveRepairLinks(ctx context.Context, tx pgx.Tx, room string) error {
+	return writeExec(ctx, tx, "forget the document's live repair links", `delete from doc_live_repair_links where artifact_id = $1::uuid`, room)
 }
 
 func settlementPending(ctx context.Context, q store.Queryer, room string) (bool, error) {

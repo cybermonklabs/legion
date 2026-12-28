@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type skip struct {
@@ -90,41 +91,41 @@ func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 
+func readsBackAsWritten(doc, back *Node) bool {
+	return readDifference(asWritten(doc), back, skip{}) == ""
+}
+
 func NewMisread(before, after *Node) (string, error) {
-	found, err := newMisread(before, after, maxSpanCells)
+	found, err := newMisread(staleMisreadsOf(before, maxSpanCells), after, maxSpanCells)
 	return found.reason, err
 }
 
-func newMisread(before, after *Node, spanCells int) (misread, error) {
+func newMisread(before func() (staleMisreads, error), after *Node, spanCells int) (misread, error) {
 	backAfter, err := readBack(after, spanCells)
 	if err != nil && !errors.Is(err, ErrSchema) {
 		return misread{}, err
 	}
+	return misreadSince(after, backAfter, err, before)
+}
+
+func misreadSince(after, backAfter *Node, refused error, before func() (staleMisreads, error)) (misread, error) {
 	written := asWritten(after)
-	if err == nil && readDifference(written, backAfter, skip{}) == "" {
+	if refused == nil && readDifference(written, backAfter, skip{}) == "" {
 		return misread{}, nil
 	}
-	backBefore, beforeErr := readBack(before, spanCells)
-	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
-		return misread{}, beforeErr
-	}
-	if errors.Is(beforeErr, ErrTablePadding) {
-		return refusedMisread(beforeErr), nil
-	}
-	if beforeErr != nil {
+	stale, err := before()
+	switch {
+	case err != nil:
+		return misread{}, err
+	case stale.verdict.reason != "":
+		return stale.verdict, nil
+	case stale.unread:
 		return misread{}, nil
+	case refused != nil:
+		return refusedMisread(refused), nil
 	}
-	if err != nil {
-		return refusedMisread(err), nil
-	}
-	previous := asWritten(before)
-	drift := skip{names: attributeDrift(previous, backBefore)}
-	known := map[sameMisread]bool{}
-	for _, stale := range misreads(previous, backBefore, drift) {
-		known[sameMisread{stale.id, stale.differs}] = true
-	}
-	for _, found := range misreads(written, backAfter, drift) {
-		if found.id == "" || !known[sameMisread{found.id, found.differs}] {
+	for _, found := range misreads(written, backAfter, stale.drift) {
+		if found.id == "" || !stale.known[sameMisread{found.id, found.differs}] {
 			return found, nil
 		}
 	}
@@ -133,6 +134,37 @@ func newMisread(before, after *Node, spanCells int) (misread, error) {
 
 func refusedMisread(refused error) misread {
 	return misread{kind: RefusalClass(refused), reason: refused.Error()}
+}
+
+type staleMisreads struct {
+	verdict misread
+	unread  bool
+	drift   skip
+	known   map[sameMisread]bool
+}
+
+func staleMisreadsOf(before *Node, spanCells int) func() (staleMisreads, error) {
+	return sync.OnceValues(func() (staleMisreads, error) {
+		backBefore, err := readBack(before, spanCells)
+		switch {
+		case err != nil && !errors.Is(err, ErrSchema):
+			return staleMisreads{}, err
+		case errors.Is(err, ErrTablePadding):
+			return staleMisreads{verdict: refusedMisread(err)}, nil
+		case err != nil:
+			return staleMisreads{unread: true}, nil
+		}
+		return staleMisreadsFrom(before, backBefore), nil
+	})
+}
+
+func staleMisreadsFrom(before, backBefore *Node) staleMisreads {
+	previous := asWritten(before)
+	stale := staleMisreads{drift: skip{names: attributeDrift(previous, backBefore)}, known: map[sameMisread]bool{}}
+	for _, found := range misreads(previous, backBefore, stale.drift) {
+		stale.known[sameMisread{found.id, found.differs}] = true
+	}
+	return stale
 }
 
 func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused error, err error) {
@@ -149,14 +181,14 @@ func documentMisread(doc *Node) (read WrittenReadBack, found misread, refused er
 
 type sameMisread struct{ id, differs string }
 
+func RefuseMisreadWrite(before, after *Node) error {
+	misread, err := newMisread(staleMisreadsOf(before, 0), after, 0)
+	return refuseMisread(misread, nil, err)
+}
+
 func RefuseMisreadDocument(doc *Node) error {
 	_, misread, refused, err := documentMisread(doc)
 	return refuseMisread(misread, refused, err)
-}
-
-func RefuseMisreadWrite(before, after *Node) error {
-	misread, err := newMisread(before, after, 0)
-	return refuseMisread(misread, nil, err)
 }
 
 var ErrRenderingRefused = errors.New("the markdown the document would be stored as cannot be read back")
@@ -253,8 +285,16 @@ func selfDifference(want, got *Node, ignore skip) ownDifference {
 	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
 	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
 		wanted, read := TextContent(want), TextContent(got)
-		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
-		own.textDiffers = differingSpan(wanted, read)
+		marks := ""
+		if wanted == read {
+			marks = markDifference(want.Children, got.Children)
+		}
+		if marks != "" {
+			own.text, own.textDiffers = blockName(want.Type)+" reads back "+marks, marks
+		} else {
+			own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
+			own.textDiffers = differingSpan(wanted, read)
+		}
 	}
 	return own
 }
@@ -270,6 +310,95 @@ func differingSpan(wanted, read string) string {
 		suffix++
 	}
 	return fmt.Sprintf("%q as %q", string(w[prefix:len(w)-suffix]), string(r[prefix:len(r)-suffix]))
+}
+
+func markDifference(want, got []*Node) string {
+	i, wantEnd := nextTextNode(want, 0, 0)
+	j, gotEnd := nextTextNode(got, 0, 0)
+	for i < len(want) && j < len(got) {
+		gained, gains := firstMarkOutside(got[j].Marks, want[i].Marks)
+		lost, loses := firstMarkOutside(want[i].Marks, got[j].Marks)
+		switch {
+		case gains && loses && gained.Type == "link" && lost.Type == "link":
+			return fmt.Sprintf("linking %q to %s, not %s", markedRun(got, j, gained), namedLinkTarget(gained), namedLinkTarget(lost))
+		case gains && (!loses || renderMarkRank(gained.Type) <= renderMarkRank(lost.Type)):
+			return fmt.Sprintf("with %s on %q", markNoun(gained.Type, true), markedRun(got, j, gained))
+		case loses:
+			return fmt.Sprintf("without %s on %q", markNoun(lost.Type, false), markedRun(want, i, lost))
+		}
+		end := min(wantEnd, gotEnd)
+		if wantEnd == end {
+			i, wantEnd = nextTextNode(want, i+1, wantEnd)
+		}
+		if gotEnd == end {
+			j, gotEnd = nextTextNode(got, j+1, gotEnd)
+		}
+	}
+	return ""
+}
+
+func nextTextNode(nodes []*Node, index, from int) (int, int) {
+	for ; index < len(nodes); index++ {
+		if length := len(TextContent(nodes[index])); length > 0 {
+			return index, from + length
+		}
+	}
+	return index, from
+}
+
+func firstMarkOutside(marks, others []Mark) (Mark, bool) {
+	first, found := Mark{}, false
+	for _, mark := range marks {
+		if !holdsWrittenMark(others, mark) && (!found || renderMarkRank(mark.Type) < renderMarkRank(first.Type)) {
+			first, found = mark, true
+		}
+	}
+	return first, found
+}
+
+func holdsWrittenMark(marks []Mark, mark Mark) bool {
+	return slices.ContainsFunc(marks, func(other Mark) bool { return sameWrittenMark(other, mark) })
+}
+
+func markedRun(nodes []*Node, index int, mark Mark) string {
+	from, to := index, index+1
+	for from > 0 && holdsWrittenMark(nodes[from-1].Marks, mark) {
+		from--
+	}
+	for to < len(nodes) && holdsWrittenMark(nodes[to].Marks, mark) {
+		to++
+	}
+	var run strings.Builder
+	for _, node := range nodes[from:to] {
+		run.WriteString(TextContent(node))
+	}
+	return run.String()
+}
+
+func markNoun(markType string, gained bool) string {
+	switch markType {
+	case "link":
+		if gained {
+			return "a link"
+		}
+		return "the link"
+	case "strong":
+		return "bold"
+	case "strike_through":
+		return "strikethrough"
+	case "inlineCode":
+		return "code"
+	}
+	return markType
+}
+
+func namedLinkTarget(link Mark) string {
+	attrs := attrsOf[LinkAttrs](link.Attrs.Core)
+	target := fmt.Sprintf("%q", attrs.Href.Value())
+	if title, ok := attrs.Title.Get(); ok {
+		target += fmt.Sprintf(" titled %q", title)
+	}
+	return target
 }
 
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {

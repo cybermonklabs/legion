@@ -322,7 +322,7 @@ func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 		{"flankingMarkdown", flankingMarkdown},
 	} {
 		for _, labels := range [][]string{nil, {"note"}} {
-			if _, _, err := parseInlineWithDefinitions(inline, labels, entry.read); err != nil {
+			if _, _, _, err := parseInlineWithDefinitions(inline, labels, entry.read); err != nil {
 				t.Fatalf("build %s with definitions %v: %v", entry.name, labels, err)
 			}
 		}

@@ -42,6 +42,7 @@ type liveWrite struct {
 	creditedBy         map[string]persistence.Version
 	actor              *model.Actor
 	edited             bool
+	emailLinksChecked  bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
@@ -364,6 +365,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
 	w.tree, w.markdown, w.offsets, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil
+	w.emailLinksChecked = false
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {

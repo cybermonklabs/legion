@@ -2,8 +2,6 @@ import { editorViewOptionsCtx, parserCtx, schemaCtx } from "@milkdown/core";
 import { isTextOnlySlice } from "@milkdown/kit/prose";
 import {
   type Attrs,
-  DOMParser,
-  DOMSerializer,
   Fragment,
   type NodeType,
   type Node as ProseMirrorNode,
@@ -11,7 +9,13 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  type Selection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import {
   type __Area,
   __clipCells,
@@ -25,18 +29,18 @@ import {
 } from "@milkdown/kit/prose/tables";
 import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { $prose } from "@milkdown/kit/utils";
+import { $ctx, $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
 import type { CellAlignment } from "./table-cell-alignment";
 
-function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
+function dispatchPasteSlice(view: EditorView, slice: Slice, reading: boolean): boolean {
   const node = isTextOnlySlice(slice);
   if (node) {
-    view.dispatch(view.state.tr.replaceSelectionWith(node, true));
+    view.dispatch(withReading(view.state.tr.replaceSelectionWith(node, true), slice, reading));
     return true;
   }
   try {
-    view.dispatch(view.state.tr.replaceSelection(slice));
+    view.dispatch(withReading(view.state.tr.replaceSelection(slice), slice, reading));
     return true;
   } catch {
     return false;
@@ -114,16 +118,22 @@ function inlineSlice(fragment: Fragment, schema: Schema): Slice {
   return new Slice(Fragment.from(inline), 0, 0);
 }
 
-function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean {
-  if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice);
-  view.dispatch(view.state.tr.replaceSelection(inlineSlice(slice.content, schema)));
+function pasteFlattened(view: EditorView, slice: Slice, schema: Schema, reading: boolean): boolean {
+  if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice, reading);
+  const flattened = inlineSlice(slice.content, schema);
+  view.dispatch(withReading(view.state.tr.replaceSelection(flattened), flattened, reading));
   return true;
 }
 
-function pasteKeepingIsolating(view: EditorView, slice: Slice, schema: Schema): boolean {
+function pasteKeepingIsolating(
+  view: EditorView,
+  slice: Slice,
+  schema: Schema,
+  reading: boolean
+): boolean {
   return splitsIsolatingAncestor(view.state, slice)
-    ? pasteFlattened(view, slice, schema)
-    : dispatchPasteSlice(view, slice);
+    ? pasteFlattened(view, slice, schema, reading)
+    : dispatchPasteSlice(view, slice, reading);
 }
 
 function defaultTypeOf(type: NodeType): NodeType {
@@ -231,7 +241,7 @@ function pasteIntoTable(
   view: EditorView,
   event: ClipboardEvent,
   slice: Slice,
-  parsePlainText: (text: string) => Slice | null
+  parsePlainText: (text: string, selection: Selection) => Slice | null
 ): boolean {
   const { state } = view;
   const { selection, schema } = state;
@@ -262,9 +272,9 @@ function pasteIntoTable(
     __insertCells(state, view.dispatch, rect.tableStart, rect, fitCells(cells, rect));
     return true;
   }
-  const pasted = html.length === 0 ? parsePlainText(text) : slice;
+  const pasted = html.length === 0 ? parsePlainText(text, selection) : slice;
   if (!pasted) return false;
-  return pasteFlattened(view, pasted, schema);
+  return pasteFlattened(view, pasted, schema, html.length === 0);
 }
 
 function withHardBreaks(fragment: Fragment): Fragment {
@@ -279,13 +289,68 @@ function withHardBreaks(fragment: Fragment): Fragment {
   return Fragment.from(children);
 }
 
+export const pasteDefaultAttrsCtx = $ctx<
+  Readonly<Record<string, readonly string[]>>,
+  "pasteDefaultAttrs"
+>({}, "pasteDefaultAttrs");
+
+function opensDocument(selection: Selection): boolean {
+  const { from, $from } = selection;
+  return from === 0 || (from === 1 && $from.depth === 1 && $from.parent.isTextblock);
+}
+
+function asUploaded(
+  fragment: Fragment,
+  defaultAttrs: Readonly<Record<string, readonly string[]>>
+): Fragment {
+  const children: ProseMirrorNode[] = [];
+  fragment.forEach((node) => {
+    const marks = node.marks.map((mark) =>
+      (mark.type.name === "emphasis" || mark.type.name === "strong") && mark.attrs.marker !== "*"
+        ? mark.type.create({ ...mark.attrs, marker: "*" })
+        : mark
+    );
+    if (node.isText) {
+      children.push(node.mark(marks));
+      return;
+    }
+    const attrs: Record<string, unknown> = { ...node.attrs };
+    for (const name of defaultAttrs[node.type.name] ?? []) {
+      attrs[name] = node.type.spec.attrs?.[name]?.default;
+    }
+    children.push(node.type.create(attrs, asUploaded(node.content, defaultAttrs), marks));
+  });
+  return Fragment.from(children);
+}
+
+function onEmptyLine(selection: Selection): boolean {
+  const { empty, $from } = selection;
+  return (
+    empty &&
+    $from.depth === 1 &&
+    $from.parent.type.name === "paragraph" &&
+    $from.parent.content.size === 0
+  );
+}
+
+function withReading(tr: Transaction, slice: Slice, reading: boolean): Transaction {
+  return reading ? tr.setMeta("pasted-reading", slice) : tr;
+}
+
 export const clipboardPastePlugin = $prose((ctx) => {
   const schema = ctx.get(schemaCtx);
-  const parsePlainText = (text: string): Slice | null => {
-    const doc = ctx.get(parserCtx)(text);
+  const parsePlainText = (text: string, selection: Selection): Slice | null => {
+    const read = ctx.get(parserCtx);
+    let doc = read(text);
     if (!doc || typeof doc === "string") return null;
-    return DOMParser.fromSchema(schema).parseSlice(
-      DOMSerializer.fromSchema(schema).serializeFragment(withHardBreaks(doc.content))
+    if (doc.firstChild?.type.name === "frontmatter" && !opensDocument(selection)) {
+      doc = read(`\n${text}`);
+      if (!doc || typeof doc === "string") return null;
+    }
+    return new Slice(
+      withHardBreaks(asUploaded(doc.content, ctx.get(pasteDefaultAttrsCtx.key))),
+      0,
+      0
     );
   };
   ctx.update(editorViewOptionsCtx, (prev) => ({
@@ -310,13 +375,19 @@ export const clipboardPastePlugin = $prose((ctx) => {
         const html = clipboardData.getData("text/html");
         if (html.length === 0 && text.length === 0) return false;
         if (html.length > 0 && preProcessedSlice) {
-          return pasteKeepingIsolating(view, preProcessedSlice, schema);
+          return pasteKeepingIsolating(view, preProcessedSlice, schema, false);
         }
         // HTML without the slice ProseMirror parses: Milkdown's clipboard plugin parses it.
         if (html.length > 0) return false;
-        const opened = parsePlainText(text);
+        const { selection } = view.state;
+        const opened = parsePlainText(text, selection);
         if (!opened) return false;
-        return pasteKeepingIsolating(view, Slice.maxOpen(opened.content, false), schema);
+        return pasteKeepingIsolating(
+          view,
+          onEmptyLine(selection) ? opened : Slice.maxOpen(opened.content, false),
+          schema,
+          true
+        );
       },
     },
   });

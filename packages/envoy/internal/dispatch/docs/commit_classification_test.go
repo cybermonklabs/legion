@@ -1352,7 +1352,7 @@ func liveCommitRows() []liveCommitRow {
 					})
 				}}
 		}},
-		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
+		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlement.writeRepair", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1370,6 +1370,36 @@ func liveCommitRows() []liveCommitRow {
 				if repairs := room.stream.entriesFrom(from, originRepair); len(repairs) != 1 {
 					t.Errorf("the settlement made %d identity repairs, want one: its typed-block repair", len(repairs))
 				}
+				waitForLandedAppends(t, room.service, room.artifactID)
+				room.stream.take(t)
+				if len(room.stream.entries) != stored {
+					t.Errorf("the room logged %d more commits once storeRepair had stored the repair, want none", len(room.stream.entries)-stored)
+				}
+			}}
+		}},
+		{name: "settlement's live repair of email links", exercises: append([]string{"settlement.commitRepairs", "settlement.writeRepair", "liveEmailLinksRepair"}, repairRows...), run: func(t *testing.T) classifiedRow {
+			fixture := identifiedFixture(t, classifiedProse)
+			ids := topBlockIDs(fixture)
+			room := newClassifiedRoom(t, fixture)
+			room.load(t)
+			from, _ := room.marks(t)
+			typed, err := pmdoc.Parse(unwritableAddresses[0] + "\n")
+			if err != nil {
+				t.Fatalf("Parse(%q): %v", unwritableAddresses[0], err)
+			}
+			editLiveTree(t, room.service, room.artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				tree.Children[2].Children = typed.Children[0].Children
+				return tree
+			})
+			settleCurrentGeneration(t, room.service, room.artifactID)
+			waitForLandedAppends(t, room.service, room.artifactID)
+			room.stream.take(t)
+			stored := len(room.stream.entries)
+			return classifiedRow{room: room, from: from, touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}, {{ID: ids[2], Kind: "changed"}}}, both: func(t *testing.T) {
+				if repairs := room.stream.entriesFrom(from, originRepair); len(repairs) != 1 {
+					t.Errorf("the settlement made %d identity repairs, want one: its live repair of the email links", len(repairs))
+				}
+				requireBaseLink(t, "the settled room", liveTree(t, room.service, room.artifactID))
 				waitForLandedAppends(t, room.service, room.artifactID)
 				room.stream.take(t)
 				if len(room.stream.entries) != stored {

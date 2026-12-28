@@ -23,6 +23,7 @@ import {
 import { remarkTaskCheckOutsideItem } from "./task-check-outside-item.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
+import { remarkWholeEmailLinks } from "./whole-email-links.js";
 
 type RawHtmlPolicy = RawHtml;
 
@@ -164,6 +165,7 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkGfm, writesSyntax: true },
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
+  { plugin: remarkWholeEmailLinks },
   { plugin: remarkContainerDirectives, writesSyntax: true },
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },

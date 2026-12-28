@@ -228,7 +228,7 @@ type typedBlockTree struct {
 
 func typedBlockMarkdown(ctx context.Context, documents docs.API, artifactID, blockType string, trees bool) (string, map[string]string, error) {
 	if trees {
-		markdown, blocks, err := documents.TextWithBlocks(ctx, artifactID)
+		markdown, blocks, err := documents.TextWithBlocksAsItStands(ctx, artifactID)
 		if err == nil {
 			texts := map[string]string{}
 			for _, block := range blocks {

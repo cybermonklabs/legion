@@ -11,13 +11,23 @@ import (
 
 const engineAnswersPath = "testdata/engine-answers.json"
 
+const generatedEngineAnswersEnv = "PMDOC_GENERATED_ENGINE_ANSWERS"
+
 type engineQuestion struct {
 	Kind  string `json:"kind"`
 	Input string `json:"input"`
 }
 
 var engineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, error) {
-	raw, err := os.ReadFile(engineAnswersPath)
+	return readEngineAnswers(engineAnswersPath)
+})
+
+var generatedEngineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, error) {
+	return readEngineAnswers(os.Getenv(generatedEngineAnswersEnv))
+})
+
+func readEngineAnswers(path string) (map[engineQuestion]json.RawMessage, error) {
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +43,7 @@ var engineAnswers = sync.OnceValues(func() (map[engineQuestion]json.RawMessage, 
 		answers[row.engineQuestion] = row.Answer
 	}
 	return answers, nil
-})
+}
 
 var engineQuestionsMu sync.Mutex
 
@@ -57,7 +67,24 @@ func recordEngineQuestions(t *testing.T, path, kind string, inputs []string) {
 	}
 }
 
+type engineAnswerSource struct {
+	path       string
+	load       func() (map[engineQuestion]json.RawMessage, error)
+	regenerate string
+}
+
+var committedEngineAnswers = engineAnswerSource{
+	path:       engineAnswersPath,
+	load:       engineAnswers,
+	regenerate: "bash gen/engine-answers.sh",
+}
+
 func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.RawMessage {
+	t.Helper()
+	return answerEngineQuestionsFrom(t, committedEngineAnswers, kind, inputs...)
+}
+
+func answerEngineQuestionsFrom(t *testing.T, source engineAnswerSource, kind string, inputs ...string) []json.RawMessage {
 	t.Helper()
 	if len(inputs) == 0 {
 		return nil
@@ -66,9 +93,9 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 	if path != "" {
 		recordEngineQuestions(t, path, kind, inputs)
 	}
-	answers, err := engineAnswers()
+	answers, err := source.load()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("loading %s: %v", engineAnswersPath, err)
+		t.Fatalf("loading %s: %v", source.path, err)
 	}
 	batch := make([]json.RawMessage, len(inputs))
 	for i, input := range inputs {
@@ -77,7 +104,7 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 			if path != "" {
 				t.Skipf("no engine %s answer for %.80q; question recorded", kind, input)
 			}
-			t.Fatalf("no engine %s answer for %.80q in %s; run `bash gen/engine-answers.sh` (needs go and Bun)", kind, input, engineAnswersPath)
+			t.Fatalf("no engine %s answer for %.80q in %s; run `%s` (needs go and Bun)", kind, input, source.path, source.regenerate)
 		}
 		batch[i] = answer
 	}
@@ -86,7 +113,22 @@ func answerEngineQuestions(t *testing.T, kind string, inputs ...string) []json.R
 
 func engineReadings(t *testing.T, markdowns []string) []*Node {
 	t.Helper()
-	return engineTreeReadings(t, "markdown", markdowns)
+	return engineTreeReadings(t, committedEngineAnswers, "markdown", markdowns)
+}
+
+func generatedEngineReadings(t *testing.T, markdowns []string) []*Node {
+	t.Helper()
+	path := os.Getenv(generatedEngineAnswersEnv)
+	if path == "" {
+		t.Skipf("%s is unset, and this generated set's engine pass reads its answers from the file it names: from pmdoc, run `bash gen/engine-answers.sh --generated \"${TMPDIR:-/tmp}/generated-engine-answers.json\"` (needs go and Bun), then set %s to that file",
+			generatedEngineAnswersEnv, generatedEngineAnswersEnv)
+	}
+	source := engineAnswerSource{
+		path:       path,
+		load:       generatedEngineAnswers,
+		regenerate: "bash gen/engine-answers.sh --generated " + path,
+	}
+	return engineTreeReadings(t, source, "markdown", markdowns)
 }
 
 func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
@@ -106,12 +148,12 @@ func engineNamedReadings(t *testing.T, names, markdowns []string) []*Node {
 		}
 		inputs[index] = string(input)
 	}
-	return engineTreeReadings(t, kind, inputs)
+	return engineTreeReadings(t, committedEngineAnswers, kind, inputs)
 }
 
-func engineTreeReadings(t *testing.T, kind string, inputs []string) []*Node {
+func engineTreeReadings(t *testing.T, source engineAnswerSource, kind string, inputs []string) []*Node {
 	t.Helper()
-	answers := answerEngineQuestions(t, kind, inputs...)
+	answers := answerEngineQuestionsFrom(t, source, kind, inputs...)
 	readings := make([]*Node, len(inputs))
 	for index, answer := range answers {
 		var reading diffReading

@@ -20,7 +20,7 @@ import (
 func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
-	reused := st.versioned == st.read && !st.reconciliation.changedTree()
+	reused := st.readUnchanged(st.versioned)
 	if s.beforeSettleVersionRender != nil {
 		s.beforeSettleVersionRender(room, st.read, reused)
 	}
@@ -32,6 +32,14 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			return settleDone, settleOutcome{}
 		}
 		return settleDone, st.abandon(err)
+	}
+	versionTree := st.versioned
+	if st.baseEmailLinks || st.versioned != st.reconciled {
+		versioned, err := versionedEmailLinks(renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets})
+		if err != nil {
+			return settleDone, st.abandon(err)
+		}
+		versionTree, markdown, offsets = versioned.tree, versioned.markdown, versioned.offsets
 	}
 
 	if st.roomRefusedUpdate() {
@@ -64,10 +72,10 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		kept = &st.credit.actor
 	}
 	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
-		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
+		if err := clearSettlementPendingRow(ctx, tx, room, st.repairLinks); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+	} else if err := clearSettlementPending(ctx, tx, room, kept, st.repairLinks); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
@@ -82,11 +90,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			keptEditor = &st.credit.actor
 		}
 		if st.reconciliation.answeredGone || st.versioned != st.reconciled {
-			if err := holdRoomRemovals(ctx, tx, room, st.versioned, st.credit.authors); err != nil {
+			if err := holdRoomRemovals(ctx, tx, room, versionTree, st.credit.authors); err != nil {
 				return settleDone, st.abandon(err)
 			}
 		}
-		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
+		result, writeErr := s.writeVersionTx(ctx, tx, room, renderedTree{tree: versionTree, markdown: markdown, offsets: offsets}, st.credit.versionActor(), &versionWrite{
 			authors:          st.credit.authors,
 			capture:          &st.credit.capture,
 			docUpdateVersion: &st.snapshotCursor,
@@ -134,7 +142,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	} else if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, nil); err != nil {
 		return settleDone, st.abandon(err)
 	}
-	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
+	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, versionTree, offsets); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	caused, err := st.reconciliation.causedByEvent(st.reconciliation.events)

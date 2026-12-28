@@ -68,6 +68,7 @@ _EDITOR_TEST_DATA = glob(
 ) + [
     "//packages/contracts:srcs",
     "//packages/envoy/internal/dispatch/pmdoc:reads_proof_editor",
+    "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/reviewshapes:reads_proof_editor",
     "//packages/test-fixtures:srcs",
 ]
 

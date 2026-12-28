@@ -22,10 +22,11 @@ import (
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 
 type markdownReader struct {
-	md      goldmark.Markdown
-	display bool
-	stored  bool
-	written bool
+	md         goldmark.Markdown
+	display    bool
+	stored     bool
+	written    bool
+	baseEmails bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -47,6 +48,8 @@ var blockReader = markdownReader{md: goldmark.New(
 )}
 
 var writtenReader = markdownReader{md: blockReader.md, written: true}
+var baseEmailReader = markdownReader{md: blockReader.md, baseEmails: true}
+var baseWrittenReader = markdownReader{md: blockReader.md, written: true, baseEmails: true}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -95,6 +98,38 @@ func ParseRendering(markdown string) (*Node, error) {
 
 func parseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
 	return parseStampedAt(markdown, fromStart, dropLeadingMark, readBackBudget(), mint)
+}
+
+func parseRenderingAsBase(markdown string) (*Node, error) {
+	return parseMarkdown(baseEmailReader, markdown, fromStart, dropLeadingMark, true, "", readBackBudget(), nil)
+}
+
+func parseWriteAsBase(markdown string) (*Node, error) {
+	return parseMarkdown(baseWrittenReader, LineFeeds(markdown), fromStart, dropLeadingMark, true, "", NewWriteBudget(), nil)
+}
+
+func ParseFragmentAsBase(markdown string, opensDocument bool) (*Node, error) {
+	doc, err := parseMarkdown(baseWrittenReader, LineFeeds(markdown), fromStart, keepLeadingMark, opensDocument, "", NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
+func ParseFragmentIntoAsBase(markdown, parent string) (*Node, error) {
+	doc, err := parseMarkdown(baseWrittenReader, LineFeeds(markdown), fromStart, keepLeadingMark, false, parent, NewWriteBudget(), nil)
+	if err != nil {
+		return nil, err
+	}
+	EnsureBlockIDs(doc)
+	return doc, nil
+}
+
+func ParseInlineAsBase(markdown string) ([]*Node, error) {
+	context := parser.NewContext()
+	context.Set(baseEmailsKey, true)
+	return readInline(markdown, inlineMarkdown.run, context, NewWriteBudget())
 }
 
 func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, error) {
@@ -160,11 +195,16 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 }
 
 func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
+	doc, read, _, err := parseWritten(markdown, live)
+	return doc, read, err
+}
+
+func parseWritten(markdown string, live *Node) (*Node, WrittenReadBack, fallbackTier, error) {
 	doc, err := parseForWrite(markdown, live, NewWriteBudget())
 	if err != nil {
-		return nil, WrittenReadBack{}, err
+		return nil, WrittenReadBack{}, noFallback, err
 	}
-	return withWrittenReadBack(doc)
+	return fallBackWritten(markdown, doc)
 }
 
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
@@ -173,15 +213,26 @@ func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) 
 		return nil, WrittenReadBack{}, err
 	}
 	EnsureBlockIDs(doc)
-	return withWrittenReadBack(doc)
+	tree, read, _, err := fallBackWritten(markdown, doc)
+	return tree, read, err
 }
 
-func withWrittenReadBack(doc *Node) (*Node, WrittenReadBack, error) {
-	read, misread, refused, err := documentMisread(doc)
-	if err := refuseMisread(misread, refused, err); err != nil {
-		return nil, WrittenReadBack{}, err
+func fallBackWritten(markdown string, doc *Node) (*Node, WrittenReadBack, fallbackTier, error) {
+	read, found, refused, err := documentMisread(doc)
+	if found.reason != "" {
+		reading := func(*Node) (*Node, error) { return writtenAsBase(markdown, doc) }
+		fallen, tier, fallenRead, err := fallBack(doc, read, reading, nil, readsBackJudge, readsBackJudge)
+		if err != nil {
+			return nil, WrittenReadBack{}, noFallback, err
+		}
+		if tier != noFallback {
+			return fallen, fallenRead, tier, nil
+		}
 	}
-	return doc, read, nil
+	if err := refuseMisread(found, refused, err); err != nil {
+		return nil, WrittenReadBack{}, noFallback, err
+	}
+	return doc, read, noFallback, nil
 }
 
 func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error) {
@@ -534,6 +585,7 @@ func inlineParserOptions(rules delimiterRules) []parser.Option {
 
 type inlineReader struct {
 	run, withDefinitions parser.Parser
+	baseEmails           bool
 }
 
 func newInlineReader(rules delimiterRules) inlineReader {
@@ -545,28 +597,31 @@ func newInlineReader(rules delimiterRules) inlineReader {
 
 var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRules), newInlineReader(storedRules), newInlineReader(flankingRules)
 
-func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged bool, err error) {
+func parseInlineWithDefinitions(markdown string, labels []string, reader inlineReader) (nodes []*Node, diverged, moved bool, err error) {
 	context := parser.NewContext()
+	if reader.baseEmails {
+		context.Set(baseEmailsKey, true)
+	}
 	if len(labels) == 0 {
 		nodes, err = readInline(markdown, reader.run, context, nil)
-		return nodes, context.Get(flankingDivergenceKey) != nil, err
+		return nodes, context.Get(flankingDivergenceKey) != nil, context.Get(emailRuleMovedKey) != nil, err
 	}
 	source := []byte(WithStandInDefinitions(markdown, labels))
 	root, err := parseSource(reader.withDefinitions, source, context)
-	diverged = context.Get(flankingDivergenceKey) != nil
+	diverged, moved = context.Get(flankingDivergenceKey) != nil, context.Get(emailRuleMovedKey) != nil
 	if err != nil {
-		return nil, diverged, err
+		return nil, diverged, moved, err
 	}
 	first, ok := root.FirstChild().(*ast.Paragraph)
 	if !ok {
-		return nil, diverged, fmt.Errorf("%w: inline markdown does not read as a paragraph", ErrSchema)
+		return nil, diverged, moved, fmt.Errorf("%w: inline markdown does not read as a paragraph", ErrSchema)
 	}
 	paragraph, err := convert(first, source, 1, footnoteLabels(root))
 	if err != nil {
-		return nil, diverged, err
+		return nil, diverged, moved, err
 	}
 	sortNodeMarks(paragraph)
-	return paragraph.Children, diverged, nil
+	return paragraph.Children, diverged, moved, nil
 }
 
 func referencedLabels(nodes []*Node) []string {

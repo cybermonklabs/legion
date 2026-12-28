@@ -58,6 +58,9 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
 	pc, count := reader.readContext(unclosedFrontmatter, budget, server)
+	if reader.baseEmails {
+		pc.Set(baseEmailsKey, true)
+	}
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }

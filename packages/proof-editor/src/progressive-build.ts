@@ -433,6 +433,7 @@ export async function buildTheDocumentInBatches({
     readThePage(view);
     stopWatching();
     adopt(meta.mapping);
+    if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta("addToHistory", false));
   } finally {
     stopWatching();
   }

@@ -7,6 +7,7 @@ import { historyProviderConfig } from "@milkdown/plugin-history";
 import { readThePage } from "./progressive-build";
 import { clearSharedUndo } from "./shared-undo";
 import { DOCUMENT_LOAD_META } from "./table-editing";
+import { LOAD, typedEmailLinksKey } from "./typed-email-links";
 
 /** Every history plugin holds prosemirror-history's one key, so a new one names the editor's. */
 const HISTORY_KEY = history().spec.key;
@@ -62,6 +63,7 @@ export function loadDocument(
   const { state } = view;
   const tr = state.tr
     .replaceWith(0, state.doc.content.size, content)
-    .setMeta(DOCUMENT_LOAD_META, true);
+    .setMeta(DOCUMENT_LOAD_META, true)
+    .setMeta(typedEmailLinksKey, LOAD);
   view.dispatch(options.undoable ? tr : tr.setMeta("addToHistory", false));
 }
