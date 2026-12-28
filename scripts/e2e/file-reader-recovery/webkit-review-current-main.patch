@@ -1,0 +1,232 @@
+diff --git a/bazel/chromium.bzl b/bazel/chromium.bzl
+index 8a0a523e1c..9410767716 100644
+--- a/bazel/chromium.bzl
++++ b/bazel/chromium.bzl
+@@ -18,7 +18,7 @@ filegroup(
+         "runtime/lib/x86_64-linux-gnu/**",
+         "runtime/usr/lib/x86_64-linux-gnu/**",
+         "{fonts}/**/*.ttf",
+-    ] + {data}),
++    ] + {data}, exclude = {excluded}) + {included},
+     target_compatible_with = [
+         "@platforms//cpu:x86_64",
+         "@platforms//os:linux",
+@@ -106,8 +106,21 @@ def _playwright_browsers_impl(rctx):
+         rctx.rename(_DEBIAN_FONTS, fonts)
+     rctx.file("fonts.conf", _FONTS_CONF.format(fonts = fonts), executable = False)
+     directories = ["%s/**" % directory for directory in sorted(rctx.attr.archives.keys())]
+-    data = ["%s/**" % path for path in sorted(rctx.attr.env.values())]
+-    rctx.file("BUILD.bazel", _BUILD.format(directories = json.encode(directories), data = json.encode(data), fonts = fonts))
++    plugin_dir = "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
++    data = [
++        "%s/**" % path
++        for path in sorted(rctx.attr.env.values())
++        if not (rctx.attr.plugin_files and path == plugin_dir)
++    ]
++    excluded = [plugin_dir + "/**"] if rctx.attr.plugin_files else []
++    included = [plugin_dir + "/" + name for name in rctx.attr.plugin_files]
++    rctx.file("BUILD.bazel", _BUILD.format(
++        directories = json.encode(directories),
++        data = json.encode(data),
++        excluded = json.encode(excluded),
++        included = json.encode(included),
++        fonts = fonts,
++    ))
+ 
+ _playwright_browsers = repository_rule(
+     implementation = _playwright_browsers_impl,
+@@ -125,6 +138,9 @@ _playwright_browsers = repository_rule(
+         "library_path_scripts": attr.string_list(
+             doc = "Programs that are the archive's own shell launchers and assign LD_LIBRARY_PATH; each assignment keeps the declared library path after the archive's directories.",
+         ),
++        "plugin_files": attr.string_list(
++            doc = "Exact runtime GStreamer plugins to include instead of scanning unrelated plugins.",
++        ),
+         "programs": attr.string_list(
+             mandatory = True,
+             doc = "The entry points to wrap, at most one per archive directory.",
+@@ -218,10 +234,25 @@ def _webkit_impl(module_ctx):
+             ],
+         }),
+         env = {
++            "GST_PLUGIN_PATH_1_0": "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
++            "GST_PLUGIN_SYSTEM_PATH_1_0": "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0",
+             "LIBGL_DRIVERS_PATH": "runtime/usr/lib/x86_64-linux-gnu/dri",
+             "__EGL_VENDOR_LIBRARY_DIRS": "runtime/usr/share/glvnd/egl_vendor.d",
+         },
+         library_path_scripts = ["webkit-2370/minibrowser-wpe/MiniBrowser"],
++        # The tested WAV path uses these plugins; scanning unrelated plugins can load host libraries.
++        plugin_files = [
++            "libgstapp.so",
++            "libgstaudioconvert.so",
++            "libgstaudioparsers.so",
++            "libgstaudioresample.so",
++            "libgstautodetect.so",
++            "libgstcoreelements.so",
++            "libgstplayback.so",
++            "libgsttypefindfunctions.so",
++            "libgstvolume.so",
++            "libgstwavparse.so",
++        ],
+         programs = ["webkit-2370/minibrowser-wpe/MiniBrowser"],
+         runtime_lock = Label("//bazel:webkit-runtime.lock.json"),
+     )
+diff --git a/bazel/webkit-runtime.lock.json b/bazel/webkit-runtime.lock.json
+index 5e02e60730..1afbf5d003 100644
+--- a/bazel/webkit-runtime.lock.json
++++ b/bazel/webkit-runtime.lock.json
+@@ -1,5 +1,5 @@
+ {
+-  "comment": "Debian 12 amd64 WebKit libraries and fonts. Resolve Playwright's debian12-x64 webkit packages against an empty dpkg status, without recommends, with zlib1g and the DejaVu and Liberation fonts. Leave out GStreamer's plugin packages (gstreamer1.0-libav, gstreamer1.0-plugins-base, -good and -bad): WebKit loads no plugin for a page, and with them the plugin scanner loads the machine's libssl, libcurl and Kerberos libraries. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
++  "comment": "Debian 12 amd64 WebKit libraries and fonts. Resolve Playwright's debian12-x64 WebKit packages against an empty dpkg status without recommends, with zlib1g and the DejaVu and Liberation fonts. The runtime includes only the GStreamer plugins named in chromium.bzl; their declared shared-library dependencies are pinned here except for the platform's glibc. The selected plugins cover the synthetic WAV playback exercised by the browser tests, not an inventory of codecs on a user's browser. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
+   "packages": {
+     "fonts-dejavu-core": {
+       "sha256": "8892669e51aab4dc56682c8e39d8ddb7d70fad83c369344e1e240bf3ca22bb76",
+@@ -15,6 +15,20 @@
+         "https://snapshot.debian.org/file/e7d17bd5f0b1aa3a918ac96680459e9e05505099"
+       ]
+     },
++    "gstreamer1.0-plugins-base": {
++      "sha256": "e1757f06b9b1faa2aa78cbeaa1b196200908bd7ff7767aea397363877d2a530e",
++      "urls": [
++        "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-base1.0/gstreamer1.0-plugins-base_1.22.0-3%2bdeb12u7_amd64.deb",
++        "https://snapshot.debian.org/file/d34540ac6003c1024c28ea8d9e9285a96d9f0b7e"
++      ]
++    },
++    "gstreamer1.0-plugins-good": {
++      "sha256": "778a9f2c4d24e95208a83d8a9ba4f7ebc78578d310f771bf59e7dbe3b9248330",
++      "urls": [
++        "https://security.debian.org/debian-security/pool/updates/main/g/gst-plugins-good1.0/gstreamer1.0-plugins-good_1.22.0-5%2bdeb12u4_amd64.deb",
++        "https://snapshot.debian.org/file/967f2fa0c3ec0efed920fd8423786b4d789a184a"
++      ]
++    },
+     "libabsl20220623": {
+       "sha256": "3fb1a98ff3a1b7b27cd3b2544e033af3bc3419d82f33bbe3f3d5faa07b400eb5",
+       "urls": [
+diff --git a/packages/dispatch/BUILD.bazel b/packages/dispatch/BUILD.bazel
+index e40a2baaa6..aba36abb26 100644
+--- a/packages/dispatch/BUILD.bazel
++++ b/packages/dispatch/BUILD.bazel
+@@ -974,7 +974,10 @@ test_suite(
+ 
+ _STUB_ENGINE_SPECS = {
+     "stub-firefox": [_STUB_ENGINE_SPEC],
+-    "stub-webkit": [_STUB_ENGINE_SPEC],
++    "stub-webkit": [
++        _STUB_ENGINE_SPEC,
++        "e2e/webkit-media-runtime.stub.e2e.ts",
++    ],
+     "stub-webkit-iphone": [
+         _STUB_ENGINE_SPEC,
+         "e2e/nav.stub.e2e.ts",
+@@ -1031,10 +1034,12 @@ filegroup(
+                 spec[4:-len(".stub.e2e.ts")],
+             )
+             for spec in specs
++            if spec != "e2e/webkit-media-runtime.stub.e2e.ts"
+         ]),
+         directory = "packages/dispatch",
+         env = {
+             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
++            "DISPATCH_E2E_BAZEL_BROWSER": "1",
+             "LANG": "C.UTF-8",
+             "LC_ALL": "C.UTF-8",
+         },
+diff --git a/packages/dispatch/browser-groups.bzl b/packages/dispatch/browser-groups.bzl
+index f3891b7766..a0eb863fd7 100644
+--- a/packages/dispatch/browser-groups.bzl
++++ b/packages/dispatch/browser-groups.bzl
+@@ -726,6 +726,7 @@ BROWSER_STUB_GROUPS = [
+             "e2e/project.stub.e2e.ts",
+             "e2e/search.stub.e2e.ts",
+             "e2e/shell.stub.e2e.ts",
++            "e2e/webkit-media-runtime.stub.e2e.ts",
+         ],
+     },
+     {
+diff --git a/packages/dispatch/e2e/webkit-media-runtime.stub.e2e.ts b/packages/dispatch/e2e/webkit-media-runtime.stub.e2e.ts
+new file mode 100644
+index 0000000000..d72ab8644f
+--- /dev/null
++++ b/packages/dispatch/e2e/webkit-media-runtime.stub.e2e.ts
+@@ -0,0 +1,80 @@
++/** @stack stub the browser decodes a generated tone without a Dispatch server. */
++import { createHash } from "node:crypto";
++import { readdir } from "node:fs/promises";
++import { join } from "node:path";
++
++import { expect, test } from "@playwright/test";
++
++// SLOW(>=2s): waits for browser audio metadata and playback.
++test("the browser decodes and plays a synthetic waveform @webkit", async ({
++  browserName,
++  page,
++}) => {
++  const marker = process.env.DISPATCH_E2E_BAZEL_BROWSER;
++  if (browserName === "webkit" && process.env.TEST_SRCDIR !== undefined && marker !== "1") {
++    throw new Error("the Bazel WebKit inventory marker is missing");
++  }
++  if (browserName === "webkit" && marker === "1") {
++    const root = process.env.PLAYWRIGHT_BROWSERS_PATH;
++    if (root === undefined || root === "") throw new Error("the WebKit runfiles root is missing");
++    const plugins = await readdir(join(root, "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0"));
++    expect(plugins.filter((name) => name.endsWith(".so")).sort()).toEqual([
++      "libgstapp.so",
++      "libgstaudioconvert.so",
++      "libgstaudioparsers.so",
++      "libgstaudioresample.so",
++      "libgstautodetect.so",
++      "libgstcoreelements.so",
++      "libgstplayback.so",
++      "libgsttypefindfunctions.so",
++      "libgstvolume.so",
++      "libgstwavparse.so",
++    ]);
++  }
++  await page.setContent("<audio controls></audio>");
++  const waveform = await page.locator("audio").evaluate((element: HTMLAudioElement) => {
++    const rate = 8_000;
++    const samples = rate / 2;
++    const bytes = new ArrayBuffer(44 + samples * 2);
++    const view = new DataView(bytes);
++    const text = (at: number, value: string) => {
++      for (let index = 0; index < value.length; index += 1)
++        view.setUint8(at + index, value.charCodeAt(index));
++    };
++    text(0, "RIFF");
++    view.setUint32(4, bytes.byteLength - 8, true);
++    text(8, "WAVEfmt ");
++    view.setUint32(16, 16, true);
++    view.setUint16(20, 1, true);
++    view.setUint16(22, 1, true);
++    view.setUint32(24, rate, true);
++    view.setUint32(28, rate * 2, true);
++    view.setUint16(32, 2, true);
++    view.setUint16(34, 16, true);
++    text(36, "data");
++    view.setUint32(40, samples * 2, true);
++    for (let index = 0; index < samples; index += 1) {
++      view.setInt16(
++        44 + index * 2,
++        Math.round(Math.sin((2 * Math.PI * 440 * index) / rate) * 16_000),
++        true
++      );
++    }
++    element.src = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
++    return Array.from(new Uint8Array(bytes));
++  });
++  expect(createHash("sha256").update(Uint8Array.from(waveform)).digest("hex")).toBe(
++    "3c005e102128c6d23fa1a6e66106f45c715d1f9966fcda5ce5162adb246114bc"
++  );
++  const audio = page.locator("audio");
++  await expect
++    .poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration))
++    .toBeCloseTo(0.5, 1);
++  await audio.evaluate(async (element: HTMLAudioElement) => {
++    element.muted = true;
++    await element.play();
++  });
++  await expect
++    .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
++    .toBeGreaterThan(0.1);
++});
