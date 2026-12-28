@@ -3656,25 +3656,29 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
           status === 409 &&
           body.startsWith("EARLIER_PAGE_REFUSED:")
       );
-    let earlierPageReconnectPath: string | undefined;
+    let earlierPageReconnect: RefusedUpgradeRecord | undefined;
     let staleUpgradeRefusals: RefusedUpgradeRecord[] = [];
     if (staleReconnect) {
       await expect
         .poll(
           async () => {
-            earlierPageReconnectPath = (await earlierPageUpgradeRefusals()).find(
-              ({ path }) => !new URL(path, baseUrl).searchParams.has("delete_count")
-            )?.path;
-            if (earlierPageReconnectPath !== undefined) return true;
+            earlierPageReconnect = (await earlierPageUpgradeRefusals()).find(
+              ({ path }) => (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
+            );
+            if (earlierPageReconnect !== undefined) return true;
             await page.clock.fastForward(RECONNECT_SPREAD_MS);
             return false;
           },
-          { message: "Dispatch A refuses the earlier page's reconnect", timeout: 12_000 }
+          {
+            message: "Dispatch A refuses the earlier page's own stale reconnect after the restore",
+            timeout: 12_000,
+          }
         )
         .toBe(true);
-      if (earlierPageReconnectPath === undefined) throw new Error("no earlier-page reconnect path");
-      const probe = new URL(earlierPageReconnectPath, baseUrl);
+      if (earlierPageReconnect === undefined) throw new Error("no earlier-page reconnect refusal");
+      const probe = new URL(earlierPageReconnect.path, baseUrl);
       probe.searchParams.set("delete_count", "0");
+      probe.searchParams.set("e2e_explicit_count_zero", "1");
       const countZeroProbePath = `${probe.pathname}${probe.search}`;
       await page.evaluate((path) => {
         const socket = new WebSocket(path);
@@ -3732,7 +3736,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       staleReconnect,
       rows: rows.length,
       shown: typed.shown,
-      earlierPageReconnectPath,
+      earlierPageReconnect,
       staleUpgradeRefusalsAfterRestore: staleUpgradeRefusals,
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
