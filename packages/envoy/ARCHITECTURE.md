@@ -64,7 +64,7 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
 - A source's question-map scope, revisions, body and copy sources share one read-only repeatable-read snapshot, so a concurrent edit cannot pair a new validator with an older answer.
-  `GET /api/v1/references/questions` reads on the request pool, where the viewer is resolved and installed between the begin and the first read, so its opening statements, its copy-source reads and its commit each take a round trip of their own.
+  `GET /api/v1/references/questions` and the pages and streams of `GET /api/v1/issues` read on the request pool, where the viewer is resolved and installed between the begin and the first read, so the opening statements, the last reads and the commit each take a round trip of their own.
   A `ReadSnapshot` of the system pool sends its opening statements with its begin and its last ones with its commit.
   `GET /api/v2/asks?source=` uses an ordinary read-only repeatable-read transaction.
   A direct document map without pending copies uses one statement and no explicit map transaction.
@@ -83,7 +83,8 @@ The three share one module, which pins their dependency versions, and one image;
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard no other state that breaks one of these rules.
+  The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
+  Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
@@ -141,6 +142,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
+  One Dispatch process reads at a time and paces each installation of the App, so no number of pushes or subscribed pull requests raises its GraphQL queries past a fixed limit; a second reader beside it would double that limit.
+  Its hold runs on the system pool, because a pool that stalls may lose the hold: one of the processes then takes it again.
 
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
@@ -159,7 +162,10 @@ The three share one module, which pins their dependency versions, and one image;
 - A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
-  A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
+  A request's own climb ends at a parent it cannot see, so each read that climbs for a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
+  The present `/api/v1` issue list climbs for no reader: it reads `issue_resolved` and `priority_members`, whose filling functions run as their owner and so count a hidden parent.
+  The repository and the component owner stored there end at the first parent of another project for every reader, so they come from no issue that the reader of a row may not read.
+  It hides a parent, priority source, component owner or blocker that the reader may not read by a read of those issues by key in the request's own role: a key that does not come back is hidden.
   Under a policy, an index serves a request only for a leakproof comparison: a request computes a key before it compares it, and finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only readable keys (the store's README, "A policy also changes which index a request can search").
   Stored issue project ownership, not an issue-key prefix, decides visibility when projecting refusals and publishing derived effects.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
@@ -186,6 +192,16 @@ The three share one module, which pins their dependency versions, and one image;
   A boot that takes the built-in ranking records it in `search_builtin_ranking`, and only that record starts a move, in which a process answers from the built-in read until every search index is built.
   Without the record, a database that has always ranked with BM25 would leave it for a whole index build whenever one index was missing.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
+
+- Each function that a trigger of `priority_members` runs, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
+  None of them grants `EXECUTE` to `PUBLIC`.
+  `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
+  The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
+
+- No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
+  Every event of a member issue writes the three on each of its rows, and an index that covered one would take an entry at each event, as would then every other index of the table whose predicate the new row meets.
+  The priorities read orders by `newest_event_hour`, which changes only where an issue's newest time falls in another hour, and takes the newest time from the rows of that hour.
+  A row whose stored pair does not name its `last_seq` has no hour, and the read dates it from its issue's event of that number.
 
 - `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.

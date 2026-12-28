@@ -76,7 +76,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)
-		and (t.issue_key is null or i.project_key is not null)
+		and (t.issue_key is null or i.project_key is not null)`+kind.andOwned("t")+`
 		and `+seen+readable, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)

@@ -88,6 +88,7 @@ const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 var PoolStatementReceivers = []string{
 	SharedPool,
 	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
+	"github.com/sjawhar/envoy/internal/dispatch/store.ownerStatements",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
@@ -146,6 +147,8 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Begin"}, Reason: rawLeasePool},
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.BeginTx"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/owner_rules.go", "ownerStatements.QueryRow"}, Reason: pool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key

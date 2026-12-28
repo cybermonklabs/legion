@@ -17,6 +17,8 @@ import (
 
 var wholeUUID = regexp.MustCompile(`([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
+const everyProjectsHolder = "holder-of-every-project@example.com"
+
 func TestEveryV1ReadGoesByTheGrantsOfItsSnapshot(t *testing.T) {
 	t.Parallel()
 	loseAProjectBeforeTheSnapshot(t, false, hiddenAncestorsProject)
