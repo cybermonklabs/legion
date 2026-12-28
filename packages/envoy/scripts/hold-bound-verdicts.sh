@@ -1,13 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-awk '
+case ${GO_TEST_HOLD_BOUND_CASE:-} in
+    TestAHoldIsAppliedWithinTheBound|TestAHoldIsAppliedWithinTheBoundByThePass) ;;
+    *)
+        printf 'unknown hold-bound case: %s\n' "${GO_TEST_HOLD_BOUND_CASE:-unset}" >&2
+        exit 2
+        ;;
+esac
+
+awk -v test="$GO_TEST_HOLD_BOUND_CASE" '
+function want_row(row) {
+    if (index(row, test "/") == 1) {
+        want[row] = 1
+    }
+}
 BEGIN {
-    want["TestAHoldIsAppliedWithinTheBound/slow"] = 1
-    want["TestAHoldIsAppliedWithinTheBound/fast"] = 1
-    want["TestAHoldIsAppliedWithinTheBound/first_request_after_lapse"] = 1
-    want["TestAHoldIsAppliedWithinTheBoundByThePass/worst_schedule"] = 1
-    want["TestAHoldIsAppliedWithinTheBoundByThePass/compiled_default_sweep"] = 1
+    want_row("TestAHoldIsAppliedWithinTheBound/slow")
+    want_row("TestAHoldIsAppliedWithinTheBound/fast")
+    want_row("TestAHoldIsAppliedWithinTheBound/first_request_after_lapse")
+    want_row("TestAHoldIsAppliedWithinTheBoundByThePass/worst_schedule")
+    want_row("TestAHoldIsAppliedWithinTheBoundByThePass/compiled_default_sweep")
 }
 /^BOUND ROW VERDICT: / {
     seen[$5]++
