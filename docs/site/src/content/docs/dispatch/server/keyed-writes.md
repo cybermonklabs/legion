@@ -130,7 +130,7 @@ Each item below names a status and code, then its meaning.
 
 - `422 KEY_REUSED`
 
-  The key was already used for a different request; the message names its method and path, and this request did not run.
+  The key was already used for a different request, which the message does not describe, and this request did not run.
   A changed request needs a new key.
 
 - `400 KEY_INVALID`
