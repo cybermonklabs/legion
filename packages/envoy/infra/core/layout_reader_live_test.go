@@ -33,9 +33,8 @@ import (
 // on the stored-message get and on both direct-get forms of its store's stream, each of which the
 // store side's own connection reads. The step-downs and each store side's consumer create, purge
 // and stream delete, with the check that the stream is gone, run one at a time: READER_JETSTREAM's
-// step-down moves the leaderships every other account's must leave as they were, and concurrent
-// deletes left that check's info request unanswered. Each account's other rows run beside the
-// other accounts'.
+// step-down moves the leaderships every other account's must leave as they were. Each account's
+// other rows run beside the other accounts'.
 //
 // A read's reply aimed elsewhere creates nothing. The JSRead user's read aimed at another
 // diagnostic operation, at the alias, at a consumer create, at a purge and at a stream delete each
@@ -248,8 +247,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)
 				require.Zero(t, streamMsgs(t, streams[a.Name]), "the store side's %s left a message", purge)
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, del, nil)), "the store side's %s", del)
-				_, err = streams[a.Name].Info(rigContext(t))
-				require.ErrorIs(t, err, jetstream.ErrStreamNotFound, "the store side's %s left %s", del, stream)
+				requireStreamGone(t, streams[a.Name])
 			})
 		})
 	}
