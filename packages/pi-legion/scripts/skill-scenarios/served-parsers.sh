@@ -5,25 +5,22 @@ bun=$(readlink -f "$1")
 publisher=$2
 install=$3
 go=$(readlink -f "$4")
-proxy=$(readlink -f "$5")
-output=$PWD/$6
-files=$7
-shift 7
+output=$PWD/$5
+files=$6
+shift 6
 
 work=$(mktemp -d "$PWD/served-parsers.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
-mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$work/sources" "$output"
+mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
 
 bash "$publisher" publish "$install" "$ws"
 
 builds=()
-workspace=off
 for served in "$@"; do
   if [ "$served" = repository ]; then
     builds+=("repository=$ws")
-    workspace=$ws/go.work
     continue
   fi
   IFS='=' read -r commit source pinned <<<"$served"
@@ -33,10 +30,7 @@ for served in "$@"; do
       exit 1
     fi
   done
-  mkdir -p "$work/sources/$commit/packages"
-  cp -RL "$source/packages/envoy" "$work/sources/$commit/packages/envoy"
-  chmod -R u+w "$work/sources/$commit"
-  builds+=("$commit=$work/sources/$commit")
+  builds+=("$commit=$PWD/$source")
 done
 
 for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
@@ -54,9 +48,8 @@ export GOMODCACHE=$work/go-mod
 export GOPATH=$work/go
 export GOFLAGS=-modcacherw
 export GOTOOLCHAIN=local
-export GOPROXY=file://$proxy
+export GOPROXY=off
 export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
-export GOWORK=$workspace
 
 (cd "$ws/packages/pi-legion" && "$bun" scripts/skill-scenarios/served-parsers.ts "$output" "${builds[@]}")

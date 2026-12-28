@@ -1,8 +1,11 @@
 """Repositories for pinned Bun installs."""
 
+_TIMEOUT_SECONDS = 1800
+
 def _bun_checkout_impl(rctx):
     root = rctx.path(rctx.attr.install).dirname
-    rctx.watch_tree(root)
+    rctx.read(root.get_child("install.id"), watch = "yes")
+    rctx.watch(rctx.attr.tool)
     workspaces = rctx.read(root.get_child("workspaces.txt")).splitlines()
     members = ["node_modules"]
     for workspace in workspaces:
@@ -13,16 +16,16 @@ def _bun_checkout_impl(rctx):
         fail("bun_checkout requires GNU tar")
     result = rctx.execute(
         ["bash", rctx.path(rctx.attr.tool), "archive", str(root), str(rctx.path("install.tar"))] + members,
-        timeout = 180,
+        timeout = _TIMEOUT_SECONDS,
     )
     if result.return_code != 0:
         fail("bun_checkout: cannot archive the pinned install: " + result.stderr)
-    digest = rctx.execute(["sha256sum", rctx.path("install.tar")])
+    digest = rctx.execute(["sha256sum", rctx.path("install.tar")], timeout = _TIMEOUT_SECONDS)
     if digest.return_code != 0:
         fail("bun_checkout: cannot hash the pinned install: " + digest.stderr)
     layout = rctx.execute(
         ["bash", rctx.path(rctx.attr.tool), "layout", str(root)] + members,
-        timeout = 180,
+        timeout = _TIMEOUT_SECONDS,
     )
     if layout.return_code != 0:
         fail("bun_checkout: cannot read the pinned install's layout: " + layout.stderr)

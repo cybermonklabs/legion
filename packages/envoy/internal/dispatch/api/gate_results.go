@@ -54,7 +54,7 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // name proves nothing, and a name the map renames is read through its entry. A record that is
 // missing, not whole, or lacks a needed suite's facts reads no pass (record_undecided), and the
 // results stay read: a record gap is never read_failed at the gate, while a failed read of the
-// bucket stays read_failed. The read writes one line with the number of watches of the record's
+// bucket stays read_failed. The read writes one line with the number of listings of the record's
 // keys and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head.
 // After the switch it takes CI only from Dispatch's record at the requested head. Evidence the
 // record cannot decide for the current activation fails the check without making the results
@@ -72,14 +72,14 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
+	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	if gate.listenerHeads > 0 {
-		watches, gets := reads()
+		listings, gets := reads()
 		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
-			"number", number, "head", head, "ci_heads", gate.listenerHeads, "watches", watches, "gets", gets)
+			"number", number, "head", head, "ci_heads", gate.listenerHeads, "listings", listings, "gets", gets)
 	}
 	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.heads, gate.ciOKAbsent)
 	if err != nil {
@@ -235,6 +235,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
 		}
+		results.DependsOnCI = results.DependsOnCI || restsOnCI(check)
 		if !known {
 			results.Failing = append(results.Failing, check.BlockID)
 			continue
@@ -260,6 +261,12 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 	}
 	return results, unread
+}
+
+func restsOnCI(check displaymodel.CheckBlock) bool {
+	return validCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return !result.CIAbsent && !strings.HasPrefix(result.ID, ciResultIDPrefix)
+	}))
 }
 
 const gateReadAtHead = "at head"

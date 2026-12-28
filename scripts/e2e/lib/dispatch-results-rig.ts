@@ -1,7 +1,9 @@
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type NatsConnection, StringCodec } from "nats";
+import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { jetstreamManager } from "@nats-io/jetstream";
+import type { NatsConnection } from "@nats-io/nats-core";
 
 export type Json = Record<string, unknown>;
 
@@ -71,8 +73,6 @@ export async function publishRoleHolders(
   );
 }
 
-const codec = StringCodec();
-
 export async function publishPullRequestEnvelope(
   nats: NatsConnection,
   repo: string,
@@ -84,19 +84,17 @@ export async function publishPullRequestEnvelope(
   const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
   return subject;
@@ -107,7 +105,7 @@ export async function awaitDeliveryIntake(
   waitMs: number,
   pollMs: number
 ): Promise<void> {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + waitMs;
   let state = "not read";
   for (;;) {
@@ -125,10 +123,20 @@ export async function awaitDeliveryIntake(
   }
 }
 
+/** Every user of the machine can read a process's arguments, and only its owner its environment. */
+export function psqlTarget(databaseUrl: string): { url: string; env: NodeJS.ProcessEnv } {
+  const { url, password } = splitDatabaseUrl(databaseUrl);
+  return {
+    url,
+    env: password === undefined ? process.env : { ...process.env, PGPASSWORD: password },
+  };
+}
+
 export async function psql(databaseUrl: string, statement: string): Promise<string> {
+  const { url, env } = psqlTarget(databaseUrl);
   const child = Bun.spawn(
-    ["psql", databaseUrl, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-    { stderr: "pipe", stdout: "pipe" }
+    ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
+    { env, stderr: "pipe", stdout: "pipe" }
   );
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
