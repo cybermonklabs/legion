@@ -219,6 +219,9 @@ function sentCall(library: LeaseLibrary, before: LeaseWorld, call: LeaseCall): L
   if (call.verb === "claim" && call.previous !== undefined && !world.names) {
     world = failed(world, "a claim names the session before though the role was held since");
   }
+  if (call.verb === "claim" && call.previous === undefined && world.names) {
+    world = failed(world, "a claim leaves out the session before though the role was never held");
+  }
   if (call.verb === "release") {
     const wanted = world.isRefused ? "release" : world.mode;
     if (call.mode !== wanted && !isWish(word)) {
@@ -284,7 +287,15 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
   }
   if (call.verb === "read") {
     const read = answer as Exclude<RoleLeaseRead, { result: "unavailable" }>;
-    const known = { ...next, isRefused: next.isRefused || read.result === "not_allowed" };
+    const isMine =
+      read.result === "lease" &&
+      read.holder?.session === ME.session &&
+      read.holder.client_instance_id === ME.process;
+    const known = {
+      ...next,
+      names: next.names && !isMine,
+      isRefused: next.isRefused || read.result === "not_allowed",
+    };
     return changed(known, library.readAnswered(lease, read, now, least));
   }
   return changed(next, library.released(lease, now));
@@ -349,9 +360,9 @@ function leaseEvent(
     case "hand back": {
       if (before.word === undefined) return undefined;
       const mode = event === "release" ? "release" : "hand_back";
-      const given = { ...before, mode, names: false } as const;
       return run(library, {
-        ...given,
+        ...before,
+        mode,
         word: { kind: mode, mustWin: false },
         words: before.words + 1,
         lease: library.giveUp(lease, mode),

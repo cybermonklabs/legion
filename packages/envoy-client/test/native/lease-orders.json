@@ -181,6 +181,20 @@
         "answer arrives",
         "want"
       ]
+    },
+    {
+      "name": "K8: a claim after the word lost still names the session before, until the first hold",
+      "events": [
+        "other takes",
+        "want after another session",
+        "request arrives",
+        "answer arrives",
+        "want"
+      ]
+    },
+    {
+      "name": "K8: and one after a release of a role that was never held",
+      "events": ["want after another session", "request lost", "release", "want"]
     }
   ]
 }
