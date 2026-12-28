@@ -74,11 +74,14 @@ Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyE
 
 A tunnel that the proxy refuses at the `CONNECT` reaches the client as Bun's `ERR_PROXY_TUNNEL`, whose message carries the proxy's status line, with the answer's headers and no body.
 The write loop reads it as an `AirlockTunnelRefusedError`, with code `AIRLOCK_TUNNEL_REFUSED`, the `status`, the `reason` phrase, and the proxy's `Cipher-Proxy-Code` as `proxyCode`.
-For a POST or a PATCH, its message says that the proxy refused the connection and that nothing was sent to Dispatch.
-An outage, such as a 503, is a connection that never opened, so the write asks again on its schedule, and ends with that error when the schedule runs out.
-Every other status ends the write at once, a 407 for a grant that ended among them.
+Its message is `the airlock proxy refused the connection (<status> <reason>); nothing was sent to Dispatch`, whatever the method.
+Only a keyed write asks again on its schedule.
+For a keyed POST or PATCH, an outage, such as a 503, is a connection that never opened, so the write asks again, and ends with that error when the schedule runs out.
+Every other status ends a keyed POST or PATCH at once, a 407 for a grant that ended among them.
+An unkeyed write sends once, so it ends at the first refusal, whatever the status.
 A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and it sends such a request again, through a new tunnel, when a reused one closes before the answer.
 So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.
+The unsettled error's message names the refusal as `the airlock proxy refused the connection for it (<status> <reason>)`, without the tunnel error's "nothing was sent to Dispatch", which its `last` and `cause` still carry.
 
 An answer that the proxy gives itself inside an open connection, before any byte of the request left it, carries `Cipher-Proxy-Forwarded: false` and a `Cipher-Proxy-Code`.
 It is an `AirlockRefusedError`, with the status, that code, or `HTTP_<status>` where it names none, and the proxy's words as `body`, quoted through the client's bounded excerpt, as every answer that the proxy gives itself is: one line, cut at the excerpt's length, read from the body's first 64 KiB, each piece of a token the client presented redacted.
