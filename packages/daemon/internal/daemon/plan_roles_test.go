@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,12 +27,14 @@ import (
 )
 
 const (
-	planProber       claim.Role = "prober"
-	planProberModel             = "prober-model"
-	planProberPrompt            = "# Prober\n\nProbe the change."
-	planFuzzer       claim.Role = "fuzzer"
-	planFuzzerPrompt            = "# Fuzzer\n\nFuzz the change."
-	planFuzzerFile              = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
+	planProber           claim.Role = "prober"
+	planProberModel                 = "prober-model"
+	planProberPrompt                = "# Prober\n\nProbe the change."
+	planFuzzer           claim.Role = "fuzzer"
+	planFuzzerPrompt                = "# Fuzzer\n\nFuzz the change."
+	planFuzzerFile                  = "---\ntype: testing\nmodel: " + planProberModel + "\n---\n" + planFuzzerPrompt + "\n"
+	planPodPartMarker               = "FIXTURE_PLAN_POD_PART"
+	planCommonPartMarker            = "FIXTURE_PLAN_COMMON_PART"
 )
 
 const planRolesMigration = "_plan_roles.up.sql"
@@ -137,6 +141,16 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	fuzzerFile.Store(new(planFuzzerFile))
 	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 5,
 		servingRoleFile(planFuzzer, func() string { return *fuzzerFile.Load() }))
+	writeRolePartFixture(t, r.cfg.StateDir, "pod.md", planPodPartMarker)
+	typed := markBuiltinRoleParts(t, r.cfg.StateDir)
+	testingPart := typed[stepplan.TypeTesting]
+	if testingPart == "" {
+		t.Fatal("the built-in role catalog declares no testing prompt part")
+	}
+	writeRolePartFixture(t, r.cfg.StateDir, "common.md", planCommonPartMarker)
+	walkTestingRole := func(role claim.Role, prompt string) error {
+		return r.walkImplementerThen(role, planProberModel, planPodPartMarker, testingPart, prompt, planCommonPartMarker)
+	}
 	runs, otherModel, noBlock, fromFile, pinned := r.issues[0].key, r.issues[1].key, r.issues[2].key, r.issues[3].key, r.issues[4].key
 
 	r.on(runs)
@@ -144,7 +158,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan with the role block prober = %d %s, want 200", runs, status, body)
 	}
-	if err := r.walkImplementerProber(); err != nil {
+	if err := walkTestingRole(planProber, planProberPrompt); err != nil {
 		t.Fatal(err)
 	}
 	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
@@ -165,7 +179,7 @@ func TestARoleThePlanDefinesRunsWithItsPromptAndModel(t *testing.T) {
 	if status, body := r.registerPlan(r.document("plan.md", deploymentPlanOf("implementer", string(planFuzzer))), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's plan `implementer fuzzer`, with fuzzer's role file in the repository = %d %s, want 200", fromFile, status, body)
 	}
-	if err := r.walkImplementerThen(planFuzzer, planProberModel, planFuzzerPrompt); err != nil {
+	if err := walkTestingRole(planFuzzer, planFuzzerPrompt); err != nil {
 		t.Fatal(err)
 	}
 	waitDeploymentSteps(r.stepRecordsRig, "a", true, []deploymentStepWant{
@@ -274,7 +288,7 @@ func (r *planRolesRig) walkImplementerProber() error {
 	return r.walkImplementerThen(planProber, planProberModel, planProberPrompt)
 }
 
-func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string) error {
+func (r *planRolesRig) walkImplementerThen(role claim.Role, model string, promptParts ...string) error {
 	r.t.Helper()
 	if first := r.firstStep(); first != phase.Implementing {
 		return fmt.Errorf("%s's gate opened and its first step is %s, want implementing, the first step of its plan", r.key, first)
@@ -289,17 +303,13 @@ func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string
 	if err != nil {
 		return fmt.Errorf("compose the %s's launch prompt: %w", role, err)
 	}
-	if !strings.Contains(composed, prompt) {
-		return fmt.Errorf("the %s's launch prompt lacks %q:\n%s", role, prompt, composed)
-	}
-	composer, err := prompts.New(r.cfg.StateDir)
-	if err != nil {
-		return fmt.Errorf("read the daemon's prompt snapshot: %w", err)
-	}
-	around := composer.ComposeStep("").RolePromptPaths
-	before, after := around[0], around[len(around)-1]
-	if paths := spec.Prompt.RolePromptPaths; len(paths) < 3 || paths[0] != before || paths[len(paths)-1] != after {
-		return fmt.Errorf("the %s's role prompt paths = %q, want %s first and %s last, the parts Legion puts around a role's prompt", role, paths, before, after)
+	previous := -1
+	for _, part := range promptParts {
+		at := strings.Index(composed, part)
+		if at <= previous {
+			return fmt.Errorf("the %s launch prompt is missing %q or has it out of order", role, part)
+		}
+		previous = at
 	}
 	task := takeTask(worker)
 	for _, want := range []string{r.key, deploymentTaskText, " Step 1 (implementer) reported:"} {
@@ -311,4 +321,34 @@ func (r *planRolesRig) walkImplementerThen(role claim.Role, model, prompt string
 	r.retro()
 	r.merge()
 	return nil
+}
+
+func markBuiltinRoleParts(t *testing.T, stateDir string) map[stepplan.Type]string {
+	t.Helper()
+	roles := stepplan.BuiltinRoles()
+	markers := make(map[stepplan.Type]string)
+	for _, name := range prompts.ComposedRoles() {
+		role, ok := roles[string(name)]
+		if !ok {
+			continue
+		}
+		marker := "FIXTURE_BUILTIN_ROLE_" + string(name)
+		writeRolePartFixture(t, stateDir, string(name)+".md", marker)
+		markers[role.Type] = marker
+	}
+	return markers
+}
+
+func writeRolePartFixture(t *testing.T, stateDir, name, marker string) {
+	t.Helper()
+	path := filepath.Join(stateDir, "prompts", "roles", name)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		t.Fatalf("open the daemon's prompt part %s: %v", path, err)
+	}
+	_, writeErr := file.WriteString(marker + "\n")
+	closeErr := file.Close()
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("write the role prompt fixture %s: write: %v, close: %v", path, writeErr, closeErr)
+	}
 }

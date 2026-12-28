@@ -505,7 +505,7 @@ comparisons and any newly captured baselines under its test outputs.
 wide widths, and that resizing an open Inbox approval raises no browser error. The machine
 sign-in spec checks its real page for columns that exceed the available room.
 
-Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
+Point 5 of the [layout rule](ARCHITECTURE.md#layout) sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
 property that seems to serve no reader in place until that page's owner decides otherwise and the
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the

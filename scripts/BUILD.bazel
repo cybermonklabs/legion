@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":architecture-guides.bzl", "architecture_guide_files")
 
 live_proofs()
 
@@ -578,6 +579,11 @@ bun_test(
     script = None,
 )
 
+architecture_guide_files(
+    name = "architecture_guides",
+    srcs = ["//:tree"],
+)
+
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
@@ -588,22 +594,11 @@ bun_test(
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":e2e_files",
+        ":architecture_guides",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -768,7 +763,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

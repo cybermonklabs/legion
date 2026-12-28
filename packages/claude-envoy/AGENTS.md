@@ -11,10 +11,4 @@
 
 - A change that makes `scripts/build.ts` or `scripts/verify-build.sh` read a new file adds it to `scripts/build-inputs.txt` and to the `claude_envoy` entry of `.github/release-version-args.json`.
 
-- Subscribe the session's relay subject before any registration under its id, and read the id from the shared `SessionIdentity` at each use:
-  a `/clear` moves the session to a new id.
-
-- Hand the relay the nats.js `Msg` itself, never a copy: its `data`, `headers` and `reply` are prototype getters that an object spread drops.
-
-- The Legion hook entries go in each role's `legion/roles/<role>/legion/hooks/hooks.json` (`LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts`), never `hooks/hooks.json`:
-  a plain install has no `legion` server, so each would fail on every turn.
+- See [ARCHITECTURE.md](ARCHITECTURE.md) for relay registration, message delivery and Legion hook placement.

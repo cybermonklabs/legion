@@ -138,7 +138,7 @@ func TestIssueStartNamesTheOwnersOfThePodItStartsIn(t *testing.T) {
 			if held := ghItems(t, g.pod(loc.Sandbox.Name), claim.RoleImplementer); !slices.Equal(held, ghItemsFor(tc.owners...)) {
 				t.Fatalf("starting slot projects %v, want owners %v", held, tc.owners)
 			}
-			if got := startedGitHubOwners(t, g, implementerToken, claim.RoleTester); !slices.Equal(got, tc.owners) {
+			if got := startedGitHubOwners(t, g, implementerToken, claim.RoleTester, "acme", "sjawhar"); !slices.Equal(got, tc.owners) {
 				t.Errorf("start prompt owners = %q, want %q", got, tc.owners)
 			}
 		})
@@ -159,20 +159,26 @@ func TestIssueStartDoesNotNameItsRenameAliasAsAnInstallationOwner(t *testing.T) 
 		if generation == 2 {
 			loc = g.spawn(nextGeneration(spec, generation))
 		}
-		if got, want := startedGitHubOwners(t, g, loc.Claim, claim.RoleTester), []string{servingSmoke.Owner()}; !slices.Equal(got, want) {
+		if got, want := startedGitHubOwners(t, g, loc.Claim, claim.RoleTester, servingSmoke.Owner(), recordedSmoke.Owner()), []string{servingSmoke.Owner()}; !slices.Equal(got, want) {
 			t.Errorf("generation %d prompt owners = %q, want %q", generation, got, want)
 		}
 	}
 }
 
-func startedGitHubOwners(t *testing.T, g *rig, token claim.Token, role claim.Role) []string {
+func startedGitHubOwners(t *testing.T, g *rig, token claim.Token, role claim.Role, fixtureOwners ...string) []string {
 	t.Helper()
 	_, prompt := systemPromptOf(t, role, lastStart(t, g, token))
-	for _, paragraph := range strings.Split(prompt, "\n\n") {
-		if list, ok := strings.CutPrefix(paragraph, "Your slot has GitHub credentials for these owners: "); ok {
-			names, _, _ := strings.Cut(list, ".")
-			return strings.Split(names, ", ")
+	paragraphs := strings.Split(prompt, "\n\n")
+	if len(paragraphs) != 4 {
+		t.Fatalf("the fixture launch prompt has %d paragraphs, want the role, addressing, slot credentials and deployment instructions", len(paragraphs))
+	}
+	var owners []string
+	for _, word := range strings.FieldsFunc(paragraphs[2], func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
+	}) {
+		if slices.Contains(fixtureOwners, word) {
+			owners = append(owners, word)
 		}
 	}
-	return nil
+	return owners
 }

@@ -61,6 +61,14 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A page takes a plain value from a subpath that builds no schema (`dispatch-api-constants`, `dispatch-api-graph`, `dispatch-api-limits`, `dispatch-tools-constants`, `going`), since a bundler keeps a module's schemas with any value it uses.
 
 - Build a spec's fields through `zodSchemaApi(hostZod)` and check a call with `dispatchToolSchema(spec, zodSchemaApi(hostZod))`: the host's Zod can be Oh My Pi's `pi.zod`, which differs from zod v4.
+  Oh My Pi plugin bundles take individual Zod builders as `realZodSchemaApi` does in `packages/envoy-client/src/zod-schema-api.ts`, since passing the `z` namespace as a value includes all of Zod.
+
+- In either Oh My Pi plugin bundle, define a module-level schema as `/* @__PURE__ */ lazySchema("Name", () => …)` using `src/lazy-schema.ts`, unless a role's start builds the schema.
+  The declaration keeps schema construction off the startup path.
+  Startup checks live in `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts`.
+
+- Library modules are free of effects at load so the bundler can drop modules whose exports it does not read.
+  The exceptions in `package.json`'s `sideEffects` list are the test preload `src/held-secrets-test-preload.ts`, which registers cleanup, and `src/export-surface.ts`, which runs the export check as a script.
 
 ## Build and deploy
 

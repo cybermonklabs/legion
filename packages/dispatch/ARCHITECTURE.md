@@ -52,6 +52,40 @@ Each concern goes through one module (paths under `web/src/`):
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing.
 
+## Layout
+
+1. A component that shows several elements in a row puts them in named groups in a fixed order.
+   Each element belongs to one group.
+
+2. When a row is too narrow, a whole group moves to the next line.
+   Entries may wrap inside a group.
+   Text wraps or truncates inside its element, leaving space for the next element.
+   A truncated element exposes the whole text as its title.
+
+3. A closed list of chips from data shows at most 10 entries and a `+N` control that reveals the rest in place.
+   `web/src/components/CappedGroup.tsx` implements the disclosure and marks the group with `data-layout-group`.
+
+4. Content fits horizontally or truncates with an ellipsis.
+   A code block, a picture, a data table, a board marked `data-layout-scroll="board"` or an issue map marked `data-layout-scroll="map"` may scroll inside its own box.
+
+5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
+   Put each other property in Details as a label and value.
+   Show a property once if it is already visible on the page at every width outside a closed disclosure.
+   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   At narrow widths all properties remain reachable as their groups wrap to the next line.
+
+6. A change in what is shown or where it appears follows a state the reader can see or set.
+   The reader sets the width and opens each disclosure.
+
+## Page design
+
+- Give each screen one primary element and place the surrounding controls after it.
+  Use `22px`, `15px`, `text-sm` and `text-xs` for type, and space elements in 4px steps.
+  Use colour to indicate state.
+
+- Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
+  When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
+
 ## What not to do
 
 - Do not import the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*`) outside `features/doc/editor.ts`; this package declares none of it.
@@ -80,7 +114,7 @@ Its script has no build-specific imports or data, so the same worker runs throug
 
 The notes in `.dispatch/architecture/` at the repository root that describe this package:
 
-- `.dispatch/architecture/dispatch-web.md`: the web app.
+- [`dispatch-web.md`](../../.dispatch/architecture/dispatch-web.md) describes this web app.
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 

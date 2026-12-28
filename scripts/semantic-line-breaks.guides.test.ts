@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   anchorOf,
@@ -60,12 +60,16 @@ function guideFiles() {
 const ROLLBACKS = "docs/rollbacks";
 
 function architectureFiles() {
-  const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `packages/${entry.name}/ARCHITECTURE.md`)
-    .filter((file) => existsSync(resolve(REPO_ROOT, file)))
-    .sort();
-  return ["ARCHITECTURE.md", ...packages];
+  const manifest = resolve(import.meta.dir, "architecture-guides.json");
+  if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")) as string[];
+
+  const result = Bun.spawnSync(["git", "ls-files", "-z", "--", ":(glob)**/ARCHITECTURE.md"], {
+    cwd: REPO_ROOT,
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`Cannot list tracked architecture files: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().split("\0").filter(Boolean);
 }
 
 function run(args: string[]) {
@@ -106,6 +110,7 @@ test("the rollback files keep the layout", () => {
 test("the architecture files keep the layout", () => {
   const files = architectureFiles();
   expect(files.length).toBeGreaterThan(1);
+  expect(files).toContain("ARCHITECTURE.md");
   const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
   expect(stderr).toBe("");

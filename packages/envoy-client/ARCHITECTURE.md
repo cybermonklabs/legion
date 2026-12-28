@@ -50,6 +50,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
   A new field or one-word command is a contracts change, not an edit here; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
+  `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

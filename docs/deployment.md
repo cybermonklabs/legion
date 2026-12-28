@@ -1382,7 +1382,9 @@ The project's `default_steps` and the operator's `legion claims spawn` take Legi
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role runs on Oh My Pi.
-The role part of its agent's prompt is the daemon's `roles/pod.md`, the role's text from its block or file, and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
+For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
+These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.

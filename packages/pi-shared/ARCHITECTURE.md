@@ -21,11 +21,16 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - Each plugin bundles its own copy of `src/interface.ts`, so nothing in it is shared by import:
   the one object lives on `globalThis` under a `Symbol.for` key both copies compute.
+  Call `envoyPluginInterface()` at each use so the plugin reads the current process-wide object from its key.
 
 - pi-envoy publishes into it from its factory; pi-legion reads it at `session_start` and refuses to run when it is absent or at another version.
 
 - `ENVOY_PLUGIN_INTERFACE_VERSION` says which shape a copy expects.
   The two plugins install and release separately, so the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+  Change the version when the shape of `EnvoyPluginInterface` or what either side reads from it changes.
+
+- The daemon's load probe (`packages/daemon/internal/daemon/probe.mjs`) uses the `Symbol.for` strings of `ENVOY_PLUGIN_INTERFACE_KEY`, `LEGION_PLUGIN_LOADED_KEY` and `LEGACY_LEGION_LOADED_KEY`.
+  Renaming any of those keys requires the probe to change with the plugins.
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.

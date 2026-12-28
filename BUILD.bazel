@@ -860,7 +860,6 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = [
         "AGENTS.md",
-        "ARCHITECTURE.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",

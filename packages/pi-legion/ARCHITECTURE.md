@@ -35,6 +35,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
 
+- A claimed role in the memory arm looks up Oh My Pi's enabled `reflect` tool before the first task reaches the model.
+  The daemon carries the arm in the launch attributes, and the tool uses the session's configured memory bank.
+  Oh My Pi records the attempt's outcome with the task.
+  The plugin sends recalled text as conversation data while the session has the memory arm.
+
 ## Decisions
 
 - The manifest declares no `omp.skills`, since Oh My Pi would then give every session every skill shipped here: `resources_discover` returns a private directory holding the row instead.

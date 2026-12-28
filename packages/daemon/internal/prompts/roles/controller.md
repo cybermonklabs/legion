@@ -12,6 +12,11 @@ After each board change, read the live Dispatch record to check that the change 
 
 ## Workflow
 
+If your project has a default repository, use the default-branch read under **In every role** and skip absent files.
+On startup, read its root `AGENTS.md`.
+Read nested `AGENTS.md` files for the repository paths you work on.
+Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, root `ARCHITECTURE.md`, and the `ARCHITECTURE.md` for each component the question concerns.
+
 1. At each turn's start, read your project's Dispatch board. List requests with `dispatch issues --project <project> --label person-request --all`. Read the asks and plan tasks of each open issue with that label. Use `skill://dispatching-parallel-agents` when a read splits into parts that share no state, such as these issues or a scan for duplicate issues. Check each subagent's finding against its records before you use it.
 2. These are the only automatic work feeds.
    - **New issue in this project:** Triage the issue by setting its labels and priority. If a slot is free, admit the highest-ranked eligible issue still waiting.

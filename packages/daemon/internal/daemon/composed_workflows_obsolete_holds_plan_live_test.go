@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -35,13 +34,6 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	switch f.Form {
 	case "planner-blocks":
 		architect := r.workerForObsoleteHoldsClaim(f.Architect)
-		prompt, err := runtime.ComposePrompt(lastLaunch(t, r.rt, architect.token).Prompt)
-		if err != nil {
-			t.Fatalf("obsolete-holds could not read the architect's assembled launch prompt: %v", err)
-		}
-		if !strings.Contains(prompt, "`dispatch://<issue>/artifact/plan-md#b-default`") {
-			t.Fatal("obsolete-holds architect launch lacked the planner-block parent instruction")
-		}
 		parent := `parent="dispatch://` + f.Issue + `/artifact/plan-md#b-default"`
 		previous := owner.live(f.Document)
 		ids, original := taskRenderings(t, previous)

@@ -94,6 +94,7 @@ import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
+import { firstReflection, hasMemoryArm, reflectionContext } from "../src/first-reflection";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
@@ -742,6 +743,17 @@ export default function legionExtension(pi: PiApi): void {
     return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
   });
 
+  const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);
+  if (memoryArm) {
+    const reflect = firstReflection();
+    pi.on("before_agent_start", async (event, context) => {
+      if (event.reason !== "prompt" || subagentEvent(context) || !reminderSession(context)) {
+        return undefined;
+      }
+      return reflect(event.prompt, context);
+    });
+  }
+
   let resentNoticeId: string | undefined;
   pi.on("before_agent_start", async (_event, context) => {
     if (recreatedNotice === undefined) return undefined;
@@ -771,9 +783,13 @@ export default function legionExtension(pi: PiApi): void {
     stallWatch?.sessionChanged();
   });
   pi.on("context", async (event) => {
-    if (resentNoticeId === undefined) return;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    return messages === undefined ? undefined : { messages };
+    const reflection = reflectionContext(event.messages, memoryArm);
+    if (resentNoticeId === undefined) return reflection;
+    const messages = withoutRepeatedWorkspaceRecreatedNotice(
+      reflection?.messages ?? event.messages,
+      resentNoticeId
+    );
+    return messages === undefined ? reflection : { messages };
   });
 
   pi.on("assistant_message", async (event, context) => {
