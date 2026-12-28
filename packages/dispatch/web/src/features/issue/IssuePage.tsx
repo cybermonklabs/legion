@@ -70,7 +70,7 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
@@ -80,7 +80,7 @@ export function IssuePage(): ReactNode {
     return (
       <Navigate
         replace
-        to={{ pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
       />
     );
   }

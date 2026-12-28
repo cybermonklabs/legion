@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
@@ -65,13 +65,16 @@ function toggled(key: string, view: Preset, active: Preset): string {
   return presetPath(key, view === active ? "conversation" : view);
 }
 
-export const CHORDS: readonly {
+interface ViewChord {
+  id?: string;
   keys: string;
   label: string;
-  path: (key: string, active: Preset) => string;
+  path: (key: string, active: Preset) => string | undefined;
   part?: keyof typeof PARTS;
   tab: IssueTab | "threads";
-}[] = [
+}
+
+export const CHORDS: readonly ViewChord[] = [
   {
     keys: "t w",
     label: `Turn ${PRESET_NAMES.dashboard} on or off`,
@@ -121,6 +124,17 @@ export const CHORDS: readonly {
   },
 ];
 
+const OPEN_PLAN: ViewChord = {
+  id: "open-plan",
+  keys: "t e",
+  label: `Open the ${PRESET_NAMES.plan} filter`,
+  part: "tree",
+  path: (key, active) => (active === "plan" ? undefined : presetPath(key, "plan")),
+  tab: "plan",
+};
+
+const ISSUE_CHORDS = [...CHORDS, OPEN_PLAN];
+
 export function useIssueKeymap(issueKey: string): void {
   const navigate = useNavigate();
   const watch = useDelayedFocus();
@@ -132,9 +146,9 @@ export function useIssueKeymap(issueKey: string): void {
   useSelectionBarKeys("issue");
   useKeymap(
     "issue",
-    CHORDS.map(({ keys, label, part, path, tab }) => ({
+    ISSUE_CHORDS.map(({ id, keys, label, part, path, tab }) => ({
       effect: "moves the reader" as const,
-      id: `tab-${tab}`,
+      id: id ?? `tab-${tab}`,
       keys,
       label,
       run: () => {
@@ -148,7 +162,8 @@ export function useIssueKeymap(issueKey: string): void {
                     into.closest(PARTS[part]) !== null ||
                     into.matches(FAILED_READ_RETRY))
               );
-        navigate(path(issueKey, active));
+        const next = path(issueKey, active);
+        if (next !== undefined) navigate(next);
         if (part !== undefined && landing !== undefined)
           requestAnimationFrame(() => reachPart(part, landing));
       },

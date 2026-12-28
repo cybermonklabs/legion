@@ -132,9 +132,7 @@ export interface HistoryInput {
   readonly runs: IssueSteps | undefined;
   readonly handoffs: readonly HandoffSummary[] | undefined;
   readonly issueCreatedAt: string;
-  readonly addressed?:
-    | { readonly kind: "handoff"; readonly id: string }
-    | { readonly kind: "steps" };
+  readonly addressed?: { readonly kind: "handoff"; readonly id: string };
 }
 
 const UPLOAD_RUN_MS = 60_000;

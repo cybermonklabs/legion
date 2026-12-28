@@ -7109,15 +7109,12 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
 
     await gotoIssue(page, `/issues/${seeded.key}/steps`);
-    await expect(marginShell(page), "/steps did not open Details").toBeVisible();
-    const newestHead = stepRun(page, seeded.newestRun).locator('[data-step-field="task"]');
-    await expect(newestHead, "/steps did not draw the newest run").toHaveCount(1);
-    await expect
-      .poll(() => whollyInHistoryView(newestHead), {
-        message: "/steps did not open Details at the newest run",
-      })
-      .toBe(true);
-    await expect(marginShell(page), "Details shut after /steps landed").toBeVisible();
+    const plan = page.locator("[data-issue-page]");
+    await expect(plan.locator("[data-plan-body]")).toBeVisible();
+    await expect(historyPanel(page), "/steps opened the history panel").toBeHidden();
+    const latest = plan.locator(`[data-step-run="${seeded.newestRun}"]`);
+    await expect(latest).toHaveCount(1);
+    await expect(latest.getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }

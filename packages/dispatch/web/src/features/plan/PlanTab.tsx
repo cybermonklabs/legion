@@ -1,8 +1,17 @@
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import { artifactBlocksQuery, issueStepsQuery, referenceTargetsQuery } from "../../api/queries";
+import { owesRefresh } from "../../api/query-refresh";
 import type {
   Artifact,
   ArtifactBlock,
@@ -11,6 +20,7 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { focusForFollowing } from "../../components/reader-acts";
 import { useAddressParams, usePageAddress } from "../../lib/page-address";
 import { newestTimeFirst } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -30,9 +40,9 @@ import {
   StepReadNotice,
   TaskSection,
   taskNeedsLine,
-  useStepRecords,
 } from "../steps/StepsTab";
-import { type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
+import { useStepsCatchUp } from "../steps/steps-catch-up";
+import { planRuns, stepVariant } from "../steps/steps-model";
 
 function pointers(block: ArtifactBlock, name: string): readonly string[] {
   const value = block.attributes?.find((attribute) => attribute.name === name)?.value;
@@ -94,51 +104,63 @@ function Pointers({
   );
 }
 
+interface RunVisit {
+  readonly task: string | undefined;
+  readonly answersAtEntry: number;
+  readerMoved: boolean;
+}
+
 function RunDisclosure({
   addressed,
   addressedTask,
   children,
+  following,
   label,
   placement,
+  visit,
   onOpen,
 }: {
   addressed: boolean;
   addressedTask?: string | undefined;
+  following?: RefObject<AbortController | undefined> | undefined;
   children: ReactNode;
   label: string;
   placement: "loading" | "before-text" | "ready";
+  visit: RunVisit;
   onOpen: () => void;
 }): ReactNode {
   const disclosure = useRef<HTMLDetailsElement>(null);
-  const placed = useRef<{ target: HTMLElement; readerMoved: boolean } | null>(null);
+  const manual = useRef({ readerMoved: false });
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(null);
   useEffect(() => {
-    if (!addressed) return;
+    if (!addressed) {
+      // Close a provisional selection when the answer identifies a different disclosure.
+      if (visit.task !== undefined) setOpenedBy((by) => (by === "address" ? null : by));
+      return;
+    }
     setOpenedBy("address");
-    if (addressedTask === undefined) disclosure.current?.scrollIntoView?.({ block: "start" });
-  }, [addressed, addressedTask]);
+    const signal = following?.current?.signal;
+    if (signal?.aborted || visit.readerMoved) return;
+    // The preview otherwise focuses the first chart row, which scrolls itself back on screen.
+    const summary = disclosure.current?.querySelector("summary");
+    if (signal && summary) focusForFollowing(signal, summary, { preventScroll: true });
+    disclosure.current?.scrollIntoView?.({ block: "start" });
+  }, [addressed, addressedTask, following, visit]);
   useLayoutEffect(() => {
-    const previous = placed.current;
-    placed.current = null;
     const container = disclosure.current;
     if (openedBy === null || container === null) return;
     // Back can remove the task address before the first Steps response arrives.
-    if (openedBy === "address" && !addressed) return;
+    if (openedBy === "address" && (!addressed || following?.current?.signal.aborted)) return;
     const landing =
       addressedTask === undefined
         ? container
         : [...container.querySelectorAll<HTMLElement>("[data-step-task]")].find(
             (section) => section.dataset.stepTask === addressedTask
           );
-    if (landing === undefined) return;
-    // The reader can leave while either Steps or the document above it is loading.
-    const position = {
-      target: landing,
-      readerMoved: previous?.target === landing && previous.readerMoved,
-    };
-    placed.current = position;
+    // Movement during the first read belongs to the visit, even if its target changes.
+    const position = openedBy === "address" ? visit : manual.current;
     if (position.readerMoved) return;
-    if (placement !== "loading") landing.scrollIntoView?.({ block: "start" });
+    if (placement !== "loading") landing?.scrollIntoView?.({ block: "start" });
     if (placement === "ready") return;
     const stop = watchTheReadersScroll((scrolled) => {
       position.readerMoved ||= scrolled;
@@ -147,7 +169,7 @@ function RunDisclosure({
       position.readerMoved ||= theReaderIsScrolling();
       stop();
     };
-  }, [addressed, addressedTask, openedBy, placement]);
+  }, [addressed, addressedTask, following, openedBy, placement, visit]);
   return (
     <details
       className="min-w-0 scroll-mt-20 space-y-2"
@@ -157,6 +179,7 @@ function RunDisclosure({
           setOpenedBy((source) => source ?? (addressed ? "address" : "reader"));
           onOpen();
         } else {
+          manual.current = { readerMoved: false };
           setOpenedBy(null);
         }
       }}
@@ -168,9 +191,9 @@ function RunDisclosure({
   );
 }
 
-function newestRunTask(steps: IssueSteps | undefined): string | undefined {
+function newestRun(steps: IssueSteps): StepRecord | undefined {
   let newest: StepRecord | undefined;
-  for (const task of steps?.tasks ?? []) {
+  for (const task of steps.tasks ?? []) {
     for (const run of task.steps ?? []) {
       if (
         newest === undefined ||
@@ -185,20 +208,30 @@ function newestRunTask(steps: IssueSteps | undefined): string | undefined {
       }
     }
   }
-  return newest?.task;
+  return newest;
 }
 
 function Task({
   recordedNeeds,
+  previewName,
   task,
   runs,
   targets,
 }: {
   recordedNeeds: boolean;
+  previewName: string | undefined;
   task: PlanTask;
   runs: ReactNode;
   targets: ReadonlyMap<string, ReferenceTarget>;
 }): ReactNode {
+  if (previewName !== undefined) {
+    return (
+      <li className={`min-w-0 space-y-2 rounded-lg p-3 ${card}`} data-plan-task={task.id}>
+        <p className="break-words text-sm">{previewName}</p>
+        {runs}
+      </li>
+    );
+  }
   return (
     <li
       className={`space-y-2 rounded-lg p-3 ${card}`}
@@ -233,38 +266,65 @@ interface PlanTask {
   readonly needs: readonly string[];
 }
 
-function Tasks({
-  active,
-  artifact,
-  issueKey,
-  documentPending = false,
-  markEmpty,
-}: {
+interface TasksProps {
   active: boolean;
   artifact: Artifact | undefined;
   issueKey: string;
   documentPending?: boolean;
   markEmpty: boolean;
-}): ReactNode {
+  following?: RefObject<AbortController | undefined> | undefined;
+  previewNames?: ReadonlyMap<string, string>;
+}
+
+export function PlanTasks(props: TasksProps): ReactNode {
   const { pathname } = usePageAddress();
   const addressed = useAddressParams().get("task") || undefined;
-  const legacy = pathname.endsWith("/steps");
-  const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
-  const query = useStepRecords(
-    issueKey,
-    active && (runsRequested || legacy || addressed !== undefined)
+  const bare = props.active && pathname.endsWith("/steps") && addressed === undefined;
+  const [requested, setRequested] = useState(bare || addressed !== undefined);
+  const read = props.active && (requested || bare || addressed !== undefined);
+  // A new bare visit needs its own first read, even if this issue's query is already cached.
+  return (
+    <Tasks
+      {...props}
+      addressed={addressed}
+      key={bare ? "bare" : "plan"}
+      legacy={bare}
+      read={read}
+      receiveRuns={() => setRequested(true)}
+    />
   );
-  const receiveRuns = () => setRunsRequested(true);
-  const runTasks = useMemo(() => {
-    const byTask = new Map<string, StepTaskRows>();
-    if (query.data !== undefined) {
-      for (const task of stepTasks(query.data)) byTask.set(task.task, task);
-    }
-    return byTask;
-  }, [query.data]);
+}
+
+function Tasks({
+  active,
+  addressed,
+  artifact,
+  documentPending = false,
+  following,
+  issueKey,
+  legacy,
+  markEmpty,
+  previewNames,
+  read,
+  receiveRuns,
+}: TasksProps & {
+  addressed: string | undefined;
+  legacy: boolean;
+  read: boolean;
+  receiveRuns: () => void;
+}): ReactNode {
+  const client = useQueryClient();
+  const steps = issueStepsQuery(issueKey);
+  const query = useQuery({
+    ...steps,
+    enabled: false,
+    notifyOnChangeProps: "all",
+    retry: false,
+  });
+  useStepsCatchUp(issueKey, read, "catch-up", addressed);
   const blocks = useQuery({
     ...artifactBlocksQuery(artifact?.id ?? ""),
-    enabled: artifact !== undefined,
+    enabled: artifact !== undefined && previewNames === undefined,
   });
   const data = blocks.isError ? undefined : blocks.data;
   const tasks = useMemo<readonly PlanTask[]>(() => {
@@ -289,50 +349,89 @@ function Tasks({
       });
   }, [artifact, data]);
   const names = useMemo(() => {
+    if (previewNames !== undefined) return referenceTargetsQuery([]);
     const refs: string[] = [];
     for (const task of tasks) refs.push(task.reference, ...task.serves, ...task.needs);
     return referenceTargetsQuery(refs);
-  }, [tasks]);
+  }, [previewNames, tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
   const targets = useMemo(
     () => new Map(named?.targets.map((target) => [target.ref, target])),
     [named]
   );
 
-  const [legacyTarget, setLegacyTarget] = useState<{ task: string | undefined }>();
-  useEffect(() => {
-    if (!legacy) {
-      setLegacyTarget(undefined);
-    } else if (legacyTarget === undefined && query.data !== undefined) {
-      setLegacyTarget({ task: newestRunTask(query.data) });
-    }
-  }, [legacy, legacyTarget, query.data]);
-  const target =
-    addressed ??
-    (legacy && legacyTarget !== undefined ? (legacyTarget.task ?? tasks[0]?.id) : undefined);
-  const otherTasks = useMemo(() => {
-    const planned = new Set(tasks.map((task) => task.id));
-    return [...runTasks.values()].filter((task) => !planned.has(task.task));
-  }, [runTasks, tasks]);
+  const visit = useMemo<RunVisit>(
+    () => ({
+      answersAtEntry: client.getQueryState(issueStepsQuery(issueKey).queryKey)?.dataUpdateCount ?? 0,
+      readerMoved: false,
+      task: active ? addressed : undefined,
+    }),
+    [active, addressed, client, issueKey]
+  );
+  const observed = client.getQueryCache().find({ queryKey: steps.queryKey });
+  const answers = observed?.state.dataUpdateCount ?? 0;
+  const waitingForRefresh =
+    query.fetchStatus !== "idle" || (observed !== undefined && owesRefresh(client, observed));
+  const planned = useMemo(() => new Set(tasks.map((task) => task.id)), [tasks]);
+  const { current: runTasks, other: otherTasks } = useMemo(
+    () => planRuns(query.data, artifact, planned),
+    [artifact, planned, query.data]
+  );
   const loadingCards = artifact !== undefined && blocks.isPending;
-  const otherTarget =
-    active &&
-    !loadingCards &&
-    target !== undefined &&
-    otherTasks.some((task) => task.task === target)
-      ? target
-      : undefined;
-  const unmatchedTargetFailed =
-    target !== undefined && query.isError && !tasks.some((task) => task.id === target);
+  const [chosen, choose] = useState<{
+    visit: RunVisit;
+    target: string | undefined;
+    other: boolean;
+  }>();
+  const choice = chosen?.visit === visit ? chosen : undefined;
+  // A bare link or a slow document can leave the visit without a disclosure to watch yet.
+  useLayoutEffect(() => {
+    if (choice || (!legacy && visit.task === undefined)) return;
+    const stop = watchTheReadersScroll((scrolled) => {
+      visit.readerMoved ||= scrolled;
+    });
+    return () => {
+      visit.readerMoved ||= theReaderIsScrolling();
+      stop();
+    };
+  }, [choice, legacy, visit]);
+  // The first answer chooses the disclosure. Later catch-up reads only update its contents.
+  useLayoutEffect(() => {
+    if (choice || loadingCards || (!legacy && visit.task === undefined)) return;
+    // A request from the previous visit can finish while the fresh read is still owed.
+    if (answers <= visit.answersAtEntry || waitingForRefresh || !query.isSuccess) return;
+    const newest = legacy ? newestRun(query.data) : undefined;
+    const target = visit.task ?? newest?.task ?? tasks[0]?.id;
+    const card = target === undefined ? undefined : runTasks.get(target);
+    const other =
+      target === undefined ||
+      !planned.has(target) ||
+      (newest !== undefined && newest.plan_document?.artifact_id !== artifact?.id) ||
+      (card?.runsElsewhere === true && card.rows.length === 0);
+    choose({ other, target, visit });
+  }, [
+    answers,
+    artifact,
+    choice,
+    legacy,
+    loadingCards,
+    planned,
+    query.data,
+    query.isSuccess,
+    runTasks,
+    tasks,
+    visit,
+    waitingForRefresh,
+  ]);
+  const target = choice?.target ?? visit.task;
   const otherAddressed =
-    otherTarget !== undefined ||
-    (active &&
-      !loadingCards &&
-      (unmatchedTargetFailed ||
-        (legacy && (artifact === undefined || (query.data !== undefined && tasks.length === 0)))));
-  const notice = <StepReadNotice issueKey={issueKey} query={query} />;
-  const awaitingTarget =
-    legacy && artifact !== undefined && target === undefined && query.data === undefined;
+    choice?.other ?? (!loadingCards && target !== undefined && !planned.has(target));
+  const otherTarget = otherAddressed ? target : undefined;
+  const notice =
+    previewNames !== undefined && query.isError ? null : (
+      <StepReadNotice issueKey={issueKey} query={query} />
+    );
+  const awaitingTarget = legacy && choice === undefined;
   const disclosureNotice = awaitingTarget ? null : notice;
   const loadingRuns = query.data === undefined && !query.isError;
   // The editor above the cards can gain its height after the runs arrive.
@@ -343,16 +442,22 @@ function Tasks({
     <RunDisclosure
       addressed={otherAddressed}
       addressedTask={otherTarget}
+      following={following}
       label="Other task runs"
       onOpen={receiveRuns}
       placement={placement(otherAddressed)}
+      visit={visit}
     >
       {disclosureNotice}
       {query.data === undefined ? null : <StepHistory tasks={otherTasks} />}
     </RunDisclosure>
   );
+  // The preview already shows the chart, its empty state and its retry controls.
+  if (previewNames !== undefined && !read && !query.data?.tasks?.length) return null;
   let cards: ReactNode = null;
-  if (loadingCards) {
+  if (previewNames !== undefined && tasks.length === 0) {
+    cards = null;
+  } else if (loadingCards) {
     cards = (
       <p className={textMutedOnCanvas} data-testid="plan-loading">
         Loading tasks…
@@ -380,16 +485,20 @@ function Tasks({
       <ul aria-label="Plan tasks" className="space-y-3" data-testid="plan-tasks">
         {tasks.map((task) => {
           const runs = runTasks.get(task.id);
+          const selected = active && target === task.id && otherTarget === undefined;
           return (
             <Task
               key={task.id}
+              previewName={previewNames && (previewNames.get(task.id) ?? task.id)}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
               runs={
                 <RunDisclosure
-                  addressed={active && target === task.id}
+                  addressed={selected}
+                  following={following}
                   label="Steps and runs"
                   onOpen={receiveRuns}
-                  placement={placement(active && target === task.id)}
+                  placement={placement(selected)}
+                  visit={visit}
                 >
                   {disclosureNotice}
                   {query.data === undefined ? null : (
@@ -439,7 +548,7 @@ export function PlanTab({
           label="Plan empty state"
           message={`${issueKey} has no plan document. Make one with:`}
         />
-        <Tasks active={active} artifact={artifact} issueKey={issueKey} markEmpty={false} />
+        <PlanTasks active={active} artifact={artifact} issueKey={issueKey} markEmpty={false} />
       </div>
     );
   }
@@ -450,7 +559,7 @@ export function PlanTab({
         <ApprovalChip artifact={artifact} />
       </div>
       {children}
-      <Tasks
+      <PlanTasks
         active={active}
         artifact={artifact}
         documentPending={documentHasWords === undefined}
