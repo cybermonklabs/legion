@@ -1,0 +1,17 @@
+# nats-session-list-stored-with-the-token-request: a token request stores its list, so a program that never connects shuts out the one that does.
+# package: ./cmd/cipherd/
+# must fail: TestASessionHasOneListOfProjectsAtATime/a_program_that_asks_for_a_token_and_never_connects
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -81,7 +81,10 @@
+ 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
+ 			return p.store.Stored(ctx, p.rules, l)
+ 		},
+-		ListDiffers: p.lists.Differs,
++		ListDiffers: func(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
++			_, differs, err := p.lists.Hold(ctx, session, list, sessionpath.LoginLasts)
++			return differs, err
++		},
+ 		Install:     p.text,
+ 	}
+ }
