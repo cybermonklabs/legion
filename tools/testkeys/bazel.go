@@ -126,10 +126,13 @@ func eachLoaded(root string, m *module, files []string, follow func(file string)
 }
 
 func isPackage(dir string) bool {
-	return slices.ContainsFunc([]string{"BUILD.bazel", "BUILD"}, func(name string) bool {
-		_, err := os.Stat(filepath.Join(dir, name))
-		return err == nil
-	})
+	return isFile(filepath.Join(dir, "BUILD.bazel")) || isFile(filepath.Join(dir, "BUILD"))
+}
+
+// isFile says that a path is a file and no directory, as Bazel takes a BUILD file and the file of a label.
+func isFile(at string) bool {
+	info, err := os.Stat(at)
+	return err == nil && !info.IsDir()
 }
 
 // fileOf gives the file of the checkout that a label names, //x:y or :y, in the file at from.
@@ -280,8 +283,11 @@ func (r *queryRule) srcs() []string {
 	return out
 }
 
+// isTest says that the rule is a Go test binary, as the Go test macro makes one with rules_go's go_test_binary.
+// testkeys knows it by its name, which no .bzl file of this repository gives to another rule
+// (TestNoOtherRuleHasTheNameOfAKind).
 func (r *queryRule) isTest() bool {
-	return strings.Contains(r.RuleClass, "go_test")
+	return r.RuleClass == "go_test_binary"
 }
 
 // keyed gives a line for each joined attribute of the rule, and names the first one that testkeys does

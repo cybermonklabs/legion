@@ -135,6 +135,8 @@ func TestALoadOfAFileThatNoKeyHoldsLeavesNoKey(t *testing.T) {
 		"of what a rule of ours makes":        {`load("@pinned//:defs.bzl", "x")`, nil, "line 1 of bazel/go/defs.bzl: " + unfixed("@pinned//:defs.bzl")},
 		"of what an extension of ours makes":  {`load("@ours//:defs.bzl", "x")`, nil, "line 1 of bazel/go/defs.bzl: " + unfixed("@ours//:defs.bzl")},
 		"of what nothing makes":               {`load("@none//:defs.bzl", "x")`, nil, "line 1 of bazel/go/defs.bzl: " + unfixed("@none//:defs.bzl")},
+		"of a Go module":                      {`load("@org_x_y//:defs.bzl", "x")`, nil, "line 1 of bazel/go/defs.bzl: " + unfixed("@org_x_y//:defs.bzl")},
+		"beside a directory BUILD":            {`load("//bazel/old:a.bzl", "x")`, map[string]string{"bazel/old/BUILD/x": "\n", "bazel/old/a.bzl": "load(\":b.bzl\", \"x\")\n", "bazel/old/b.bzl": "x = 1\n"}, "line 1 of bazel/old/a.bzl: " + relative},
 		"beside a file that is in no package": {`load("//bazel/go:sub/a.bzl", "x")`, map[string]string{"bazel/go/sub/a.bzl": "y = 1\nload(\":b.bzl\", \"x\")\n", "bazel/go/b.bzl": "x = 1\n"}, "line 2 of bazel/go/sub/a.bzl: " + relative},
 		"the same with a file of that name":   {`load("//bazel/go:sub/a.bzl", "x")`, map[string]string{"bazel/go/sub/a.bzl": "y = 1\nload(\":b.bzl\", \"x\")\n", "bazel/go/sub/b.bzl": "x = 0\n", "bazel/go/b.bzl": "x = 1\n"}, "line 2 of bazel/go/sub/a.bzl: " + relative},
 	} {

@@ -129,7 +129,9 @@ func (m *module) unknown(s moduleStatement, makers map[string]string) string {
 	case made:
 		head = extension + "." + tag
 	case head == "use_repo" && useRepo.MatchString(text):
-		if makers[s.in+" "+inside[0]] != "" {
+		// go_deps makes the Go modules, which go.mod and go.sum fix and not MODULE.bazel, and a key holds those
+		// only where the test gets a module. So nothing may load a file of one.
+		if from := makers[s.in+" "+inside[0]]; from != "" && from != "go_deps" {
 			for i, p := range inside {
 				if here := strings.Trim(p, `"`); here != p {
 					if inside[i-1] == "=" {

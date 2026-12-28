@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -18,8 +19,9 @@ type kind struct {
 	// defined are the statements that define the rule and the aspects in it, for a rule of this repository. A
 	// version in MODULE.bazel stands for the rules of a module.
 	defined []definition
-	// takes are the files that the rule takes by itself, but for those of bazel/go, of a Bazel module and of
-	// the Go toolchain, which every key holds or has a version for.
+	// takes are the files that the rule takes by itself and that no label of the definition names, but for those
+	// of bazel/go, of a Bazel module and of the Go toolchain, which every key holds or has a version for. A file
+	// that a label of the definition names is in the keys by that label (exported).
 	takes []string
 	// modules says that the rule takes a tree of the workspace's Go modules by itself.
 	modules bool
@@ -42,46 +44,52 @@ var kinds = map[string]kind{
 	"go_module_command": {defined: []definition{{"bazel/go/module_command.bzl", "go_module_command", "7f60a40b30657b93"}}},
 	"go_sdk_tool":       {defined: []definition{{"bazel/tools/defs.bzl", "go_sdk_tool", "635efd722ac3aad1"}}},
 	"go_sdk_command":    {defined: []definition{{"bazel/go/sdk_command.bzl", "go_sdk_command", "aa763bfeb60de30a"}}},
-	// Its tree of modules is @go_module_proxy, which MODULE.bazel makes from the modules of go.work and from
-	// those of a nats-server release. The go command takes only what the modules of go.work name, each checked
-	// by their go.sum, so the go.mod and go.sum of that release are not in the key. Its two programs are of
-	// bazel/go. A seed that a BUILD file gives it is made by a go_module_seed, which is no kind of this list, so
-	// a test that gets such a binary has no key. Its overlay_tool is a tool, which cquery does not show, so a
-	// binary that names one has no key either.
+	// Its tree of modules is @go_module_proxy, a go_module_proxy that MODULE.bazel makes from the modules of
+	// go.work and from those of a nats-server release, so that definition is read with it. The go command takes
+	// only what the modules of go.work name, each checked by their go.sum, so the go.mod and go.sum of that
+	// release are not in the key. Its two programs are of bazel/go. A seed that a BUILD file gives it is made by
+	// a go_module_seed, which is no kind of this list, so a test that gets such a binary has no key. Its
+	// overlay_tool is a tool, which cquery does not show, so a binary that names one has no key either.
 	"go_coverage_test_binary": {
-		defined: []definition{{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "8d81a17d470e058c"}},
-		takes:   []string{"bazel/tools/go-module-pinned.sh"},
+		defined: []definition{
+			{"bazel/go/coverage_binary.bzl", "go_coverage_test_binary", "8d81a17d470e058c"},
+			{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"},
+		},
 		modules: true,
 	},
-	"go_module_proxy": {
-		defined: []definition{{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"}},
-		takes:   []string{"bazel/tools/go-module-pinned.sh"},
-	},
+	"go_module_proxy": {defined: []definition{{"bazel/go/module_proxy.bzl", "go_module_proxy", "7e92219b2a887fa7"}}},
 	// It runs the tar of @tar's files, which MODULE.bazel makes with the second file, from the first.
 	"extract_go_module_proxy": {
 		defined: []definition{{"bazel/go/module_proxy.bzl", "extract_go_module_proxy", "5a963d0025521f41"}},
-		takes:   []string{"bazel/deb/tar.lock.json", "bazel/deb/repositories.bzl"},
+		takes:   []string{"bazel/deb/tar.lock.json"},
 	},
 	"_clickhouse_state": {defined: []definition{{"bazel/clickhouse/state.bzl", "_clickhouse_state", "d9b77e55c7712091"}}},
-	// It runs a test with a deadline: its program is a link to its _deadline, bazel/sh/deadline.sh, which every
-	// key holds with the rest of bazel/sh. cquery shows no _deadline, so a test that it runs is read with it.
+	// It runs a test with a deadline: its program is a link to its _deadline, bazel/sh/deadline.sh. cquery shows
+	// no _deadline, so a test that it runs is read with it.
 	"timed_service_test": {defined: []definition{{"bazel/sh/defs.bzl", "timed_service_test", "56c3b5cb08a223b2"}}},
 }
 
 // elsewhere are the labels of other repositories that the definitions name. MODULE.bazel decides what each is, so
 // it is read with them: the statements that deciding gives for these words, by a digest. Every key holds
-// MODULE.bazel, but not each file that another statement could name.
+// MODULE.bazel, but not each file that another statement could name. Where a repository rule of this repository
+// makes the repository, its file is read too, whole, with all that it loads: a repository rule can read any file,
+// by an attribute or from its function.
 var elsewhere = map[string]struct {
-	words  []string
-	digest string
+	words   []string
+	digest  string
+	fetcher definition
 }{
 	// deb_package of bazel/deb/repositories.bzl fetches it by bazel/deb/tar.lock.json.
-	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282"},
+	"@tar//:files": {[]string{`"tar"`}, "1c711b4f9c4ce282", definition{"bazel/deb/repositories.bzl", "", "73eda47adf06901a"}},
 	// A go_module_proxy of bazel/go, from go.work's modules and those of a nats-server release (above).
-	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872"},
+	"@go_module_proxy//:proxy": {[]string{`"go_module_proxy"`}, "8f58157d9e956872", definition{"bazel/go/module_proxy.bzl", "", "f93a86aa92659f0f"}},
 	// The Go toolchain has the version of go.work, and the C one that of hermetic_cc_toolchain.
-	"@rules_go//go:toolchain": {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e"},
+	"@rules_go//go:toolchain": {[]string{`"go_sdk"`, "register_toolchains"}, "93bd20cd8fde275e", definition{}},
 }
+
+// programs are the programs of this repository that definitions name, which Bazel builds from their packages
+// alone (TestTheProgramsOfTheKindsAreBuiltFromTheirPackagesAlone). Every key holds those, with all of bazel/go.
+var programs = []string{"//bazel/go/internal/actionrunner", "//bazel/go/internal/seedcache"}
 
 // inputs gives the files that a rule of the kind takes by itself, with the file that defines it and all that
 // this loads, or the reason why the kind is not the one that was read.
@@ -108,14 +116,36 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 		}
 		for _, part := range starlarkOf(statement) {
 			// A string's content, in any of its forms. An escape can spell @, so a string with one counts as well.
-			label := strings.Trim(strings.TrimLeft(part, "rb"), `"'`)
-			if !strings.HasPrefix(label, "@") && !strings.Contains(label, `\`) {
+			quoted := strings.TrimLeft(part, "rbRB")
+			label := strings.Trim(quoted, `"'`)
+			switch {
+			case quoted == "" || quoted[0] != '"' && quoted[0] != '\'':
+				continue
+			case strings.HasPrefix(label, "//") || strings.HasPrefix(label, ":"):
+				file, why := exported(root, d.file, label)
+				if why != "" {
+					return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. %s, so the label can stand for another file. Read what it is, and correct kinds.go", name, d.name, d.file, part, why)
+				}
+				if file != "" {
+					files = append(files, file)
+				}
+				continue
+			case !strings.HasPrefix(label, "@") && !strings.Contains(label, `\`):
 				continue
 			}
-			text, places := m.deciding(elsewhere[label].words)
-			if digest := shortDigest(text); digest != elsewhere[label].digest {
+			other := elsewhere[label]
+			text, places := m.deciding(other.words)
+			if digest := shortDigest(text); digest != other.digest {
 				return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. What decides that, %s, is not what was read for testkeys: its digest is %s, and that one's %s. Read which files it brings in, and correct kinds.go",
-					name, d.name, d.file, part, cmp.Or(strings.Join(places, " and "), "nothing in MODULE.bazel"), digest, elsewhere[label].digest)
+					name, d.name, d.file, part, cmp.Or(strings.Join(places, " and "), "nothing in MODULE.bazel"), digest, other.digest)
+			}
+			// Its text is the one that was read, so no key needs to hold it.
+			if f := other.fetcher; f.file != "" {
+				fetched, err := whole(root, m, f.file)
+				if digest := shortDigest(fetched); err != nil || digest != f.digest {
+					return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and the definition of %s in %s names %s. The repository rule that makes it, in %s with all that this loads, is not the one that was read for testkeys: its digest is %s, and that one's %s (%v). Read which files it reads, and correct kinds.go",
+						name, d.name, d.file, part, f.file, digest, f.digest, err)
+				}
 			}
 		}
 		defining = append(defining, d.file)
@@ -134,6 +164,63 @@ func (k kind) inputs(root string, m *module, name string) (files []string, why s
 		return nil, fmt.Sprintf("the test runs what a rule of the kind %s makes, and a file that its definition loads cannot be read: %v", name, err)
 	}
 	return files, ""
+}
+
+// whole is the text of a file and of each file of the checkout that it loads, each after its name.
+func whole(root string, m *module, file string) (text string, err error) {
+	err = eachLoaded(root, m, []string{file}, func(string) bool { return true }, func(f string) (string, error) {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f)))
+		text += f + "\n" + string(raw)
+		return string(raw), err
+	})
+	return text, err
+}
+
+// exported gives the file of a label of this repository in a definition of the file from, or why the label could
+// stand for another file than the one at its place. A program of programs is no file. A file that the BUILD file
+// of its package gives to exports_files by its name, in a list of strings, is the label's: Bazel then lets no
+// other target of the package have that name, so no alias, rule or file that a rule makes can take it.
+func exported(root, from, label string) (file, why string) {
+	if slices.Contains(programs, label) {
+		return "", ""
+	}
+	pkg, name, found := strings.Cut(strings.TrimPrefix(label, "//"), ":")
+	if strings.HasPrefix(label, ":") {
+		pkg = path.Dir(from)
+	} else if !found {
+		name = path.Base(pkg)
+	}
+	build := ""
+	for _, b := range []string{"BUILD.bazel", "BUILD"} {
+		if isFile(filepath.Join(root, filepath.FromSlash(pkg), b)) {
+			build = path.Join(pkg, b)
+			break
+		}
+	}
+	file = path.Join(pkg, name)
+	if build == "" || !isFile(filepath.Join(root, filepath.FromSlash(file))) {
+		return "", fmt.Sprintf("It names no file of a package, nor a program of %q", programs)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(build)))
+	if err != nil {
+		return "", err.Error()
+	}
+	statements, err := statementsOf(build, string(raw))
+	if err != nil {
+		return "", err.Error()
+	}
+	for _, s := range statements {
+		if s.parts[0] != "exports_files" || partAt(s.parts, 1) != "(" || partAt(s.parts, 2) != "[" {
+			continue
+		}
+		end := closing(s.parts, 2)
+		list := s.parts[3:end]
+		strs := !slices.ContainsFunc(list, func(p string) bool { return p != "," && p[0] != '"' })
+		if next := partAt(s.parts, end+1); strs && (next == "," || next == ")") && slices.Contains(list, `"`+name+`"`) {
+			return file, ""
+		}
+	}
+	return "", fmt.Sprintf("%s gives %s to no exports_files by its name", build, name)
 }
 
 func shortDigest(text string) string {

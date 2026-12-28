@@ -40,7 +40,8 @@ func TestEveryKindIsTheOneThatWasRead(t *testing.T) {
 // ruleNames gives the kinds to which a .bzl file gives a rule. Bazel calls a rule by the first name at the top
 // level that it is given to, so name = value does that, whatever the value is, and no function and no load does.
 // It is an error if a person has not read the rule, and if the file is in a form that hides which names it gives.
-// A rule that can run a test's binary (runners) is known by its name as well.
+// A rule that can run a test's binary (runners), and one whose attributes testkeys reads as Go code (compiled),
+// is known by its name as well.
 func ruleNames(file, text string) (names []string, err error) {
 	given, err := givenBy(file, text)
 	if err != nil {
@@ -48,7 +49,9 @@ func ruleNames(file, text string) (names []string, err error) {
 	}
 	for name, from := range given {
 		k, known := kinds[name]
-		if _, runs := runners[name]; !known && !runs || from.text == "" {
+		_, runs := runners[name]
+		_, compiles := compiled[name]
+		if !known && !runs && !compiles || from.text == "" {
 			continue
 		}
 		if !slices.ContainsFunc(k.defined, func(d definition) bool { return d.name == name && d.file == file }) {
@@ -116,6 +119,8 @@ func TestNoOtherRuleHasTheNameOfAKind(t *testing.T) {
 		"service_test = rule(implementation = print)",
 		makes + "sh_test = _make()",
 		makes + "timed_service_test = _make()",
+		makes + "go_test = _make()",
+		"go_test_binary = rule(implementation = print)",
 	} {
 		if names, err := ruleNames(file, text+"\n"); err == nil || !strings.Contains(err.Error(), file) {
 			t.Errorf("%q gives %q (%v), want it refused", text, names, err)
@@ -126,14 +131,19 @@ func TestNoOtherRuleHasTheNameOfAKind(t *testing.T) {
 	}
 }
 
-// The programs that two kinds run, which their definitions name, are built from their own packages alone. Every
-// key holds those, with all of bazel/go. Where this fails, read whether the BUILD.bazel takes a part of another
-// package, with a dependency or with what a load gives, add that to takes, and move the digest. Who may see a
-// program and how it is tested are not in the digest.
+// The programs that the kinds run, which their definitions name (programs), are built from their own packages
+// alone. Every key holds those, with all of bazel/go. Where this fails, read whether the BUILD.bazel takes a part
+// of another package, with a dependency or with what a load gives, add that to takes, and move the digest. Who
+// may see a program and how it is tested are not in the digest.
 func TestTheProgramsOfTheKindsAreBuiltFromTheirPackagesAlone(t *testing.T) {
 	visible := regexp.MustCompile(`visibility = \[[^\[\]]*\],`)
-	for program, want := range map[string]string{"actionrunner": "393da069845c4dac", "seedcache": "112a7de3af9fb5d4"} {
-		file := "bazel/go/internal/" + program + "/BUILD.bazel"
+	read := map[string]string{"//bazel/go/internal/actionrunner": "393da069845c4dac", "//bazel/go/internal/seedcache": "112a7de3af9fb5d4"}
+	for _, program := range programs {
+		want, ok := read[program]
+		if !ok {
+			t.Errorf("nobody has read how Bazel builds %s", program)
+		}
+		file := strings.TrimPrefix(program, "//") + "/BUILD.bazel"
 		raw, err := os.ReadFile(filepath.Join(checkoutRoot, filepath.FromSlash(file)))
 		if err != nil {
 			t.Fatal(err)
@@ -179,7 +189,8 @@ func TestABinaryThatIsBuiltFromASeedLeavesNoKey(t *testing.T) {
 }
 
 // A timed_service_test runs its _deadline, which cquery does not show. So a test that it runs has a key only
-// while its definition is the one that was read, and the reason names it.
+// while its definition is the one that was read, and the reason names it. So has it only while bazel/sh/BUILD.bazel
+// gives deadline.sh to exports_files, since an alias of that name could stand for another program.
 func TestATestThatARuleOfOursRunsIsReadWithIt(t *testing.T) {
 	const deadline = `default = "//bazel/sh:deadline.sh"`
 	c, dir := capture(t, coldTest), t.TempDir()
@@ -198,6 +209,17 @@ func TestATestThatARuleOfOursRunsIsReadWithIt(t *testing.T) {
 	if _, why := c.held(dir); !strings.Contains(why, want) {
 		t.Errorf("with another _deadline, the test has no key because %q, want %q", why, want)
 	}
+	put(t, dir, "bazel/sh/defs.bzl", string(raw))
+	build, err := os.ReadFile(filepath.Join(dir, "bazel", "sh", "BUILD.bazel"))
+	if err != nil || strings.Count(string(build), `"deadline.sh",`) != 1 {
+		t.Fatalf("bazel/sh/BUILD.bazel exports deadline.sh %d times (%v)", strings.Count(string(build), `"deadline.sh",`), err)
+	}
+	aliased := strings.Replace(string(build), `"deadline.sh",`, "", 1) + "\nalias(name = \"deadline.sh\", actual = \"//tools:deadline.sh\")\n"
+	put(t, dir, "bazel/sh/BUILD.bazel", aliased)
+	const alias = `names "//bazel/sh:deadline.sh". bazel/sh/BUILD.bazel gives deadline.sh to no exports_files by its name`
+	if _, why := c.held(dir); !strings.Contains(why, alias) {
+		t.Errorf("with an alias for the _deadline, the test has no key because %q, want %q", why, alias)
+	}
 }
 
 // ruleFiles are the files that the rules of all kinds take by themselves, with what MODULE.bazel says and the
@@ -207,7 +229,12 @@ var ruleFiles = sync.OnceValues(func() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := append(slices.Clone(m.files), "bazel/go/BUILD.bazel", "bazel/clickhouse/BUILD.bazel")
+	names := append(slices.Clone(m.files), "bazel/go/BUILD.bazel", "bazel/clickhouse/BUILD.bazel", "bazel/sh/BUILD.bazel", "bazel/tools/BUILD.bazel")
+	for _, other := range elsewhere {
+		if other.fetcher.file != "" {
+			names = append(names, other.fetcher.file)
+		}
+	}
 	for name, k := range kinds {
 		files, why := k.inputs(checkoutRoot, m, name)
 		if why != "" {
@@ -280,22 +307,25 @@ func readOnce(t *testing.T) (read func(kind, file string, edit func(string) stri
 }
 
 // An edit to a file that a rule takes by itself changes every key of a test that gets what the rule makes,
-// and no key of another test. So does an edit to the file that defines the rule.
+// and no key of another test. So does an edit to the file that defines the rule. An edit to the file of a
+// repository rule that makes a repository that the rule names leaves no key.
 func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
-	const pinned, proxy = "bazel/tools/go-module-pinned.sh", "bazel/go/module_proxy.bzl"
+	const pinned, proxy, repositories = "bazel/tools/go-module-pinned.sh", "bazel/go/module_proxy.bzl", "bazel/deb/repositories.bzl"
 	takers := map[string][]string{
 		pinned:                         {"go_coverage_test_binary", "go_module_proxy"},
 		"go.work":                      {"go_coverage_test_binary"},
 		"bazel/deb/tar.lock.json":      {"extract_go_module_proxy"},
-		"bazel/deb/repositories.bzl":   {"extract_go_module_proxy"},
+		repositories:                   {"extract_go_module_proxy"},
 		"bazel/clickhouse/state.bzl":   {"_clickhouse_state"},
-		proxy:                          {"extract_go_module_proxy", "go_module_proxy"},
+		proxy:                          {"extract_go_module_proxy", "go_module_proxy", "go_coverage_test_binary"},
 		"bazel/go/inner_archive.bzl":   {"go_srcs"},
 		"bazel/go/srcs.bzl":            {"go_srcs"},
 		"bazel/go/sdk_command.bzl":     {"go_sdk_command"},
 		"bazel/go/module_command.bzl":  {"go_module_command"},
 		"bazel/go/coverage_binary.bzl": {"go_coverage_test_binary"},
+		"bazel/sh/deadline.sh":         {"timed_service_test"},
 	}
+	wholly := map[string]string{repositories: "extract_go_module_proxy", proxy: "go_coverage_test_binary"}
 	for _, name := range append(slices.Sorted(maps.Keys(kinds)), "") {
 		c, dir := withRule(t, name)
 		held := c.holds()
@@ -312,7 +342,11 @@ func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
 			}
 			put(t, dir, file, string(raw)+map[bool]string{true: "\n// another\n", false: "\n# another\n"}[file == "go.work"])
 			after, why := held(dir)
-			if moved, want := !slices.Equal(after, before), slices.Contains(by, name); why != "" || moved != want {
+			if reader, ok := wholly[file]; ok && reader == name {
+				if want := "The repository rule that makes it, in " + file + " with all that this loads, is not the one that was read"; !strings.Contains(why, want) {
+					t.Errorf("an edit to %s leaves a test that gets what a %q makes no key because %q, want %q", file, name, why, want)
+				}
+			} else if moved, want := !slices.Equal(after, before), slices.Contains(by, name); why != "" || moved != want {
 				t.Errorf("an edit to %s changes the keys of a test that gets what a %q makes: %t, want %t (%s)", file, name, moved, want, why)
 			}
 			put(t, dir, file, string(raw))
@@ -331,49 +365,53 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		return "takes a part of itself from " + name + ", which is given outside that statement"
 	}
 	for name, c := range map[string]struct{ kind, file, old, with, want string }{
-		"another tar":                          {"extract_go_module_proxy", proxy, `"@tar//:files"`, `"@tar//:other"`, "is not the one that was read"},
-		"one more tool":                        {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"_more": attr.label(default = "//x:y"),`, "is not the one that was read"},
-		"its attributes from a name":           {"extract_go_module_proxy", proxy, tar, tar + "\n        **_COMMON", outside("_COMMON")},
-		"one attribute from a name":            {"extract_go_module_proxy", proxy, tar, `"_tar_files": _TAR,`, outside("_TAR")},
-		"a default from a name":                {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = TAR`, outside("TAR")},
-		"a default in a call of another kind":  {"extract_go_module_proxy", proxy, `attr.label(default = Label("@tar//:files")`, `attr.implementation(TAR`, outside("TAR")},
-		"a default that a name chooses":        {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = {True: Label("@tar//:files"), False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
-		"attributes that a call makes":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
-		"a plain attribute from names":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string(default = _X, values = sorted(_MODES.keys())),`, "is not the one that was read"},
-		"a label after a plain attribute":      {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X), _Y]), "_tar_files": attr.label(default = TAR),`, outside("TAR")},
-		"labels in a dictionary from a name":   {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string_keyed_label_dict(default = _TOOLS),`, outside("_TOOLS")},
-		"a plain attribute that is not called": {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr.string, _TAR][1],`, outside("_TAR")},
-		"a function beside attr":               {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr, int(_TAR)][1],`, outside("_TAR")},
-		"a plain call of another name":         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool.string(default = "//x:y"),`, outside("tool")},
-		"a function of Starlark":               {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted([Label("@tar//:files")])[0]`, "is not the one that was read"},
-		"a function of Starlark over a name":   {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted(_TARS)[0]`, outside("_TARS")},
-		"another function of that name":        {"extract_go_module_proxy", proxy, "extract_go_module_proxy = rule(", "def sorted(x):\n    return x\n\nextract_go_module_proxy = rule(\n    toolchains = sorted([]),", outside("sorted")},
-		"an aspect with another default":       {"go_srcs", archive, `    implementation = _inner_archive_impl,`, `    implementation = _inner_archive_impl,` + "\n" + `    attrs = {"_x": attr.label(default = "//x:y")},`, "the definition of inner_archive in " + archive + " is not the one that was read"},
-		"an aspect that nobody read":           {"go_srcs", srcs, `aspects = [inner_archive],`, `aspects = [inner_archive, other],`, outside("other")},
-		"a subrule that nobody read":           {"go_srcs", srcs, `    implementation = _go_srcs_impl,`, `    implementation = _go_srcs_impl,` + "\n    subrules = [_compile],", outside("_compile")},
-		"a definition that goes on":            {"go_srcs", archive, "its inner test <name>_inner.\",\n)", "its inner test <name>_inner.\",\n) | other", outside("other")},
-		"a definition given twice":             {"_clickhouse_state", state, "\ndef clickhouse_state(", "\n_clickhouse_state = wrap(_clickhouse_state)\n\ndef clickhouse_state(", "it gives _clickhouse_state a second time"},
-		"a definition that is another's":       {"_clickhouse_state", state, "_clickhouse_state = rule(", "_clickhouse_state = make(", outside("make")},
-		"no definition":                        {"_clickhouse_state", state, "_clickhouse_state = rule(", "_another = rule(", "the definition of _clickhouse_state in " + state + " is in no statement _clickhouse_state = ... of the file"},
-		"a definition that is a function":      {"_clickhouse_state", state, "_clickhouse_state = rule(", "def _clickhouse_state():\n    pass\n\n_another = rule(", "is in no statement _clickhouse_state = ... of the file"},
-		"a load of a file that is not there":   {"_clickhouse_state", state, begins, `load("//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
-		"a load of a file beside it":           {"_clickhouse_state", state, begins, `load(":y.bzl", "z")` + "\n\n" + begins, "bazel/clickhouse/y.bzl: no such file"},
-		"an aspect that another file gives":    {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n" + `load(":module_command.bzl", "inner_archive")`, outside("inner_archive")},
-		"an aspect under another's name":       {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", inner_archive = "go_archive")`, outside("inner_archive")},
-		"an aspect that no load gives":         {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")`, outside("inner_archive")},
-		"an aspect that the file gives itself": {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n\ninner_archive = aspect(implementation = print)", outside("inner_archive")},
-		"a load of Bazel's attr":               {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", "attr")` + "\n\n" + begins, outside("attr")},
-		"a load of Bazel's rule by an alias":   {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", rule = "go_srcs")` + "\n\n" + begins, outside("rule")},
-		"a load of the aspect as Bazel's rule": {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", "inner_archive", rule = "inner_archive")`, outside("rule")},
-		"the aspect by its file's full label":  {"go_srcs", srcs, loadsAspect, `load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")`, ""},
-		"another attr before a tab":            {"_clickhouse_state", state, begins, "attr\t= struct()\n\n" + begins, outside("attr")},
-		"another rule after a tab":             {"_clickhouse_state", state, begins, "def\trule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
-		"another rule in the file":             {"_clickhouse_state", state, begins, "def rule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
-		"another attr after an odd string":     {"_clickhouse_state", state, begins, "x = \"\"\"a \\\"\"\" \"\"\"\nattr = struct()\ny = \"\"\"b \\\"\"\" \"\"\"\n\n" + begins, outside("attr")},
-		"a function's own attr":                {"_clickhouse_state", state, begins, "def f(attr, rule):\n    for None in attr:\n        attr = rule\n\n" + begins, ""},
-		"a load with a comment before it":      {"_clickhouse_state", state, begins, "load(\n    # the \"shared\" part\n    \"//x:y.bzl\",\n    \"z\",\n)\n\n" + begins, "a file that its definition loads cannot be read"},
-		"a load by a file that the rule takes": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "a file that its definition loads cannot be read"},
-		"an edit to what implements the rule":  {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
+		"another tar":                           {"extract_go_module_proxy", proxy, `"@tar//:files"`, `"@tar//:other"`, "is not the one that was read"},
+		"one more tool":                         {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"_more": attr.label(default = "//x:y"),`, "is not the one that was read"},
+		"its attributes from a name":            {"extract_go_module_proxy", proxy, tar, tar + "\n        **_COMMON", outside("_COMMON")},
+		"one attribute from a name":             {"extract_go_module_proxy", proxy, tar, `"_tar_files": _TAR,`, outside("_TAR")},
+		"a default from a name":                 {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = TAR`, outside("TAR")},
+		"a default in a call of another kind":   {"extract_go_module_proxy", proxy, `attr.label(default = Label("@tar//:files")`, `attr.implementation(TAR`, outside("TAR")},
+		"a default that a name chooses":         {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = {True: Label("@tar//:files"), False: "//x:y"}[(MODE == "x")]`, outside("MODE")},
+		"attributes that a call makes":          {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool("//x:y"),`, outside("tool")},
+		"a plain attribute from names":          {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string(default = _X, values = sorted(_MODES.keys())),`, "is not the one that was read"},
+		"a label after a plain attribute":       {"extract_go_module_proxy", proxy, tar, `"x": attr.string(values = [(_X), _Y]), "_tar_files": attr.label(default = TAR),`, outside("TAR")},
+		"labels in a dictionary from a name":    {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": attr.string_keyed_label_dict(default = _TOOLS),`, outside("_TOOLS")},
+		"a plain attribute that is not called":  {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr.string, _TAR][1],`, outside("_TAR")},
+		"a function beside attr":                {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": [attr, int(_TAR)][1],`, outside("_TAR")},
+		"a plain call of another name":          {"extract_go_module_proxy", proxy, tar, tar + "\n        " + `"x": tool.string(default = "//x:y"),`, outside("tool")},
+		"a function of Starlark":                {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted([Label("@tar//:files")])[0]`, "is not the one that was read"},
+		"a function of Starlark over a name":    {"extract_go_module_proxy", proxy, `default = Label("@tar//:files")`, `default = sorted(_TARS)[0]`, outside("_TARS")},
+		"another function of that name":         {"extract_go_module_proxy", proxy, "extract_go_module_proxy = rule(", "def sorted(x):\n    return x\n\nextract_go_module_proxy = rule(\n    toolchains = sorted([]),", outside("sorted")},
+		"an aspect with another default":        {"go_srcs", archive, `    implementation = _inner_archive_impl,`, `    implementation = _inner_archive_impl,` + "\n" + `    attrs = {"_x": attr.label(default = "//x:y")},`, "the definition of inner_archive in " + archive + " is not the one that was read"},
+		"an aspect that nobody read":            {"go_srcs", srcs, `aspects = [inner_archive],`, `aspects = [inner_archive, other],`, outside("other")},
+		"a subrule that nobody read":            {"go_srcs", srcs, `    implementation = _go_srcs_impl,`, `    implementation = _go_srcs_impl,` + "\n    subrules = [_compile],", outside("_compile")},
+		"a definition that goes on":             {"go_srcs", archive, "its inner test <name>_inner.\",\n)", "its inner test <name>_inner.\",\n) | other", outside("other")},
+		"a definition given twice":              {"_clickhouse_state", state, "\ndef clickhouse_state(", "\n_clickhouse_state = wrap(_clickhouse_state)\n\ndef clickhouse_state(", "it gives _clickhouse_state a second time"},
+		"a definition that is another's":        {"_clickhouse_state", state, "_clickhouse_state = rule(", "_clickhouse_state = make(", outside("make")},
+		"no definition":                         {"_clickhouse_state", state, "_clickhouse_state = rule(", "_another = rule(", "the definition of _clickhouse_state in " + state + " is in no statement _clickhouse_state = ... of the file"},
+		"a definition that is a function":       {"_clickhouse_state", state, "_clickhouse_state = rule(", "def _clickhouse_state():\n    pass\n\n_another = rule(", "is in no statement _clickhouse_state = ... of the file"},
+		"a load of a file that is not there":    {"_clickhouse_state", state, begins, `load("//x:y.bzl", "z")` + "\n\n" + begins, "a file that its definition loads cannot be read"},
+		"a load of a file beside it":            {"_clickhouse_state", state, begins, `load(":y.bzl", "z")` + "\n\n" + begins, "bazel/clickhouse/y.bzl: no such file"},
+		"an aspect that another file gives":     {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n" + `load(":module_command.bzl", "inner_archive")`, outside("inner_archive")},
+		"an aspect under another's name":        {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", inner_archive = "go_archive")`, outside("inner_archive")},
+		"an aspect that no load gives":          {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")`, outside("inner_archive")},
+		"an aspect that the file gives itself":  {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive")` + "\n\ninner_archive = aspect(implementation = print)", outside("inner_archive")},
+		"a load of Bazel's attr":                {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", "attr")` + "\n\n" + begins, outside("attr")},
+		"a load of Bazel's rule by an alias":    {"_clickhouse_state", state, begins, `load("//bazel/go:srcs.bzl", rule = "go_srcs")` + "\n\n" + begins, outside("rule")},
+		"a load of the aspect as Bazel's rule":  {"go_srcs", srcs, loadsAspect, `load(":inner_archive.bzl", "go_archive", "inner_archive", rule = "inner_archive")`, outside("rule")},
+		"the aspect by its file's full label":   {"go_srcs", srcs, loadsAspect, `load("//bazel/go:inner_archive.bzl", "go_archive", "inner_archive")`, ""},
+		"another attr before a tab":             {"_clickhouse_state", state, begins, "attr\t= struct()\n\n" + begins, outside("attr")},
+		"another rule after a tab":              {"_clickhouse_state", state, begins, "def\trule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
+		"another rule in the file":              {"_clickhouse_state", state, begins, "def rule(**kwargs):\n    pass\n\n" + begins, outside("rule")},
+		"another attr after an odd string":      {"_clickhouse_state", state, begins, "x = \"\"\"a \\\"\"\" \"\"\"\nattr = struct()\ny = \"\"\"b \\\"\"\" \"\"\"\n\n" + begins, outside("attr")},
+		"a function's own attr":                 {"_clickhouse_state", state, begins, "def f(attr, rule):\n    for None in attr:\n        attr = rule\n\n" + begins, ""},
+		"a load with a comment before it":       {"_clickhouse_state", state, begins, "load(\n    # the \"shared\" part\n    \"//x:y.bzl\",\n    \"z\",\n)\n\n" + begins, "a file that its definition loads cannot be read"},
+		"a load by a file that the rule takes":  {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "bazel/deb/repositories.bzl with all that this loads, is not the one that was read"},
+		"a file that the repository rule reads": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "    machine = _ARCH.get(rctx.os.arch)", "    rctx.read(Label(\"//tools:strip.sh\"))\n    machine = _ARCH.get(rctx.os.arch)", "The repository rule that makes it, in bazel/deb/repositories.bzl"},
+		"a tool of the repository rule":         {"extract_go_module_proxy", "bazel/deb/repositories.bzl", `"executables": attr.string_dict(mandatory = True),`, `"executables": attr.string_dict(mandatory = True),` + "\n        " + `"_strip": attr.label(default = "//tools:strip.sh"),`, "The repository rule that makes it, in bazel/deb/repositories.bzl"},
+		"a file that the modules' rule reads":   {"go_coverage_test_binary", proxy, "def _go_module_proxy_repository_impl(rctx):", "def _go_module_proxy_repository_impl(rctx):\n    rctx.read(Label(\"//x:y\"))", "The repository rule that makes it, in bazel/go/module_proxy.bzl"},
+		"another program for the modules":       {"go_module_proxy", proxy, `default = Label("//bazel/go:module-proxy.sh")`, `default = Label("//x:module-proxy.sh")`, "the definition of go_module_proxy in bazel/go/module_proxy.bzl is not the one that was read"},
+		"an edit to what implements the rule":   {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
 	} {
 		why := read(c.kind, c.file, func(raw string) string {
 			if strings.Count(raw, c.old) != 1 {
@@ -401,8 +439,10 @@ func TestTheSubruleOfAReadRuleIsReadWithIt(t *testing.T) {
 	root := t.TempDir()
 	k := kind{defined: []definition{{"x/a.bzl", "made", shortDigest(rule)}, {"x/a.bzl", "_compile", shortDigest(part)}}}
 	put(t, root, "x/a.bzl", part+"\n\n"+rule+"\n")
-	if files, why := k.inputs(root, &module{}, "made"); why != "" || !slices.Equal(files, []string{"x/a.bzl"}) {
-		t.Errorf("the kind takes %q (%s), want its file alone", files, why)
+	put(t, root, "x/BUILD.bazel", "exports_files([\"y\", \"z\"])\n")
+	put(t, root, "x/y", "")
+	if files, why := k.inputs(root, &module{}, "made"); why != "" || !slices.Equal(files, []string{"x/y", "x/a.bzl"}) {
+		t.Errorf("the kind takes %q (%s), want the file that the subrule names and its own", files, why)
 	}
 	put(t, root, "x/a.bzl", strings.Replace(part, "//x:y", "//x:z", 1)+"\n\n"+rule+"\n")
 	if _, why := k.inputs(root, &module{}, "made"); !strings.Contains(why, "the definition of _compile in x/a.bzl is not the one that was read") {
@@ -426,9 +466,63 @@ func TestALabelOfAnotherRepositoryIsSeenInEveryFormOfAString(t *testing.T) {
 		rule := "made = rule(implementation = _impl, attrs = {\"_t\": attr.label(default = " + label + ")})"
 		root := t.TempDir()
 		put(t, root, "x/a.bzl", rule+"\n")
+		put(t, root, "x/BUILD.bazel", "exports_files([\"y\"])\n")
+		put(t, root, "x/y", "")
 		k := kind{defined: []definition{{"x/a.bzl", "made", shortDigest(rule)}}}
 		if _, why := k.inputs(root, &module{}, "made"); want == "" && why != "" || want != "" && !strings.Contains(why, want+". What decides that, nothing in MODULE.bazel") {
 			t.Errorf("a definition that names %s leaves no key because %q, want %q", label, why, want)
+		}
+	}
+}
+
+// A file that a definition names is the file at the place of its label only where the BUILD file of its package
+// gives it to exports_files by its name: Bazel then lets no other target of the package have that name. In any
+// other form the label can stand for another file, and a test that gets what the rule makes has no key.
+func TestAFileThatADefinitionNamesIsTheOneThatItsPackageExports(t *testing.T) {
+	const exports, gives, none = `exports_files(["w", "y"], visibility = ["//visibility:public"])`, "x/BUILD.bazel gives y to no exports_files by its name", "It names no file of a package"
+	const y = "x/y"
+	for name, c := range map[string]struct {
+		label string
+		files map[string]string
+		want  string // the file that the keys hold by the label, "" for a program, or a part of the reason for no key
+	}{
+		"exported":                            {"//x:y", map[string]string{"x/BUILD.bazel": exports, y: ""}, y},
+		"exported beside the definition":      {":y", map[string]string{"x/BUILD.bazel": exports, y: ""}, y},
+		"exported by a file BUILD":            {"//x:y", map[string]string{"x/BUILD": exports, y: ""}, y},
+		"exported with the package's name":    {"//x/z", map[string]string{"x/z/BUILD.bazel": `exports_files(["z"])`, "x/z/z": ""}, "x/z/z"},
+		"a program":                           {"//bazel/go/internal/seedcache", nil, ""},
+		"given to an alias":                   {"//x:y", map[string]string{"x/BUILD.bazel": `alias(name = "y", actual = "//z:y")`, y: ""}, gives},
+		"another file exported":               {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["w"])`, y: ""}, gives},
+		"in a list that is added to":          {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["y"] + W)`, y: ""}, gives},
+		"in a list that a condition chooses":  {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["y"] if X else [])`, y: ""}, gives},
+		"in a list with a name":               {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(["y", W])`, y: ""}, gives},
+		"in a list in another form":           {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(['y'])`, y: ""}, gives},
+		"in a tuple":                          {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(("y",))`, y: ""}, gives},
+		"from a glob":                         {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files(glob(["*"]))`, y: ""}, gives},
+		"in a comment":                        {"//x:y", map[string]string{"x/BUILD.bazel": `# exports_files(["y"])`, y: ""}, gives},
+		"in another call":                     {"//x:y", map[string]string{"x/BUILD.bazel": `filegroup(["y"])`, y: ""}, gives},
+		"given to the name exports_files":     {"//x:y", map[string]string{"x/BUILD.bazel": `exports_files = ["y"]`, y: ""}, gives},
+		"by a BUILD that Bazel does not read": {"//x:y", map[string]string{"x/BUILD.bazel": "\n", "x/BUILD": exports, y: ""}, gives},
+		"made by a rule":                      {"//x:y", map[string]string{"x/BUILD.bazel": `genrule(name = "g", outs = ["y"], cmd = "")`}, none},
+		"of a directory BUILD":                {"//x:y", map[string]string{"x/BUILD/z": exports, y: ""}, none},
+		"of a directory":                      {"//x:y", map[string]string{"x/BUILD.bazel": exports, "x/y/z": ""}, none},
+		"of a rule":                           {"//x", map[string]string{"x/BUILD.bazel": exports}, none},
+	} {
+		rule := "made = rule(implementation = _impl, attrs = {\"_t\": attr.label(default = \"" + c.label + "\")})"
+		root := t.TempDir()
+		put(t, root, "x/a.bzl", rule+"\n")
+		for file, body := range c.files {
+			put(t, root, file, body+"\n")
+		}
+		k := kind{defined: []definition{{"x/a.bzl", "made", shortDigest(rule)}}}
+		files, why := k.inputs(root, &module{}, "made")
+		held := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == "x/a.bzl" })
+		var want []string
+		if c.want != "" {
+			want = []string{c.want}
+		}
+		if strings.Contains(c.want, " ") && !strings.Contains(why, c.want) || !strings.Contains(c.want, " ") && (why != "" || !slices.Equal(held, want)) {
+			t.Errorf("a definition that names %s %s takes %q and leaves no key because %q, want %q", c.label, name, files, why, c.want)
 		}
 	}
 }

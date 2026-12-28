@@ -390,9 +390,12 @@ func TestATargetThatTheOutputDoesNotTellApartIsRefusedByName(t *testing.T) {
 			r["configurationId"] = c.result(oidc)["configurationId"]
 			c.Results = append(c.Results, r)
 		}, "and the test ran in none"},
-		"a graph without the target":           {func(c *captured) { c.drop(oidcTest) }, "does not hold " + oidcTest},
-		"output without --transitions=lite":    {func(c *captured) { delete(in(c.result(oidcTest), "target", "rule"), "configuredRuleInput") }, "run cquery with --transitions=lite"},
-		"arguments that name no Go test":       {func(c *captured) { c.set(oidcTest, "args", []string{"60", "$(rootpath //bazel/go:wrapper.sh)"}) }, "the arguments of " + oidcTest + " name no Go test binary"},
+		"a graph without the target":        {func(c *captured) { c.drop(oidcTest) }, "does not hold " + oidcTest},
+		"output without --transitions=lite": {func(c *captured) { delete(in(c.result(oidcTest), "target", "rule"), "configuredRuleInput") }, "run cquery with --transitions=lite"},
+		"arguments that name no Go test":    {func(c *captured) { c.set(oidcTest, "args", []string{"60", "$(rootpath //bazel/go:wrapper.sh)"}) }, "the arguments of " + oidcTest + " name no Go test binary"},
+		"a binary of another rule with go_test in its name": {func(c *captured) {
+			in(c.result(oidcInner), "target", "rule")["ruleClass"] = "go_test_binary_of_ours"
+		}, "the arguments of " + oidcTest + " name no Go test binary"},
 		"arguments that name what no edge has": {func(c *captured) { c.set(oidcTest, "args", []string{"$(rootpath :other_inner)"}) }, "cquery shows " + oidcTest + " take " + other + " in 0 configurations"},
 		"arguments that name two Go tests": {func(c *captured) {
 			c.add(oidcInner, other, "go_test_binary")
