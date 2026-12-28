@@ -86,8 +86,8 @@ title: Identity
   A cookie made under the old key verifies until it expires, and a refresh token sealed under it is sealed again under the new key by the person's next hourly confirmation.
   Each step passes the [boot's key check](/legion/dispatch/server/processes/) beside processes still on the step before.
   Replacing the key in one step fails that check beside a live process that holds only the old key, and on a lone process signs everyone out.
-  The release that first ships the key set is never also the release of a first rotation, and no build older than the key set is rolled back to while the setting holds two values:
-  such a build reads `"K1 K0"` as one key, which signs everyone out.
+  The release that first ships the key set is never also the release of a first rotation:
+  a build of the release before reads `"K1 K0"` as one key, which signs everyone out.
   Removing a key revokes no refresh token at the pool:
   whoever holds a backup and the old key can still redeem the tokens sealed under it until they expire, so after a key leak, sign each person out at the pool.
 

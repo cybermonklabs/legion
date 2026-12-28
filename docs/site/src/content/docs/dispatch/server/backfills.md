@@ -26,9 +26,9 @@ A row of a retired document that names no node is left to the arm of `graph_edge
 The block and block-reference batches read the retirement again under the documents' owner locks, which `RetireDocument` takes too, so they write no node and no tuple for a document retired while the run walks.
 The stale mark does not read the retirement again, so such a document can still take a mark, which writes none of its rows, and either walk may already have counted its rows `skipped=` from its selection.
 
-It then mends what a process of the release before writes of a run of the command bar during a roll and after a rollback: it records a run with no `interaction` node, appends a frame with no `frame` value, and deletes a run an hour old, row and frames, leaving its node.
+It then mends what a process of the release before writes of a run of the command bar during a roll: it records a run with no `interaction` node, appends a frame with no `frame` value, and deletes a run an hour old, row and frames, leaving its node.
 Each is found by an anti-join, row by row, and not by a marker, and each run is written in a transaction of its own under the frame path's lock order, read again under its locks: a run with no node gets it from its row through `graphstore.WriteRun`, with a `frame` value of every frame (`kind=interaction`); a frame whose run holds no `frame` value of its sequence gets one, after the run's node row (`kind=frame`); and an interaction whose row is gone is stated `gone` (`kind=interaction_gone`).
-Run it after a roll that crossed this release, and after a rollback to the release before and back, then `envoy-dispatch census --store`.
+Run it after a roll that crossed this release, then `envoy-dispatch census --store`.
 The same pass gives each run recorded before this release its node, with a `frame` value of every frame its row holds, since no migration writes a run's node.
 It also retracts each `prevented_by` a process of the release before left asserted at a check it dropped or at a check of a document it retired, which that release retracts nowhere, and counts them on its `kind=prevented_by_retracted` line.
 
