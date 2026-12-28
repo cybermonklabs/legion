@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -114,11 +113,12 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 }
 
 var censusExempt = []artifactColumn{
-	{table: "document_search_backfill", column: "artifact_id"},
 	{table: "question_document_revisions", column: "artifact_id"},
 	{table: "question_owner_revisions", column: "artifact_id"},
 	{table: "question_version_revisions", column: "artifact_id"},
 }
+
+var roomStateColumn = artifactColumn{table: "doc_room_state", column: "artifact_id"}
 
 func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
@@ -134,8 +134,16 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 			t.Fatalf("the census exempts %s, which is not one of the uuid artifact_id columns it read: %v", exempt, columns)
 		}
 	}
+	if !slices.Contains(columns, roomStateColumn) {
+		t.Fatalf("the census reads %s as the removal's one kept row, which is not one of the uuid artifact_id columns it read: %v",
+			roomStateColumn, columns)
+	}
 	for _, column := range slices.Concat(keys, columns) {
 		if slices.Contains(censusExempt, column) {
+			continue
+		}
+		if column == roomStateColumn {
+			assertOneRemovedRoomStateRow(t, database, artifactID)
 			continue
 		}
 		var held bool
@@ -181,6 +189,21 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	}
 	if embedded != "0,0,0,0" {
 		t.Fatalf("the removed document %s still holds windows, a whole-text embedding, a window state and meaning copies %s, want none", artifactID, embedded)
+	}
+}
+
+func assertOneRemovedRoomStateRow(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	var rows, removed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::int, count(*) filter (where removed and removed_at is not null)::int
+		from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&rows, &removed); err != nil {
+		t.Fatalf("read doc_room_state for the removed document: %v", err)
+	}
+	if rows != 1 || removed != 1 {
+		t.Fatalf("doc_room_state holds %d rows naming the removed document %s, %d of them removed with a removal time; want exactly one removed row",
+			rows, artifactID, removed)
 	}
 }
 
@@ -698,43 +721,5 @@ func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
 	}
 	if after := held(); after != unmarked {
 		t.Fatalf("the unmarked document after the refusals is\n%s\nand before them it was\n%s", after, unmarked)
-	}
-}
-
-func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, pass := range []struct {
-		state string
-		done  bool
-	}{{"finished", true}, {"running", false}} {
-		t.Run("a "+pass.state+" pass", func(t *testing.T) {
-			t.Parallel()
-			handler, database := newTestHandlerWithStore(t)
-			issue := createInteractionIssue(t, handler, "TEST", "A document the search fill reached last", "# Spec\n\nA passage.\n")
-			document := emptyDocument(t, handler, issue.Key, "Cursor notes")
-			set, err := database.Pool.Exec(ctx,
-				`update document_search_backfill set artifact_id = $1, done = $2`, document.ID, pass.done)
-			if err != nil || set.RowsAffected() != 1 {
-				t.Fatalf("set the fill's cursor to %s: %d rows, %v; want its one row", document.ID, set.RowsAffected(), err)
-			}
-
-			removedDocument(t, handler, document.ID)
-
-			var rows int
-			var cursor string
-			var done bool
-			if err := database.Pool.QueryRow(ctx,
-				`select count(*) over (), artifact_id::text, done from document_search_backfill`).Scan(&rows, &cursor, &done); err != nil {
-				t.Errorf("read the fill's progress row after the removal of %s: %v", document.ID, err)
-			} else if rows != 1 || cursor != document.ID || done != pass.done {
-				t.Errorf("the fill's progress is %d rows, cursor %s, done %v after the removal, want its one row as it was: cursor %s, done %v",
-					rows, cursor, done, document.ID, pass.done)
-			}
-			assertNoRowNamesTheDocument(t, database, document.ID)
-			if _, err := database.FillDocumentSearch(ctx, versions.HeadForm); err != nil {
-				t.Errorf("the boot's fill after the removal of the document its cursor names: %v", err)
-			}
-		})
 	}
 }

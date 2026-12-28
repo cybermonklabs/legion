@@ -80,6 +80,7 @@ const tables = [
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
+  "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
   "artifacts",
@@ -111,7 +112,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -211,8 +211,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -288,7 +286,8 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
+const keptRetiredFill =
+  "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -319,6 +318,8 @@ const kept: Readonly<Record<string, string>> = {
     "kept for one release by migration 20261221082654_owner_lock_gate_retired for in-flight last-release owner_lock calls; after retirement, the server's owner-lock statements and protocol-0 refusal functions do not use this marker",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+  duty_lease_generations:
+    "a live holder's generation of its lease, keyed by no row a scenario writes: with its row gone, every fenced write of that holder is refused (internal/dispatch/duty/fence.go)",
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
@@ -330,24 +331,22 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptFillRecord,
-  search_items_fill: keptFillRecord,
+  embeddings_project_key_backfill: keptRetiredFill,
+  search_items_fill: keptRetiredFill,
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
     "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
-  priority_members_fill: keptFillRecord,
-  priority_members_fields_fill: keptFillRecord,
-  priority_members_order_fill: keptFillRecord,
-  issue_resolved_fill: keptFillRecord,
+  priority_members_fill: keptRetiredFill,
+  priority_members_fields_fill: keptRetiredFill,
+  priority_members_order_fill: keptRetiredFill,
+  issue_resolved_fill: keptRetiredFill,
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill:
-    "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
-  issue_sessions_fill: keptFillOwed,
-  session_titles_backfill: keptFillOwed,
+  document_search_backfill: keptRetiredFill,
+  issue_sessions_fill: keptRetiredFill,
+  session_titles_backfill: keptRetiredFill,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled:
-    "marks a fill done, without which GET /api/v1/search/coverage answers 503",
+  search_coverage_filled: keptRetiredFill,
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:

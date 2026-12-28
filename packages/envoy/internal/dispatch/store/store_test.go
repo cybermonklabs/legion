@@ -345,6 +345,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
+		"doc_room_state",
 		"asks",
 		"comments",
 		"messages",
@@ -471,6 +472,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_backlog_moves",
+		"doc_room_state_removed_at",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
 		"merge_bot_groups_pass_at",
@@ -1436,6 +1438,13 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
 	return openTemplateCopy(t, admin, template)
+}
+
+func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, sql, arguments...); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
 }
 
 // adminDatabaseURL is DISPATCH_TEST_DATABASE_URL with its path set to the postgres database,
