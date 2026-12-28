@@ -128,6 +128,7 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		return nil, nil, validErr
 	}
 	if rendered != nil && !rendered.madeUnder(schema) {
+		r.work().wholeDocument("residentRead", wholeCauseSchemaInstall)
 		if rendered, err = rebuildRendering(schema, valid.Node()); err != nil {
 			flightTree = valid.Node()
 			return nil, flightTree, nil

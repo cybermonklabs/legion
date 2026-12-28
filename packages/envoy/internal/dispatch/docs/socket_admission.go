@@ -359,7 +359,7 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func(), documentSince int, err error) {
 	schema := pmdoc.CurrentSchemaContext()
 	ctx = withSchemaContext(ctx, schema)
-	verdict, err := s.residentVerdict(ctx, room)
+	verdict, installed, err := s.residentVerdict(ctx, room, schema)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -371,6 +371,9 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 	if err == nil && tree != nil && verdict != verdictInsideSchema {
 		if s.admissionRendered != nil {
 			s.admissionRendered(room)
+		}
+		if installed {
+			s.blockWork().wholeDocument("admitDocument", wholeCauseSchemaInstall)
 		}
 		var renderErr error
 		rendered.rendering, renderErr = layoutRenderingForSchema(schema, tree)

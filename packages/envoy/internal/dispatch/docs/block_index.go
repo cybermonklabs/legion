@@ -996,16 +996,18 @@ func (s *Service) indexedTree(ctx context.Context, artifactID string) (*pmdoc.No
 // document whose totals the measure refuses stays without them: its next edit owes its index.
 // It answers whether the batch was full; the next tick starts after the cursor it leaves.
 func (s *Service) backfillVersionTotals(ctx context.Context, after string, tick *BlockIndexTick) (bool, error) {
-	schema := pmdoc.CurrentSchemaContext()
+	schema, err := schemaContextOf(ctx)
+	if err != nil {
+		return false, err
+	}
 	identity := schema.Identity()
-	if completed := s.totalsBackfilled.Load(); completed != nil && *completed == schema {
+	if completed := s.totalsBackfilled.Load(); completed != nil && completed.Identity() == identity {
 		return false, nil
 	}
 	if tick.Cursor.TotalsContext != identity {
 		after = ""
 	}
 	tick.Cursor.TotalsContext = identity
-	ctx = context.WithValue(ctx, schemaContextKey{}, schema)
 	var cursor any
 	if after != "" {
 		cursor = after

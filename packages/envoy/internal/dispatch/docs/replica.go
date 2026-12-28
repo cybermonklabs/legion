@@ -42,11 +42,12 @@ type roomRendering struct {
 	notes             [][]byte
 	resident          residentRendering
 	reread            rereadCache
-	verdict           atomic.Int32
+	verdict           atomic.Pointer[measuredVerdict]
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
 	logger *slog.Logger
+	work   func() *blockWorkRecorder
 }
 
 type schemaVerdict int32
@@ -77,6 +78,18 @@ func (v schemaVerdict) String() string {
 	return "unknown"
 }
 
+type measuredVerdict struct {
+	verdict schemaVerdict
+	schema  pmdoc.SchemaContext
+}
+
+func (r *roomRendering) measureVerdict(verdict schemaVerdict, schema pmdoc.SchemaContext) {
+	if held := r.verdict.Load(); held != nil && held.verdict == verdict && held.schema.EqualEffective(schema) {
+		return
+	}
+	r.verdict.Store(&measuredVerdict{verdict: verdict, schema: schema})
+}
+
 func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc, *roomRendering, error) {
 	live, err := s.residentRoom(ctx, room)
 	if err != nil || live == nil {
@@ -85,12 +98,19 @@ func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc
 	return live, s.renderingOf(live), nil
 }
 
-func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
+func (s *Service) residentVerdict(ctx context.Context, room string, schema pmdoc.SchemaContext) (verdict schemaVerdict, installed bool, err error) {
 	_, rendering, err := s.residentRendering(ctx, room)
 	if err != nil || rendering == nil {
-		return verdictUnknown, err
+		return verdictUnknown, false, err
 	}
-	return schemaVerdict(rendering.verdict.Load()), nil
+	held := rendering.verdict.Load()
+	switch {
+	case held == nil:
+		return verdictUnknown, false, nil
+	case !held.schema.EqualEffective(schema):
+		return verdictUnknown, held.verdict != verdictUnknown, nil
+	}
+	return held.verdict, false, nil
 }
 
 type layoutRendering struct {
@@ -387,7 +407,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.resident.mu.Lock()
 			r.resident.rendering = nil
 			r.resident.mu.Unlock()
-			r.verdict.Store(int32(verdictUnknown))
+			r.measureVerdict(verdictUnknown, r.scratch.schema)
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			r.forgetLiveWriteCommit()
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
@@ -432,7 +452,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	case taken:
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
-			r.take(note, before, published.rendering)
+			r.take(note, before, published.rendering, view, blocks)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
@@ -445,22 +465,25 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		spliced := r.splice(view, blocks, before)
 		if spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
-			r.take(note, before, spliced)
+			r.take(note, before, spliced, view, blocks)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
 	}
+	touched := blocks
 	if stale {
-		blocks = r.childBlocks(view, fragment)
+		touched, blocks = nil, r.childBlocks(view, fragment)
 	}
 	var write *liveWrite
 	if origin, published := txn.Origin.(*liveWriteOrigin); published {
 		write = origin.write
 	}
+	cause := ""
 	if before != nil && !before.madeUnder(r.scratch.schema) {
-		defer write.wholeRenderAt("note", wholeCauseSchemaInstall)()
+		cause = wholeCauseSchemaInstall
+		defer write.wholeRenderAt("note", cause)()
 	}
-	r.renderWhole(view, fragment, blocks, note, before, write)
+	r.renderWhole(view, fragment, blocks, touched, note, before, write, cause)
 	r.finish(blocks, fragmentChanged || stale, inFragment)
 	return note
 }
@@ -1065,16 +1088,64 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 	return takenPublish{rendering: rendered, mark: mark}, true
 }
 
-func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering) {
+func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering, view *crdt.ApplyView, touched []roomBlock) {
 	if before != nil && before != rendering && before.markdown == rendering.markdown {
 		kept := *rendering
 		kept.markdown = before.markdown
 		rendering = &kept
 	}
-	note.contentChanged = before == nil || before.markdown != rendering.markdown
+	switch {
+	case before == nil:
+		note.contentChanged = true
+	case before.madeUnder(rendering.schema):
+		note.contentChanged = before.markdown != rendering.markdown
+	default:
+		note.contentChanged = touched == nil || r.touchedChanged(view, touched, before)
+	}
 	note.asks, note.verdict = r.asks, verdictInsideSchema
 	r.rendering = rendering
-	r.verdict.Store(int32(verdictInsideSchema))
+	r.measureVerdict(verdictInsideSchema, rendering.schema)
+}
+
+func (r *roomRendering) touchedChanged(view *crdt.ApplyView, touched []roomBlock, before *layoutRendering) bool {
+	schema := r.scratch.schema
+	parsed, err := schema.ParseRendering(before.markdown)
+	if err != nil {
+		return true
+	}
+	var was, now []*pmdoc.Node
+	old, next := 0, 0
+	for _, run := range r.scratch.runs {
+		switch run.Edit {
+		case pmdoc.BlockKept:
+		case pmdoc.BlockChanged:
+			for index := range run.Blocks {
+				if old+index >= len(parsed.Children) {
+					return true
+				}
+				block, err := r.readBlock(view, touched, next+index)
+				if err != nil {
+					return true
+				}
+				was, now = append(was, parsed.Children[old+index]), append(now, block)
+			}
+		default:
+			return true
+		}
+		old, next = old+run.Blocks, next+run.Blocks
+	}
+	if old != len(parsed.Children) || next != len(touched) {
+		return true
+	}
+	if len(was) == 0 {
+		return false
+	}
+	wasText, err := schema.Render(&pmdoc.Node{Type: "doc", Children: was})
+	if err != nil {
+		return true
+	}
+	nowText, err := schema.Render(&pmdoc.Node{Type: "doc", Children: now})
+	return err != nil || wasText != nowText
 }
 
 func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
@@ -1100,14 +1171,18 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	return spliced
 }
 
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering, write *liveWrite) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks, touched []roomBlock, note *commitNote, before *layoutRendering, write *liveWrite, cause string) {
 	r.paths.noteRendered.Add(1)
 	tree, err := r.scratch.schema.ReadInView(view, fragment)
 	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
 	} else {
-		write.countWholeRender()
+		if write != nil {
+			write.countWholeRender()
+		} else if cause != "" {
+			r.work().wholeDocument("note", cause)
+		}
 		rendering, err = layoutRenderingForSchema(r.scratch.schema, tree)
 	}
 	if err != nil {
@@ -1121,12 +1196,12 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 		}
 		verdict := verdictOf(err)
 		r.rendering, r.asks = nil, nil
-		r.verdict.Store(int32(verdict))
+		r.measureVerdict(verdict, r.scratch.schema)
 		note.contentChanged, note.asks, note.verdict = true, nil, verdict
 		return
 	}
 	r.asks = asksOfTree(view, r.scratch.schema, blocks, tree)
-	r.take(note, before, rendering)
+	r.take(note, before, rendering, view, touched)
 }
 
 func asksOfTree(view *crdt.ApplyView, schema pmdoc.SchemaContext, blocks []roomBlock, tree *pmdoc.Node) map[string]struct{} {
@@ -1305,18 +1380,18 @@ type pointRead struct {
 	markdown *string
 }
 
-func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error, schema pmdoc.SchemaContext) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger, work: s.blockWork}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	verdict := verdictUnknown
 	switch {
 	case loaded != nil:
-		verdict = verdictInsideSchema
+		verdict, schema = verdictInsideSchema, loaded.schema
 	case renderErr != nil:
 		verdict = verdictOf(renderErr)
 	}
-	rendering.verdict.Store(int32(verdict))
+	rendering.measureVerdict(verdict, schema)
 	live.View(func(view *crdt.ApplyView) {
 		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks

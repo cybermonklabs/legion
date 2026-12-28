@@ -614,11 +614,12 @@ func (w *liveWrite) heldRendering() (*layoutRendering, string) {
 	return nil, wholeCauseNoRendering
 }
 
-func (w *liveWrite) keepRendering(rendering *layoutRendering) {
+func (w *liveWrite) keepRendering(rendering *layoutRendering, tree *pmdoc.Node) {
 	if w.tree == nil {
 		w.pointRendering = rendering
 		return
 	}
+	w.tree, w.token = pmdoc.WholeDocument(tree), ""
 	w.markdown, w.offsets, w.layout = rendering.markdown, rendering.offsets, rendering.layout
 	w.tasks, w.renderedSchema = rendering.layout.StoredTaskIDs(), rendering.schema
 }
@@ -857,6 +858,9 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		s.recordPublishedLoss(write)
 		return
 	}
+	if len(write.updates) == 0 {
+		s.keepPointRendering(write)
+	}
 	for index, update := range write.updates {
 		var shadow *roomShadow
 		if index == len(write.updates)-1 {
@@ -876,6 +880,37 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 		return
 	}
 	s.recordPublishedLoss(write)
+}
+
+func (s *Service) keepPointRendering(write *liveWrite) {
+	rendering, mark := write.pointRendering, write.forkRead
+	if mark.cursor == nil || !rendering.madeUnder(write.schema) {
+		return
+	}
+	live := s.srv.GetDoc(write.artifactID)
+	if live == nil {
+		return
+	}
+	room := s.renderingOf(live)
+	if room == nil {
+		return
+	}
+	live.View(func(*crdt.ApplyView) {
+		if room.cursor != mark.cursor || room.seq != mark.seq {
+			return
+		}
+		cache := &room.resident
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		held := cache.rendering
+		if held == nil {
+			held = room.rendering
+		}
+		if held.madeUnder(rendering.schema) {
+			return
+		}
+		cache.entry, cache.flight, cache.rendering = nil, nil, rendering
+	})
 }
 
 func (s *Service) publishLiveUpdate(room string, update []byte, version persistence.Version, rendering publishedRendering, shadow *roomShadow, write *liveWrite) error {

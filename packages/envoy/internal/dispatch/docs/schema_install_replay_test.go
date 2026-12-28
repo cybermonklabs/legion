@@ -13,6 +13,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -37,6 +38,8 @@ var schemaInstallHeld *schemaInstallHolds
 func runSchemaInstallReplay(t *testing.T, run *replayRun) {
 	t.Run("transaction", func(t *testing.T) { schemaInstallTransactionRow(t, run) })
 	t.Run("no-text", func(t *testing.T) { schemaInstallNoTextRow(t, run) })
+	t.Run("respelled-no-text", func(t *testing.T) { schemaInstallRespelledNoTextRow(t, run) })
+	t.Run("rendered-attribute", func(t *testing.T) { schemaInstallRenderedAttributeRow(t, run) })
 	t.Run("totals", func(t *testing.T) { schemaInstallTotalsRow(t, run) })
 	t.Run("install-gap", func(t *testing.T) { schemaInstallGapRow(t, run, schemaInstallHeld != nil) })
 	lateLoad, lateBuild := schemaInstallLateLoadRow, schemaInstallLateBuildRow
@@ -256,6 +259,126 @@ func schemaInstallNoTextRow(t *testing.T, run *replayRun) {
 		t.Errorf("a browser commit that changes no text and its settlement made version %d\n  %q\nwant none after version %d", number, markdown, before)
 	}
 	run.write(t, replayRow{Shape: "schema install", Edit: "no-text: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+}
+
+func schemaInstallRespelledNoTextRow(t *testing.T, run *replayRun) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	artifactID, seed := schemaInstallDocumentOf(t, run, "respelled no text", schemaInstallDocument)
+	spelled := schemaInstallRendererSpelling(t, run, artifactID, seed)
+	before := run.versionNumber(t, artifactID)
+	installNow(t, run.service, sizeSchema(t, false))
+	requireRespelled(t, seed, spelled)
+	schemaInstallPeerCommit(t, run.service, artifactID, 2, func(txn *crdt.Transaction, element *crdt.YXmlElement) bool {
+		if len(element.Children()) == 0 {
+			return false
+		}
+		text, ok := element.Children()[0].(*crdt.YXmlText)
+		if !ok {
+			return false
+		}
+		text.Insert(txn, 0, "x", nil)
+		text.Delete(txn, 0, 1)
+		return true
+	})
+	settleCurrentGeneration(t, run.service, artifactID)
+	var changed bool
+	if err := run.database.Pool.QueryRow(context.Background(), `
+		select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1
+	`, artifactID).Scan(&changed); err != nil {
+		t.Fatalf("read the browser commit's stored row: %v", err)
+	}
+	if changed {
+		t.Error("the browser commit that changes no text stored a content change, which credits its person")
+	}
+	number := run.versionNumber(t, artifactID)
+	markdown, _ := run.versionRow(t, artifactID, number)
+	if number != before {
+		t.Errorf("a browser commit that changes no text, after an install that respells a block it does not touch, and its settlement made version %d\n  %q\nwant none after version %d", number, markdown, before)
+	}
+	run.write(t, replayRow{Shape: "schema install", Edit: "respelled-no-text: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+}
+
+func schemaInstallRenderedAttributeRow(t *testing.T, run *replayRun) {
+	pmdoctest.UseBlockSchema(t, ownerRenderedSchema(t, false))
+	artifactID, seed := schemaInstallDocumentOf(t, run, "rendered attribute", "First paragraph.\n\n:::plan_task{#task}\nWork.\n:::\n\nSecond paragraph.\n")
+	schemaInstallRendererSpelling(t, run, artifactID, seed)
+	before := run.versionNumber(t, artifactID)
+	installNow(t, run.service, ownerRenderedSchema(t, true))
+	schemaInstallPeerCommit(t, run.service, artifactID, 1, func(txn *crdt.Transaction, element *crdt.YXmlElement) bool {
+		element.SetAttribute(txn, "owner", "bob")
+		return true
+	})
+	settleCurrentGeneration(t, run.service, artifactID)
+	number := run.versionNumber(t, artifactID)
+	markdown, _ := run.versionRow(t, artifactID, number)
+	if number != before+1 || !strings.Contains(markdown, `owner="bob"`) {
+		t.Errorf("a browser commit that sets an attribute the installed schema renders and the schema before it did not, and its settlement, stored version %d\n  %q\nwant version %d holding the attribute", number, markdown, before+1)
+	}
+	run.write(t, replayRow{Shape: "schema install", Edit: "rendered-attribute: the browser commit and its settlement", Room: "warm", VersionMade: number > before, VersionMarkdown: markdown})
+}
+
+func ownerRenderedSchema(t *testing.T, rendered bool) pmdoc.BlockSchema {
+	t.Helper()
+	schema := servedBlockSchema(t)
+	for index := range schema.Types {
+		if schema.Types[index].Name != "plan_task" {
+			continue
+		}
+		for attr := range schema.Types[index].Attributes {
+			if attribute := &schema.Types[index].Attributes[attr]; attribute.Name == "owner" {
+				attribute.CreatableSince = attribute.Since
+				attribute.Markdown = &rendered
+				return schema
+			}
+		}
+	}
+	t.Fatal("the served schema declares no plan_task owner attribute")
+	return schema
+}
+
+func schemaInstallRendererSpelling(t *testing.T, run *replayRun, artifactID string, seed *pmdoc.Node) string {
+	t.Helper()
+	spelled, err := documentMarkdown(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.database.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = $2, renderer_version = $3,
+			doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
+		where artifact_id = $1
+	`, artifactID, spelled, pmdoc.RendererVersion); err != nil {
+		t.Fatalf("store the version in the renderer's spelling: %v", err)
+	}
+	return spelled
+}
+
+func schemaInstallPeerCommit(t *testing.T, service *Service, artifactID string, index int, change func(*crdt.Transaction, *crdt.YXmlElement) bool) {
+	t.Helper()
+	room := service.srv.GetDoc(artifactID)
+	if room == nil {
+		t.Fatal("the document's room is not resident")
+	}
+	peer := crdt.New()
+	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+		t.Fatalf("sync the peer from the room: %v", err)
+	}
+	synced := peer.StateVector()
+	changed := false
+	peer.Transact(func(txn *crdt.Transaction) {
+		children := txn.GetXmlFragment(fragmentName).Children()
+		if index >= len(children) {
+			return
+		}
+		if element, ok := children[index].(*crdt.YXmlElement); ok {
+			changed = change(txn, element)
+		}
+	})
+	if !changed {
+		t.Fatalf("block %d of the room holds nothing the commit changes", index)
+	}
+	if err := crdt.ApplyUpdateV1(room, crdt.EncodeStateAsUpdateV1(peer, synced), "peer"); err != nil {
+		t.Fatalf("apply the peer's commit to the room: %v", err)
+	}
 }
 
 // The totals row: an agent write runs its operation before an install that tightens

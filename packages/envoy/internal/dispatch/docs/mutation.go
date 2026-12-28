@@ -799,7 +799,11 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 			valid, readErr := s.readOperationTree(op.write, txn, op.write.schema)
 			if readErr == nil {
 				rendered.tree = pmdoc.WholeDocument(valid.Node())
-				done := op.write.wholeRenderAt("documentMarkdownValidWithOffsets", op.write.loadCause())
+				cause := op.write.loadCause()
+				if _, held := op.write.rendering(); held {
+					cause = wholeCauseSchemaInstall
+				}
+				done := op.write.wholeRenderAt("documentMarkdownValidWithOffsets", cause)
 				op.write.countWholeRender()
 				rendered.markdown, rendered.offsets, readErr = documentMarkdownValidWithOffsets(valid)
 				if readErr == nil {
@@ -3263,11 +3267,18 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	markdown, offsets, err := documentMarkdownForSchema(schema, tree)
+	cause := ""
+	if _, held := write.rendering(); held {
+		cause = wholeCauseSchemaInstall
+	}
+	done := write.wholeRenderAt("captureWrite", cause)
+	write.countWholeRender()
+	rendering, err := rebuildRendering(schema, tree)
+	done()
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: pmdoc.WholeDocument(tree), markdown: markdown, offsets: offsets, schema: schema, tasks: schema.StoredTaskIDsFromText(markdown), state: state.withTransformed(valid.Node(), tree)}, capture, nil
+	return renderedTree{tree: pmdoc.WholeDocument(tree), markdown: rendering.markdown, offsets: rendering.offsets, layout: rendering.layout, schema: schema, tasks: schema.StoredTaskIDsFromText(rendering.markdown), state: state.withTransformed(valid.Node(), tree)}, capture, nil
 }
 
 func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {

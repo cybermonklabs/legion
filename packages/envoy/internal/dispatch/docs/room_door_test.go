@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -41,7 +42,7 @@ func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 			}
 			room.requireHeldAcrossTheRestore(t)
 			rendering := room.service.renderingOf(room.service.srv.GetDoc(room.artifactID))
-			if rendering == nil || schemaVerdict(rendering.verdict.Load()) == verdictUnknown {
+			if rendering == nil || rendering.verdict.Load() == nil || rendering.verdict.Load().verdict == verdictUnknown {
 				t.Fatal("the stale room has no cached rendering verdict, so the read below proves nothing")
 			}
 			switch reader {
@@ -51,7 +52,7 @@ func TestAStaleRoomsRenderingAndVerdictAreNotRead(t *testing.T) {
 					t.Fatalf("read the stale room's rendering = %p, %p, %v; want no resident document or rendering", live, rendered, err)
 				}
 			case "schema verdict":
-				verdict, err := room.service.residentVerdict(context.Background(), room.artifactID)
+				verdict, _, err := room.service.residentVerdict(context.Background(), room.artifactID, pmdoc.CurrentSchemaContext())
 				if err != nil || verdict != verdictUnknown {
 					t.Fatalf("read the stale room's schema verdict = %v, %v; want unknown", verdict, err)
 				}

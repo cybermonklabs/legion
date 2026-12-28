@@ -137,35 +137,40 @@ func TestASplicedVersionInsertStoresTheVersionsMarkdown(t *testing.T) {
 func TestACommittedVersionReleasesThePreviousLatestReread(t *testing.T) {
 	t.Parallel()
 	var cache rereadCache
-	first := &rereadEntry{version: 1}
-	second := &rereadEntry{version: 2}
+	schema := pmdoc.CurrentSchemaContext()
+	first := &rereadEntry{version: 1, schema: schema}
+	second := &rereadEntry{version: 2, schema: schema}
+	held := func(number int) *rereadEntry {
+		entry, _ := cache.entry(number, schema)
+		return entry
+	}
 	cache.keep(first, false)
 	cache.advanceLatest(2)
-	if got := cache.entry(1); got != nil {
+	if got := held(1); got != nil {
 		t.Fatal("the committed version retained the previous latest rendering")
 	}
 	cache.keep(first, false)
-	if got := cache.entry(1); got != nil {
+	if got := held(1); got != nil {
 		t.Fatal("a late compare installed the previous latest rendering after the commit")
 	}
 	cache.keep(first, true)
-	if got := cache.entry(1); got != first {
+	if got := held(1); got != first {
 		t.Fatal("the latest-version advance prevented caching the approved version")
 	}
 	cache.keep(second, false)
-	if got := cache.entry(2); got != second {
+	if got := held(2); got != second {
 		t.Fatal("the committed version's re-read was not cached")
 	}
 	cache.advanceLatest(1)
 	cache.keep(first, false)
-	if got := cache.entry(2); got != second {
+	if got := held(2); got != second {
 		t.Fatal("an older commit or compare displaced the latest rendering")
 	}
 	cache.advanceLatest(3)
-	if got := cache.entry(2); got != nil {
+	if got := held(2); got != nil {
 		t.Fatal("the next commit retained the previous latest rendering")
 	}
-	if got := cache.entry(1); got != first {
+	if got := held(1); got != first {
 		t.Fatal("the next commit discarded the independent approved rendering")
 	}
 }
@@ -194,7 +199,7 @@ func TestASettledVersionReleasesThePreviousLatestReread(t *testing.T) {
 	if cache == nil {
 		t.Fatal("the document's room is not resident after its settlement")
 	}
-	if entry := cache.entry(1); entry != nil {
+	if entry, dropped := cache.entry(1, pmdoc.CurrentSchemaContext()); entry != nil || dropped {
 		t.Fatal("the room keeps version 1's re-read rendering after its settlement committed version 2")
 	}
 }

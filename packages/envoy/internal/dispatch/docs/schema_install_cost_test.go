@@ -7,6 +7,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -181,4 +184,340 @@ func schemaInstallReadAll(t *testing.T, service *Service, artifactID string) {
 	if _, err := service.BlockPath(ctx, artifactID, blocks[0].ID); err != nil {
 		t.Fatalf("BlockPath: %v", err)
 	}
+}
+
+func wholeRendersOf(work blockWork) []blockWorkWhole {
+	var renders []blockWorkWhole
+	for _, whole := range work.Whole {
+		if !wholeReadSites[whole.Site] {
+			renders = append(renders, whole)
+		}
+	}
+	return renders
+}
+
+func requireOneInstallRender(t *testing.T, what string, work blockWork, site string) {
+	t.Helper()
+	renders := wholeRendersOf(work)
+	if len(renders) != 1 || renders[0].Site != site || renders[0].Cause != wholeCauseSchemaInstall {
+		t.Errorf("%s recorded the whole renders %+v, want one at %s with cause %q", what, renders, site, wholeCauseSchemaInstall)
+	}
+}
+
+func ownerSchema(t *testing.T, server bool) pmdoc.BlockSchema {
+	t.Helper()
+	schema := servedBlockSchema(t)
+	for index := range schema.Types {
+		if schema.Types[index].Name != "plan_task" {
+			continue
+		}
+		for attr := range schema.Types[index].Attributes {
+			if attribute := &schema.Types[index].Attributes[attr]; attribute.Name == "owner" {
+				attribute.Server = server
+				return schema
+			}
+		}
+	}
+	t.Fatal("the served schema declares no plan_task owner attribute")
+	return schema
+}
+
+// One transaction holds an agent operation, an install that changes the document's token, an
+// operation that changes nothing and the version: the version stores the token of the document
+// under the schema the process serves.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestAVersionAfterAnInstallAndAnOperationThatChangesNothingStoresTheServedToken(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, ownerSchema(t, false))
+	const markdown = "First paragraph.\n\n:::plan_task{#task owner=\"alice\"}\nWork.\n:::\n\nSecond paragraph.\n"
+	service, artifactID := editCostRoom(t, markdown)
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	before, err := pmdoc.CompileSchemaContext(ownerSchema(t, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{schemaInstallReplace("First paragraph.", "First paragraph changed.")}, editCostActor, nil); err != nil {
+			return err
+		}
+		installNow(t, service, ownerSchema(t, true))
+		outcome, err := service.ApplyOps(ctx, artifactID, []model.EditOp{schemaInstallReplace("Second paragraph.", "Second paragraph.")}, editCostActor, nil)
+		if err != nil {
+			return err
+		}
+		if outcome.Changed {
+			t.Error("the operation that replaces a phrase with itself changed the document")
+		}
+		_, err = service.SnapshotVersion(ctx, artifactID, editCostActor)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("the transaction: %v", err)
+	}
+	tree := liveTree(t, service, artifactID)
+	want, err := nodeTokenSchema(pmdoc.CurrentSchemaContext(), tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if earlier, err := nodeTokenSchema(before, tree); err != nil || earlier == want {
+		t.Fatalf("the install leaves the document's token %q (%v); the row needs an install that changes it", want, err)
+	}
+	var stored string
+	if err := service.store.Pool.QueryRow(context.Background(), `
+		select coalesce(document_token, '') from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID).Scan(&stored); err != nil {
+		t.Fatalf("read the version's token: %v", err)
+	}
+	if stored != want {
+		t.Errorf("the version stored the token %q, want %q, the document's token under the served schema", stored, want)
+	}
+}
+
+// A warm room, an install that respells its document, an agent edit that changes nothing, then an
+// agent edit of one block: the edit that changes nothing renders the room's document whole once,
+// with the cause of the install, and the room takes that render, so the next edit renders the
+// room's document whole no more; it renders whole at most the latest version, in its other
+// spelling.
+//
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAnEditThatChangesNothingAfterAnInstallLeavesTheNextEditNoWholeRender(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	met := liveTree(t, service, artifactID)
+	spelled, err := documentMarkdown(met)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installNow(t, service, sizeSchema(t, false))
+	requireRespelled(t, met, spelled)
+	renders := countRenders(t)
+	outcome, err := editCostApply(service, artifactID, []model.EditOp{schemaInstallReplace("First paragraph.", "First paragraph.")}, nil)
+	if err != nil || outcome.Changed {
+		t.Fatalf("the edit that replaces a phrase with itself: changed=%t, error %v; want it taken, changing nothing", outcome.Changed, err)
+	}
+	nothing, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's service holds no block-work recorder")
+	}
+	requireOneInstallRender(t, "the edit that changes nothing", nothing, "schema install")
+	next := schemaInstallEditOf(t, service, artifactID, schemaInstallReplace("Second paragraph.", "Second paragraph changed."))
+	for _, whole := range wholeRendersOf(next) {
+		if whole.Cause != wholeCauseRespelledVersion {
+			t.Errorf("the edit after the one that changed nothing recorded a whole render at %s with cause %q, want none but its latest version's (%q): %+v", whole.Site, whole.Cause, wholeCauseRespelledVersion, next.Whole)
+		}
+	}
+	if rendered := renders(); len(rendered) > 2 {
+		t.Errorf("the two edits rendered the document whole %d times:\n%s\nwant the room's document and its latest version once each", len(rendered), renderedList(rendered))
+	}
+}
+
+// One transaction holds an agent edit, an install that respells the document and the version: the
+// version renders the document whole once, counted at the capture with the cause of the install.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestAVersionAfterAnInstallInItsTransactionRendersTheDocumentOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	first := schemaInstallReplace("First paragraph.", "First paragraph changed.")
+	met := liveTree(t, service, artifactID)
+	spelled, err := documentMarkdown(met)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var renders int
+	err = joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{first}, editCostActor, nil); err != nil {
+			return err
+		}
+		installNow(t, service, sizeSchema(t, false))
+		var snapshotErr error
+		renders, _, _ = pmdoc.RenderActivityForTest(func() {
+			_, snapshotErr = service.SnapshotVersion(ctx, artifactID, editCostActor)
+		})
+		return snapshotErr
+	})
+	if err != nil {
+		t.Fatalf("the transaction: %v", err)
+	}
+	requireRespelled(t, met, spelled)
+	if renders != 1 {
+		t.Errorf("the version rendered the document whole %d times, want once", renders)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's service holds no block-work recorder")
+	}
+	requireOneInstallRender(t, "the edit and its version", work, "captureWrite")
+	_, want, wantErr := editCostAnswerOf(t, met, first)
+	if wantErr != nil {
+		t.Fatal(wantErr)
+	}
+	number := latestVersionNumber(t, service, artifactID)
+	if stored := versionMarkdown(t, service.store, artifactID, number); stored != want {
+		t.Errorf("the version stored %q, want the whole render under the served schema %q", stored, want)
+	}
+}
+
+// A warm room, an install that respells its document, then a browser commit no write made: the
+// room's commit note renders the document whole once, and the block-work count records it at the
+// note with the cause of the install.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestABrowserCommitAfterAnInstallCountsItsWholeRenderAtTheNote(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	installNow(t, service, sizeSchema(t, false))
+	service.startBlockWork()
+	editAsPeer(t, service, artifactID, replaceRun("Second paragraph.", "Second paragraph typed."))
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's service holds no block-work recorder")
+	}
+	requireOneInstallRender(t, "the browser commit", work, "note")
+}
+
+// One transaction holds an agent edit, an install that respells the document and a margin
+// operation: the margin operation renders the document whole, counted with the cause of the
+// install.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestAMarginOperationAfterAnInstallCountsItsRenderWithTheInstall(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	var work blockWork
+	err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{schemaInstallReplace("First paragraph.", "First paragraph changed.")}, editCostActor, nil); err != nil {
+			return err
+		}
+		installNow(t, service, sizeSchema(t, false))
+		if err := service.ProjectMark(ctx, artifactID, "c-install", MarkRecord{
+			Kind: "comment", By: ActorRef(editCostActor), CreatedAt: time.Now().UTC().Format(time.RFC3339), Text: "About this.",
+		}, editCostActor); err != nil {
+			return err
+		}
+		work, _ = readBlockWork(t, service)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the transaction: %v", err)
+	}
+	requireOneInstallRender(t, "the edit and the margin operation", work, "documentMarkdownValidWithOffsets")
+}
+
+// A room's latest version, which is also its approved version, was re-read by a compare under the
+// schema before an install: after the install, the approved version's re-read and the carry that
+// follows it render that version once between them.
+//
+//nolint:paralleltest // It installs block schemas for the whole process and records every document render (countRenders).
+func TestAfterAnInstallTheApprovedVersionThatIsLatestRendersOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	number := latestVersionNumber(t, service, artifactID)
+	stored := versionMarkdown(t, service.store, artifactID, number)
+	reread := func(schema pmdoc.SchemaContext, approved, carry bool) error {
+		return joinedWrite(service, func(ctx context.Context) error {
+			tx, _ := txFromContext(ctx)
+			version := rereadVersion{artifactID: artifactID, number: number, stored: stored, cause: wholeCauseOtherRenderer, approved: approved}
+			if _, err := rereadFacts(ctx, tx, version, schema); err != nil {
+				return err
+			}
+			if !carry {
+				return nil
+			}
+			_, _, err := approvedCarryVersion(ctx, service.log(), tx, artifactID, number, schema)
+			return err
+		})
+	}
+	if err := reread(pmdoc.CurrentSchemaContext(), false, false); err != nil {
+		t.Fatalf("re-read the latest version before the install: %v", err)
+	}
+	installNow(t, service, sizeSchema(t, false))
+	renders := countRenders(t)
+	if err := reread(pmdoc.CurrentSchemaContext(), true, true); err != nil {
+		t.Fatalf("re-read the approved version and carry it after the install: %v", err)
+	}
+	if rendered := renders(); len(rendered) != 1 {
+		t.Errorf("the approved version's re-read and its carry rendered it %d times:\n%s\nwant once", len(rendered), renderedList(rendered))
+	}
+}
+
+// A warm room's schema verdict was measured under the schema before an install: a socket's
+// admission after the install takes it for no verdict, renders the document whole once and counts
+// that render with the cause of the install; before the install the same admission renders
+// nothing.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestAnAdmissionAfterAnInstallRendersTheDocumentItsVerdictWasNotMeasuredUnder(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+	service, artifactID := schemaInstallCostRoom(t)
+	var renders int
+	service.admissionRendered = func(room string) {
+		if room == artifactID {
+			renders++
+		}
+	}
+	admit := func(what string) {
+		t.Helper()
+		withdraw, _, err := service.admitDocument(context.Background(), artifactID)
+		if err != nil {
+			t.Fatalf("%s: the admission answered %v, want the document admitted", what, err)
+		}
+		withdraw()
+	}
+	admit("before the install")
+	if renders != 0 {
+		t.Fatalf("the admission before the install rendered the document %d times, want none: the room measured it under the served schema", renders)
+	}
+	installNow(t, service, sizeSchema(t, false))
+	service.startBlockWork()
+	admit("after the install")
+	if renders != 1 {
+		t.Errorf("the admission after the install rendered the document %d times, want once", renders)
+	}
+	work, held := readBlockWork(t, service)
+	if !held {
+		t.Fatal("this tree's service holds no block-work recorder")
+	}
+	requireOneInstallRender(t, "the admission after the install", work, "admitDocument")
+}
+
+// A warm room measured its document outside a schema whose callouts hold paragraphs alone; an
+// install then admits the callout's list: a socket's admission takes the room's verdict for none
+// and admits the document.
+//
+//nolint:paralleltest // It installs block schemas for the whole process.
+func TestAnAdmissionAfterAnInstallThatAdmitsTheDocumentAdmitsIt(t *testing.T) {
+	wide := servedBlockSchema(t)
+	narrow := servedBlockSchema(t)
+	for index := range narrow.Types {
+		if narrow.Types[index].Name == "callout" {
+			narrow.Types[index].Content = pmdoc.BlockContentParagraphs
+		}
+	}
+	pmdoctest.UseBlockSchema(t, wide)
+	ctx := context.Background()
+	service, artifactID := editCostRoom(t, ":::callout{}\n- nested\n:::\n\nUnrelated paragraph.\n")
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the room: %v", err)
+	}
+	installNow(t, service, narrow)
+	schemaInstallPeerCommit(t, service, artifactID, 1, func(txn *crdt.Transaction, element *crdt.YXmlElement) bool {
+		text, ok := element.Children()[0].(*crdt.YXmlText)
+		if ok {
+			text.Insert(txn, 0, "x", nil)
+			text.Delete(txn, 0, 1)
+		}
+		return ok
+	})
+	if held := service.renderingOf(service.srv.GetDoc(artifactID)).verdict.Load(); held == nil || held.verdict != verdictOutsideSchema {
+		t.Fatalf("after a commit under the narrow schema the room holds the verdict %+v, want one outside the schema: the row needs a room that measured its document outside the schema", held)
+	}
+	installNow(t, service, wide)
+	withdraw, _, err := service.admitDocument(ctx, artifactID)
+	if err != nil {
+		t.Fatalf("after the install that admits the callout's list the admission answered %v, want the document admitted", err)
+	}
+	withdraw()
 }

@@ -111,7 +111,7 @@ func renderDroppedRendering(txn *crdt.Transaction, write *liveWrite) {
 		return true
 	})
 	rendering.layout = rendering.layout.WithTransactionReaderRefusals(refused, failures)
-	write.keepRendering(rendering)
+	write.keepRendering(rendering, valid.Node())
 }
 
 func documentMarkdownForSchema(schema pmdoc.SchemaContext, tree *pmdoc.Node) (string, []pmdoc.BlockOffset, error) {

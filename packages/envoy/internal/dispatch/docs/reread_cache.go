@@ -82,16 +82,19 @@ type rereadCache struct {
 	latestVersion int
 }
 
-func (c *rereadCache) entry(number int) *rereadEntry {
+func (c *rereadCache) entry(number int, schema pmdoc.SchemaContext) (held *rereadEntry, dropped bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.latest != nil && c.latest.version == number {
-		return c.latest
+	for _, kept := range [...]*rereadEntry{c.latest, c.approved} {
+		if kept == nil || kept.version != number {
+			continue
+		}
+		if kept.schema.EqualEffective(schema) {
+			return kept, false
+		}
+		dropped = true
 	}
-	if c.approved != nil && c.approved.version == number {
-		return c.approved
-	}
-	return nil
+	return nil, dropped
 }
 
 func (c *rereadCache) keep(entry *rereadEntry, approved bool) {
@@ -146,14 +149,17 @@ func (v rereadVersion) otherwiseBecause(cause string) rereadVersion {
 	return v
 }
 
-func rereadEntryOf(ctx context.Context, tx pgx.Tx, version rereadVersion) *rereadEntry {
+func rereadEntryOf(ctx context.Context, tx pgx.Tx, version rereadVersion, schema pmdoc.SchemaContext) (held *rereadEntry, dropped bool) {
 	if entry := queueFor(ctx, tx).reread(version.artifactID, version.number); entry != nil {
-		return entry
+		if entry.schema.EqualEffective(schema) {
+			return entry, false
+		}
+		return nil, true
 	}
 	if cache := ledgerFrom(ctx).rereadService().rereadRoom(version.artifactID); cache != nil {
-		return cache.entry(version.number)
+		return cache.entry(version.number, schema)
 	}
-	return nil
+	return nil, false
 }
 
 func rereadKeep(ctx context.Context, tx pgx.Tx, version rereadVersion, entry *rereadEntry) {
@@ -167,11 +173,12 @@ func rereadKeep(ctx context.Context, tx pgx.Tx, version rereadVersion, entry *re
 }
 
 func rereadFacts(ctx context.Context, tx pgx.Tx, version rereadVersion, schema pmdoc.SchemaContext) (*rereadEntry, error) {
-	if entry := rereadEntryOf(ctx, tx, version); entry != nil {
-		if entry.schema.EqualEffective(schema) {
-			rereadKeep(ctx, tx, version, entry)
-			return entry, nil
-		}
+	entry, dropped := rereadEntryOf(ctx, tx, version, schema)
+	if entry != nil {
+		rereadKeep(ctx, tx, version, entry)
+		return entry, nil
+	}
+	if dropped {
 		version.cause = wholeCauseSchemaInstall
 	}
 	return rereadFactsFrom(ctx, tx, version, schema)

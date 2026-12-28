@@ -54,7 +54,10 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 		return carryInput{}, false, nil
 	}
 	version := rereadVersion{artifactID: artifactID, number: number, cause: wholeCauseApprovedVersion, approved: true}
-	entry := rereadEntryOf(ctx, tx, version)
+	entry, dropped := rereadEntryOf(ctx, tx, version, schema)
+	if dropped {
+		version.cause = wholeCauseSchemaInstall
+	}
 	var hasMarkdown bool
 	var stamp, declared *int
 	var sum []byte
@@ -73,9 +76,6 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	}
 	if entry != nil && !bytes.Equal(sum, entry.storedSum[:]) {
 		entry = nil
-	}
-	if entry != nil && !entry.schema.EqualEffective(schema) {
-		entry, version.cause = nil, wholeCauseSchemaInstall
 	}
 	if entry != nil && entry.rendersAsStored {
 		rereadKeep(ctx, tx, version, entry)

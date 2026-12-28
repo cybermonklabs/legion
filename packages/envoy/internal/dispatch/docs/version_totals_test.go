@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -583,6 +584,53 @@ func TestTheBlockIndexBackfillsTheTotalsOfAVersionWrittenBeforeThem(t *testing.T
 	}
 	if again := reconcileBlockIndex(t, service, ""); again.Totals != 0 {
 		t.Errorf("the next tick measured the totals of %d documents, want none once every one holds them", again.Totals)
+	}
+}
+
+// A totals backfill that finished under the served schema stays finished across an install of
+// that same schema: the next reconciliation measures no document again, though one has lost its
+// totals since, as a document the backfill could not measure stands.
+//
+//nolint:paralleltest // It installs a block schema for the whole process.
+func TestAnInstallOfTheServedSchemaKeepsTheTotalsBackfillFinished(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, servedBlockSchema(t))
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, versionTotalsMarkdown)
+	tree, err := pmdoc.Parse(versionTotalsMarkdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := encodeDocumentTree(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewPgVersioned(database).AppendUpdate(context.Background(), artifactID, update); err != nil {
+		t.Fatalf("store version 1's document: %v", err)
+	}
+	indexer := newTestServiceOn(t, database)
+	indexer.settle = stagedAhead
+	reconcileBlockIndex(t, indexer, "")
+	clearTotals := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
+			t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
+		}
+	}
+	clearTotals()
+	service := newTestServiceOn(t, database)
+	service.settle = stagedAhead
+	if tick := reconcileBlockIndex(t, service, ""); tick.Totals != 1 {
+		t.Fatalf("the backfill measured the totals of %d documents, want the one document's (%+v)", tick.Totals, tick)
+	}
+	clearTotals()
+	if again := reconcileBlockIndex(t, service, ""); again.Totals != 0 {
+		t.Fatalf("the next tick measured the totals of %d documents, want none once the backfill finished", again.Totals)
+	}
+	if hook := installAsTheInstaller(t, service, servedBlockSchema(t)); hook != nil {
+		t.Fatal("the install of the served schema changed its JSON")
+	}
+	if after := reconcileBlockIndex(t, service, ""); after.Totals != 0 {
+		t.Errorf("after an install of the served schema the tick measured the totals of %d documents, want none: the backfill had finished under that schema", after.Totals)
 	}
 }
 
