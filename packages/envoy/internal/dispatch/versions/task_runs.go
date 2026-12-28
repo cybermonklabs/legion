@@ -37,13 +37,6 @@ func parseTaskIDs(markdown string) ([]string, error) {
 	return ids, nil
 }
 
-func storedTaskIDs(version Stored) ([]string, error) {
-	if err := version.Admit(); err != nil {
-		return nil, err
-	}
-	return taskIDs(version.Text)
-}
-
 func HasStoredPlanTask(markdown string) (bool, error) {
 	if !strings.Contains(markdown, ":::"+PlanTaskBlockType) {
 		return false, nil
@@ -83,89 +76,32 @@ func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number
 	return starts, document && starts == nil, err
 }
 
-func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, number int, markdown string, pending map[string]int) (map[string]int, error) {
+// TaskRunStartsForWrite answers the task run starts that version number of the document
+// artifactID, whose text is markdown, stores: for each plan task it holds, the number of the
+// version at which that task's run began. pending is the previous version's starts when the caller
+// queued that version and the table does not hold it yet, and nil when the table holds it;
+// *pending is nil when that queued version stores no starts. It answers an empty map for a version
+// that holds no plan task, and nil, so that the version stores no starts, when the previous version
+// has text and stores no starts.
+func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, number int, markdown string, pending *map[string]int) (map[string]int, error) {
 	ids, err := taskIDs(markdown)
 	if err != nil {
 		return nil, err
 	}
-	if pending != nil || number == 1 || len(ids) == 0 {
-		return continueTaskRuns(number, ids, pending), nil
+	if number == 1 || len(ids) == 0 {
+		return continueTaskRuns(number, ids, nil), nil
+	}
+	if pending != nil {
+		if *pending == nil {
+			return nil, nil
+		}
+		return continueTaskRuns(number, ids, *pending), nil
 	}
 	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
-	if err != nil {
+	if err != nil || legacy {
 		return nil, err
 	}
-	starts := continueTaskRuns(number, ids, prior)
-	if legacy {
-		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
-			return nil, err
-		}
-	}
-	return starts, nil
-}
-
-func extendTaskRuns(ctx context.Context, q Querier, artifactID string, selected int, starts map[string]int) error {
-	for highest, page := selected-1, 8; highest >= 1; highest, page = highest-page, page*2 {
-		lowest := max(highest-page+1, 1)
-		reached, err := extendTaskRunsPage(ctx, q, artifactID, lowest, highest, starts)
-		if err != nil || reached != lowest {
-			return err
-		}
-	}
-	return nil
-}
-
-func extendTaskRunsPage(ctx context.Context, q Querier, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
-	rows, err := q.Query(ctx, `
-		select v.number, f.task_run_starts, coalesce(f.schema_version, 0),
-		       case when f.task_run_starts is null then `+TextOf("v")+` end
-		from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
-		where v.artifact_id = $1 and v.number between $2 and $3
-		order by v.number desc
-	`, artifactID, lowest, highest)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	reached := highest + 1
-	for rows.Next() {
-		var number, schemaVersion int
-		var text *string
-		var stored map[string]int
-		if err := rows.Scan(&number, &stored, &schemaVersion, &text); err != nil {
-			return 0, err
-		}
-		if number != reached-1 {
-			return reached, nil
-		}
-		if stored != nil {
-			for id, start := range starts {
-				if start == number+1 && stored[id] != 0 {
-					starts[id] = stored[id]
-				}
-			}
-			return reached, nil
-		}
-		if text == nil {
-			return reached, nil
-		}
-		ids, err := storedTaskIDs(Stored{Number: number, Text: *text, SchemaVersion: schemaVersion})
-		if err != nil {
-			return reached, nil
-		}
-		extended := false
-		for _, id := range ids {
-			if starts[id] == number+1 {
-				starts[id] = number
-				extended = true
-			}
-		}
-		if !extended {
-			return reached, nil
-		}
-		reached = number
-	}
-	return reached, rows.Err()
+	return continueTaskRuns(number, ids, prior), nil
 }
 
 type TaskRunStartsCursor struct {

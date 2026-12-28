@@ -1,8 +1,8 @@
 def _one_gib_server(_os, _inputs_size):
-    return {"cpu": 2, "memory": 1500}
+    return {"cpu": 1, "memory": 1500}
 
 def _two_gib_server(_os, _inputs_size):
-    return {"cpu": 2, "memory": 2500}
+    return {"cpu": 1, "memory": 2500}
 
 _SERVER_RESOURCES = {
     "858993459": _one_gib_server,
