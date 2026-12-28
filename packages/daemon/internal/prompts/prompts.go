@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
@@ -303,6 +304,17 @@ func architectReplacedParts() []string {
 	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
-func (c *Composer) ComposeStep(promptFile string) Parts {
-	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
+var stepParts = map[plan.Type]string{
+	plan.TypePlanning:       "planner.md",
+	plan.TypeImplementation: "implementer.md",
+	plan.TypeTesting:        "tester.md",
+	plan.TypeReview:         "reviewer.md",
+}
+
+func (c *Composer) ComposeStep(typ plan.Type, promptFile string) Parts {
+	paths := []string{c.Part(podPart)}
+	if part, ok := stepParts[typ]; ok {
+		paths = append(paths, c.Part(part))
+	}
+	return Parts{RolePromptPaths: append(paths, promptFile, c.Part(commonPart))}
 }

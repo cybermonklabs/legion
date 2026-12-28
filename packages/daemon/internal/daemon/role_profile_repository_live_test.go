@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,11 +16,22 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var roleProfileRepoRoles = []claim.Role{
@@ -37,7 +49,161 @@ const (
 	roleProfileCopyOverlay roleProfileCopy = "overlay"
 	roleProfileCopyNoFiles roleProfileCopy = "no-role-files"
 	roleProfileCopyLegion  roleProfileCopy = "legion-own"
+	roleProfileCopyTyped   roleProfileCopy = "typed-repository-roles"
 )
+
+const (
+	roleProfileAddedType = "curation"
+	typedRolePod         = "ROLE_PROFILE_FIXTURE_POD"
+	typedRoleCommon      = "ROLE_PROFILE_FIXTURE_COMMON"
+	typedRolePlanning    = "ROLE_PROFILE_FIXTURE_MAKE_A_PLAN"
+	typedRoleWriting     = "ROLE_PROFILE_FIXTURE_WRITE_THE_CHANGE"
+	typedRoleTesting     = "ROLE_PROFILE_FIXTURE_EXERCISE_THE_CHANGE"
+	typedRoleReview      = "ROLE_PROFILE_FIXTURE_REVIEW_THE_CHANGE"
+)
+
+var typedRepositoryRoles = []struct {
+	name string
+	typ  stepplan.Type
+	part string
+}{
+	{name: "outliner", typ: "planning", part: typedRolePlanning},
+	{name: "builder", typ: "implementation", part: typedRoleWriting},
+	{name: "prober", typ: "testing", part: typedRoleTesting},
+	{name: "critic", typ: "review", part: typedRoleReview},
+	{name: "designer", typ: "design"},
+	{name: "curator", typ: roleProfileAddedType},
+}
+
+func typedRepositoryRoleLaunches() []roleProfileRole {
+	roles := make([]roleProfileRole, 0, len(typedRepositoryRoles))
+	for i, role := range typedRepositoryRoles {
+		roles = append(roles, roleProfileRole{slug: role.name, issue: i + 1, role: claim.Role(role.name), row: string(role.typ), phase: phase.Step})
+	}
+	return roles
+}
+
+//nolint:paralleltest // fixtureenv.Live restores the operator's environment.
+func TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive(t *testing.T) {
+	fixtureenv.Live(t)
+	r := newRoleProfileRun(t, roleProfileCopyTyped)
+	defer r.writeReport()
+	l := r.newLeg(roleProfileLegSpec{name: string(roleProfileCopyTyped), profile: "rebuilt", copy: roleProfileCopyTyped})
+	defer l.stop()
+	r.check(l.spec.name+"-boot", l.boot)
+
+	parts := []struct{ file, marker string }{
+		{"pod.md", typedRolePod},
+		{"planner.md", typedRolePlanning},
+		{"implementer.md", typedRoleWriting},
+		{"tester.md", typedRoleTesting},
+		{"reviewer.md", typedRoleReview},
+		{"common.md", typedRoleCommon},
+	}
+	for _, part := range parts {
+		writeRolePartFixture(t, l.stateDir, part.file, part.marker)
+	}
+	for _, role := range typedRepositoryRoles {
+		w := l.claim(role.name)
+		r.check(l.spec.name+"-"+string(role.typ), func(c *roleProfileCheck) {
+			l.release(w)
+			l.awaitFirst(c, w, 0)
+			if first := w.first(); first != nil {
+				system := first.req.systemText()
+				position := -1
+				for _, marker := range []string{typedRolePod, role.part, r.repoRoleMarker(w.role), typedRoleCommon} {
+					if marker == "" {
+						continue
+					}
+					at := strings.Index(system, marker)
+					if copies := strings.Count(system, marker); copies != 1 {
+						c.failFor(w, "the first request holds %d copies of fixture marker %q, want one (%s)", copies, marker, first.file)
+						continue
+					}
+					if at <= position {
+						c.failFor(w, "fixture marker %q is out of order in the first request (%s)", marker, first.file)
+					}
+					position = at
+				}
+				for _, part := range parts[1 : len(parts)-1] {
+					if part.marker != role.part && strings.Contains(system, part.marker) {
+						c.failFor(w, "the first request holds the unrelated fixture marker %q (%s)", part.marker, first.file)
+					}
+				}
+			}
+			l.stopClaim(c, w)
+		})
+	}
+}
+
+func (l *roleProfileLeg) seedTypedRepositoryRoles(c *roleProfileCheck) {
+	r := l.run
+	ctx := r.t.Context()
+	var names []string
+	for _, w := range l.claims {
+		names = append(names, string(w.role))
+	}
+	tokens := roleTokens{}
+	branches := newDefaultBranches(tokens, nil, r.github, time.Minute, time.Now)
+	files := newRepositoryRoles(tokens, nil, r.github, branches, l.project, nil, time.Now, quietLogger())
+	roles, refused, err := files.definitions(ctx, r.repo, r.branch, names)
+	if err != nil || len(refused) != 0 || len(roles) != len(names) {
+		r.t.Fatalf("read %d definitions from the scratch repository: got %d, refusals %v, error %v", len(names), len(roles), refused, err)
+	}
+	records := record.NewStore()
+	proof := liveProof{t: r.t, records: records}
+	engine := workflow.New(records, engineConfig(l.cfg, "", nil), quietLogger(), workflowtest.Core)
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = engine.OpenFact(ctx)
+		for _, role := range roles {
+			w := l.claim(role.Name)
+			issue := record.Issue{
+				Key: w.issue, Tree: w.tree, Project: l.project, Repo: r.repo.String(), GitHubRepo: r.repo.String(),
+				DefaultBranch: r.branch, Title: "repository role proof for " + role.Name, Generation: 1, Phase: phase.Admitted,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
+			}
+			l.board.show(issue.Key, issue.Status)
+			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Admitted); err != nil {
+				return err
+			}
+			if err := proof.admit(ctx, tx, issue.Key); err != nil {
+				return err
+			}
+			owner, err := claim.NewToken(l.ptoken, issue.Key, claim.RoleArchitect)
+			if err != nil {
+				return err
+			}
+			version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: "plan-" + issue.Key, GivenBy: owner, GivenAt: time.Now().UTC()}
+			task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "default", PlanVersion: 1,
+				BlockText: "Read the scratch repository and report what you find.", State: record.TaskWaiting}
+			steps := []record.PlanStep{
+				{Issue: issue.Key, Generation: 1, Task: task.Task, Position: 1, Role: role.Name, Type: role.Type},
+				{Issue: issue.Key, Generation: 1, Task: task.Task, Position: 2, Role: "implementer", Type: stepplan.TypeImplementation},
+			}
+			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
+				return err
+			}
+			if err := records.PutPlanRoles(ctx, tx, issue.Key, 1, 1, []record.PlanRole{{
+				Issue: issue.Key, Generation: 1, PlanVersion: 1, Role: role.Name, Type: role.Type, Model: role.Model, Prompt: role.Prompt,
+			}}); err != nil {
+				return err
+			}
+			if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
+				return err
+			}
+		}
+		return engine.SettleFact(ctx, tx)
+	}); err != nil {
+		r.t.Fatalf("queue the repository roles' first steps: %v", err)
+	}
+	for _, w := range l.claims {
+		if _, err := r.st.OpenTreeLifecycle(ctx, l.ptoken, w.tree, treelifecycle.AuthorityWorkflow); err != nil {
+			r.t.Fatalf("open the lifecycle of %s: %v", w.tree, err)
+		}
+	}
+	c.note("loaded %d repository role files at %s and queued their first steps", len(roles), r.head)
+}
 
 var roleProfileCopies = []roleProfileCopy{roleProfileCopyPlain, roleProfileCopyReplace, roleProfileCopyOverlay, roleProfileCopyNoFiles, roleProfileCopyLegion}
 
@@ -174,6 +340,12 @@ func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 			files[roleProfileRoleFiles+"/"+filepath.Base(path)] = string(text)
 		}
 		return files
+	case served == roleProfileCopyTyped:
+		for _, role := range typedRepositoryRoles {
+			path := roleProfileRoleFiles + "/" + role.name + ".md"
+			files[path] = fmt.Sprintf("---\ntype: %s\n---\n# %s\n", role.typ, r.repoRoleMarker(claim.Role(role.name)))
+		}
+		return files
 	}
 	for _, role := range roleProfileRepoRoles {
 		if body, held := r.repoRole(role); held {
@@ -189,12 +361,15 @@ func (r *roleProfileRun) copyFiles(served roleProfileCopy) map[string]string {
 	return files
 }
 
-func (r *roleProfileRun) buildScratch() {
+func (r *roleProfileRun) buildScratch(copies []roleProfileCopy) {
 	t := r.t
 	r.skills = r.newRepoSkills()
 	r.scratch = &roleProfileScratch{trees: map[string][]roleProfileTreeEntry{}, blobs: map[string][]byte{}}
 	r.copies = map[roleProfileCopy]roleProfileCopyTree{}
-	for _, served := range roleProfileCopies {
+	if len(copies) == 0 {
+		copies = roleProfileCopies
+	}
+	for _, served := range copies {
 		files := r.copyFiles(served)
 		r.copies[served] = roleProfileCopyTree{files: files, root: r.scratch.add(files)}
 		for path, body := range files {
@@ -206,7 +381,7 @@ func (r *roleProfileRun) buildScratch() {
 		}
 		fmt.Printf("   the scratch repository's %s copy: %d files, root tree %s\n", served, len(files), r.copies[served].root)
 	}
-	r.serving = roleProfileCopyPlain
+	r.serving = copies[0]
 	if r.control == "skill-without-reference" {
 		fmt.Printf("   control skill-without-reference: no copy holds a skill's %s\n", roleProfileSkillReference)
 	}
@@ -288,6 +463,27 @@ func (s *roleProfileScratch) listing(sha string, recursive bool) ([]map[string]s
 	}
 	walk("", entries)
 	return list, true
+}
+
+func (r *roleProfileRun) serveRepoRoleDirectory(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	files := r.copies[r.serving].files
+	r.mu.Unlock()
+	var entries []map[string]any
+	if req.URL.Query().Get("ref") == r.head {
+		for path, body := range files {
+			name, role := strings.CutPrefix(path, roleProfileRoleFiles+"/")
+			if role {
+				entries = append(entries, map[string]any{"name": name, "type": "file", "size": len(body)})
+			}
+		}
+	}
+	if len(entries) == 0 {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(entries)
 }
 
 func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request, file string) {

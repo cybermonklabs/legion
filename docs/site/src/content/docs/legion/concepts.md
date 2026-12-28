@@ -348,6 +348,10 @@ five (`design`, `planning`, `implementation`, `testing` and `review`) or any oth
 follows the role grammar. It may name a `model` the deployment lists (`models` in `legion.yaml`).
 The deployment does not define roles.
 
+The daemon puts the pod instructions first and the common instructions last.
+For `planning`, `implementation`, `testing` and `review`, it puts Legion's instructions for the type just before the role's own text.
+For `design` and types the deployment adds, the role's own text follows the pod instructions.
+
 When a step names a role that neither Legion nor a `plan_role` block defines, `register_plan`
 looks for `.legion/roles/<role>.md` in the issue's repository. It checks the plan before reading
 any files and reads the files for one registration at one commit of the default branch. It

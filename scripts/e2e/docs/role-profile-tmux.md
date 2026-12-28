@@ -14,6 +14,8 @@
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_OMP_PATH=/opt/omp/bin/omp bash scripts/e2e/role-profile-tmux.sh
 bash scripts/e2e/role-profile-tmux.sh --control <control>
+bash scripts/e2e/role-profile-tmux.sh --typed-repository-roles
+bash scripts/e2e/role-profile-tmux.sh --control typed-part-omitted
 ```
 
 The proof reads each role's first model request, including its prompt, skills, canonical task agents and tools.
@@ -29,6 +31,13 @@ Before the driver starts this checkout's Envoy listener, it gives the run's NATS
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 Under `role-profile-kind.sh` it provisions that server at loopback, since `fixturebuckets` refuses any other address, while the pods reach the server at its bridge address.
 The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.
+
+`--typed-repository-roles` runs `TestRepositoryRolesSendTheirTypedPartsInTheFirstRequestLive` in `role_profile_repository_live_test.go`.
+The GitHub stand-in serves six role files with custom names.
+The driver reads them with the daemon's repository role reader and seeds one plan per role.
+It releases each real Oh My Pi launch and reads the first model request.
+Synthetic fixture markers show the order of the pod, typed, repository and common instructions.
+A `design` role and a role with a deployment-added type get the pod, repository and common instructions.
 
 The daemon boots five times through the function that `legion start` calls:
 
@@ -94,6 +103,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
+| `typed-part-omitted` | Omits the typed part from plan-step composition. | All six roles send a first request. The planning, implementation, testing and review requests each lack their typed part. The design and deployment-added types pass. |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
 No community extension runs.
@@ -136,7 +146,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 tree=$(mktemp -d "${TMPDIR:?}/role-profile-tmux-controls.XXXXXXXX") || exit 1
 copy_control_tree "$root" "$tree"
 for control in wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text \
-  replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills; do
+  replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills typed-part-omitted; do
   build_control_driver "$root" "$tree" "$control" "$bundle/driver-$control"
 done
 rm -rf "$tree"

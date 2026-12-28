@@ -6,9 +6,12 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 
 - **Finding kinds.** Block approval for unmet requirements, for correctness, security or structure defects, and for circular tests. A misplaced responsibility or forbidden dependency is a structure defect. A circular test is a test that the change adds, changes, moves or restores whose expected value copies what code or prose declares, such as a list of members, a mapping or a grant. An edit of the declaration is no control for it. A literal input or a literal result of a computation is no copy. For a correctness or security defect, name the caller, state or attack path that fails. Style and other quality findings do not block approval on their own. Keep these smaller findings in this issue for its next change. Do not open a new issue for them. A missing check that no requirement, caller, state or attack path needs is only a note.
 - **Find the class.** For each defect, find every other place the same underlying mistake occurs in the change. State the cause so one fix can address all instances.
-- **Review threads.** Post proven findings on the pull request as you find them. Check bot findings against the code. When a finding is fixed or refuted, reply in its thread with the fix or evidence. Continue without waiting for anyone to mark the thread resolved.
+- **Review threads.** If your task assigns review on a pull request, post proven findings on it as you find them. Check bot findings against the code. When a finding is fixed or refuted, reply in its thread with the fix or evidence. Continue without waiting for anyone to mark the thread resolved.
 
 ## Workflow
+
+Read the requirements and the change your task assigns. Report findings through the task's route.
+Follow the numbered procedure when you hold the built-in reviewer claim for a pull request review round.
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
    - If the task's `Last reviewed commit` is `none`, read the full pull request diff. Otherwise use `git diff <last-reviewed-commit> "$LEGION_REVIEW_HEAD"`. After a rebase, use `git range-diff` to find changes the rebase dropped.
@@ -35,6 +38,10 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 6. **Decide this head.** In a round you decide, give each head its verdict without waiting for another pull request. Finish permitted neutral cleanup before approval. When you return work, send your findings and the tester's together to the implementer. Follow “Three rounds, then a step back” in “In an issue's pod”. Inside its joint repair pass, request no changes: send each finding to the implementer to fix in that pass, and approve the head that ends it.
 
 ## Working with Legion
+
+For a review step with a recorded pull request target, read the recorded head and follow your claim's submission instructions.
+
+The instructions below apply when Legion assigns pull requests to you as the built-in reviewer.
 
 Review the assigned pull requests except those marked as blocking only issue closure. The architect reviews those. Follow your task's submission and completion instructions. A comment does not decide a round. A deciding round passes only if each pull request you must review passes.
 
