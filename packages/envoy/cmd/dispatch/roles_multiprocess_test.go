@@ -99,7 +99,8 @@ func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]
 	t.Helper()
 	p.awaitLog(t, logLine(message))
 	line := p.logLines(logLine(message))[0]
-	fields := make(map[string]string, len(line.Attrs))
+	fields := make(map[string]string, len(line.Attrs)+1)
+	fields["level"] = line.Level
 	for name := range line.Attrs {
 		fields[name], _ = line.Field(name)
 	}
@@ -1476,7 +1477,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
 					var completed int
 					for _, line := range d.logLines(row.passRan()) {
-						if !workerLogTime(line).Before(killed.Truncate(time.Millisecond)) {
+						if !lineTime(t, line).Before(killed.Truncate(time.Millisecond)) {
 							completed++
 						}
 					}
@@ -1592,12 +1593,6 @@ func (r *workerTakeoverRig) consumer(name string) *natsgo.ConsumerInfo {
 	return info
 }
 
-func workerLogTime(line logtest.Line) time.Time {
-	stamp, _ := line.Field("time")
-	at, _ := time.Parse(time.RFC3339Nano, stamp)
-	return at
-}
-
 func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatchProcess, previous string, killed time.Time) {
 	t.Helper()
 	const message = "dispatch outbox: took the publisher hold"
@@ -1607,7 +1602,7 @@ func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatc
 		if len(lines) == 0 {
 			return false
 		}
-		at := workerLogTime(lines[0])
+		at := lineTime(t, lines[0])
 		holder := roleLogFields(t, d, message)["instance"]
 		return !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) &&
 			holder != previous && workerHoldIs(t, database, outboxPublisherHold, holder)
@@ -1625,7 +1620,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			hold := readDurableHold(t, r.database, name)
 			takes := d.logLines(logLine("dispatch delivery: took the intake's hold", "name", name))
 			if hold.live && hold.holder != before.hold.holder && len(takes) != 0 {
-				at := workerLogTime(takes[0])
+				at := lineTime(t, takes[0])
 				if !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) {
 					delete(remaining, name)
 				}
@@ -1637,7 +1632,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
 				return false
 			}
-			if at := workerLogTime(takes[0]); at.Before(killed.Truncate(time.Millisecond)) || at.After(deadline) {
+			if at := lineTime(t, takes[0]); at.Before(killed.Truncate(time.Millisecond)) || at.After(deadline) {
 				return false
 			}
 		}
@@ -3900,10 +3895,10 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	waitUntil(t, 2*time.Second, tag+" to log the start of its side-question sends", func() bool {
 		return holder.logged(logLine(sendsLog))
 	})
-	dispatching := workerLogTime(holder.logLines(logLine(sendsLog))[0])
+	dispatching := lineTime(t, holder.logLines(logLine(sendsLog))[0])
 	var ended time.Time
 	testwait.WithinPolling(t, time.Until(periodRead.Add(passBound)), 20*time.Millisecond, tag+" to end its first delivery-resume pass within its bound", func() bool {
-		ended = roleResumePassEnd(holder, dispatching)
+		ended = roleResumePassEnd(t, holder, dispatching)
 		return !ended.IsZero()
 	})
 	statements := sampledStatements()
@@ -4182,9 +4177,10 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 }
 
-func roleResumePassEnd(p *dispatchProcess, dispatched time.Time) time.Time {
+func roleResumePassEnd(t *testing.T, p *dispatchProcess, dispatched time.Time) time.Time {
+	t.Helper()
 	for _, line := range p.logLines(logLine(leaseRan, "lease", api.DeliveryResumeLease)) {
-		if at := workerLogTime(line); !at.Before(dispatched) {
+		if at := lineTime(t, line); !at.Before(dispatched) {
 			return at
 		}
 	}
@@ -4244,7 +4240,14 @@ func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store
 			if err != nil {
 				t.Fatalf("read expired key and spent proof %s: %v", key, err)
 			}
-			return gone[key] && roleSweepDeleter([]roleSweeper{{tag: name, proc: p}}, planted, deadline) != ""
+			if !gone[key] {
+				return false
+			}
+			by, err := roleSweepDeleter([]roleSweeper{{tag: name, proc: p}}, planted, deadline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return by != ""
 		})
 }
 
@@ -4260,12 +4263,15 @@ type roleSweepProbe struct {
 	err                         error
 }
 
-func roleSweepDeleter(sweepers []roleSweeper, lastSeen, deadline time.Time) string {
+func roleSweepDeleter(sweepers []roleSweeper, lastSeen, deadline time.Time) (string, error) {
 	var by string
 	var first time.Time
 	for _, sweeper := range sweepers {
 		for _, line := range sweeper.proc.logLines(logLine(leaseRan, "lease", "suggestion-outcomes")) {
-			at := workerLogTime(line)
+			at, err := parseLineTime(line)
+			if err != nil {
+				return "", err
+			}
 			if at.Before(lastSeen.Truncate(time.Millisecond)) || at.After(deadline) {
 				continue
 			}
@@ -4274,7 +4280,7 @@ func roleSweepDeleter(sweepers []roleSweeper, lastSeen, deadline time.Time) stri
 			}
 		}
 	}
-	return by
+	return by, nil
 }
 
 func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *store.Store, interval time.Duration, sweepers []roleSweeper) (stopPlanting func(), verdicts <-chan roleSweepProbe) {
@@ -4326,7 +4332,7 @@ func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *sto
 			kept := open[:0]
 			for _, probe := range open {
 				if gone[probe.key] {
-					probe.by = roleSweepDeleter(sweepers, probe.lastSeen, probe.deadline)
+					probe.by, probe.err = roleSweepDeleter(sweepers, probe.lastSeen, probe.deadline)
 				} else if err == nil {
 					probe.lastSeen = read
 				}
@@ -4334,7 +4340,7 @@ func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *sto
 				case err != nil:
 					probe.err = err
 					decided <- probe
-				case probe.by != "" || now.After(probe.deadline):
+				case probe.err != nil || probe.by != "" || now.After(probe.deadline):
 					decided <- probe
 				default:
 					kept = append(kept, probe)

@@ -18,16 +18,16 @@ import (
 // judges a line's time finds a line whose time is missing or wrong and judges it rather than
 // passing it over.
 func ServerLines(output string) []Line {
-	return serverLines(output, true)
+	return serverLines(output)
 }
 
 // ServerLinesEitherForm is ServerLines for a reader of the lines of a build other than this
 // tree's: it reads every form a build of the server writes.
 func ServerLinesEitherForm(output string) []Line {
-	return serverLines(output, true)
+	return serverLines(output)
 }
 
-func serverLines(output string, everyForm bool) []Line {
+func serverLines(output string) []Line {
 	end := strings.LastIndexByte(output, '\n')
 	if end < 0 {
 		return nil
@@ -37,13 +37,11 @@ func serverLines(output string, everyForm bool) []Line {
 		var read Line
 		var err error
 		if strings.HasPrefix(raw, "{") {
-			if read, err = readJSON(raw, "severity", "message", cloudKeys); err != nil && everyForm {
+			if read, err = readJSON(raw, "severity", "message", cloudKeys); err != nil {
 				read, err = readJSON(raw, "level", "msg", slogKeys)
 			}
-		} else if everyForm {
-			read, err = TextLine(raw)
 		} else {
-			continue
+			read, err = TextLine(raw)
 		}
 		if err == nil {
 			lines = append(lines, read)

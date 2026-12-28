@@ -1942,7 +1942,6 @@ all_files()
 filegroup(
     name = "dispatch_listening_lines",
     srcs = glob(["e2e/fixtures/dispatch-listening/*.stderr"]),
-    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 filegroup(
@@ -2042,7 +2041,6 @@ exports_files(
 exports_files(
     ["e2e/acceptance/dispatch-lines.jq"],
     visibility = [
-        "//packages/envoy/loadtest:__pkg__",
         "//packages/envoy/scripts:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],

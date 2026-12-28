@@ -373,12 +373,20 @@ func (p *dispatchProcess) loggedAt(t *testing.T, want lineWant) time.Time {
 
 func lineTime(t *testing.T, line logtest.Line) time.Time {
 	t.Helper()
+	at, err := parseLineTime(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func parseLineTime(line logtest.Line) (time.Time, error) {
 	stamp, _ := line.Field("time")
 	at, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
-		t.Fatalf("read the time of %q: %v", line.Raw, err)
+		return time.Time{}, fmt.Errorf("read the time of %q: %w", line.Raw, err)
 	}
-	return at
+	return at, nil
 }
 
 func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, want lineWant) {

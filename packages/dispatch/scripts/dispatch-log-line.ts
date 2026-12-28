@@ -1,10 +1,3 @@
-export function cloudLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
-  const fields = jsonObject(line);
-  return typeof fields?.severity === "string" && typeof fields.message === "string"
-    ? fields
-    : undefined;
-}
-
 export function jsonLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
   return logFields(line);
 }

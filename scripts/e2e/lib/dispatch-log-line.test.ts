@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  cloudLogFields,
   wholeNumber as copyWholeNumber,
   jsonLogFields,
   logFields,
@@ -228,13 +227,6 @@ describe("packages/dispatch's copy of the reader", () => {
       expect(dispatchJsonLogLine(line), line).toBeUndefined();
       expect(logFields(line), line).toBeUndefined();
       expect(jsonLogFields(line), line).toBeUndefined();
-    }
-  });
-
-  test("cloudLogFields takes the Cloud form alone", () => {
-    for (const line of cloud) expect(cloudLogFields(line), line).toEqual(jsonLogFields(line));
-    for (const line of [...text, ...slogJson, quoted, ...nearMisses]) {
-      expect(cloudLogFields(line), line).toBeUndefined();
     }
   });
 
