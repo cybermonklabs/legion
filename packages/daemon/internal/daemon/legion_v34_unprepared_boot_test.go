@@ -778,14 +778,14 @@ func joinedWayBack(t *testing.T, ctx context.Context, st *store.Store, key strin
 	// back copies every outbox column from the rows it archived, so a later migration that adds an
 	// outbox column must be rolled back before it.
 	forward := []migrations.Migration{}
-	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql", "_refusal_keys.up.sql", "_outbox_failing_since.up.sql"} {
+	for _, suffix := range []string{"_daemon_task_writes_removed.up.sql", "_task_preparation_removed.up.sql", "_refusal_keys.up.sql", "_outbox_send_fault.up.sql", "_outbox_failing_since.up.sql"} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			t.Fatalf("no embedded migration ends %s", suffix)
 		}
 		forward = append(forward, all[at])
 	}
-	for _, suffix := range []string{"_outbox_failing_since.up.sql", "_refusal_keys.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
+	for _, suffix := range []string{"_outbox_failing_since.up.sql", "_outbox_send_fault.up.sql", "_refusal_keys.up.sql", "_task_preparation_removed.up.sql", "_daemon_task_writes_removed.up.sql"} {
 		block := wayBackOf(t, suffix)
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, block, simple)

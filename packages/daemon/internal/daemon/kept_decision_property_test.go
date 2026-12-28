@@ -135,12 +135,12 @@ type keptPublisher struct {
 	genErr    error
 }
 
-func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.publish(topic, message, unmarked(payload), key, false)
+func (p *keptPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.publish(topic, message, unmarked(payload), key, false)
 }
 
-func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.publish(topic, message, unmarked(payload), key, true)
+func (p *keptPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.publish(topic, message, unmarked(payload), key, true)
 }
 
 func (p *keptPublisher) publish(topic, message string, payload any, key string, keep bool) error {

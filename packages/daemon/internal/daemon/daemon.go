@@ -88,8 +88,8 @@ func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duratio
 }
 
 // paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string, stopBegan func()) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion, stopBegan: stopBegan})
 }
 
 func handed(listener net.Listener) func(network, address string) (net.Listener, error) {
@@ -183,7 +183,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
 	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
-	var st *store.Store
+	var (
+		st       *store.Store
+		workflow *workflowRuntime
+		listener net.Listener
+		s        *supervision
+	)
+	abandonStart := func() {
+		plan.beginStop()
+		workflow.stopGatewayClassMarks()
+		if s != nil {
+			s.stop()
+		}
+		if listener != nil {
+			listener.Close()
+		}
+		workflow.stop()
+		if st != nil {
+			st.Close()
+		}
+	}
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
@@ -193,9 +212,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
-		if st != nil {
-			st.Close()
-		}
+		abandonStart()
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it opened its store", "project", cfg.Project)
 			return nil
@@ -210,7 +227,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	hold, err := takeProjectHold(ctx, st, cfg.Project, o, log)
 	if err != nil {
-		st.Close()
+		abandonStart()
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped while it waited for its project's hold", "project", cfg.Project)
 			return nil
@@ -223,7 +240,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer cancelBoot()
 	if plan.claimsCheck != nil {
 		if err := plan.claimsCheck(boot, st); err != nil {
-			st.Close()
+			abandonStart()
 			return err
 		}
 	}
@@ -231,11 +248,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	remaining := time.Until(deadline)
 	cancelBoot()
 	if remaining <= 0 {
-		st.Close()
+		abandonStart()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
 	stopOrFail := func(message string, err error) error {
-		st.Close()
+		abandonStart()
 		if ctx.Err() != nil {
 			log.Info(message, "project", cfg.Project)
 			return nil
@@ -258,12 +275,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
 	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {
-		st.Close()
+		abandonStart()
 		return err
 	}
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
 	if err != nil {
-		st.Close()
+		abandonStart()
 		return err
 	}
 	if ended > 0 {
@@ -293,9 +310,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
+	workflow, err = openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota, plan.beginStop)
 	if err != nil {
-		st.Close()
+		abandonStart()
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
 			return nil
@@ -361,8 +378,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
-			workflow.stop()
-			st.Close()
+			abandonStart()
 			return err
 		}
 		workflow.pauses = pauses
@@ -383,13 +399,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		bootPath, _ := envValue(environ, "PATH")
 		if err := workerbin.Install(cfg.StateDir, o.paneLegion, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
-			workflow.stop()
-			st.Close()
+			abandonStart()
 			return err
 		}
 		if err := reconfigureCloneCredential(context.WithoutCancel(ctx), cfg, plan.tools, plan.paneActs, log); err != nil {
-			workflow.stop()
-			st.Close()
+			abandonStart()
 			return err
 		}
 		var cancelAfterFixUp context.CancelFunc
@@ -404,10 +418,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if o.listen != nil {
 		listen = o.listen
 	}
-	listener, err := listen("tcp", address)
+	listener, err = listen("tcp", address)
 	if err != nil {
-		workflow.stop()
-		st.Close()
+		abandonStart()
 		return fmt.Errorf("listen on %s: %w", address, err)
 	}
 
@@ -416,11 +429,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 	}
-	s, err := openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
+	s, err = openSupervision(boot, cfg, log, plan, st, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
-		listener.Close()
-		workflow.stop()
-		st.Close()
+		abandonStart()
 		return err
 	}
 	s.supervisor.keepOverMachines = o.keepOverMachines
@@ -436,10 +447,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
-			s.stop()
-			listener.Close()
-			workflow.stop()
-			st.Close()
+			abandonStart()
 			if ctx.Err() != nil {
 				log.Info("legion daemon stopped before its worker image passed its probe", "project", cfg.Project)
 				return nil
@@ -517,11 +525,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err != nil {
-			workflow.stopGatewayClassMarks()
-			s.stop()
-			listener.Close()
-			workflow.stop()
-			st.Close()
+			abandonStart()
 			if ctx.Err() != nil {
 				log.Info("legion daemon stopped before its workflow dependencies were reachable", "project", cfg.Project)
 				return nil
@@ -546,9 +550,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		bootID = workflow.takeBoot()
 	} else {
 		if bootID, err = st.RecordBoot(boot, cfg.Project, startedAt); err != nil {
-			s.stop()
-			listener.Close()
-			st.Close()
+			abandonStart()
 			return err
 		}
 		hold.nameBoot(ctx, bootID)
