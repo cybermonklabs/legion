@@ -186,7 +186,10 @@ func finishGoingRead(r *http.Request, tx pgx.Tx) {
 	}
 }
 
-func (s *server) authorizeStoredGoingStop(w http.ResponseWriter, r *http.Request, body []byte) bool {
+func (s *server) authorizeStoredGoingStop(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
 	id, caller, ok := s.callGoingRun(w, r)
 	if !ok {
 		return false
