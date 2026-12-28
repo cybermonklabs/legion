@@ -491,8 +491,8 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 // on the connection and sets nothing on the server. The connection's connect hook
 // (recordDefaultStatementTimeout in internal/dispatch/store) records the session's default
 // statement_timeout in dispatch.default_statement_timeout on the server; this reset clears that
-// placeholder, and LiftDefaultStatementTimeout then reads pg_settings for that connection's later
-// lock waits.
+// placeholder, so Dispatch's runner records it again (resetToNewSession). Where nothing does,
+// LiftDefaultStatementTimeout reads pg_settings for that connection's later lock waits.
 func ResetSession(ctx context.Context, conn *pgx.Conn) error {
 	if _, err := conn.Exec(ctx, "discard all"); err != nil {
 		return fmt.Errorf("discard the session's state: %w", err)

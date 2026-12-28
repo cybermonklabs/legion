@@ -115,6 +115,8 @@ type UncausedTuple struct {
 	Cited bool
 	// ToActor is a fact stated in the name of its recorded party.
 	ToActor bool
+	// Unmarks withdraws a changed_by_run mark, also of a run that the writer may not read.
+	Unmarks bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
@@ -220,7 +222,7 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		run: b.Run(), changes: changes,
 		owned: func(index int) bool {
 			tuple := write.Tuples[index]
-			return tuple.Cited || tuple.ToActor || actorFact(tuple.Tuple)
+			return tuple.Cited || tuple.ToActor || tuple.Unmarks || actorFact(tuple.Tuple)
 		},
 	})
 }

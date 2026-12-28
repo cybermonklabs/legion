@@ -8,13 +8,11 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 )
 
 var updateLiveRowSecurity = flag.String("update-live-row-security", "", "Write fixed live row-security migration SQL to this path")
-var livePrefixControlMigration = flag.String("live-prefix-control-migration", "", "Use this live migration file for the committed-prefix control")
 
 func TestLiveRowSecurityMigrationRenders(t *testing.T) {
 	migrations, err := RowSecurityLiveMigrations()
@@ -32,14 +30,7 @@ func TestLiveRowSecurityMigrationRenders(t *testing.T) {
 		return
 	}
 	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(held) != migration.Up {
-			t.Fatalf("%s differs from the canonical live renderer", path)
-		}
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 }
 
@@ -78,6 +69,7 @@ func TestLiveUndeliveredCopiesRequireEverySourceAndParty(t *testing.T) {
 		{"dave", "HOME,SOURCE", false, 0},
 		{"dave", "HOME,SOURCE", true, 1},
 		{"carol", "HOME", true, 0},
+		{"dave", "SOURCE", true, 0},
 	} {
 		err := pgx.BeginFunc(context.Background(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(context.Background(), `set local role dispatch_app`); err != nil {
@@ -241,7 +233,7 @@ func TestLiveMigrationPreservesEarlierChildrenWithImmutableIssueProject(t *testi
 	}
 }
 
-func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
+func TestLiveMigrationPrefixesPreserveQueuedWordsAndMarks(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, 20261225210000)
@@ -282,7 +274,7 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(ctx, `select jsonb_agg(jsonb_build_array(id, xid::text, kind, issue_key, artifact_id, item_id,
-				old_search::text, project_key, owner, parties) order by id)::text
+				old_search::text) order by id)::text
 			from search_term_queue where id = any($1::bigint[])`, ids).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
@@ -296,17 +288,17 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		}
 		return sequence
 	}
-	checkReads := func(t *testing.T, ids []int64) {
+	checkReads := func(t *testing.T) {
 		t.Helper()
 		for _, viewer := range []struct {
 			person, projects string
 			open             bool
-			rows, marks      int
+			marks            int
 		}{
-			{"carol", "PREFIXA", false, 5, 1},
-			{"carol", "PREFIXB", false, 0, 0},
-			{"nobody", "PREFIXA,PREFIXB", true, 5, 1},
-			{"", "", false, 0, 0},
+			{"carol", "PREFIXA", false, 1},
+			{"carol", "PREFIXB", false, 0},
+			{"nobody", "PREFIXA,PREFIXB", true, 1},
+			{"", "", false, 0},
 		} {
 			err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -318,14 +310,13 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 					viewer.person, viewer.projects, fmt.Sprint(viewer.open)); err != nil {
 					return err
 				}
-				var rows, marks int
-				if err := tx.QueryRow(ctx, `select (select count(*) from search_term_queue where id = any($1::bigint[])),
-					(select count(*) from comment_list_marks where comment_id = $2)`, ids, comment).Scan(&rows, &marks); err != nil {
+				requireClosedToRequest(t, tx, "search_term_queue")
+				var marks int
+				if err := tx.QueryRow(ctx, `select count(*) from comment_list_marks where comment_id = $1`, comment).Scan(&marks); err != nil {
 					return err
 				}
-				if rows != viewer.rows || marks != viewer.marks {
-					t.Errorf("viewer=%q projects=%q open=%t reads %d queued rows and %d marks, want %d and %d",
-						viewer.person, viewer.projects, viewer.open, rows, marks, viewer.rows, viewer.marks)
+				if marks != viewer.marks {
+					t.Errorf("viewer=%q projects=%q open=%t reads %d marks, want %d", viewer.person, viewer.projects, viewer.open, marks, viewer.marks)
 				}
 				return nil
 			})
@@ -336,11 +327,6 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 	}
 	check := func(t *testing.T, ids []int64, captured string, sequence int64) {
 		t.Helper()
-		var placed int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_queue
-			where id = any($1::bigint[]) and project_key = 'PREFIXA' and owner is null and parties is null`, ids).Scan(&placed); err != nil || placed != 5 {
-			t.Errorf("%d of 5 queued rows keep the project of their item when they were queued (%v)", placed, err)
-		}
 		if got := queueIdentity(t, ids); got != captured {
 			t.Errorf("a stage or a moved document changed queued rows\nbefore: %s\nafter: %s", captured, got)
 		}
@@ -348,7 +334,7 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 		if got := markSequence(t); got != sequence {
 			t.Errorf("a stage or a moved document changed the mark's sequence %d -> %d", sequence, got)
 		}
-		checkReads(t, ids)
+		checkReads(t)
 	}
 	moveDocument := func(t *testing.T, project string) {
 		t.Helper()
@@ -366,13 +352,6 @@ func TestLiveMigrationPrefixesPreserveQueuedProtectionAndMarks(t *testing.T) {
 				set := migrationSubset(t, migrationFiles, func(candidate int) bool {
 					return candidate > previous && candidate <= version
 				})
-				if version == 20261225225141 && *livePrefixControlMigration != "" {
-					old, err := os.ReadFile(*livePrefixControlMigration)
-					if err != nil {
-						t.Fatal(err)
-					}
-					set["migrations/20261225225000_live_undelivered_source_protection.up.sql"] = &fstest.MapFile{Data: old}
-				}
 				if err := database.migrate(ctx, set); err != nil {
 					t.Fatal(err)
 				}

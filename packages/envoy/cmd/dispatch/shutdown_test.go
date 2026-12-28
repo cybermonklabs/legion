@@ -1636,10 +1636,20 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	return &dispatchProcess{Process: cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	t.Cleanup(func() {
+		if process.Process == nil {
+			return
+		}
+		if lost := process.logLines("dispatch: an answer has no reader"); len(lost) > 0 {
+			t.Errorf("work of the server names no reader, so it writes as for one who sees nothing:\n%s", strings.Join(lost, "\n"))
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
 		releaseConnections()
 		releaseSlot()
-	}), port: port, database: config.Database, databaseURL: databaseURL, budget: budget}
+	})
+	return process
 }
 
 func (p *dispatchProcess) url(path string) string {

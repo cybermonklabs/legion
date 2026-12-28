@@ -121,6 +121,21 @@ func listedCredential(ctx context.Context, caller string) access.Credential {
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
+// seesEveryProject reports whether the viewer sees every project that exists. access.SeesEveryRow answers
+// another question: it is false for everybody while any project is private.
+func seesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return true, nil
+	}
+	var every bool
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		return q.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&every)
+	}); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return every, nil
+}
+
 func viewerHidesRows(ctx context.Context) bool {
 	return !access.SeesEveryRow(viewerFrom(ctx))
 }
@@ -250,6 +265,8 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 		return root, findings, list, nil
 	}
 	viewer := viewerFrom(ctx)
+	// The statement names its viewer itself: heldToAskReaders judges for the readers of a question in the transaction of
+	// the caller who writes it, whose own view the row policy applies.
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id = `+canonicalIDs("$1")+` and `+access.ProjectClause("a.project_key", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {

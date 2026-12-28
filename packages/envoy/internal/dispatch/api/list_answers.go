@@ -168,21 +168,13 @@ func listAnswerSight(ctx context.Context) string {
 		digest.Write([]byte(project))
 		digest.Write([]byte{0})
 	}
-	_, _ = fmt.Fprintf(digest, "restricted=%t\nheld_to=%q\nevery_project=%t\n", viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
+	_, _ = fmt.Fprintf(digest, "open=%t\nrestricted=%t\nheld_to=%q\nevery_project=%t\n",
+		viewer.Open, viewer.Restricted, viewer.HeldTo, viewer.EveryProject)
 	if !viewer.Open {
 		// A limited member also reads what their own sessions wrote or were sent, and nobody else's.
 		_, _ = fmt.Fprintf(digest, "person=%q\nsession=%q\n", viewer.Person, viewer.Session)
 	}
 	return hex.EncodeToString(digest.Sum(nil))
-}
-
-func sightedTag(ctx context.Context, etag string) string {
-	ctx = withAnswerViewer(ctx)
-	if !viewerHidesRows(ctx) {
-		return etag
-	}
-	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
-	return quotedTag(sum[:])
 }
 
 func (s *server) listETag(hash hash.Hash, trees bool) string {

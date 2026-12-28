@@ -324,7 +324,7 @@ func TestAClaimRefusalNamesItsHolderOnlyToWhoMayKnowIt(t *testing.T) {
 		unanswered string
 	}{
 		{brokerTestPerson, true, "session " + hiddenWriterSession, envoy.ErrUnavailable.Error()},
-		{outsider, false, "system dispatch", "Envoy did not answer, so Dispatch cannot tell whether system dispatch is still working"},
+		{outsider, false, "another session", "Envoy did not answer, so Dispatch cannot tell whether another session is still working"},
 	}
 	for _, reader := range readers {
 		t.Run("claimed/"+reader.login, func(t *testing.T) {
@@ -444,6 +444,10 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	hiddenCtx := readBy(t.Context(), outsider)
 	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
 		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
+	}
+	refusal, err := served.namedClaimConflict(hiddenCtx, claimConflict{claim: holder, liveTitle: hiddenWriterTitle, state: envoy.StateLive})
+	if err != nil || namesHiddenWriter(refusal.Error()) != "" {
+		t.Errorf("the refusal of a claim names the live title of its hidden holder: %q (%v)", refusal.Error(), err)
 	}
 	first := send(outsider, "", raw("ETag", tagged, body))
 	tag := first.Header().Get("ETag")

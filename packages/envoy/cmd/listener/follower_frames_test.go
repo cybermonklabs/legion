@@ -20,7 +20,6 @@ const (
 	otherFollower    = "ses_other_follower"
 	personJSON       = `{"kind":"user","id":"alice"}`
 	hiddenWriterJSON = `{"kind":"session","id":"private-writer","project":"PRIV","owner":"private-owner"}`
-	systemActorJSON  = `{"kind":"system","id":"dispatch"}`
 )
 
 var hiddenWriter = model.Actor{Kind: "session", ID: "private-writer", Project: new("PRIV"), Owner: new("private-owner")}

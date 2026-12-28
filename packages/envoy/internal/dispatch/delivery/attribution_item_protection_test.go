@@ -182,7 +182,8 @@ func (r *itemProtectionRig) wantAtLeast(t *testing.T, rows itemRows, number int,
 
 // A link is not a pull request's own word. Where a link decides a stored pull request's issue, each
 // project with a claim on it is required too: of every issue that links it, of every issue that links
-// a GitHub issue it cites, and of the issue its own words choose.
+// a GitHub issue it cites, and of the issue its own words choose. An issue that links it is required
+// even where its own words decide, whatever form the link's address has.
 //
 // Each hidden row is stored as HIDE-1's and then moved by a link of an issue the outsider sees, so its
 // stored issue alone would serve it: after the link that is an issue the outsider sees, or none.
@@ -200,12 +201,13 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 		asked         string
 		targets       []string
 		readable      bool
+		ownClaimed    bool
 	}{
 		{
 			name: "named by its branch, taken by a link from its repository's issue", number: 701,
 			pull: firstSourcePull{branch: "legion/HIDE-1"}, before: firstSourcePick{hiddenIssue, sourceBranch},
 			by: rig.own, url: firstSourceURL(701), after: firstSourcePick{rig.own, sourceExternalLink},
-			asked: rig.own, targets: []string{"GDGT", "HIDE"},
+			asked: rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
 		},
 		{
 			name: "held through a GitHub issue it cites, taken by a link from its repository's issue", number: 702,
@@ -217,7 +219,7 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			name: "named by its branch, erased by a link from another repository's issue", number: 703,
 			pull: firstSourcePull{branch: "legion/HIDE-1"}, before: firstSourcePick{hiddenIssue, sourceBranch},
 			by: rig.away, url: firstSourceURL(703), after: firstSourcePick{"", sourceNone},
-			asked: rig.away, targets: []string{deliveryProject, "HIDE"},
+			asked: rig.away, targets: []string{deliveryProject, "HIDE"}, ownClaimed: true,
 		},
 		{
 			name: "held through a GitHub issue it cites, erased by a link from another repository's issue", number: 704,
@@ -229,7 +231,7 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			name: "named by its branch, taken by a link to a GitHub issue it cites", number: 705,
 			pull: firstSourcePull{branch: "legion/HIDE-1", body: "Closes " + cited + "62."}, before: firstSourcePick{hiddenIssue, sourceBranch},
 			by: rig.own, url: cited + "62", after: firstSourcePick{rig.own, sourceGitHubIssueLink},
-			asked: rig.own, targets: []string{"GDGT", "HIDE"},
+			asked: rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
 		},
 		{
 			name: "held through a GitHub issue it cites, taken by a link to another it cites first", number: 706,
@@ -241,13 +243,19 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			name: "named only by a commit, taken by a link from its repository's issue", number: 707,
 			pull: firstSourcePull{branch: "work", commits: []string{"feat: the work\n\nDispatch: HIDE-1"}}, before: firstSourcePick{hiddenIssue, sourceCommitMessage},
 			by: rig.own, url: firstSourceURL(707), after: firstSourcePick{rig.own, sourceExternalLink},
-			asked: rig.own, targets: []string{"GDGT", "HIDE"},
+			asked: rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
 		},
 		{
-			name: "named by its branch as a visible issue's, linked by a hidden one", number: 708,
+			name: "named by its branch as a visible issue's, linked by a hidden one through its files page", number: 708,
 			pull: firstSourcePull{branch: "legion/GDGT-501"}, before: firstSourcePick{rig.own, sourceBranch},
 			by: hiddenIssue, url: firstSourceURL(708) + "/files", after: firstSourcePick{rig.own, sourceBranch},
-			asked: rig.own, targets: []string{"GDGT"}, readable: true,
+			asked: rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
+		},
+		{
+			name: "named by its branch as a visible issue's, linked by another visible one", number: 709,
+			pull: firstSourcePull{branch: "legion/GDGT-501"}, before: firstSourcePick{rig.own, sourceBranch},
+			by: rig.away, url: firstSourceURL(709) + "/files", after: firstSourcePick{rig.own, sourceBranch},
+			asked: rig.own, targets: []string{deliveryProject, "GDGT"}, readable: true, ownClaimed: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,6 +289,7 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 			if _, err := NewAttributor().AttributePullRequests(rig.ctx, rig.pool, nil, AttributionResolveBatch); err != nil {
 				t.Fatalf("attribute the stored rows: %v", err)
 			}
+			rig.settle(t)
 			wantCredit("after the link", tc.after)
 
 			for _, reader := range []struct {
@@ -303,6 +312,16 @@ func TestALinkTakesNoClaimFromAStoredPullRequest(t *testing.T) {
 					if !slices.Equal(got, tc.targets) {
 						t.Errorf("%s of #%d requires %q, want %q", rows.name, tc.number, got, tc.targets)
 					}
+				}
+			}
+			for _, table := range []string{"pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
+				var got bool
+				if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed from `+table+` where lower(repo) = $1 and number = $2`,
+					gadgetsRepo, tc.number).Scan(&got); err != nil {
+					t.Fatalf("read whether %s holds the own claim of #%d: %v", table, tc.number, err)
+				}
+				if got != tc.ownClaimed {
+					t.Errorf("%s holds an own claim of #%d: %t, want %t", table, tc.number, got, tc.ownClaimed)
 				}
 			}
 		})
@@ -408,6 +427,104 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 		}
 		for _, rows := range []itemRows{itemHead, itemRun, itemRunJob, itemRunChange} {
 			rig.wantAtLeast(t, rows, number, known...)
+		}
+	})
+}
+
+// Every existing Dispatch issue key a pull request's own words name enters its item claims,
+// including keys that attribution skipped (another repository's issue or a fork). Keys that name
+// no existing issue count for nothing.
+func TestEveryExistingIssueItsWordsNameIsClaimed(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const otherRepo, forkRepo = "acme/other-repo", "fork/gadgets"
+	if _, err := rig.pool.Exec(rig.ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee, default_repo, visibility)
+			values ('XREPO', 'Other Repo Private', 'owner@example.com', $1, 'private') returning key
+		)
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select 'XREPO-1', key, 1, 'Hidden cross-repo issue', 'todo', '{"kind":"user","id":"owner@example.com"}', '00000001' from project`,
+		otherRepo); err != nil {
+		t.Fatalf("seed cross-repo private issue: %v", err)
+	}
+	for _, tc := range []struct {
+		name       string
+		number     int
+		pull       firstSourcePull
+		headRepo   string
+		credit     *string
+		targets    []string
+		readable   bool
+		ownClaimed bool
+	}{
+		{
+			name: "branch names visible issue while body mentions hidden issue in same repo", number: 741,
+			pull: firstSourcePull{branch: "legion/GDGT-501", body: "Follows up HIDE-1."}, headRepo: gadgetsRepo,
+			credit: &rig.own, targets: []string{"GDGT", "HIDE"}, ownClaimed: true,
+		},
+		{
+			name: "branch names visible issue while body mentions hidden issue in another repository", number: 742,
+			pull: firstSourcePull{branch: "legion/GDGT-501", body: "Coordinates with XREPO-1."}, headRepo: gadgetsRepo,
+			credit: &rig.own, targets: []string{"GDGT", "XREPO"}, ownClaimed: true,
+		},
+		{
+			name: "fork pull request names hidden issue in body", number: 743,
+			pull: firstSourcePull{branch: "work", body: "Fixes HIDE-1."}, headRepo: forkRepo,
+			credit: nil, targets: []string{"HIDE"}, ownClaimed: true,
+		},
+		{
+			name: "words name only a nonexistent issue key", number: 744,
+			pull: firstSourcePull{branch: "legion/NOPE-999", body: "Mentions NOPE-998."}, headRepo: gadgetsRepo,
+			credit: nil, targets: []string{}, readable: true, ownClaimed: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.pull.title, tc.pull.merged = "Work", true
+			tc.pull.commits = []string{"feat: the work"}
+			inputs := attributionInputsFrom(attributionFacts{
+				Repo: gadgetsRepo, Title: tc.pull.title, Body: tc.pull.body, HeadRef: tc.pull.branch, CommitMessages: tc.pull.commits,
+			})
+			inputs.HeadRepo = new(tc.headRepo)
+			if err := UpsertPullRequest(rig.ctx, rig.pool, DeliveryPullRequest{
+				Repo: gadgetsRepo, Number: tc.number, Title: tc.pull.title, URL: firstSourceURL(tc.number), Author: "octocat",
+				CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: tc.credit, Attribution: &inputs,
+			}); err != nil {
+				t.Fatalf("store delivery #%d: %v", tc.number, err)
+			}
+			for _, got := range rig.targets(t, itemPull, tc.number) {
+				if !slices.Equal(got, tc.targets) {
+					t.Errorf("delivery targets of #%d = %q, want %q", tc.number, got, tc.targets)
+				}
+			}
+			var ownClaimed, wordsUnread bool
+			if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed, item_words_unread from delivery_pull_requests where repo = $1 and number = $2`,
+				gadgetsRepo, tc.number).Scan(&ownClaimed, &wordsUnread); err != nil {
+				t.Fatalf("read flags of #%d: %v", tc.number, err)
+			}
+			if ownClaimed != tc.ownClaimed || wordsUnread {
+				t.Errorf("#%d flags = (ownClaimed=%t, wordsUnread=%t), want (%t, false)", tc.number, ownClaimed, wordsUnread, tc.ownClaimed)
+			}
+			if got := rig.windowHolds(t, rig.outsider, tc.number); got != tc.readable {
+				t.Errorf("delivery window for outsider on #%d = %t, want %t", tc.number, got, tc.readable)
+			}
+		})
+	}
+
+	t.Run("head row without stored body words keeps words_unread true even when own_decided", func(t *testing.T) {
+		const number = 745
+		pull := firstSourcePull{title: "Work", branch: "legion/GDGT-501", commits: []string{"feat: the work"}}
+		fake := newFakeGitHub(t)
+		serveFirstSourcePull(t, fake, number, &pull)
+		rig.refresh(t, fake, number)
+		var ownClaimed, wordsUnread, unread bool
+		if err := rig.pool.QueryRow(rig.ctx, `select item_own_claimed, item_words_unread, item_claims_unread
+			from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&ownClaimed, &wordsUnread, &unread); err != nil {
+			t.Fatalf("read head flags of #%d: %v", number, err)
+		}
+		if !ownClaimed || !wordsUnread || unread {
+			t.Errorf("head-only own_decided #%d = (ownClaimed=%t, wordsUnread=%t, unread=%t), want (true, true, false)",
+				number, ownClaimed, wordsUnread, unread)
 		}
 	})
 }

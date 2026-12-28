@@ -125,6 +125,12 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 	return planned
 }
 
+func planCacheServer(t *testing.T, database *store.Store, mode string, connections int32) *server {
+	t.Helper()
+	planned := planCacheStore(t, database, mode, connections)
+	return &server{deps: Deps{Store: planned, System: planned}}
+}
+
 type forcedPlan struct {
 	mode    string
 	handler http.Handler

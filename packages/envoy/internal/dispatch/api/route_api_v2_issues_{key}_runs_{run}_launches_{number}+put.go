@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
-		Sight: sightPath,
+		Sight:      sightPath,
+		OwnerRules: []store.OwnerRule{store.OwnerHoldsWorkflowNode},
 		Description: "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. " +
 			"Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. " +
 			"The launch number starts at 1 and increases within a run; start increases across runs of the slot. " +

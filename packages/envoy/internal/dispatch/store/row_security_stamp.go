@@ -51,8 +51,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sessions != "" {
-		body.WriteString("t := new;\n" + sessions)
+	values, err := l.stampValueSteps(name)
+	if err != nil {
+		return "", err
+	}
+	if locks := sessions + values; locks != "" {
+		body.WriteString("t := new;\n" + locks)
 	}
 	body.WriteString(l.markerSteps(name))
 	owner := ""
@@ -82,6 +86,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
+	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
 	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
@@ -122,6 +127,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
+	if table.SourceRuleFor != "" {
+		for _, field := range []string{table.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"} {
+			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
+		}
+	}
 	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
 		body.WriteString(fresh)
 	} else {
@@ -138,10 +148,20 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	plain, err := cache.plainStampSQL()
+	if err != nil {
+		return "", err
+	}
+	// The full way sets up some hundred variables, so it is a block of its own, which a row of the short way never enters.
+	opened, closed := "", ""
+	if plain != "" {
+		opened, closed = "begin\n"+plain+"declare\n", ";\nend"
+	}
 	var renderedBody strings.Builder
-	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name)
+	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name, planCache, name, opened)
 	renderedBody.WriteString(cache.declarations())
 	renderedBody.WriteString("\nbegin\n")
+	fullWay := renderedBody.Len()
 	written := body.String()
 	renderedBody.WriteString(written[:scalarAt])
 	renderedBody.WriteString("t := new;\n")
@@ -152,11 +172,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	rendered := renderedBody.String()
 	body.Reset()
 	body.WriteString(rendered)
-	columns, err := columnsRead(rendered[strings.Index(rendered, "\nbegin\n"):], "t", "new", "old")
+	columns, err := columnsRead(plain+rendered[fullWay:], "t", "new", "old")
 	if err != nil {
 		return "", fmt.Errorf("stamp %s: %w", name, err)
 	}
-	body.WriteString("end\n$$;\n")
+	body.WriteString("end" + closed + "\n$$;\n")
 	fmt.Fprintf(&body, "revoke all on function public.%s_row_security_stamp() from public;\n", name)
 	if table.TargetOnly {
 		for _, source := range []string{table.KeyColumn(), "owner", table.PartiesColumn()} {
@@ -185,6 +205,18 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 }
 
 func (l RowSecurityList) unfilledRow(name, row string) string {
+	unfilled := l.unfilledKeys(name, row)
+	switch table := l[name]; {
+	case table.SourceRuleFor != "":
+		unfilled = "(" + unfilled + ") or " + l.lacksSourceRule(name, func(column string) string { return row + "." + column })
+	case table.SourceRule:
+		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
+	}
+	return unfilled
+}
+
+// unfilledKeys is whether a row lacks what the rows that name it take their own targets from.
+func (l RowSecurityList) unfilledKeys(name, row string) string {
 	table := l[name]
 	if table.TargetOnly {
 		return row + "." + table.TargetColumn() + " is null"

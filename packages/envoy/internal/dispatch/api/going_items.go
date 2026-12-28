@@ -20,17 +20,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+// goingIssuePullRequests works out the number of a link before it looks up the pull request: a policy keeps a comparison
+// with a cast of another row's text out of the index.
 const goingIssuePullRequests = `
 	select h.repo, h.number, h.state from pull_request_heads h
 	where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
 	union
-	select m.part[1] || '/' || m.part[2], m.part[3]::int,
+	select m.repo, m.number,
 		(select h.state from pull_request_heads h
-			where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+			where lower(h.repo) = lower(m.repo) and h.number = m.number
 				and ` + delivery.HeadWinsItsSpellings + `)
 	from issue_external_links l
-	cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
-	where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')`
+	cross join lateral (
+		select part[1] || '/' || part[2] as repo, part[2] as name, part[3]::int as number
+		from regexp_match(l.url, '` + refs.PullRequestURLPattern + `') part offset 0
+	) m
+	where l.issue_key = i.key and m.number is not null and m.name not in ('.', '..')`
 
 var goingItemTextQuery = `with wanted as (
   select w.kind, w.id, w.block, ` + store.CastableUUID("w.id") + ` as uuid
@@ -66,7 +71,7 @@ select 'issue', i.key, null, i.status, i.assignee,
   ) children
  where w.kind = 'issue'`
 
-func goingItemTextProtected(ctx context.Context, q store.Queryer, viewer model.Viewer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
+func goingItemTextProtected(ctx context.Context, pool store.Queryer, viewer model.Viewer, hits []going.Hit, runes int, admittedRepos []string, admittedNumbers []int, everyPull bool) (texts map[string]going.Body, counted []string, protection goingCopyProtection, err error) {
 	texts = map[string]going.Body{}
 	var kinds, ids, blocks []string
 	for _, hit := range hits {
@@ -80,7 +85,7 @@ func goingItemTextProtected(ctx context.Context, q store.Queryer, viewer model.V
 	if len(ids) == 0 {
 		return texts, nil, protection, nil
 	}
-	rows, err := q.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer), admittedRepos, admittedNumbers, everyPull)
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer), admittedRepos, admittedNumbers, everyPull)
 	if err != nil {
 		return nil, nil, goingCopyProtection{}, err
 	}
@@ -128,7 +133,7 @@ func goingItemTextProtected(ctx context.Context, q store.Queryer, viewer model.V
 		return nil, nil, goingCopyProtection{}, err
 	}
 	rows.Close()
-	hides, err := hiddenActorsOf(ctx, q, claimants...)
+	hides, err := hiddenActorsOf(ctx, pool, claimants...)
 	if err != nil {
 		return nil, nil, goingCopyProtection{}, err
 	}

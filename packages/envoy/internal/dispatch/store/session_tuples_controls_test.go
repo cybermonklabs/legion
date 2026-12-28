@@ -2,6 +2,7 @@ package store
 
 import (
 	"flag"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,7 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 			table.sessionTuplesBefore = true
 			classes[name] = table
 		}
-		for _, name := range sessionGuardedTables(classes) {
+		for _, name := range sessionTupleStampers(classes) {
 			sql, err := classes.stampSQL(name)
 			if err != nil {
 				t.Fatal(err)
@@ -88,4 +89,17 @@ func applySessionTuplesControl(t *testing.T, database *Store, classes RowSecurit
 	default:
 		t.Fatalf("unknown -session-tuples-control=%s", *sessionTuplesControl)
 	}
+}
+
+func sessionTupleStampers(classes RowSecurityList) []string {
+	var names []string
+	for name, table := range classes {
+		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
+			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy
+		}) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }

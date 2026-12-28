@@ -12,13 +12,10 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method:     http.MethodGet,
-		Pattern:    "/issues/{key}/pull-requests",
-		Caller:     callerRule{Kind: callerSignedIn},
-		Versions:   onlyV2,
 		OwnerRules: []store.OwnerRule{store.OwnerReadsRepositoryReferences},
-		Sight:      sightPath,
-		Read:       readNoHistory,
+		Method:     http.MethodGet, Pattern: "/issues/{key}/pull-requests", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "List the pull requests Dispatch credits to this issue, including closed ones, by repository and number. " +
 			"An external link alone does not credit a pull request. limit 1 to 200 (default 50) and offset; " +
 			"{items, total, limit, offset, revision}. Revision is an opaque string for the full ordered list; discard pages whose revisions differ. " +

@@ -28,18 +28,30 @@ const agentMarkReplayPath = "/api/v2/me/marks/agent/" + agentMarkReplaySession
 type agentMarkReplayRig struct {
 	handler             http.Handler
 	database            *store.Store
+	deps                Deps
 	root, middle, reply string
+}
+
+// hideAProject makes a project private to alice. A keyed mark keeps evidence of what it counted only while a row can be
+// hidden from its caller.
+func hideAProject(t *testing.T, database *store.Store) {
+	t.Helper()
+	seedExec(t, database, "a project hidden from some readers", `insert into projects (key, name, default_assignee, visibility, owner)
+		values ('HIDE', 'Hidden', 'alice', 'private', 'alice')`)
 }
 
 func newAgentMarkReplayRig(t *testing.T) agentMarkReplayRig {
 	t.Helper()
+	rig := newPublicAgentMarkRig(t)
+	hideAProject(t, rig.database)
+	return rig
+}
+
+func newPublicAgentMarkRig(t *testing.T) agentMarkReplayRig {
+	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, agentMarkReplayReader, "full", "")
-	// Whoever sees every row is sent a kept answer as it stands, so the reader is one from whom a row can be hidden.
-	seedExec(t, database, "a private project the reader is no member of", `
-		insert into projects (key, name, default_assignee, owner, visibility) values ('SEALED', 'Sealed', 'alice', 'alice', 'private')
-	`)
-	rig := agentMarkReplayRig{handler: handler, database: database, root: uuid.NewString(), middle: uuid.NewString(), reply: uuid.NewString()}
+	rig := agentMarkReplayRig{handler: handler, database: database, deps: deps, root: uuid.NewString(), middle: uuid.NewString(), reply: uuid.NewString()}
 	seedExec(t, database, "the original direct reply path", `
 		insert into messages (id, target, author, body, created_at) values
 		($1, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'root', '2026-01-01T10:00:00Z')
@@ -56,6 +68,28 @@ func newAgentMarkReplayRig(t *testing.T) agentMarkReplayRig {
 func (rig agentMarkReplayRig) send(t *testing.T, key string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, rig.handler, http.MethodPatch, agentMarkReplayPath, body, agentMarkReplayReader, key)
+}
+
+// writtenInHide gives a message the private project that its author wrote it in. The reader sees it for as long as
+// allowHide lets them see that project.
+func (rig agentMarkReplayRig) writtenInHide(t *testing.T, id string) {
+	t.Helper()
+	seedExec(t, rig.database, "a message written in the private project",
+		`update messages set author = author || '{"project":"HIDE"}' where id = $1`, id)
+	rig.allowHide(t, true)
+}
+
+func (rig agentMarkReplayRig) allowHide(t *testing.T, allowed bool) {
+	t.Helper()
+	change := access.RemovePrincipal
+	if allowed {
+		change = access.AddPrincipal
+	}
+	accessWrite(t, rig.database, "change whether the reader may see the private project", func(tx pgx.Tx) error {
+		_, _, err := change(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, agentMarkReplayReader,
+			model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
 }
 
 func agentMarkReplayValue(t *testing.T, answer *httptest.ResponseRecorder) map[string]any {
@@ -120,10 +154,11 @@ func TestAgentMarkReplayRequiresEveryOriginalDependency(t *testing.T) {
 			t.Parallel()
 			rig := newAgentMarkReplayRig(t)
 			body := map[string]any{"pinned": true}
+			id := map[string]string{"root": rig.root, "intermediate": rig.middle, "leaf": rig.reply}[dependency]
+			rig.writtenInHide(t, id)
 			first := rig.send(t, "dependency-grant", body)
 			requireTaken(t, "capture the original dependencies", first, http.StatusOK)
-			id := map[string]string{"root": rig.root, "intermediate": rig.middle, "leaf": rig.reply}[dependency]
-			seedExec(t, rig.database, "restrict the original dependency", `update messages set copied_project_keys=array['SEALED'] where id=$1`, id)
+			rig.allowHide(t, false)
 			before := agentMarkStoredRecord(t, rig, "dependency-grant")
 			denied := rig.send(t, "dependency-grant", body)
 			requireTaken(t, "withdraw the whole retained answer", denied, http.StatusNotFound)
@@ -133,7 +168,7 @@ func TestAgentMarkReplayRequiresEveryOriginalDependency(t *testing.T) {
 			if after := agentMarkStoredRecord(t, rig, "dependency-grant"); after != before {
 				t.Fatal("withdrawal changed the retained key or answer")
 			}
-			seedExec(t, rig.database, "restore the original dependency", `update messages set copied_project_keys='{}' where id=$1`, id)
+			rig.allowHide(t, true)
 			requireAgentMarkReplay(t, first, rig.send(t, "dependency-grant", body))
 		})
 	}
@@ -142,10 +177,11 @@ func TestAgentMarkReplayRequiresEveryOriginalDependency(t *testing.T) {
 func TestAgentMarkReplayRejectsSameCountReplacement(t *testing.T) {
 	t.Parallel()
 	rig := newAgentMarkReplayRig(t)
+	rig.writtenInHide(t, rig.reply)
 	body := map[string]any{"pinned": true}
 	first := rig.send(t, "same-sized-replacement", body)
 	requireTaken(t, "capture before replacement", first, http.StatusOK)
-	seedExec(t, rig.database, "replace one visible counted input", `update messages set copied_project_keys=array['SEALED'] where id=$1`, rig.reply)
+	rig.allowHide(t, false)
 	seedExec(t, rig.database, "add the same number of replacement inputs", `insert into messages (target, author, body, in_reply_to, created_at)
 		values ($1, jsonb_build_object('kind','session','id',$2::text), 'replacement', $3, '2026-01-01T10:04:00Z')`,
 		"person:"+agentMarkReplayReader, agentMarkReplaySession, rig.root)
@@ -155,7 +191,7 @@ func TestAgentMarkReplayRejectsSameCountReplacement(t *testing.T) {
 		t.Fatalf("replacement fixture counted %v, want one", got)
 	}
 	requireTaken(t, "refuse substitution of a different counted input", rig.send(t, "same-sized-replacement", body), http.StatusNotFound)
-	seedExec(t, rig.database, "restore the retained input", `update messages set copied_project_keys='{}' where id=$1`, rig.reply)
+	rig.allowHide(t, true)
 	requireAgentMarkReplay(t, first, rig.send(t, "same-sized-replacement", body))
 }
 
@@ -194,7 +230,16 @@ func TestAgentMarkReplayRejectsDamagedEvidenceWithoutRewritingKey(t *testing.T) 
 			requireTaken(t, "capture intact evidence", first, http.StatusOK)
 			seedExec(t, rig.database, "damage private evidence", `update request_keys set recovery=`+expression+` where login=$1 and idempotency_key=$2`, agentMarkReplayReader, "damaged-evidence")
 			before := agentMarkStoredRecord(t, rig, "damaged-evidence")
-			requireTaken(t, "withdraw damaged evidence", rig.send(t, "damaged-evidence", body), http.StatusNotFound)
+			status := http.StatusNotFound
+			if name == "omitted" {
+				// A caller who saw every row left no evidence, so its absence is no damage.
+				status = http.StatusConflict
+			}
+			again := rig.send(t, "damaged-evidence", body)
+			requireTaken(t, "withhold an answer without its evidence", again, status)
+			if code, _ := refusalOf(t, again); replayed(again) || (code == "KEY_COMMITTED") != (name == "omitted") {
+				t.Fatalf("the repeat with %s evidence answered %s", name, again.Body)
+			}
 			if after := agentMarkStoredRecord(t, rig, "damaged-evidence"); after != before {
 				t.Fatal("damaged evidence replay changed the key")
 			}
@@ -249,6 +294,7 @@ func TestAgentMarkReplayControlStatesAreNeutralAndNonexecuting(t *testing.T) {
 func TestAgentMarkReplayZeroEvidenceIsExplicit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	hideAProject(t, database)
 	first := keyedRequest(t, handler, http.MethodPatch, "/api/v2/me/marks/agent/absent-zero", map[string]any{"pinned": false}, "alice", "complete-zero")
 	requireTaken(t, "capture a genuinely empty counted set", first, http.StatusOK)
 	var point map[string]any
@@ -318,6 +364,7 @@ func TestAgentMarkReplayRetainsOriginalValidationTime(t *testing.T) {
 	at := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(at)
 	handler, database, _ := newTestServer(t, testServerOptions{clock: fake})
+	hideAProject(t, database)
 	body := map[string]any{"read_through": at.Add(2 * time.Hour).Format(time.RFC3339Nano)}
 	first := keyedRequest(t, handler, http.MethodPatch, agentMarkReplayPath, body, "alice", "future-verdict")
 	requireTaken(t, "refuse the originally future timestamp", first, http.StatusBadRequest)
@@ -494,6 +541,7 @@ func TestAgentMarkStaleAttemptCannotReplaceEvidence(t *testing.T) {
 func TestAgentMarkReplayCaptureAndAuthorizationUseOneGrantSnapshot(t *testing.T) {
 	t.Parallel()
 	rig := newAgentMarkReplayRig(t)
+	rig.writtenInHide(t, rig.middle)
 	body := map[string]any{"pinned": true}
 	run := func(key string, change bool) *httptest.ResponseRecorder {
 		t.Helper()
@@ -509,8 +557,7 @@ func TestAgentMarkReplayCaptureAndAuthorizationUseOneGrantSnapshot(t *testing.T)
 				t.Errorf("the observation snapshot used role=%s person=%s", state.Role, state.Viewer.Person)
 			}
 			if change {
-				seedExec(t, rig.database, "change visibility after the snapshot's grant read", `update messages
-					set copied_project_keys=array['SEALED'] where id=$1`, rig.middle)
+				rig.allowHide(t, false)
 			}
 		}))
 		answer := httptest.NewRecorder()
@@ -526,7 +573,7 @@ func TestAgentMarkReplayCaptureAndAuthorizationUseOneGrantSnapshot(t *testing.T)
 		t.Fatalf("capture mixed snapshots and counted %v, want one original reply", got)
 	}
 	requireTaken(t, "a later snapshot sees the denial", run("one-snapshot", false), http.StatusNotFound)
-	seedExec(t, rig.database, "restore before replay authorization", `update messages set copied_project_keys='{}' where id=$1`, rig.middle)
+	rig.allowHide(t, true)
 	requireAgentMarkReplay(t, first, run("one-snapshot", true))
 	requireTaken(t, "the next replay sees the committed denial", run("one-snapshot", false), http.StatusNotFound)
 }
@@ -663,22 +710,32 @@ func TestAgentMarkReplayRetainsLegacyDispositionAndClockFreeInput(t *testing.T) 
 	seedExec(t, private.database, "remove unavailable legacy validation-time provenance", `update request_keys
 		set source_relation=null, source_id=null, recovery=null where idempotency_key='legacy-clock-dependent'`)
 	requireTaken(t, "do not invent the original legacy validation time", request("legacy-clock-dependent", future, agentMarkReplayReader), http.StatusNotFound)
+	pin := map[string]any{"pinned": true}
+	legacySuccess := func(login string) string { return "legacy-success-" + strings.ReplaceAll(login, "@", "-") }
+	marks := map[string]*httptest.ResponseRecorder{}
 	for _, login := range []string{brokerTestPerson, agentMarkReplayReader} {
-		key := "legacy-success-" + strings.ReplaceAll(login, "@", "-")
-		pin := map[string]any{"pinned": true}
-		requireTaken(t, "save an own-state success", request(key, pin, login), http.StatusOK)
+		key := legacySuccess(login)
+		marks[login] = request(key, pin, login)
+		requireTaken(t, "save an own-state success", marks[login], http.StatusOK)
 		seedExec(t, private.database, "restore the legacy scalar-only success", `update request_keys
 			set source_relation=null, source_id=null, recovery=null where login=$1 and idempotency_key=$2`, login, key)
-		again := request(key, pin, login)
-		if login == brokerTestPerson {
-			requireTaken(t, "preserve the existing full-caller legacy outcome", again, http.StatusOK)
-			if !replayed(again) {
-				t.Fatal("legacy full-caller success ran again")
-			}
-		} else {
-			requireTaken(t, "preserve the pending limited-caller legacy outcome", again, http.StatusNotFound)
+	}
+	requireCommitted := func(what, login string) {
+		t.Helper()
+		again := request(legacySuccess(login), pin, login)
+		requireTaken(t, what, again, http.StatusConflict)
+		if code, _ := refusalOf(t, again); code != "KEY_COMMITTED" || replayed(again) {
+			t.Fatalf("%s: %s, want KEY_COMMITTED", what, again.Body)
 		}
 	}
+	requireCommitted("refuse a full member a count without evidence", brokerTestPerson)
+	requireCommitted("refuse a limited member a count without evidence", agentMarkReplayReader)
+	accessWrite(t, private.database, "open the private project", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, private.deps.Events, privateTestProject, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson}, nil)
+		return err
+	})
+	requireAgentMarkReplay(t, marks[brokerTestPerson], request(legacySuccess(brokerTestPerson), pin, brokerTestPerson))
+	requireCommitted("refuse a limited member while nothing is private", agentMarkReplayReader)
 }
 
 func TestAgentMarkInputRefusalSettlementFailureDoesNotInventCommittedWrite(t *testing.T) {

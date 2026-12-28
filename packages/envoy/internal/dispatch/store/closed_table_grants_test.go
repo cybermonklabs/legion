@@ -1,7 +1,10 @@
 package store
 
 import (
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -64,6 +67,93 @@ func requireClosedToRequest(t *testing.T, tx pgx.Tx, table string) {
 
 func everyRightOn(table string) []string {
 	return []string{table + "/DELETE", table + "/INSERT", table + "/SELECT", table + "/UPDATE"}
+}
+
+// PostgreSQL refuses for a missing right and for a policy with one SQLSTATE, so only its words tell them apart.
+const (
+	rightIsMissing   = "permission denied for table "
+	policyRefusesRow = "new row violates row-level security policy for table "
+)
+
+// serverTableFaults tries each right on the server table name as a request: first as the request is, which lacks the right,
+// and then with every right, so that the policy alone stands before the rows. It needs a stored row, and takes each try
+// back.
+func serverTableFaults(t *testing.T, tx pgx.Tx, name string, viewer relationshipPolicyCase) []string {
+	t.Helper()
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	var row, column string
+	if err := tx.QueryRow(t.Context(), `select to_jsonb(t)::text, (select quote_ident(attname) from pg_attribute
+		where attrelid = $1::regclass and attnum > 0 and not attisdropped and attidentity <> 'a' order by attnum limit 1) from `+relation+` t limit 1`, relation).Scan(&row, &column); err != nil {
+		t.Fatalf("read a stored row of %s: %v", name, err)
+	}
+	try := func(rights, statement string) (reached int64, answer error) {
+		t.Helper()
+		if err := pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), rights); err != nil {
+				return err
+			}
+			relationshipSetViewer(t, tx, viewer)
+			tag, err := tx.Exec(t.Context(), statement)
+			reached, answer = tag.RowsAffected(), err
+			return errStampTried
+		}); !errors.Is(err, errStampTried) {
+			t.Fatal(err)
+		}
+		return reached, answer
+	}
+	refused := func(answer error, words string) bool {
+		return answer != nil && strings.Contains(answer.Error(), words)
+	}
+	var faults []string
+	for _, use := range []struct{ right, statement string }{
+		{"select", `select from ` + relation},
+		{"update", `update ` + relation + ` set ` + column + ` = ` + column},
+		{"delete", `delete from ` + relation},
+		{"insert", `insert into ` + relation + ` overriding system value select * from jsonb_populate_record(null::` + relation + `, ` + QuoteLiteral(row) + `)`},
+	} {
+		if reached, answer := try("", use.statement); !refused(answer, rightIsMissing+name) {
+			faults = append(faults, fmt.Sprintf("%s without the right: %d rows, %v", use.right, reached, answer))
+		}
+		reached, answer := try(`grant select, insert, update, delete on `+relation+` to dispatch_app`, use.statement)
+		held := answer == nil && reached == 0
+		if use.right == "insert" {
+			held = refused(answer, policyRefusesRow)
+		}
+		if !held {
+			faults = append(faults, fmt.Sprintf("%s under the policy: %d rows, %v", use.right, reached, answer))
+		}
+	}
+	return faults
+}
+
+func TestTheServerTableProofFindsARightAndAnOpenPolicy(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, control := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"nothing opened", ``, nil},
+		{"the rights given back", `grant select, update on public.key_fill_control to dispatch_app`,
+			[]string{"select without the right", "update without the right"}},
+		{"a policy that shows the rows", `alter policy dispatch_row_security on public.key_fill_control using (true)`,
+			[]string{"select under the policy", "update under the policy", "delete under the policy"}},
+		{"a policy that takes new rows", `alter policy dispatch_row_security on public.key_fill_control with check (true)`,
+			[]string{"insert under the policy"}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			tx := relationshipProbeTransaction(t, database)
+			graphRelationshipExec(t, tx, control.change)
+			faults := serverTableFaults(t, tx, "key_fill_control", relationshipPolicyCase{person: "reader", open: true})
+			found := make([]string, len(faults))
+			for index, fault := range faults {
+				found[index], _, _ = strings.Cut(fault, ":")
+			}
+			if !slices.Equal(found, control.want) {
+				t.Errorf("the proof finds %q, want %q", faults, control.want)
+			}
+		})
+	}
 }
 
 func TestARequestHoldsNoRightOnATableItsPolicyCloses(t *testing.T) {

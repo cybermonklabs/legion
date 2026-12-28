@@ -508,7 +508,7 @@ func TestALimitedMemberMarksTheirOwnUnplacedSession(t *testing.T) {
 	const last = "End of limited member marks"
 	marker := rig.issue(t, brokerTestProject, last, nil)
 	if got := agentMarkSessions(t, readAgentMarkFrames(t, client, marker), member); len(got) != len(marks) {
-		t.Errorf("the limited maker got %d live marks, want %d", len(got), len(marks))
+		t.Errorf("the live feed gives the limited maker %d of their marks, want %d", len(got), len(marks))
 	}
 	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
 		body := awaitHorizonRead(t, rig.database, path, func() string {

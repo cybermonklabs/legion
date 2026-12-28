@@ -462,10 +462,10 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 		switch {
 		case strings.Contains(path, "advances=none") && v2:
 			return []string{child}
-		case strings.Contains(path, "advances=none"):
-			return nil
 		case strings.Contains(path, "advances=") && v2:
 			return []string{owner}
+		case strings.Contains(path, "advances=none"), strings.Contains(path, "own=true"):
+			return nil
 		}
 		return want
 	}
@@ -474,7 +474,7 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 		"/api/v1/issues?" + project + "&order=rank&limit=20", "/api/v2/issues?" + project + "&sort=rank&limit=20",
 		"/api/v2/issues?" + project + "&sort=-rank&limit=20", "/api/v2/issues?" + project + "&sort=-status&limit=20",
 	}
-	for _, filter := range []string{"advances=kept-goal", "advances=any", "advances=none", "priority=1", "pinned=true", "key=" + child + "&key=" + owner, "changed_after=0"} {
+	for _, filter := range []string{"advances=kept-goal", "advances=any", "advances=none", "advances=any&own=true", "priority=1", "pinned=true", "key=" + child + "&key=" + owner, "changed_after=0"} {
 		paths = append(paths, "/api/v1/issues?"+project+"&"+filter, "/api/v2/issues?"+project+"&"+filter)
 	}
 	for _, path := range paths {
@@ -498,11 +498,6 @@ func TestIssueAdvancesKeepHiddenInheritanceUnderRLS(t *testing.T) {
 	slices.Sort(keys)
 	if !slices.Equal(keys, want) || total != len(want) {
 		t.Errorf("pages after a cursor = %v of %d, want %v of %d", keys, total, want, len(want))
-	}
-	response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?"+project+"&advances=any&own=true", nil, "bob")
-	requireTaken(t, "exclude restatement below hidden origin", response, http.StatusOK)
-	if rows := decodeBody[[]displaymodel.IssueSummary](t, response); len(rows) != 0 {
-		t.Errorf("restated child was treated as a new priority origin: %+v", rows)
 	}
 }
 

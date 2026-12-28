@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A migration that builds or drops an index concurrently gives its database connection back once it applied, so the migrations after it no longer read PostgreSQL's catalog again on a new connection. Where the run's lock cannot be freed after such a migration is recorded, the run now logs the error, closes the connection and goes on, as after every other migration. Until now it failed.
+time: 2026-12-28T09:00:00Z
+custom:
+  Issue: INFRA-10020

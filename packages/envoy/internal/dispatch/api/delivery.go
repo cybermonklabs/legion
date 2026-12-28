@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const defaultDeliveryWindow = 7 * 24 * time.Hour
@@ -183,7 +182,6 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
-	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
@@ -215,15 +213,12 @@ func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.D
 }
 
 func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
-	if _, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
-		readCtx, tx, _, err := s.beginItemRead(ctx)
-		if err != nil {
-			return deliveryPopulation{}, err
-		}
-		defer tx.Rollback(readCtx)
-		return s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
+	readCtx, tx, _, err := s.beginItemRead(ctx)
+	if err != nil {
+		return deliveryPopulation{}, err
 	}
-	return s.readDeliveryRowsOn(ctx, s.deps.Store.Pool, settings, from, to, query, withWaiting, withMeasures)
+	defer tx.Rollback(readCtx)
+	return s.readDeliveryRowsOn(readCtx, tx, settings, from, to, query, withWaiting, withMeasures)
 }
 
 func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
@@ -252,7 +247,7 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 	}
 	if withMeasures {
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
+			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "", viewerHidesRows(ctx))
 			return err
 		})
 	}
@@ -262,15 +257,9 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 			return err
 		})
 	}
-	if _, pooled := pool.(*store.Pool); pooled {
-		if err := poolguard.ReadSideBySide(ctx, independent...); err != nil {
+	for _, read := range independent {
+		if err := read(ctx); err != nil {
 			return deliveryPopulation{}, err
-		}
-	} else {
-		for _, read := range independent {
-			if err := read(ctx); err != nil {
-				return deliveryPopulation{}, err
-			}
 		}
 	}
 	if err := s.projectDeliveryRowsOn(ctx, pool, &pop, &deploys.Earlier); err != nil {
@@ -342,7 +331,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
+		if len(pr.Sessions) == 0 {
 			continue
 		}
 		first := pr.Sessions[0]
@@ -383,7 +372,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if len(pr.Sessions) > 0 && !p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
+		if len(pr.Sessions) > 0 {
 			agent := parentAgents.Value(pr.Sessions[0])
 			view.ParentAgent = &agent
 		}

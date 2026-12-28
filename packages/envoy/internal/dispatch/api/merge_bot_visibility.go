@@ -7,14 +7,13 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type mergeBotVisibility struct {
-	all     bool
-	numbers map[int]bool
+	all               bool
+	numbers, observed map[int]bool
 }
 
 func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, numbers []int) (mergeBotVisibility, error) {
@@ -34,9 +33,10 @@ func (s *server) readMergeBotVisibility(ctx context.Context, q store.Queryer, vi
 	if err != nil {
 		return visible, err
 	}
-	visible.numbers = make(map[int]bool, len(pulls))
+	visible.numbers, visible.observed = make(map[int]bool, len(pulls)), make(map[int]bool, len(pulls))
 	for i, pull := range pulls {
 		visible.numbers[pull.Number] = !uses[i].Hidden && !uses[i].UnobservedKind
+		visible.observed[pull.Number] = uses[i].Observed
 	}
 	return visible, nil
 }
@@ -45,60 +45,21 @@ func (v mergeBotVisibility) sees(number int) bool {
 	return v.all || number > 0 && v.numbers[number]
 }
 
-func (v mergeBotVisibility) group(group mergebot.Group) mergebot.Group {
-	if v.all {
-		return group
-	}
-	group.Members = slices.DeleteFunc(slices.Clone(group.Members), func(m mergebot.Member) bool { return !v.sees(m.Number) })
-	group.LeftOut = slices.Clone(group.LeftOut)
-	for i := range group.LeftOut {
-		if !v.sees(group.LeftOut[i].Behind) {
-			group.LeftOut[i].Behind = 0
-		}
-	}
-	group.LeftOut = slices.DeleteFunc(group.LeftOut, func(m mergebot.LeftOut) bool { return !v.sees(m.Number) })
-	return group
+// knows reports whether the reader may read a text that names others, nil where the names are not known. A pull request
+// that Dispatch holds no record of may be anyone's.
+func (v mergeBotVisibility) knows(others []int) bool {
+	return v.all || others != nil && !slices.ContainsFunc(others, func(number int) bool { return !v.sees(number) || !v.observed[number] })
 }
 
-func mergeBotGroupNumbers(groups []mergebot.Group) []int {
-	var numbers []int
-	for _, group := range groups {
-		for _, member := range group.Members {
-			numbers = append(numbers, member.Number)
-		}
-		for _, left := range group.LeftOut {
-			numbers = append(numbers, left.Number, left.Behind)
-		}
-	}
-	return numbers
-}
-
+// mergeBotShadowNumbers are the pull requests that the report names, but for those of its groups and queue reads: the
+// store gives a reader only the ones whose every pull request it may read.
 func mergeBotShadowNumbers(report mergeBotShadowV2) []int {
 	var numbers []int
-	for _, group := range report.Groups {
-		for _, member := range group.Members {
-			numbers = append(numbers, member.Number)
-		}
-		for _, left := range group.LeftOut {
-			numbers = append(numbers, left.Number, left.Behind)
-		}
-	}
-	for _, read := range report.QueueReads {
-		for _, group := range read.Groups {
-			for _, entry := range group.Entries {
-				numbers = append(numbers, entry.Number)
-			}
-		}
-	}
 	for _, outcome := range report.Outcomes {
 		numbers = append(numbers, outcome.Number)
 	}
 	for _, run := range report.Runs {
 		numbers = append(numbers, mergeBotBranchNumber(run.HeadBranch))
-		for _, member := range run.Members {
-			numbers = append(numbers, member.Number)
-		}
-		numbers = append(numbers, run.BotMembers...)
 		if run.Cause != nil {
 			numbers = append(numbers, run.Cause.Named...)
 		}
@@ -134,32 +95,12 @@ func (v mergeBotVisibility) shadow(report *mergeBotShadowV2) {
 	if v.all {
 		return
 	}
-	for i := range report.Groups {
-		group := &report.Groups[i]
-		group.Members = slices.DeleteFunc(group.Members, func(m mergeBotMemberV2) bool { return !v.sees(m.Number) })
-		group.LeftOut = slices.DeleteFunc(group.LeftOut, func(m mergeBotLeftOutV2) bool { return !v.sees(m.Number) })
-		for j := range group.LeftOut {
-			if !v.sees(group.LeftOut[j].Behind) {
-				group.LeftOut[j].Behind = 0
-			}
-		}
-	}
-	for i := range report.QueueReads {
-		for j := range report.QueueReads[i].Groups {
-			group := &report.QueueReads[i].Groups[j]
-			group.Entries = slices.DeleteFunc(group.Entries, func(m mergeBotQueueEntryV2) bool { return !v.sees(m.Number) })
-		}
-	}
 	report.Outcomes = slices.DeleteFunc(report.Outcomes, func(m mergeBotOutcomeV2) bool { return !v.sees(m.Number) })
 	for i := range report.Runs {
-		run := &report.Runs[i]
-		hidden := slices.ContainsFunc(run.Members, func(m mergeBotShadowMemberV2) bool { return !v.sees(m.Number) }) ||
-			slices.ContainsFunc(run.BotMembers, func(number int) bool { return !v.sees(number) })
-		run.Members = slices.DeleteFunc(run.Members, func(m mergeBotShadowMemberV2) bool { return !v.sees(m.Number) })
-		run.BotMembers = slices.DeleteFunc(run.BotMembers, func(number int) bool { return !v.sees(number) })
+		run, hidden := &report.Runs[i], false
 		run.HeadBranch = v.branch(run.HeadBranch)
 		if run.Cause != nil {
-			hidden = hidden || slices.ContainsFunc(run.Cause.Named, func(number int) bool { return !v.sees(number) })
+			hidden = slices.ContainsFunc(run.Cause.Named, func(number int) bool { return !v.sees(number) })
 			run.Cause.Named = slices.DeleteFunc(run.Cause.Named, func(number int) bool { return !v.sees(number) })
 			if hidden {
 				run.Cause.Tests = []string{}
@@ -171,7 +112,10 @@ func (v mergeBotVisibility) shadow(report *mergeBotShadowV2) {
 	}
 }
 
-func (v mergeBotVisibility) staging(report *mergeBotStagingsV2) {
+// staging leaves out of report what the reader may not see. named holds, of each departure whose test can name another
+// pull request, the ones that it may name. An issue that lends its rank is in none of them: mergeBotStagingCauses gives
+// the texts that can name one.
+func (v mergeBotVisibility) staging(report *mergeBotStagingsV2, named map[mergeBotDeparture][]int) {
 	if v.all {
 		return
 	}
@@ -180,6 +124,12 @@ func (v mergeBotVisibility) staging(report *mergeBotStagingsV2) {
 		hidden := slices.ContainsFunc(row.Members, func(m mergeBotMemberV2) bool { return !v.sees(m.Number) })
 		row.Members = slices.DeleteFunc(row.Members, func(m mergeBotMemberV2) bool { return !v.sees(m.Number) })
 		row.Left = slices.DeleteFunc(row.Left, func(m mergeBotStagingLeftV2) bool { return !v.sees(m.Number) })
+		for j := range row.Left {
+			left := &row.Left[j]
+			if others, may := named[mergeBotDeparture{row.ID, left.Number, left.Head}]; may && !v.knows(others) {
+				left.Test = ""
+			}
+		}
 		if hidden {
 			row.Retried = []string{}
 			row.Cancels = []mergeBotStagingCancelV2{}

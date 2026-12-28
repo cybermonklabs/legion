@@ -25,36 +25,24 @@ create policy dispatch_row_security on public.session_tuple_marks to dispatch_ap
 create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 `
 
-// sessionGuardedTables are the tables whose stamp guards a row that names a session which has no row of its own.
-func sessionGuardedTables(classes RowSecurityList) []string {
-	var names []string
+// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks exists. A function of such a stage
+// that named the table would refuse every new session until the stage that creates it.
+func beforeSessionTuples(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
 	for name, table := range classes {
-		if table.installed() && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
-			return edge.Table == "agent_sessions" && !edge.Second && !edge.Copy
-		}) {
-			names = append(names, name)
-		}
+		table.sessionTuplesBefore = true
+		classes[name] = table
 	}
-	slices.Sort(names)
-	return names
+	return classes
 }
 
 // RowSecuritySessionTuplesSQL creates server-only marks. Where graph tuples are installed, it also reinstalls the functions
-// that pass a session's keys on, since those read the marks, and the stamps of sessionGuardedTables, since the graph and
-// live stages render them by beforeSessionTuples, which leaves the guard out.
+// that pass a session's keys on, since those read the marks.
 func RowSecuritySessionTuplesSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(sessionTupleMarksDDL)
 	if !classes["graph_tuples"].installed() {
 		return sql.String(), nil
-	}
-	for _, name := range sessionGuardedTables(classes) {
-		stamp, err := classes.stampSQL(name)
-		if err != nil {
-			return "", err
-		}
-		function, _, _ := strings.Cut(stamp, "\ncreate or replace trigger ")
-		sql.WriteString(function + "\n")
 	}
 	var installed []string
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
@@ -81,27 +69,12 @@ func RowSecuritySessionTuplesDownSQL() (string, error) {
 	return rowSecuritySessionTuplesDownSQL(migrationFiles)
 }
 
-// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks exists: a function of such a stage
-// that named the table would refuse every new session until the stage that creates it.
-func beforeSessionTuples(classes RowSecurityList) RowSecurityList {
-	stage := cloneRowSecurityClasses(classes)
-	for name, table := range stage {
-		table.sessionTuplesBefore = true
-		stage[name] = table
-	}
-	return stage
-}
-
 func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
+	classes := contentFinalRegistry()
 	var functions []string
-	if RowSecurityClasses["graph_tuples"].installed() {
-		for _, name := range sessionGuardedTables(RowSecurityClasses) {
-			functions = append(functions, name+"_row_security_stamp")
-		}
-		for _, name := range []string{"agent_sessions", "graph_nodes"} {
-			if RowSecurityClasses[name].passesKeys() {
-				functions = append(functions, name+"_row_security_propagate")
-			}
+	for _, name := range []string{"agent_sessions", "graph_nodes"} {
+		if classes["graph_tuples"].installed() && classes[name].passesKeys() {
+			functions = append(functions, name+"_row_security_propagate")
 		}
 	}
 	entries, err := fs.ReadDir(files, "migrations")

@@ -552,6 +552,18 @@ go_test(
             SESSION_USE +
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["builtin_ranker"] +
+            _TEST_MEMBERSHIP["builtin_hidden_rows"] +
+            _TEST_MEMBERSHIP["issue_list_gathering"] +
+            _TEST_MEMBERSHIP["issue_list_gathering_in_one_project"] +
+            _TEST_MEMBERSHIP["issue_list_totals"] +
+            _TEST_MEMBERSHIP["issue_list_reads"] +
+            _TEST_MEMBERSHIP["issue_list_statements"] +
+            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
+            _TEST_MEMBERSHIP["issue_list_filters"] +
+            _TEST_MEMBERSHIP["issue_list_key_sets"] +
+            _TEST_MEMBERSHIP["issue_list_scale"] +
+            _TEST_MEMBERSHIP["issue_list_stream"] +
             ISSUE_SURFACE +
             ISSUE_SNAPSHOT +
             REQUEST_COMPATIBILITY_TESTS +
@@ -808,6 +820,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/keylesstest",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
+        "//packages/envoy/internal/dispatch/store/storedrowstest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",

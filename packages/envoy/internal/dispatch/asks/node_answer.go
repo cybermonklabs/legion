@@ -66,23 +66,23 @@ func NodeAnswerColumn(ask string) string {
 func NodeAnswerColumnIn(table, ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		from ` + nodeAddress(ask) + ` cross join lateral (` + NodeAnswerTuplesIn(table, `address.id`) + `) f
+		from (` + NodeAnswerTuplesIn(table, ask+`.id::text`) + `) f
 		where f.asserted) end`
 }
 
-func nodeAddress(ask string) string {
-	return `(select ` + ask + `.id::text as id offset 0) address`
+func probeKey(id string) string {
+	return `(select ` + id + ` offset 0)`
 }
 
 func NodeValueOf(ask, kind string) string {
-	return `(select f.to_id from ` + nodeAddress(ask) + ` cross join lateral (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+kind+
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
 func NodeRelationOf(ask, kind string) string {
-	return `(select f.to_id from ` + nodeAddress(ask) + ` cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = address.id and t.kind = '`+kind+
+	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(ask+`.id::text`)+` and t.kind = '`+kind+
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 

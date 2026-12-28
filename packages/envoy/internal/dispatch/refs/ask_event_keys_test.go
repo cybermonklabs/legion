@@ -99,8 +99,7 @@ func TestAskNodesKeepLatestReadableEditAcrossABatch(t *testing.T) {
 		Target{Kind: "ask", ID: strings.ToUpper(fixture.ids[0])},
 		Target{Kind: "ask", ID: "00000000-0000-4000-8000-0000000000e9"})
 	for _, open := range []bool{false, true} {
-		viewer := store.Viewer{Person: "alice", Open: open, Sees: []string{"AEDIT"}}
-		ctx, who := store.WithViewer(t.Context(), viewer), actorOf(viewer)
+		ctx, who := readingAs(t.Context(), store.Viewer{Person: "alice", Open: open, Sees: []string{"AEDIT"}})
 		nodes, err := Nodes(ctx, request.Pool, who, targets)
 		if err != nil {
 			t.Fatal(err)
@@ -194,8 +193,7 @@ func TestAskNodeEditLookupReadsEventKeysOnceForTheBatch(t *testing.T) {
 	if _, err := tx.Exec(ctx, `analyze events`); err != nil {
 		t.Fatal(err)
 	}
-	viewer := store.Viewer{Person: "alice", Open: true, Sees: []string{"AEDIT"}}
-	if err := store.SetViewer(ctx, tx, viewer); err != nil {
+	if err := store.SetViewer(ctx, tx, store.Viewer{Person: "alice", Open: true, Sees: []string{"AEDIT"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -203,7 +201,8 @@ func TestAskNodeEditLookupReadsEventKeysOnceForTheBatch(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	nodes := make(map[[2]string]resolvedNode)
-	if err := loadAskNodes(ctx, recorder, actorOf(viewer), "ask", false, noScopes, fixture.ids, nodes); err != nil {
+	_, who := readingAs(ctx, store.Viewer{Person: "alice", Open: true, Sees: []string{"AEDIT"}})
+	if err := loadAskNodes(ctx, recorder, who, "ask", false, noScopes, fixture.ids, nodes); err != nil {
 		t.Fatal(err)
 	}
 	if len(recorder.statements) != 1 || len(nodes) != 4 {

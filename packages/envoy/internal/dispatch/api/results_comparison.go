@@ -75,6 +75,10 @@ type comparisonReader struct {
 	needItemSubjects      bool
 	itemChecks            map[string]resultItemProjection
 	itemReadErr           error
+
+	facts         standingFacts
+	hiddenDeploys map[[2]string]bool
+	hiddenCI      map[ciHeadKey]bool
 }
 
 type applyKey struct {
@@ -167,12 +171,13 @@ type defaultBranchAnswer struct {
 type comparedBranchCommit struct {
 	answer delivery.BranchAnswer
 	stored delivery.StoredBranchObservation
+	judged bool
 }
 
 func newComparisonReader(s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
 		server: s, readOnly: readOnly,
-		at: at, repos: repos,
+		at: at, repos: repos, facts: standingFacts{server: s},
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -220,6 +225,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
+	c.withholdHiddenDeploy(ctx, check, compared)
 	if c.captureItemIdentities {
 		c.captureItemProjection(*check)
 	}
@@ -242,6 +248,11 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	if named := c.defaults[repo]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
 		return
 	}
+	shas := make([]string, 0, len(check.Results))
+	for _, result := range check.Results {
+		shas = append(shas, result.CommitSHA)
+	}
+	c.learnBranchCommits(ctx, repo, basis.Branch, shas)
 	var keys [][3]string
 	planned := map[[3]string]bool{}
 	for _, result := range check.Results {
@@ -313,6 +324,7 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 				compared = c.branchBases(ctx, check)
 			}
 		}
+		c.judgeLiveDeploys(ctx, check)
 		answer := c.withLiveDeploy(ctx, check, compared)
 		if generation != c.fills.generation {
 			continue
@@ -669,9 +681,9 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
+			held, err := c.facts.headStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
 				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
-			if err == nil && (!stored || unattributed) {
+			if err == nil && (!held.stored || held.unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
 		}
@@ -708,7 +720,7 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 		return
 	}
 	slices.Sort(shas)
-	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
+	answered, err := c.facts.answeredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
 	if err != nil {
 		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
 		return
@@ -1143,12 +1155,12 @@ func (c *comparisonReader) readThroughRepository(ctx context.Context, result dis
 }
 
 func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
+	held, err := c.facts.headStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			"repo", repo, "commit", sha, "error", err)
 	}
-	return stored, unattributed, err
+	return held.stored, held.unattributed, err
 }
 
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
@@ -1178,6 +1190,10 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if compared, memoized := c.commits[memo]; memoized {
+		return compared.answer
+	}
+	c.learnBranchCommits(ctx, repo, branch, []string{sha})
+	if compared, judged := c.commits[memo]; judged {
 		return compared.answer
 	}
 	var carry *delivery.BranchCarry
@@ -1300,18 +1316,19 @@ func (c *comparisonReader) captureItemProjection(check displaymodel.CheckBlock) 
 		if ci == nil || ci.Commit == "" || ci.Case == ciCaseNotDerivedAt {
 			return
 		}
-		hidden, found := decisions[ciHeadKeyOf(ci.Repo, ci.Commit)]
+		key := ciHeadKeyOf(ci.Repo, ci.Commit)
+		hidden, found := decisions[key]
 		if !found {
 			if ci.Case != ciCaseNoHead && c.itemReadErr == nil {
 				c.itemReadErr = errors.New("result CI head has no captured item decision")
 			}
 			return
 		}
-		if hidden {
+		if hidden || c.hiddenCI[key] {
 			if projection.ci == nil {
 				projection.ci = make(map[ciHeadKey]bool)
 			}
-			projection.ci[ciHeadKeyOf(ci.Repo, ci.Commit)] = true
+			projection.ci[key] = true
 		}
 	}
 	for _, basis := range check.ComparedWith {
@@ -1338,7 +1355,7 @@ func (c *comparisonReader) captureItemProjection(check displaymodel.CheckBlock) 
 		if result.CIAbsent && result.NotCounted != "" && result.CommitRepo != nil {
 			key := ciHeadKeyOf(*result.CommitRepo, result.CommitSHA)
 			read := c.headCI[check.BlockID][key]
-			if decisions[key] && read != nil && read.State == model.CIStateUnread && result.NotCounted == read.Detail {
+			if (decisions[key] || c.hiddenCI[key]) && read != nil && read.State == model.CIStateUnread && result.NotCounted == read.Detail {
 				if projection.notCounted == nil {
 					projection.notCounted = make(map[string]bool)
 				}

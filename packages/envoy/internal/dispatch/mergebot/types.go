@@ -86,6 +86,8 @@ type WindowVerdict struct {
 	Fact          string
 	Trunk         string
 	DefaultBranch string
+	// Named is each other pull request that Line may name (mergewindow.PullRequestVerdict.Named).
+	Named []int
 }
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
@@ -416,6 +418,19 @@ type StagingLeft struct {
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time
+	// Named is each other pull request that the text of the notice, Test or Detail, may name, and nil
+	// where that is not known. A reader who may not know one of them must not read the text.
+	Named []int
+}
+
+// NamesOthers reports whether the text of a notice for reason can name another pull request. The
+// text of every other reason lists tests, files or cancelled work.
+func NamesOthers(reason string) bool {
+	switch reason {
+	case LeftNotReady, LeftLayerBelow, LeftUnknown, LeftStalled:
+		return true
+	}
+	return false
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

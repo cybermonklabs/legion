@@ -119,12 +119,8 @@ func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer
 	if err != nil || !viewer.SessionTuplesMarked {
 		return viewer, err
 	}
-	ctx, cancel := boundedTransaction(ctx)
-	defer cancel()
-	if !s.knownPublic(ctx, s.deps.System.Pool) {
-		if err := s.drainSessionTuples(ctx, viewer.Session); err != nil {
-			return model.Viewer{}, err
-		}
+	if err := s.followSessionTuples(ctx, viewer.Session); err != nil {
+		return model.Viewer{}, err
 	}
 	return viewer, nil
 }

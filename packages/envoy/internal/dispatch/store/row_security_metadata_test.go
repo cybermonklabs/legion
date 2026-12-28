@@ -328,7 +328,7 @@ func firstFills(classes RowSecurityList) map[string]int {
 	return place
 }
 
-// copiesFilledTooEarly leaves out the sources that the live-source stage added: their copies have fills of their own after these.
+// copiesFilledTooEarly leaves out the keys that come through an undelivered event, because a later fill gives them.
 func copiesFilledTooEarly(classes RowSecurityList) []string {
 	place := firstFills(classes)
 	var early []string
@@ -339,7 +339,8 @@ func copiesFilledTooEarly(classes RowSecurityList) []string {
 		}
 		for _, source := range classes[name].edges() {
 			from, sourceFilled := place[source.Table]
-			if source.Copy && !liveSource(name, source) && sourceFilled && source.Table != name && from > at && !classes.changeStamps(source.Table, name) {
+			if source.Copy && !undeliveredSource(name, source) && sourceFilled && source.Table != name && from > at &&
+				!classes.changeStamps(source.Table, name) {
 				early = append(early, name+" before "+source.Table)
 			}
 		}
@@ -353,6 +354,15 @@ func TestEachCopiedTableIsFilledBeforeItsCopy(t *testing.T) {
 	t.Parallel()
 	if early := copiesFilledTooEarly(RowSecurityClasses); len(early) != 0 {
 		t.Errorf("filled before the table that they copy from: %v", early)
+	}
+	later := map[string]bool{}
+	for _, fill := range liveRowSecurityKeyFills(RowSecurityClasses.keyFills()) {
+		later[fill.progress] = true
+	}
+	for name, change := range liveRowSecurityChanges {
+		if len(change.addedTargets) != 0 && !later[name+"_undelivered_copies"] && !later[name+"_copies"] {
+			t.Errorf("%s takes keys through an undelivered event, and no later fill gives them", name)
+		}
 	}
 	copies := func(from string) RowSecurityTable {
 		return RowSecurityTable{Class: RowSecurityLink, Parents: []RowSecurityParent{{Table: from, On: "p.id = t.id", Copy: true}}}

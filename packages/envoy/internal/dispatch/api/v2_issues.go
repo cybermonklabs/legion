@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -621,9 +620,8 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	open := filters.Open || routeStatus != ""
 	statuses := parseStatusFilter(filters.Status)
 	parent := strings.TrimSpace(filters.Parent)
-	viewerArg := access.VisibilityArgument(viewer)
 
-	filterSet := v2IssueFilterSet{HidesRows: viewerHidesRows(r.Context())}
+	var filterSet v2IssueFilterSet
 	anchor := ""
 	if filters.Ancestor != nil {
 		filterSet.Ancestor = true
@@ -659,13 +657,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		advances, noAdvances, anyAdvances,
 		filters.Moved, filters.Own, labelsFrom, labelsTo,
 		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
+		// Each read binds the viewer of its own snapshot here (heldTo). With none, the access tests keep no row.
+		[]byte(nil),
 		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
 	}
 	if filterSet.hasFilter() {
 		read := v2IssueListRead{
 			filters: filterSet, order: order, common: common,
-			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
+			anchor: anchor, keys: keySet, projects: projects,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
 			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
 			known: claimRoster,
@@ -695,10 +694,10 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	counted := plainPage && parent == "" && (walkCounted || !index && q == "") && (stored || !namesPriority && !namesAdvances) && order == v2OrderStatus
 	read := v2PlainRead{
 		texts: v2IssueListTextKey{
-			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1, HidesRows: filterSet.HidesRows && !index && !stored}, order: order, pinned: filters.Pinned, index: index, board: index && board,
+			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
 			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
 		},
-		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
+		common: common, projects: projects, statuses: statuses,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
 		listed: claimRoster,
 	}
@@ -1071,7 +1070,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if answerNotModified(w, r, sightedTag(r.Context(), etag)) {
+	if s.bodyNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)

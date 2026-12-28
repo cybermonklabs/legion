@@ -4,10 +4,12 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -87,18 +89,37 @@ func requirePruneSkipsAHeldRow(t *testing.T, ctx context.Context, pool *store.Po
 
 func TestAChangeAnotherWriterHoldsIsLeftForALaterPrune(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
-		t.Fatalf("clear the change log: %v", err)
+	for _, tc := range []struct {
+		name  string
+		prune func(pool *store.Pool, reconcile *Reconcile) func(context.Context) error
+	}{
+		{"batches of one change", func(pool *store.Pool, _ *Reconcile) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := pruneChangesUntil(ctx, pool, 1, time.Now().Add(time.Hour))
+				return err
+			}
+		}},
+		{"a reconcile pass", func(_ *store.Pool, reconcile *Reconcile) func(context.Context) error {
+			return func(ctx context.Context) error {
+				reconcile.runOnce(ctx)
+				return nil
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if _, err := pool.Exec(ctx, `delete from delivery_changes`); err != nil {
+				t.Fatalf("clear the change log: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `insert into delivery_changes (at, kind, ref)
+				values (now() - interval '26 hours', 'settings', 'held'), (now() - interval '25 hours', 'settings', 'free')`); err != nil {
+				t.Fatalf("seed the change log: %v", err)
+			}
+			reconcile := NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor())
+			requirePruneSkipsAHeldRow(t, ctx, pool, "delivery_changes", `ref = 'held'`, tc.prune(pool, reconcile))
+		})
 	}
-	if _, err := pool.Exec(ctx, `insert into delivery_changes (at, kind, ref)
-		values (now() - interval '25 hours', 'settings', 'held'), (now() - interval '25 hours', 'settings', 'free')`); err != nil {
-		t.Fatalf("seed the change log: %v", err)
-	}
-	requirePruneSkipsAHeldRow(t, ctx, pool, "delivery_changes", `ref = 'held'`, func(ctx context.Context) error {
-		_, err := PruneChanges(ctx, pool)
-		return err
-	})
 }
 
 func TestAChecksRowAnotherWriterHoldsIsLeftForALaterWindowPass(t *testing.T) {

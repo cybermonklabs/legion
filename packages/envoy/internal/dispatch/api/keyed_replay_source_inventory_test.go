@@ -13,14 +13,10 @@ import (
 
 type keyedReplayInventoryException struct {
 	sight    sightClass
-	also     sightClass
 	reason   string
 	knownGap bool
 }
 
-func (e keyedReplayInventoryException) allows(sight sightClass) bool {
-	return sight == e.sight || e.also != 0 && sight == e.also
-}
 func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 	return map[string]keyedReplayInventoryException{
 		"POST /api/v1/me/agent-tokens":                          {sight: sightOwn, reason: "A minted credential is not kept; the key belongs to its authenticated login."},
@@ -170,7 +166,7 @@ func judgeKeyedReplay(t *testing.T, route apiRoute, exceptions map[string]keyedR
 			judged.problem = fmt.Sprintf("stale keyed replay exception %s: the route now has %s; remove its exception", name, source)
 		case source != "":
 			judged.note = source
-		case excepted && (exception.reason == "" || !exception.allows(route.Sight)):
+		case excepted && (exception.reason == "" || exception.sight != route.Sight):
 			judged.problem = fmt.Sprintf("%s: exception needs %s and a reason; current admission is %s", name, exception.sight, route.Sight)
 		case excepted && exception.knownGap:
 			judged.knownGap = true

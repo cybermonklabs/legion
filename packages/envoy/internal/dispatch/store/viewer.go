@@ -38,8 +38,8 @@ var ErrNoTransactionViewer = errors.New("store: a repeatable-read request transa
 var ErrRequestPoolRefuses = errors.New("store: the request pool hands out no connection, copy or separate pool, since a statement on one would run outside its request's viewer: take it from the system pool")
 
 // Viewer is the transaction-local identity used by the database's viewer functions.
-// Sees contains every admitted project; Open admits unscoped rows; HeldTo is the credential's single-project scope.
-// EveryProject says that Sees is every project, which the settings carry as EveryProjectTarget before them.
+// Sees contains every admitted project; EveryProject says that those are every project, which the settings carry as
+// EveryProjectTarget before them; Open admits unscoped rows; HeldTo is the credential's single-project scope.
 type Viewer struct {
 	Sees            []string
 	EveryProject    bool
@@ -54,13 +54,10 @@ type PreparedViewer struct {
 	args     []any
 }
 
-// Prepare validates viewer and prepares its five settings for reuse.
-// It refuses a project named EveryProjectTarget, which Viewer.EveryProject alone gives.
+// Prepare validates viewer and prepares its five settings for reuse. It refuses a viewer whose projects name a reserved
+// target: Viewer.EveryProject alone gives EveryProjectTarget, and nothing gives NobodyTarget.
 func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
-		if key == EveryProjectTarget {
-			return nil, fmt.Errorf("store: the viewer's projects name %q, the reserved key of a viewer that sees every project", key)
-		}
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
 		}
@@ -73,11 +70,8 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 		sees = slices.Concat([]string{EveryProjectTarget}, sees)
 	}
 	prepared := &PreparedViewer{settings: [settingCount]string{
-		settingSees:    strings.Join(sees, ","),
-		settingPerson:  viewer.Person,
-		settingSession: viewer.Session,
-		settingHeldTo:  viewer.HeldTo,
-		settingOpen:    strconv.FormatBool(viewer.Open),
+		settingSees: strings.Join(sees, ","), settingPerson: viewer.Person,
+		settingSession: viewer.Session, settingHeldTo: viewer.HeldTo, settingOpen: strconv.FormatBool(viewer.Open),
 	}}
 	prepared.args = make([]any, settingCount)
 	for index, value := range prepared.settings {
@@ -191,7 +185,7 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 	`set_config('dispatch.viewer_session', $3, true), set_config('dispatch.viewer_project', $4, true), ` +
 	`set_config('dispatch.viewer_open', $5, true)`
 
-const buildStep = "2"
+const buildStep = "3"
 
 // requestRoleSQL asks the database which role this transaction gets, and keeps the answer in the transaction. It stands
 // after the viewer's settings, since the answer depends on them.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -308,6 +309,22 @@ func withGraphTables() RowSecurityList {
 	return classes
 }
 
+// leavesNamedSession is an error unless the short way of a stamp leaves a row that names a session by named, before it
+// reads or locks a parent.
+func leavesNamedSession(short, named string) error {
+	when, _, err := splitStampSource(named)
+	if err != nil {
+		return err
+	}
+	before, _, _ := strings.Cut(short, " p where ")
+	for line := range strings.Lines(before) {
+		if strings.HasPrefix(line, "  exit plain when (") && strings.Contains(line, "("+when+")") {
+			return nil
+		}
+	}
+	return fmt.Errorf("the short way reads a parent before it leaves a row where %s", when)
+}
+
 func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 	t.Parallel()
 	classes := withGraphTables()
@@ -325,9 +342,15 @@ func TestEveryLiveSessionEdgeIsOrderedWithTheFirstUse(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, session, err := namedSession(edge)
+			named, session, err := namedSession(edge)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if short, full, twoWays := strings.Cut(stamp, "\nend plain;\n"); twoWays {
+				stamp = full
+				if err := leavesNamedSession(short, named); err != nil {
+					t.Errorf("%s on %q: %v", name, edge.On, err)
+				}
 			}
 			look := strings.Index(stamp, "from public.agent_sessions named where named.id = "+session+" for key share;")
 			lock := strings.Index(stamp, "pg_advisory_xact_lock_shared(1397052243, hashtext("+session+"));")

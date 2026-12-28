@@ -37,7 +37,7 @@ func (s *server) readPullRequestItemUses(ctx context.Context, q store.Queryer, v
 	var uses []delivery.PullRequestItemUse
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsRepositoryReferences, func(metadata store.Queryer) error {
 		var err error
-		uses, err = delivery.ReadPullRequestItemUses(ctx, metadata, pulls, viewer.Sees, viewer.EveryProject)
+		uses, err = delivery.ReadPullRequestItemUses(ctx, metadata, pulls, viewer.Sees, viewer.EveryProject, viewer.Open)
 		return err
 	})
 	return uses, err
@@ -47,7 +47,7 @@ func (s *server) readPullRequestItemUsesWithAnswers(ctx context.Context, q store
 	var uses []delivery.PullRequestItemUse
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsRepositoryReferences, func(metadata store.Queryer) error {
 		var err error
-		uses, err = delivery.ReadPullRequestItemUsesWithAnswers(ctx, metadata, pulls, viewer.Sees, viewer.EveryProject, answers)
+		uses, err = delivery.ReadPullRequestItemUsesWithAnswers(ctx, metadata, pulls, viewer.Sees, viewer.EveryProject, viewer.Open, answers)
 		return err
 	})
 	return uses, err
@@ -85,11 +85,11 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 	if store.RunsAsOwner(tx) {
 		return errors.New("item candidate transaction does not run as the request role")
 	}
-	var sees, person, session, project, open string
-	if err := tx.QueryRow(ctx, `select
+	var role, sees, person, session, project, open string
+	if err := tx.QueryRow(ctx, `select current_user::text,
 		current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_person'),
 		current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project'),
-		current_setting('dispatch.viewer_open')`).Scan(&sees, &person, &session, &project, &open); err != nil {
+		current_setting('dispatch.viewer_open')`).Scan(&role, &sees, &person, &session, &project, &open); err != nil {
 		return err
 	}
 	matches := func(viewer model.Viewer) bool {
@@ -99,6 +99,16 @@ func (s *server) withRawItemViewer(ctx context.Context, q store.Queryer, read fu
 		}
 		return sees == strings.Join(keys, ",") && person == viewer.Person &&
 			session == viewer.Session && project == viewer.HeldTo && open == strconv.FormatBool(viewer.Open)
+	}
+	if !store.IsRequestRole(role) {
+		// The schema of a later release lets this build work as the tables' owner while everybody may see everything.
+		var limited bool
+		if err := tx.QueryRow(ctx, `select public.dispatch_privacy_active() or exists (select from public.people where member_kind = 'restricted')`).Scan(&limited); err != nil {
+			return err
+		}
+		if limited {
+			return errors.New("item candidate transaction does not run as a request's role")
+		}
 	}
 	if matches(lazy.viewer) {
 		return read(raw)

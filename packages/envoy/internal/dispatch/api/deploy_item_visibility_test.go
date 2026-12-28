@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func TestDeployListsProtectRunsAndShippedItemsWithoutLosingOtherPrograms(t *testing.T) {
+func TestDeployListsHideADeployOfAHiddenRunAndKeepOneThatShippedAHiddenItem(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	f := newItemConsumerFixture(t)
 	record := func(program string, runID int64, number *int, source string) int64 {
@@ -41,7 +41,7 @@ func TestDeployListsProtectRunsAndShippedItemsWithoutLosingOtherPrograms(t *test
 	record("d-visible", 91003, new(7101), "delivery_run")
 	record("e-route", 0, nil, "route")
 	all := []string{"a-route", "b-run", "c-shipped", "d-visible", "e-route"}
-	visible := []string{"a-route", "d-visible", "e-route"}
+	visible := []string{"a-route", "c-shipped", "d-visible", "e-route"}
 	read := func(t *testing.T, version, login, query string, want []string, total int) {
 		t.Helper()
 		response := f.send(t, http.MethodGet, "/api/"+version+"/deploys?repo=acme%2Fwidgets"+query, nil, login)
@@ -76,9 +76,8 @@ func TestDeployListsProtectRunsAndShippedItemsWithoutLosingOtherPrograms(t *test
 			t.Errorf("%s deploy list of a limited member: %d %s, want 403 RESTRICTED_MEMBER", version, refused.Code, refused.Body)
 		}
 	}
-	read(t, "v2", accessFull, "&limit=1&offset=1", []string{"d-visible"}, len(visible))
-	read(t, "v2", accessFull, "&limit=1&offset=2", []string{"e-route"}, len(visible))
-	read(t, "v2", accessFull, "&limit=1&offset=3", []string{}, len(visible))
+	read(t, "v2", accessFull, "&limit=1&offset=2", []string{"d-visible"}, len(visible))
+	read(t, "v2", accessFull, "&limit=1&offset=4", []string{}, len(visible))
 	for _, version := range deployVersions {
 		response := f.send(t, http.MethodGet, "/api/"+version+"/deploys?repo=not-a-repository", nil, accessFull)
 		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "DEPLOY_INPUT") {

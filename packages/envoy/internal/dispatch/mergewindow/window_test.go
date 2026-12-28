@@ -162,6 +162,7 @@ func verdictOf(t *testing.T, verdicts []mergewindow.HeadVerdict, n int) (mergewi
 	for _, h := range verdicts {
 		for _, p := range h.PullRequests {
 			if p.Number == n && p.Kind != mergewindow.MergeGroup {
+				requireNamed(t, p)
 				return h, p
 			}
 		}

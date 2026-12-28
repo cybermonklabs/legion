@@ -369,7 +369,9 @@ func recordBranchComparison(ctx context.Context, pool *store.Pool, repoFull, bra
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		return writeBranchCommit(ctx, tx, repoFull, branch, sha, onBranch, now)
+	}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

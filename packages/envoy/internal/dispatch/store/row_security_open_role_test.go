@@ -18,10 +18,6 @@ import (
 // closedByAnotherIssue names the relations whose class declares no request and on which requests still hold rights, by
 // the issue that takes the rights away.
 var closedByAnotherIssue = map[string][]string{
-	"INFRA-10020": {
-		"merge_bot_judgements", "merge_bot_outcome_claims", "merge_bot_staging_claims", "merge_bot_tree_claims",
-		"merge_window_passes", "pull_request_texts",
-	},
 	"INFRA-10022": {
 		"check_run_post_attempts", "check_run_verdicts", "ci_event_parked", "ci_receipt_uncovered", "delivery_owed_envelopes",
 		"merge_bot_runner_events", "merge_bot_runner_events_parked", "merge_group_cancel_calls",

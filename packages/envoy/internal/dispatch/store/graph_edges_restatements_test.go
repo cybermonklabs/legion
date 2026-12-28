@@ -27,14 +27,6 @@ const (
 	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
-const (
-	readerColumnGrants = "20261224052013_dispatch_reader_columns"
-	viewRowSecurity    = "20261225204501_graph_view_row_security"
-	viewLoginAccess    = "20261226131600_graph_view_login_access"
-	viewCatalogue      = "20261227055638_shared_catalogue_graph_edges"
-	viewParallelSafety = "20261227094718_graph_read_parallel_safety"
-)
-
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
 const (
 	restatedSpec            = "aaaaaaaa-0000-4000-8000-000000000001"

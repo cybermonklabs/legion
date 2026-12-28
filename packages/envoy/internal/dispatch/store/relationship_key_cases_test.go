@@ -41,6 +41,7 @@ func relationshipKeyCases(t *testing.T, database *Store) []rowSecurityKeyCase {
 			WriteOld:          relationshipImmovableOldWrites,
 			Verify:            relationshipVerifyImmovableKeys,
 		},
+		repositoryRowsKeyCase(t),
 	}
 	if RowSecurityClasses["repo_projects"].Activated {
 		cases = append(cases, relationshipRepositoryMappingKeyCase())

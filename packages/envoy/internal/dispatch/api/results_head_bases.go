@@ -83,13 +83,13 @@ func (c *comparisonReader) readAttributedHeads(ctx context.Context, issue string
 	}
 	var newest resultItemNewest
 	if c.at != noCommitNamed {
-		var key delivery.PullRequestKey
-		newest.head, key, newest.found, err = delivery.NewestPullRequestItemHead(ctx, tx, issue, c.answers)
+		read, err := c.facts.newestHead(ctx, tx, issue, c.answers)
 		if err != nil {
 			return nil, err
 		}
+		newest.head, newest.found = read.head, read.found
 		if newest.found {
-			keys = append(keys, key)
+			keys = append(keys, read.key)
 		}
 	}
 	uses, err := c.server.readPullRequestItemUsesWithAnswers(ctx, tx, viewer, keys, c.answers)
@@ -115,7 +115,7 @@ func (c *comparisonReader) readAttributedHeads(ctx context.Context, issue string
 		c.itemHeads[head] = hidden
 	}
 	if c.needItemSubjects {
-		subjects, err := checkStateSubjects(ctx, tx, heads)
+		subjects, err := c.facts.subjects(ctx, tx, heads)
 		if err != nil {
 			c.itemReadErr = err
 			return nil, err
@@ -141,7 +141,7 @@ func (c *comparisonReader) readAttributedHeads(ctx context.Context, issue string
 }
 
 func (c *comparisonReader) attributedHeadsOn(ctx context.Context, q store.Queryer, issue string) ([]delivery.AttributedHead, error) {
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, q, issue, c.answers, nil, nil)
+	heads, err := c.facts.heads(ctx, q, issue, c.answers, nil)
 	if err == nil && c.gateHeads != nil {
 		heads, err = c.gateHeads.headsOn(ctx, q, issue, heads)
 	}

@@ -87,9 +87,9 @@ type checkResultInput struct {
 
 type resultWrite struct {
 	checkResultInput
-	CarriedFrom *string
-	Reason      string
-	itemTargets []string
+	CarriedFrom     *string
+	Reason          string
+	carryProtection goingCopyProtection
 }
 
 type checkResultRecorded struct {
@@ -585,8 +585,8 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
-	if len(input.itemTargets) > 0 {
-		if err := keepCarriedItemTargets(ctx, tx, result.ID, input.itemTargets); err != nil {
+	if input.CarriedFrom != nil {
+		if err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection); err != nil {
 			return recordedCheckResult{}, err
 		}
 	}

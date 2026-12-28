@@ -4,7 +4,8 @@
 -- builds serve one database.
 --
 --   delivery_pull_requests.deploy_id, deploy_merge_sha, deploy_attributed_at
---                      the deploy that shipped the pull request, as pull_request_deploys holds it.
+--                      the deploy that shipped the pull request, as pull_request_deploys holds it, in the
+--                      columns of 20261225190403_delivery_pull_request_deploys.
 --                      delivery_fill_deploys copies the rows stored before this migration, in
 --                      batches that its caller commits, before a build that reads the columns serves.
 --   merge_bot_marks    one row for each repository and kind of marker: the last accepted judgement
@@ -34,10 +35,11 @@
 --
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
+lock table only delivery_pull_requests, only deploys, only pull_request_deploys, only merge_bot_judgements,
+    only merge_bot_outcome_claims, only merge_bot_staging_claims, only merge_bot_tree_claims, only merge_window_queues,
+    only merge_bot_queue_reads
+in share row exclusive mode nowait;
 alter table delivery_pull_requests
-    add column deploy_id bigint,
-    add column deploy_merge_sha text,
-    add column deploy_attributed_at timestamptz,
     add constraint delivery_pull_requests_deploy_id_fkey foreign key (deploy_id) references deploys (id) not valid;
 
 create table merge_bot_marks (
@@ -52,8 +54,6 @@ create table merge_bot_marks (
     check ((kind = 'judgement') = (judgement is not null)),
     check ((kind = 'judgement') = (claimed_at is null))
 );
-
-alter table merge_bot_queue_reads add column entries jsonb;
 
 create function delivery_mirror_deploy() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -264,7 +264,9 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key'];
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread',
+        'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('pull_request', null, new.repo, new.number::text, null, new.merged_at);
@@ -280,7 +282,8 @@ create or replace function delivery_runs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
     ignored constant text[] := array['jobs_complete', 'jobs_final_attempt', 'jobs_final_digest',
-        'project_key', 'owner', 'parties', 'target_project_key'];
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread'];
 begin
     if tg_op = 'INSERT' then
         perform delivery_change_log('run', new.kind, new.repo, new.run_id::text, null, greatest(new.head_commit_at, new.started_at));
@@ -296,7 +299,8 @@ end $$;
 create or replace function delivery_run_jobs_changed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_key'];
+    ignored constant text[] := array['project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread'];
     r record;
     v_kind text;
     v_t timestamptz;
@@ -334,11 +338,8 @@ from public;
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        grant select (deploy_id, deploy_merge_sha, deploy_attributed_at)
-            on public.delivery_pull_requests to dispatch_reader;
         grant select (repo, kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
             on public.merge_bot_marks to dispatch_reader;
-        grant select (entries) on public.merge_bot_queue_reads to dispatch_reader;
     end if;
 end
 $$;

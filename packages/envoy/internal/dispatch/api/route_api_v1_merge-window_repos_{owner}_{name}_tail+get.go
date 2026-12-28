@@ -8,7 +8,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerReadsRepositoryReferences},
+	OwnerRules:  []store.OwnerRule{store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches},
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/merge-window/repos/{owner}/{name}/tail",
 	Caller:      callerRule{Kind: callerSignedIn},

@@ -3,7 +3,10 @@ package store
 import "fmt"
 
 func rowSecurityGoingLocksSQL(classes RowSecurityList) (string, error) {
-	// The migration that installs this function holds its text without the guards.
+	return rowSecurityGoingLocks(classes, true)
+}
+
+func rowSecurityGoingLocks(classes RowSecurityList, guarded bool) (string, error) {
 	body, err := rowSecurityLockBody(classes, []RowSecurityLockInput{
 		{
 			Table: "going_request_sources",
@@ -17,7 +20,7 @@ from unnest(comment_ids) as post(id)
 union all
 select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)`,
 		},
-	}, false)
+	}, guarded)
 	if err != nil {
 		return "", err
 	}

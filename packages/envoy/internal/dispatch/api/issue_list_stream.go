@@ -100,7 +100,6 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
 		return accesslog.StreamEndDatabase, err
 	}
-
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
 	batch := &pgx.Batch{}
 	store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",

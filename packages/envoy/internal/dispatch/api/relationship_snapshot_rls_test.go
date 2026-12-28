@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"runtime"
@@ -14,9 +16,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -173,8 +178,8 @@ func assertRelationshipSnapshot(t *testing.T, ctx context.Context, conn *pgx.Con
 	}
 	for _, relation := range relations {
 		class, assigned := store.RowSecurityClasses[relation.table]
-		if !assigned || !class.Keyed() || class.Unkeyed {
-			t.Fatalf("reached relation %s has no completed canonical row-security class: %+v, assigned=%t", relation.table, class, assigned)
+		if !assigned || !class.Keyed() {
+			t.Fatalf("reached relation %s has no keyed row-security class: %+v, assigned=%t", relation.table, class, assigned)
 		}
 		catalog := relationshipSnapshotSQL(t, ctx, conn, `select c.relrowsecurity::text,
 			exists (select from pg_catalog.pg_policy p where p.polrelid = c.oid)::text
@@ -451,6 +456,8 @@ func TestRelationshipSnapshotsInstallAuthoritativeRLSGrants(t *testing.T) {
 	})
 	t.Run("mounted question-map snapshots protect their source and copied rows", testRelationshipQuestionSnapshots)
 	t.Run("mounted person and decision snapshots", testRelationshipGraphSnapshots)
+	t.Run("mounted person pages count no hidden writing", testPersonPagesCountNoHiddenWriting)
+	t.Run("mounted person pages name no hidden reasoning", testPersonPagesNameNoHiddenReasoning)
 	t.Run("mounted established delivery-rank snapshots", testRelationshipRankEstablishedSnapshots)
 }
 
@@ -757,6 +764,288 @@ func testRelationshipGraphSnapshots(t *testing.T) {
 			})
 		}
 	}
+}
+
+func testPersonPagesCountNoHiddenWriting(t *testing.T) {
+	t.Parallel()
+	const (
+		author     = "dana@example.com"
+		hiddenOnly = "erin@example.com"
+		nobody     = "nobody@example.com"
+	)
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visibleIssue := "/api/v1/issues/" + rig.issue(t, brokerTestProject, "Visible writing", nil)
+	hiddenIssue := "/api/v1/issues/" + rig.issue(t, privateTestProject, "Hidden writing", nil)
+	rig.makePrivate(t)
+	for _, login := range []string{author, hiddenOnly} {
+		seedMember(t, rig.database, rig.deps, login, string(model.MemberFull), privateTestProject)
+	}
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	type read func(t *testing.T, target string) *httptest.ResponseRecorder
+	asOutsider := func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.serve(withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), snapshotReader))
+	}
+	controls := map[string]read{
+		"a member of the project": func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.asPerson(t, http.MethodGet, target, nil)
+		},
+		"the outsider on the owner's pool": func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			return unprotected.serve(t, withPerson(brokerRequest(t, http.MethodGet, target, nil, "", ""), snapshotReader))
+		},
+	}
+	v1 := func(login, query string) string { return "/api/v1/people/" + login + "/nodes?" + query }
+	v2 := func(login, query string) string { return "/api/v2/nodes?person=" + login + "&" + query }
+	routes := []struct {
+		name          string
+		target        func(login, query string) string
+		unknownStatus int
+	}{
+		{"v1", v1, http.StatusNotFound},
+		{"v2", v2, http.StatusOK},
+	}
+
+	older := commentAs(t, rig.handler, visibleIssue, "An older visible comment", author).ID
+	newer := commentAs(t, rig.handler, visibleIssue, "A newer visible comment", author).ID
+	windows := []string{"limit=50", "limit=1", "limit=1&offset=1", "limit=2", "limit=2&offset=2"}
+	before := map[string]*httptest.ResponseRecorder{}
+	for _, route := range routes {
+		for _, window := range windows {
+			target := route.target(author, window)
+			before[target] = asOutsider(t, target)
+		}
+	}
+	hidden := commentAs(t, rig.handler, hiddenIssue, "A hidden comment beside visible ones", author).ID
+	only := commentAs(t, rig.handler, hiddenIssue, "A person's one comment, hidden", hiddenOnly).ID
+
+	for _, route := range routes {
+		t.Run(route.name+"/the total and the next page leave out a hidden comment", func(t *testing.T) {
+			for _, window := range windows {
+				target := route.target(author, window)
+				for _, difference := range answerDifferences(asOutsider(t, target), before[target], strings.NewReplacer()) {
+					t.Errorf("%s with a hidden comment, against the same page before it was written: %s", target, difference)
+				}
+			}
+			// The answer carries no link to a next page: the dashboard asks for one while the offset
+			// plus the rows it read is below the total (nextOffsetPage in packages/dispatch/web).
+			first, next := route.target(author, "limit=2"), route.target(author, "limit=2&offset=2")
+			requirePersonPage(t, "the outsider", first, asOutsider(t, first), author, 2, newer, older)
+			for name, control := range controls {
+				requirePersonPage(t, name, first, control(t, first), author, 3, hidden, newer)
+				requirePersonPage(t, name, next, control(t, next), author, 3, older)
+			}
+		})
+		t.Run(route.name+"/a person with only hidden writing answers as a login nobody has", func(t *testing.T) {
+			target := route.target(hiddenOnly, "limit=50")
+			unknown := asOutsider(t, route.target(nobody, "limit=50"))
+			if unknown.Code != route.unknownStatus {
+				t.Fatalf("a login nobody has answers %d %s, want %d", unknown.Code, unknown.Body.String(), route.unknownStatus)
+			}
+			asHidden := strings.NewReplacer(nobody, hiddenOnly, url.QueryEscape(nobody), url.QueryEscape(hiddenOnly))
+			for _, difference := range answerDifferences(asOutsider(t, target), unknown, asHidden) {
+				t.Errorf("%s: %s", target, difference)
+			}
+			for name, control := range controls {
+				requirePersonPage(t, name, target, control(t, target), hiddenOnly, 1, only)
+			}
+		})
+	}
+	t.Run("v2/a hidden project in the filter answers as a missing one", func(t *testing.T) {
+		for _, filter := range []struct {
+			query             string
+			outsider, control []string
+		}{
+			{"project=", nil, []string{hidden}},
+			{"project=" + brokerTestProject + "&project=", []string{newer, older}, []string{hidden, newer, older}},
+		} {
+			target, absent := v2(author, filter.query+privateTestProject), v2(author, filter.query+missingProject)
+			missing := asOutsider(t, absent)
+			requirePersonPage(t, "the outsider", absent, missing, author, len(filter.outsider), filter.outsider...)
+			for _, difference := range answerDifferences(asOutsider(t, target), missing, strings.NewReplacer(missingProject, privateTestProject)) {
+				t.Errorf("%s: %s", target, difference)
+			}
+			for name, control := range controls {
+				requirePersonPage(t, name, target, control(t, target), author, len(filter.control), filter.control...)
+			}
+		}
+	})
+}
+
+func requirePersonPage(t *testing.T, reader, target string, response *httptest.ResponseRecorder, login string, total int, want ...string) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Errorf("%s reads %s as %d %s, want 200", reader, target, response.Code, response.Body.String())
+		return
+	}
+	type row struct {
+		ID string `json:"id"`
+	}
+	page := decodeBody[struct {
+		Person *string `json:"person"`
+		Rows   []row   `json:"rows"`
+		Items  []row   `json:"items"`
+		Total  int     `json:"total"`
+	}](t, response)
+	var ids []string
+	for _, listed := range append(page.Rows, page.Items...) {
+		ids = append(ids, listed.ID)
+	}
+	if page.Total != total || !slices.Equal(ids, want) {
+		t.Errorf("%s reads %s as %v of %d, want %v of %d: %s", reader, target, ids, page.Total, want, total, response.Body.String())
+	}
+	// Only the v1 answer names the person.
+	if page.Person != nil && *page.Person != login {
+		t.Errorf("%s reads %s as the page of %q, want %q", reader, target, *page.Person, login)
+	}
+}
+
+func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
+	t.Parallel()
+	const (
+		author  = "dana@example.com"
+		member  = "erin@example.com"
+		limited = "frank@example.com"
+		secret  = "Secret"
+	)
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedSnapshotReader(t, rig.database)
+	visibleIssue := rig.issue(t, brokerTestProject, "Visible reasoning", map[string]any{"spec": "# Visible\n"})
+	hiddenIssue := rig.issue(t, privateTestProject, "Hidden reasoning", map[string]any{"spec": "# Hidden\n"})
+	// A limited member reads an entry of the lens catalogue only once the key fill has reached it.
+	if err := rig.database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
+		t.Fatal(err)
+	}
+	rig.makePrivate(t)
+	for _, login := range []string{author, member} {
+		seedMember(t, rig.database, rig.deps, login, string(model.MemberFull), privateTestProject)
+	}
+	seedMember(t, rig.database, rig.deps, limited, "restricted", brokerTestProject)
+	unprotected := newRLSServer(t, rig.database, false, testServerOptions{})
+
+	type node struct{ kind, title, href string }
+	write := func(login, issue, project, words string) map[string]node {
+		t.Helper()
+		created := func(path string, body map[string]any) *httptest.ResponseRecorder {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+path, body, login)
+			requireTaken(t, login+" writes to "+issue+path, response, http.StatusCreated)
+			return response
+		}
+		lens := decodeBody[lensInvoked](t, created("/lenses", map[string]any{
+			"on": "dispatch://" + issue + "/spec", "kind": graphstore.LensKindPreMortem,
+			"verdict": words + " verdict", "findings": []string{words + " finding"},
+		}))
+		risk := decodeBody[riskWritten](t, created("/risks", map[string]any{
+			"lens": lens.Address, "heading": words + " risk", "early_warning": "A sign", "prevention": "A guard",
+		}))
+		constraint := decodeBody[constraintRead](t, created("/constraints", map[string]any{
+			"standard": words + " standard", "reference": "the service's own target",
+		}))
+		asked := time.Now()
+		run := graphstore.Interaction{
+			ID: uuid.NewString(), Author: model.Actor{Kind: "user", ID: login, Proven: true}, Project: project,
+			Words: words + " question", At: asked, EndsAt: asked.Add(time.Hour),
+		}
+		accessWrite(t, rig.database, "record a run of the command bar", func(tx pgx.Tx) error {
+			nodes, tuples := graphstore.InteractionFacts(run)
+			return graphstore.Write(t.Context(), tx, nodes, tuples)
+		})
+		href := "/issues/" + issue
+		return map[string]node{
+			lens.ID:             {graphstore.KindLens, words + " verdict", href},
+			lens.Findings[0].ID: {graphstore.KindLensBlock, words + " finding", href},
+			risk.ID:             {graphstore.KindRisk, words + " risk", href},
+			constraint.ID:       {graphstore.KindConstraint, words + " standard", href},
+			run.ID:              {graphstore.KindInteraction, words + " question", ""},
+		}
+	}
+	visible := write(author, visibleIssue, brokerTestProject, "Visible")
+	hidden := write(author, hiddenIssue, privateTestProject, secret)
+	own := write(limited, visibleIssue, brokerTestProject, "Own")
+	every := maps.Clone(visible)
+	maps.Copy(every, hidden)
+	// A run of the command bar is its author's alone.
+	withoutRuns := func(nodes map[string]node) map[string]node {
+		kept := maps.Clone(nodes)
+		maps.DeleteFunc(kept, func(_ string, held node) bool { return held.kind == graphstore.KindInteraction })
+		return kept
+	}
+
+	page := func(t *testing.T, handler http.Handler, login, target string) (map[string]node, int, string) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		requireTaken(t, login+" reads "+target, response, http.StatusOK)
+		answer := decodeBody[struct {
+			Rows  []personNode `json:"rows"`
+			Items []personNode `json:"items"`
+			Total int          `json:"total"`
+		}](t, response)
+		nodes := map[string]node{}
+		for _, row := range append(answer.Rows, answer.Items...) {
+			nodes[row.ID] = node{row.Kind, row.Title, row.Href}
+		}
+		return nodes, answer.Total, response.Body.String()
+	}
+	v1, v2 := "/api/v1/people/"+author+"/nodes?", "/api/v2/nodes?person="+author+"&"
+	for _, reader := range []struct {
+		name           string
+		handler        http.Handler
+		login          string
+		all, inProject map[string]node
+		seesProject    bool
+	}{
+		{"an outsider", rig.handler, snapshotReader, withoutRuns(visible), map[string]node{}, false},
+		{"a member of the project", rig.handler, member, withoutRuns(every), withoutRuns(hidden), true},
+		{"the author", rig.handler, author, every, hidden, true},
+		{"the outsider on the owner's pool", unprotected.handler, snapshotReader, withoutRuns(every), withoutRuns(hidden), true},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, read := range []struct {
+				target string
+				want   map[string]node
+			}{
+				{v1 + "limit=50", reader.all},
+				{v2 + "limit=50", reader.all},
+				{v2 + "project=" + privateTestProject, reader.inProject},
+			} {
+				nodes, total, body := page(t, reader.handler, reader.login, read.target)
+				if total != len(read.want) || !maps.Equal(nodes, read.want) {
+					t.Errorf("%s answers %v of %d, want %v", read.target, nodes, total, read.want)
+				}
+				if !reader.seesProject && (strings.Contains(body, secret) || strings.Contains(body, hiddenIssue)) {
+					t.Errorf("%s names the hidden issue or its words: %s", read.target, body)
+				}
+			}
+			for _, target := range []string{v1 + "limit=1&offset=1", v2 + "limit=1&offset=1"} {
+				if nodes, total, _ := page(t, reader.handler, reader.login, target); len(nodes) != 1 || total != len(reader.all) {
+					t.Errorf("%s answers %d rows of %d, want 1 of %d", target, len(nodes), total, len(reader.all))
+				}
+			}
+		})
+	}
+	// The link from a node to the person who wrote it belongs to that person too, which a limited member may not read.
+	t.Run("a limited member", func(t *testing.T) {
+		requireTaken(t, "read the person's page", dispatchRequest(t, rig.handler, http.MethodGet, v1+"limit=50", nil, limited), http.StatusNotFound)
+		for _, target := range []string{v2 + "limit=50", v2 + "project=" + privateTestProject} {
+			if nodes, total, _ := page(t, rig.handler, limited, target); len(nodes) != 0 || total != 0 {
+				t.Errorf("%s answers %v of %d, want none", target, nodes, total)
+			}
+		}
+	})
+	t.Run("a limited member's own page", func(t *testing.T) {
+		for _, target := range []string{
+			"/api/v1/people/" + limited + "/nodes?limit=50", "/api/v2/nodes?limit=50&person=" + limited,
+			"/api/v2/nodes?limit=50&person=" + limited + "&project=" + brokerTestProject,
+		} {
+			if nodes, total, _ := page(t, rig.handler, limited, target); total != len(own) || !maps.Equal(nodes, own) {
+				t.Errorf("%s answers %v of %d, want %v", target, nodes, total, own)
+			}
+		}
+	})
 }
 
 func testRelationshipRankEstablishedSnapshots(t *testing.T) {

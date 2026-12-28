@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -54,14 +55,7 @@ func TestGraphRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range migrations {
-		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(held) != migration.Up {
-			t.Fatalf("%s differs from its canonical graph renderer", path)
-		}
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 }
 
@@ -99,13 +93,7 @@ func TestGraphForwardReaderGrantsMatchCanonicalHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	const header = "-- Existing read-role logins retain named access to graph, priority and workflow protection columns.\n"
-	held, err := fs.ReadFile(Migrations(), "migrations/20261226074005_graph_reader_grants.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(held) != header+rendered {
-		t.Fatal("the forward graph reader-grant migration differs from RowSecurityReaderGrantsSQL")
-	}
+	matchContentMigration(t, "migrations/20261226074005_graph_reader_grants.up.sql", header+rendered)
 	for _, name := range []string{"search_records", "search_opened_hits"} {
 		for _, variant := range []string{"table", "view", "partition"} {
 			t.Run(name+"/"+variant, func(t *testing.T) {
@@ -343,34 +331,138 @@ func TestGraphRowSecurityServerTablesRefuseTheRequestRole(t *testing.T) {
 	relationshipSeed(t, database, names)
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			relation := pgx.Identifier{"public", name}.Sanitize()
-			var row []byte
-			var held bool
-			if err := database.Pool.QueryRow(t.Context(),
-				`select to_jsonb(t), has_table_privilege('dispatch_app', $1, 'SELECT, INSERT, UPDATE, DELETE') from `+relation+` t limit 1`, "public."+name).Scan(&row, &held); err != nil {
-				t.Fatal(err)
-			}
-			if held {
-				t.Errorf("the request role holds a right on %s, which is closed to it", name)
-			}
 			tx := relationshipProbeTransaction(t, database)
-			relationshipGrantRequestRights(t, tx, name)
-			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true)`)
-			relationshipSetViewer(t, tx, relationshipPolicyCase{person: "reader", open: true})
-			var count int
-			if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("the request role read %d rows of %s: %v", count, name, err)
+			reader := relationshipPolicyCase{person: "reader", open: true}
+			// The guard of the kept counts refuses every other writer than their worker, before a policy is asked.
+			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'on', true)`)
+			for _, fault := range serverTableFaults(t, tx, name, reader) {
+				t.Error(fault)
 			}
-			_, err := tx.Exec(t.Context(), `insert into `+relation+` overriding system value select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
+			graphRelationshipExec(t, tx, `select set_config('dispatch.backlink_counts_worker', 'off', true);
+				grant insert, delete on public.`+name+` to dispatch_app`)
+			relationshipSetViewer(t, tx, reader)
+			writes := []string{`delete from public.` + name}
 			if name == "backlink_count_epochs" {
-				if !ReadSQLState(err).Is(pgerrcode.RaiseException) {
-					t.Fatalf("the kept-count worker guard answered %v, want SQLSTATE P0001", err)
-				}
-				return
+				writes = append(writes, `insert into public.`+name+` default values`)
 			}
-			if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				t.Fatalf("a request insert into %s answered %v, want SQLSTATE 42501", name, err)
+			for _, write := range writes {
+				if err := pgx.BeginFunc(t.Context(), tx, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), write)
+					return err
+				}); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
+					t.Errorf("the guard of the kept counts answered %q with %v, want SQLSTATE P0001", write, err)
+				}
 			}
 		})
+	}
+}
+
+// TestATupleTakesTheProjectOfTheAgentThatItNames: an agent whose session every reader sees can still have worked under the
+// credential of a hidden project. The key fill gives a stored tuple the same keys as the stamp.
+func TestATupleTakesTheProjectOfTheAgentThatItNames(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const (
+		person = `{"kind":"user","id":"carol"}`
+		hidden = `{"kind":"session","id":"worker","project":"HIDE"}`
+	)
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
+		('VISA', 'Visible', 'carol', 'public'), ('HIDE', 'Hidden', 'dave', 'private')`)
+	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('VISA-1', 'VISA', 1, 'Visible', 'U', $1)`, person)
+	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'VISA-1', 'issue', 'project', 'live', now(), $1, 0)`, person)
+	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('worker', 'VISA', true, '{}')`)
+	var all, outside []string
+	for _, tuple := range []struct {
+		name, kind, toKind, toID, who string
+		retracted, hides              bool
+	}{
+		{name: "answered by the agent", kind: "answered_by", who: hidden, hides: true},
+		{name: "authored by the agent", kind: "authored_by", who: hidden, hides: true},
+		{name: "decided by the agent", kind: "decided_by", who: hidden, hides: true},
+		{name: "kept by the agent", kind: "kept_by", who: hidden, hides: true},
+		{name: "removed by the agent", kind: "removed_by", who: hidden, hides: true},
+		{name: "followed by the agent", kind: "followed_by", who: hidden},
+		{name: "a retraction", kind: "authored_by", who: hidden, retracted: true},
+		{name: "a statement of another agent", kind: "kept_by", who: `{"kind":"session","id":"helper","project":"HIDE"}`},
+		{name: "the agent under a visible project", kind: "authored_by", who: `{"kind":"session","id":"worker","project":"VISA"}`},
+		{name: "the agent under no project", kind: "authored_by", who: `{"kind":"session","id":"worker"}`},
+		{name: "the agent under a project that Dispatch does not have", kind: "authored_by", who: `{"kind":"session","id":"worker","project":"NONE"}`},
+		{name: "a person", kind: "authored_by", toKind: "person", toID: "dave", who: `{"kind":"user","id":"dave","project":"HIDE"}`},
+	} {
+		all = append(all, tuple.name)
+		if !tuple.hides {
+			outside = append(outside, tuple.name)
+		}
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			values ('issue', 'VISA-1', $1, $2, $3, now(), $4::jsonb || jsonb_build_object('case', $5::text), $6, $7)`,
+			tuple.kind, cmp.Or(tuple.toKind, "session"), cmp.Or(tuple.toID, "worker"), tuple.who, tuple.name, len(all), !tuple.retracted)
+	}
+	const stored = `select who ->> 'case' || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties)
+		from graph_tuples where from_kind = 'issue' order by source_event`
+	stamped := readNames(t, database.Pool, stored)
+	check := func(when string) {
+		t.Helper()
+		for projects, want := range map[string][]string{"VISA": outside, "HIDE,VISA": all} {
+			tx := graphRelationshipViewerOpen(t, database, projects, true)
+			if got := readNames(t, tx, `select who ->> 'case' from graph_tuples where from_kind = 'issue' order by source_event`); !slices.Equal(got, want) {
+				t.Errorf("%s, a reader of %s reads %q, want %q", when, projects, got, want)
+			}
+		}
+		if got := readNames(t, database.Pool, stored); !slices.Equal(got, stamped) {
+			t.Errorf("%s, the tuples hold %q, want %q", when, got, stamped)
+		}
+	}
+	check("as stamped")
+	changeRow(t, database, `set session_replication_role = replica;
+		update graph_tuples set project_key = null, owner = null, parties = null, target_project_keys = null, target_owner_required = null,
+			target_parties = null, copied_project_keys = null, copied_owner_required = null, copied_parties = null;
+		reset session_replication_role`)
+	fillTuples(t, database)
+	check("as filled")
+}
+
+func fillTuples(t *testing.T, database *Store) {
+	t.Helper()
+	statement, err := RowSecurityClasses.fillStatement("graph_tuples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, statement, "(0,0)", "(4294967295,0)")
+}
+
+// TestAFillGivesAMarkedValueTheKeysOfItsSource: a value keeps the home that it copied, so a stamp that took a marked value
+// for a filled one would leave it with the owner that it got while its source was missing.
+func TestAFillGivesAMarkedValueTheKeysOfItsSource(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const writer = `{"kind":"user","id":"carol"}`
+	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values ('HIDE', 'Hidden', 'dave', 'private')`)
+	node := func(id string) {
+		changeRow(t, database, `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, made_at, made_by, source_event)
+			values ('risk', $1, 'risk', 'HIDE', 'project', 'live', now(), $2, 0)`, id, writer)
+	}
+	value := func(id string) {
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('risk', $1, 'status', 'value', 'open', now(), $2, 0)`, id, writer)
+	}
+	const (
+		held   = `select jsonb_agg(distinct to_jsonb(t) - 'seq' - 'from_id' - 'at')::text from graph_tuples t where from_kind = 'risk'`
+		marked = `select from_id from graph_tuples where target_project_keys && '{!,*}'`
+	)
+	node("early")
+	value("early")
+	want := readNames(t, database.Pool, held)
+	value("late")
+	if got := readNames(t, database.Pool, marked); !slices.Equal(got, []string{"late"}) {
+		t.Fatalf("the values %q hold a marker, want the one whose source is missing", got)
+	}
+	node("late")
+	fillTuples(t, database)
+	if got := readNames(t, database.Pool, held); !slices.Equal(got, want) {
+		t.Errorf("after the fill the values hold %q, want both as the one whose source came first: %q", got, want)
+	}
+	if got := readNames(t, database.Pool, marked); len(got) != 0 {
+		t.Errorf("the values %q still hold a marker", got)
 	}
 }

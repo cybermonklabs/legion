@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -18,32 +17,143 @@ import (
 )
 
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
-var groupServerRowSecurityOutput = flag.String("group-server-row-security-output", "", "Write the server-only session-group conversion SQL beside canonical stage generation")
+var updateJoinedRowSecurity = flag.Bool("update-joined-row-security", false, "Write the joined row-security migrations, and no migration below them")
+var updateRepositoryRowSecurity = flag.Bool("update-repository-row-security", false, "Write the row-security migrations of repositories' rows, and no migration below them")
+var updateRepositoryEventSecurity = flag.Bool("update-repository-event-security", false, "Write the row-security migrations of the events that copy repositories' rows, and no migration below them")
+var updateMainTableSecurity = flag.Bool("update-main-table-security", false, "Write the row-security migrations of the issue lists, the workflow runs and the built-in search, and no migration below them")
+
+func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityJoinedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, migrations, *updateJoinedRowSecurity, "-update-joined-row-security")
+}
+
+func TestRepositoryRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityRepositoryRowMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, migrations, *updateRepositoryRowSecurity, "-update-repository-row-security")
+}
+
+func TestRepositoryEventSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityRepositoryEventMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, migrations, *updateRepositoryEventSecurity, "-update-repository-event-security")
+}
+
+func TestMainTableSecurityMigrationsMatchTheRegistry(t *testing.T) {
+	migrations, err := RowSecurityMainTableMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedMigrations(t, migrations, *updateMainTableSecurity, "-update-main-table-security")
+}
+
+func requireRenderedMigrations(t *testing.T, migrations []RowSecurityMigration, update bool, argument string) {
+	t.Helper()
+	for _, migration := range migrations {
+		for direction, rendered := range map[string]string{"up": migration.Up, "down": migration.Down} {
+			path := "migrations/" + migration.Name + "." + direction + ".sql"
+			if update {
+				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			held, err := migrationFiles.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(held) != rendered {
+				t.Errorf("%s differs from its renderer; write it with -run '^%s$' %s", path, t.Name(), argument)
+			}
+		}
+	}
+}
+
+func TestTheMigrationsLeaveTheJoinedRegistrysObjects(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	defined := func() map[string]string {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `
+			select p.oid::regprocedure::text, concat_ws(' ', pg_get_functiondef(p.oid), p.proacl::text)
+			from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f'
+			union all
+			select t.tgname || ' on ' || t.tgrelid::regclass::text, pg_get_triggerdef(t.oid) || ' ' || t.tgenabled::text
+			from pg_trigger t where not t.tgisinternal`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var name, definition string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &definition}, func() error {
+			held[name] = definition
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	installed, _, err := installedObjects(migrationFiles, "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, texts, err := registryObjects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var registry strings.Builder
+	for _, name := range names {
+		registry.WriteString(texts[name] + installed[name].altered)
+	}
+	migrated := defined()
+	changeRow(t, database, registry.String())
+	for name, definition := range defined() {
+		if migrated[name] != definition {
+			t.Errorf("the migrations leave another %s than the registry's", name)
+		}
+	}
+}
+
+// matchContentReaders holds the content stage that creates owner-run readers to its renderer, and the last migration that
+// creates each of them to the registry of every surface.
+func matchContentReaders(t *testing.T, stage string, render func(RowSecurityList) (string, error), down string) {
+	t.Helper()
+	up, err := render(contentFinalRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/"+stage+".up.sql", up)
+	matchContentMigration(t, "migrations/"+stage+".down.sql", down)
+	if *updateContentRowSecurity {
+		return
+	}
+	if up, err = render(RowSecurityClasses); err != nil {
+		t.Fatal(err)
+	}
+	installed, _, err := installedObjects(migrationFiles, "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, names, texts := createdObjects(up)
+	for _, name := range names {
+		if installed[name].text != texts[name] {
+			t.Errorf("the migrations do not leave the registry's %s", name)
+		}
+	}
+}
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if *groupServerRowSecurityOutput != "" {
-		if !*updateContentRowSecurity {
-			t.Fatal("group conversion output requires the canonical update-content-row-security run")
-		}
-		for _, name := range []string{"delivery_session_groups", "delivery_session_group_members"} {
-			table, found := RowSecurityClasses[name]
-			if !found || table.Class != RowSecurityServer || len(table.Parents) != 0 || table.Owner != "" || table.Source {
-				t.Fatalf("%s is not the canonical server-only group class", name)
-			}
-		}
-		sql, err := RowSecuritySQL(RowSecurityClasses, []string{"delivery_session_group_members"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(*groupServerRowSecurityOutput, []byte(sql), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("group conversion %s sha256:%x", *groupServerRowSecurityOutput, sha256.Sum256([]byte(sql)))
 	}
 	live, err := RowSecurityLiveMigrations()
 	if err != nil {
@@ -55,11 +165,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	migrations = append(migrations, graph...)
-	initialGraph, err := RowSecurityGraphKeyMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrations = append(migrations, initialGraph...)
 	rendered := map[string]bool{}
 	for _, migration := range migrations {
 		path := "migrations/" + migration.Name + ".up.sql"
@@ -73,8 +178,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		down func() (string, error)
 	}{
 		{"20261226000502_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261226000504_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(contentFinalRegistry()) }, RowSecurityIssueSessionsDownSQL},
+		{"20261227043000_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(contentFinalRegistry()) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
@@ -82,9 +187,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}},
 		{"20261227064932_graph_source_locks", func() (string, error) { return RowSecurityGraphLocksSQL(RowSecurityClasses) }, func() (string, error) {
 			return "drop function " + graphSourceLockIdentity + ";\n", nil
-		}},
-		{"20261227140000_content_key_lookups", func() (string, error) { return RowSecurityKeyLookupSQL(RowSecurityClasses) }, func() (string, error) {
-			return RowSecurityKeyLookupDownSQL(), nil
 		}},
 	} {
 		for _, direction := range []string{"up", "down"} {
@@ -99,6 +201,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
+	matchContentReaders(t, "20261227140000_content_key_lookups", RowSecurityKeyLookupSQL, RowSecurityKeyLookupDownSQL())
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
 	matchIssueListPolicies(t)
@@ -230,7 +333,7 @@ func matchCoverageStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	stamp, err := contentFinalRegistry().stampSQL("search_coverage_issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,56 +406,47 @@ func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 	}
 }
 
-func TestLiveMigrationColumnsPrecedeStampers(t *testing.T) {
-	migrations, err := RowSecurityLiveMigrations()
+// TestEveryStagesColumnsPrecedeTheJoinedStamps: the joined stage alone installs the stamps of the other surfaces, and each
+// reads the columns of every one of them.
+func TestEveryStagesColumnsPrecedeTheJoinedStamps(t *testing.T) {
+	t.Parallel()
+	const stamp = "_row_security_stamp() returns trigger"
+	for stage, render := range map[string]func() ([]RowSecurityMigration, error){
+		"live": RowSecurityLiveMigrations, "graph": RowSecurityGraphMigrations,
+		"repository columns": RowSecurityRepositoryColumnMigrations, "repository events": RowSecurityRepositoryEventMigrations,
+	} {
+		migrations, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns := false
+		for _, migration := range migrations {
+			adds := strings.Contains(migration.Up, "add column ")
+			if adds && migration.Name >= joinedFunctions {
+				t.Errorf("%s adds a protection column after a stamper can read it", migration.Name)
+			}
+			if strings.Contains(migration.Up, stamp) {
+				t.Errorf("%s installs a stamper before the joined stage", migration.Name)
+			}
+			columns = columns || adds
+		}
+		if !columns {
+			t.Errorf("control: the %s stage adds no column", stage)
+		}
+	}
+	joined, err := RowSecurityJoinedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var columns, stampers bool
-	for _, migration := range migrations {
-		adds := strings.Contains(migration.Up, " add column ")
-		stamps := strings.Contains(migration.Up, "_row_security_stamp() returns trigger")
-		if adds && stampers {
-			t.Fatalf("%s adds a live-source column after a stamper can read it", migration.Name)
-		}
-		columns = columns || adds
-		if stamps && !columns {
-			t.Fatalf("%s installs a stamper before any live-source columns", migration.Name)
-		}
-		stampers = stampers || stamps
-	}
-	if !columns || !stampers {
-		t.Fatalf("rendered live columns=%t stampers=%t, want both stages", columns, stampers)
-	}
-}
-
-func TestGraphMigrationColumnsPrecedeStampers(t *testing.T) {
-	migrations, err := RowSecurityGraphMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var columns, stampers bool
-	for _, migration := range migrations {
-		adds := strings.Contains(migration.Up, " add column ")
-		stamps := strings.Contains(migration.Up, "_row_security_stamp() returns trigger")
-		if adds && stampers {
-			t.Fatalf("%s adds a graph column after a stamper can read it", migration.Name)
-		}
-		columns = columns || adds
-		if stamps && !columns {
-			t.Fatalf("%s installs a stamper before any graph columns", migration.Name)
-		}
-		stampers = stampers || stamps
-	}
-	if !columns || !stampers {
-		t.Fatalf("rendered graph columns=%t stampers=%t, want both stages", columns, stampers)
+	if len(joined) == 0 || joined[0].Name != joinedFunctions || !strings.Contains(joined[0].Up, stamp) {
+		t.Errorf("control: the joined stage installs no stamper")
 	}
 }
 
 func TestGraphKeyMigrationPrefixesPreserveEarlierWriters(t *testing.T) {
 	database := openMigratedTestStore(t, 20261225192310)
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version <= 20261225192310 || migration.Version > 20261225192327 {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225192341 {
 			continue
 		}
 		t.Run(migration.Name, func(t *testing.T) {
@@ -365,22 +459,7 @@ func TestGraphKeyMigrationPrefixesPreserveEarlierWriters(t *testing.T) {
 	}
 }
 
-func TestGraphKeyMigrationMatchesRegistry(t *testing.T) {
-	migrations, err := RowSecurityGraphKeyMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range migrations {
-		held, err := migrationFiles.ReadFile("migrations/" + migration.Name + ".up.sql")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(held) != migration.Up {
-			t.Errorf("%s differs from its graph key renderer", migration.Name)
-		}
-	}
-}
-
+// viewerFunctionTables are the tables that the migration of the viewer functions reads.
 const viewerFunctionTables = `create table public.projects (key text primary key, visibility text not null default 'public');
 	create table public.project_privacy_preparations (project_key text, revision integer, state text);
 	`

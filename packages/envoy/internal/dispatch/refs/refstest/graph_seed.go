@@ -2,6 +2,7 @@ package refstest
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -11,6 +12,13 @@ import (
 
 type GraphArmFixture struct {
 	Table, FromKind, FromID, Kind, ToKind, ToID, SourceProject, TargetProject string
+}
+
+// OnItsOwnItem is true of an arm from a question or a comment to its own document, or to the question or comment that
+// it answers. Both ends are of one issue or of one project's document, so a project hides the two together.
+func (arm GraphArmFixture) OnItsOwnItem() bool {
+	return (arm.FromKind == "ask" || arm.FromKind == "comment") &&
+		slices.Contains([]string{"anchored_to", "owned_by", "replies_to", "answers"}, arm.Kind)
 }
 
 type BacklinkFixture struct {

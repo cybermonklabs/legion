@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func precursorCursorFields(t *testing.T, token string) map[string]any {
@@ -85,6 +86,36 @@ func precursorRootChildIDs(page displaymodel.IssueTreeRead, issue string) []stri
 		}
 	}
 	return ids
+}
+
+func TestTreeCursorKeepsThePrecursorsReaderText(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, want string
+		viewer     model.Viewer
+	}{
+		{
+			"a full member while every project is public",
+			`{"person":"alice","session":null,"open":true,"all":false,"sees":["CORE","OPS"],"private":false,"lists":[]}`,
+			model.Viewer{Person: "alice", Open: true, Sees: []string{"CORE", "OPS"}, EveryProject: true},
+		},
+		{
+			"a session whose credential lists a project beside a private one",
+			`{"person":"alice","session":"s-1","open":true,"all":false,"sees":["CORE"],"private":true,"lists":["CORE"]}`,
+			model.Viewer{Person: "alice", Session: "s-1", Open: true, Sees: []string{"CORE"}, AnyPrivate: true, Lists: []string{"CORE"}},
+		},
+		{
+			"the server",
+			`{"person":null,"session":null,"open":true,"all":true,"sees":[],"private":false,"lists":[]}`,
+			model.Viewer{Open: true, All: true},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := treeProjectScope(test.viewer); got != test.want {
+				t.Errorf("the cursor's reader text is %s, want %s: the release beside this one refuses the cursor", got, test.want)
+			}
+		})
+	}
 }
 
 func TestTreePrecursorReadsCompactRootCheckpoint(t *testing.T) {

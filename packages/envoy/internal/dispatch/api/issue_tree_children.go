@@ -16,8 +16,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func treeProjectScope(r *http.Request) string {
-	return string(access.VisibilityArgument(viewerFrom(r.Context())))
+// treeProjectScope is the text of viewer in the hash that a tree cursor keeps of its reader. A cursor of one release is
+// read by the releases beside it, so the fields, their names and their order stay, whatever VisibilityArgument gains.
+func treeProjectScope(viewer model.Viewer) string {
+	name := func(value string) *string {
+		if value == "" {
+			return nil
+		}
+		return &value
+	}
+	encoded, _ := json.Marshal(struct {
+		Person  *string  `json:"person"`
+		Session *string  `json:"session"`
+		Open    bool     `json:"open"`
+		All     bool     `json:"all"`
+		Sees    []string `json:"sees"`
+		Private bool     `json:"private"`
+		Lists   []string `json:"lists"`
+	}{
+		name(viewer.Person), name(viewer.Session), viewer.Open, viewer.All,
+		append([]string{}, viewer.Sees...), viewer.AnyPrivate, append([]string{}, viewer.Lists...),
+	})
+	return string(encoded)
 }
 
 func visibleTreeIssue(alias string) string {

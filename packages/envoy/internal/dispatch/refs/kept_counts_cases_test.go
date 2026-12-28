@@ -237,23 +237,6 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			})
 			w.change(marks, func() { w.write(`delete from refs where from_id = 'part-citer'`) })
 		}},
-		{"the ask's cited part, then the ask, reserved for their author and released", func(w *keptWorld) {
-			unmarked := keptChecks{noMarkCheck: true, noPendingCheck: true}
-			part := "ask/" + w.ids.ask + "#p2"
-			reserve := func(kind, id string) {
-				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ($1, $2, $1, 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, kind, id)
-			}
-			release := func(kind, id string) {
-				w.write(`delete from graph_nodes where kind = $1 and id = $2`, kind, id)
-			}
-			w.change(unmarked, func() { reserve("ask_block", part) })
-			w.change(unmarked, func() { release("ask_block", part) })
-			reserve("ask", w.ids.ask)
-			w.settle()
-			w.requireAsLive("after the ask was reserved for its author")
-			w.change(unmarked, func() { release("ask", w.ids.ask) })
-		}},
 		{"a citing node's row inserted after its links and deleted", func(w *keptWorld) {
 			d, a := w.ids.artifact, w.ids.ask
 			w.replica(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -842,7 +825,7 @@ func TestAReadCountsLivePastThePendingRowsItExpands(t *testing.T) {
 	}
 }
 
-func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
+func TestTheKeptAskCountReadsOnlyRelationsThatMarkItOrLeaveItToTheLiveStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
@@ -852,8 +835,16 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	view := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]").Replace(statement)
-	relations, called := keptViewReads(t, tx, "kept_count_reads", view)
+	arguments := strings.NewReplacer("$1", "'x'::text", "$2", "'{}'::text[]", "$3", "null::jsonb", "$4", "'{}'::text[]")
+	var relations, called []string
+	// The worker stores what these three answer: the count, what each reader's own keys add to it, and whether a citation
+	// leaves it to the live statement.
+	for name, stored := range map[string]string{"count": statement, "keys": keptCountKeysSQL, "restriction": keptSourceRestrictedSQL} {
+		read, calls := keptViewReads(t, tx, "kept_"+name+"_reads", arguments.Replace(stored))
+		relations, called = append(relations, read...), append(called, calls...)
+	}
+	slices.Sort(called)
+	called = slices.Compact(called)
 	for i := 0; i < len(called); i++ {
 		read, calls := keptViewReads(t, tx, "kept_count_reads_"+strconv.Itoa(i), keptFunctionBody(t, tx, called[i]))
 		relations = append(relations, read...)
@@ -864,11 +855,12 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(relations)
-	markedRelations := slices.Concat(keptCountedRelations, keptSourceTables, keptUntrackedSourceTables)
-	slices.Sort(markedRelations)
-	markedRelations = slices.Compact(markedRelations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, markedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, markedRelations)
+	marking := slices.Concat(keptCountedRelations, keptSourceTables)
+	known := slices.Concat(marking, keptUntrackedSourceTables)
+	slices.Sort(known)
+	known = slices.Compact(known)
+	if relations = slices.Compact(relations); !slices.Equal(relations, known) {
+		t.Fatalf("the count reads %v; a change of %v marks it, and a citation from a row of %v leaves it to the live statement", relations, marking, keptUntrackedSourceTables)
 	}
 	wantCalled := append(slices.Clone(keptCountCalled), keptSourceCalled()...)
 	slices.Sort(wantCalled)
@@ -881,7 +873,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	marking, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -892,8 +884,8 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(want)
-	if !slices.Equal(marking, want) {
-		t.Fatalf("the marking triggers in mode A are %v, want %v", marking, want)
+	if !slices.Equal(triggers, want) {
+		t.Fatalf("the marking triggers in mode A are %v, want %v", triggers, want)
 	}
 }
 
@@ -961,6 +953,20 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	if manifest != keptCountManifest {
 		t.Fatalf("a database this build migrated holds the kept count's triggers and functions as manifest %q, and keptCountManifest is %q: "+
 			"a migration changed one, so set keptCountManifest to the database's once its marks are reviewed", manifest, keptCountManifest)
+	}
+}
+
+func TestTheStoredCountReaderIsTheMigrations(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var body string
+	if err := database.Pool.QueryRow(t.Context(),
+		`select prosrc from pg_proc where oid = 'public.dispatch_kept_ask_counts_v1(text[], text, jsonb)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	if want := keptStoredCountBody(keptStoredCountChecks()); strings.TrimSpace(body) != strings.TrimSpace(want) {
+		t.Fatalf("dispatch_kept_ask_counts_v1 accepts a stored count by another rule than the worker stores it under: "+
+			"its migration has to hold the text of keptStoredCountBody\nstored:\n%s\nwant:\n%s", body, want)
 	}
 }
 

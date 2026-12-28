@@ -172,8 +172,22 @@ func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolv
 	if source == nil {
 		return nil, fmt.Errorf("standing pass of %s at %s was not found in its source rows", check.BlockID, from)
 	}
-	input.Run, input.Surface, input.NegativeControl = source.Run, source.Surface, source.NegativeControl
-	input.itemTargets = itemTargets
+	var protection displaymodel.SearchProtection
+	if err := q.QueryRow(ctx, `
+		select s.run, s.surface, s.negative_control, coalesce(s.project_key, i.project_key),
+		       s.target_project_keys, coalesce(s.target_owner_required, false), s.target_parties
+		from check_results s
+		left join issues i on i.key = s.issue_key
+		where s.id = $1::uuid
+	`, source.ID).Scan(
+		&input.Run, &input.Surface, &input.NegativeControl, &protection.Project,
+		&protection.TargetProjectKeys, &protection.TargetOwnerRequired, &protection.TargetParties,
+	); err != nil {
+		return nil, err
+	}
+	input.carryProtection = goingCopyProtection{}
+	input.carryProtection.add(protection)
+	input.carryProtection.projects = append(input.carryProtection.projects, itemTargets...)
 	input.Observed = "carried from " + from + ": " + input.Reason
 	ownRepo, err := refs.IssueRepository(ctx, q, check.IssueKey)
 	if err != nil {
@@ -190,15 +204,16 @@ func (s *server) resultCarryRepository(ctx context.Context, q queryer, issue, fr
 		repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, issue, from, to)
 		return repo, nil, err
 	}
-	var item delivery.SharedPullRequestItem
+	var head delivery.AttributedHead
+	var targets []string
 	var found bool
 	err := s.withRawItemViewer(ctx, q, func(readCtx context.Context) error {
 		var err error
-		item, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
+		head, targets, found, err = s.deps.Attributor.SharedPullRequestItem(readCtx, q, issue, from, to)
 		return err
 	})
 	if err != nil || !found {
 		return "", nil, err
 	}
-	return item.Head.Repo, item.TargetProjectKeys, nil
+	return head.Repo, targets, nil
 }

@@ -7,6 +7,8 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type GraphViewArm struct {
@@ -92,24 +94,50 @@ func graphViewUnionSource(selected *pg_query.SelectStmt) (*pg_query.SelectStmt, 
 
 func graphViewSourceGuard(node *pg_query.Node, end string) bool {
 	guard := node.GetBoolExpr()
-	return guard.GetBoolop() == pg_query.BoolExprType_OR_EXPR && len(guard.GetArgs()) == 2 &&
-		graphViewAppGuard(guard.GetArgs()[0]) && graphViewEndpointKind(guard.GetArgs()[1].GetCaseExpr().GetArg(), end) &&
-		len(guard.GetArgs()[1].GetCaseExpr().GetArgs()) != 0 &&
-		guard.GetArgs()[1].GetCaseExpr().GetDefresult().GetAConst().GetBoolval().GetBoolval()
+	args := guard.GetArgs()
+	if guard.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(args) < 2 || !graphViewAppGuard(args[0]) {
+		return false
+	}
+	if len(args) == 3 && graphViewEveryProjectReader(args[1]) {
+		args = args[1:]
+	}
+	source := args[1].GetCaseExpr()
+	return len(args) == 2 && graphViewEndpointKind(source.GetArg(), end) && len(source.GetArgs()) != 0 &&
+		source.GetDefresult().GetAConst().GetBoolval().GetBoolval()
+}
+
+func graphViewEveryProjectReader(node *pg_query.Node) bool {
+	selected := node.GetSubLink().GetSubselect().GetSelectStmt()
+	if node.GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK || !plainGraphViewSelect(selected, false) ||
+		len(selected.GetFromClause()) != 0 || selected.GetWhereClause() != nil || len(selected.GetTargetList()) != 1 {
+		return false
+	}
+	call := selected.GetTargetList()[0].GetResTarget().GetVal().GetFuncCall()
+	names := call.GetFuncname()
+	return len(call.GetArgs()) == 0 && len(names) != 0 &&
+		names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_reads_every_project"
 }
 
 func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
-	args := node.GetCoalesceExpr().GetArgs()
+	outer := node.GetBoolExpr()
+	alternatives := outer.GetArgs()
+	if outer.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(alternatives) < 2 || !graphViewAppGuard(alternatives[0]) {
+		return false
+	}
+	if len(alternatives) == 3 && end == "to" && graphViewPersonLink(alternatives[1]) {
+		alternatives = alternatives[1:]
+	}
+	if len(alternatives) != 2 {
+		return false
+	}
+	args := alternatives[1].GetCoalesceExpr().GetArgs()
 	if len(args) != 2 || args[0].GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK {
 		return false
 	}
 	selected := args[0].GetSubLink().GetSubselect().GetSelectStmt()
 	from := selected.GetFromClause()
-	fallback := args[1].GetBoolExpr()
-	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 ||
-		len(from) != 1 ||
-		fallback.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(fallback.GetArgs()) != 2 ||
-		!graphViewAppGuard(fallback.GetArgs()[0]) {
+	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 || len(from) != 1 ||
+		!graphViewUnrecordedGuard(args[1]) {
 		return false
 	}
 	match := selected.GetWhereClause().GetBoolExpr()
@@ -127,6 +155,36 @@ func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
 	return graphViewEquality(kind) && graphViewEquality(id) &&
 		graphViewQualifiedColumn(kind.GetLexpr(), "endpoint", "kind") && graphViewEndpointKind(kind.GetRexpr(), end) &&
 		graphViewQualifiedColumn(id.GetLexpr(), "endpoint", "id") && graphViewEndpointAddress(id.GetRexpr(), end)
+}
+
+// graphViewPersonLink is whether node is store.PersonLinkSQL as PostgreSQL prints it, with the relations of
+// store.PersonLinkKinds and no other.
+func graphViewPersonLink(node *pg_query.Node) bool {
+	link := node.GetBoolExpr()
+	if link.GetBoolop() != pg_query.BoolExprType_AND_EXPR || len(link.GetArgs()) != 2 {
+		return false
+	}
+	end, relation := link.GetArgs()[0].GetAExpr(), link.GetArgs()[1].GetAExpr()
+	if !graphViewEquality(end) || !graphViewColumn(end.GetLexpr().GetColumnRef().GetFields(), "to_kind", true) ||
+		!graphViewTextLiteral(end.GetRexpr(), "person") ||
+		relation.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP_ANY || len(relation.GetName()) != 1 ||
+		relation.GetName()[0].GetString_().GetSval() != "=" ||
+		!graphViewColumn(relation.GetLexpr().GetColumnRef().GetFields(), "kind", true) {
+		return false
+	}
+	return slices.EqualFunc(relation.GetRexpr().GetAArrayExpr().GetElements(), store.PersonLinkKinds, graphViewTextLiteral)
+}
+
+func graphViewUnrecordedGuard(node *pg_query.Node) bool {
+	guard := node.GetBoolExpr()
+	if guard.GetBoolop() == pg_query.BoolExprType_AND_EXPR && len(guard.GetArgs()) == 2 {
+		guard = guard.GetArgs()[1].GetBoolExpr()
+	}
+	if guard.GetBoolop() != pg_query.BoolExprType_NOT_EXPR || len(guard.GetArgs()) != 1 {
+		return false
+	}
+	names := guard.GetArgs()[0].GetFuncCall().GetFuncname()
+	return len(names) != 0 && names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_graph_node_recorded"
 }
 
 func graphViewKeyedProjection(selected *pg_query.SelectStmt, join *pg_query.JoinExpr, end string) bool {

@@ -40,7 +40,8 @@ type StoreDrive struct {
 	Name string
 	// Sites are the sites of the register of the store's writers
 	// (graphstoretest.StoreWriteCallSites) whose real code the drive runs: the site Name names, and
-	// every listed site that one runs in turn.
+	// every listed site that one runs in turn. A drive of a writer that runs no other writer, which
+	// the register does not list, names none.
 	Sites []string
 	// Database is the database the drive writes, which its tuples are read off.
 	Database *store.Store
@@ -133,8 +134,7 @@ func graphstoreDrives(t *testing.T) []StoreDrive {
 	var comment string
 	var commented time.Time
 	return []StoreDrive{{
-		Name:     authoredDrive,
-		Database: database,
+		Name: authoredDrive, Database: database,
 		Ready: func(t *testing.T) {
 			t.Helper()
 			if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'dana')`); err != nil {

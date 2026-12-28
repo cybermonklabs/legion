@@ -55,14 +55,16 @@ const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps
 // pgx needs their arguments before it reads any result. All three read artifact_retirements
 // through the shared role predicate (AliasedVerificationRole, DocumentRolePredicate); the last
 // statement (GateVersions) adds the version probe, and the retired value it returns
-// beside the latest version number.
+// beside the latest version number. The lateral reads one issue's artifacts at a time: under a
+// policy the planner would otherwise read every artifact for GateVersions at a cut.
 var GateArtifactsTerms = `
 	with gate_issues as (
 		select i.key, ` + IssueGateSteps + ` as steps
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
 		select i.key, a.id, a.kind, a.is_primary, ` + AliasedVerificationRole + ` as is_verification
-		from gate_issues i join artifacts a on a.issue_key = i.key
+		from gate_issues i
+		cross join lateral (select id, kind, is_primary, role, issue_key, slug from artifacts where issue_key = i.key offset 0) a
 		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
 		   or (` + AliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
 	)
@@ -145,7 +147,9 @@ func OpenApprovalAsksFor(ids string) string {
 // request named one document, its approval.artifact_id, and the statement finds the request by
 // that document, with null documents (scanOpenApprovalRequests). Candidate ids come from matching
 // historical events before the asks shadow reconstructs their state. The fenced lateral keeps that
-// reconstruction per candidate, as issueCandidateChildren does for issues. The shadow's state and
+// reconstruction per candidate, as issueCandidateChildren does for issues. The candidate's uuid is a
+// subquery's value, since under row security PostgreSQL 18.7 keeps the comparison off the asks key
+// while the cast of an outer column, which is not leakproof, stands in it. The shadow's state and
 // membership still decide the answer.
 func OpenApprovalAsksAtCutFor(ids string) string {
 	return openApprovalAsksSelect + `

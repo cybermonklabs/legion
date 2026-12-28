@@ -4,8 +4,11 @@ import "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 func itemClaimMarksSQL() string {
 	return `create table public.pull_request_item_claim_marks (
-    id bigserial primary key,
+    id bigint generated always as identity primary key,
     repo text not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     writer_xid xid8 not null default pg_current_xact_id(),
     created_at timestamptz not null default now(),
@@ -13,13 +16,14 @@ func itemClaimMarksSQL() string {
     head_ref text,
     read_via text,
     own_issue_keys text[] not null default '{}',
-    own_unread boolean not null default false
+    own_unread boolean not null default false,
+    own_words_unread boolean
 );
 create index pull_request_item_claim_marks_item on public.pull_request_item_claim_marks (repo, number, id);
 create index pull_request_item_claim_marks_writer on public.pull_request_item_claim_marks (writer_xid, id);
 alter table only public.pull_request_item_claim_marks enable row level security;
 create policy dispatch_row_security on public.pull_request_item_claim_marks to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_item_claim_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke all on public.pull_request_item_claim_marks from public, dispatch_app, dispatch_row_limited;
 revoke all on sequence public.pull_request_item_claim_marks_id_seq from public, dispatch_app, dispatch_row_limited;
 
@@ -48,21 +52,48 @@ begin
     if v_writes = '[]'::jsonb then
         return;
     end if;
-    -- A row about a pull request locks its head, then its item, then its delivery. This write takes them in that order too.
     perform 1 from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         order by h.repo for no key update;
     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
         order by d.repo for no key update;
-    insert into public.pull_request_items (repo, number)
-    select v_repo, p_number
-    where exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
+    -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
+    -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
+    -- over them, so it makes their item too.
+    insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread,
+        unfound_issue_keys, first_unread_at)
+    select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys,
+        (select min(w.first_unread_at) from jsonb_to_recordset(v_writes) w(first_unread_at timestamptz))
+    from public.settled_pull_request_item_claims(v_repo, p_number) c
+    where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
+            or exists (select from public.pull_request_heads h
+                where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
+            or exists (select from public.pull_request_former_heads f
+                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number)
+            or exists (select from public.delivery_pull_requests d
+                where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
+        and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
     on conflict do nothing;
+    -- Each record of a commit stamps every row about it, so a former head adds none to a commit that has one.
     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
-    select distinct v_repo, p_number, lower(w.head_sha), coalesce(w.head_ref, ''),
-        regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '')
+    select distinct v_repo, p_number, lower(w.head_sha), coalesce(w.head_ref, ''), through.repo
     from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text)
-    where w.head_sha <> ''
+    cross join lateral (select regexp_replace(lower(coalesce(w.read_via, '')), '\.git$', '') as repo) through
+    where w.head_sha <> '' and (w.head_ref <> '' or not exists (select from public.pull_request_item_heads held
+        where held.repo = v_repo and held.number = p_number and held.head_sha = lower(w.head_sha) and held.read_via = through.repo))
+    on conflict do nothing;
+    -- The repository that a head is read through holds rows of its former commits too.
+    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+    select distinct i.repo, i.number, i.head_sha, i.head_ref, through.read_via
+    from public.pull_request_item_heads i
+    cross join (
+        select distinct regexp_replace(lower(h.read_via), '\.git$', '') as read_via
+        from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number and h.read_via <> ''
+    ) through
+    where i.repo = v_repo and i.number = p_number
+        and not exists (select from public.pull_request_item_heads held
+            where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
     on conflict do nothing;
     update public.pull_request_items i
     set own_issue_keys = array(select distinct k.key from (
@@ -72,6 +103,10 @@ begin
         ) k order by k.key),
         own_claims_unread = i.own_claims_unread
             or exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread),
+        own_words_unread = case
+            when exists (select from jsonb_to_recordset(v_writes) w(own_words_unread boolean) where w.own_words_unread) then true
+            when exists (select from jsonb_to_recordset(v_writes) w(own_words_unread boolean) where w.own_words_unread is false) then coalesce(i.own_words_unread, false)
+            else i.own_words_unread end,
         item_claims_gone_since = case
             when exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread) then null
             else i.item_claims_gone_since end,
@@ -79,8 +114,17 @@ begin
             when exists (select from jsonb_to_recordset(v_writes) w(own_unread boolean) where w.own_unread) then null
             else i.item_claims_retry_after end
     where i.repo = v_repo and i.number = p_number
-        and exists (select from jsonb_to_recordset(v_writes) w(own_issue_keys text[], own_unread boolean)
-            where cardinality(w.own_issue_keys) > 0 or w.own_unread);
+        and exists (select from jsonb_to_recordset(v_writes) w(own_issue_keys text[], own_unread boolean, own_words_unread boolean)
+            where cardinality(w.own_issue_keys) > 0 or w.own_unread or w.own_words_unread is not null);
+    with owed as (
+        select (array_agg(h.head_sha order by h.repo) filter (where ` + itemClaimInputsDiffer + `))[1] as head_sha
+        from public.pull_request_items s
+        join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = s.repo and h.number = s.number
+        where s.repo = v_repo and s.number = p_number and ` + itemClaimInputsWhole + `
+        group by s.repo
+    )
+    update public.pull_request_items i set own_words_owed_head = owed.head_sha, item_claims_retry_after = null
+    from owed where i.repo = v_repo and i.number = p_number and i.own_words_owed_head is distinct from owed.head_sha;
     perform public.refresh_pull_request_item_claims(v_repo, p_number);
     delete from public.pull_request_item_claim_marks m where m.id = any(v_seen_ids);
 end $$;
@@ -94,10 +138,10 @@ begin
     if p_writer then
         v_marked := coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb;
     end if;
-    insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread)
-    select distinct n.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false)
+    insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread, own_words_unread)
+    select distinct n.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
     from jsonb_to_recordset(p_writes) w(repo text, number integer, head_sha text, head_ref text, read_via text,
-        own_issue_keys text[], own_unread boolean)
+        own_issue_keys text[], own_unread boolean, own_words_unread boolean)
     cross join lateral (select regexp_replace(lower(w.repo), '\.git$', '') as repo) n
     where n.repo <> '' and w.number > 0 and not (v_marked ? (n.repo || '#' || w.number::text));
     for r in

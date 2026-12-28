@@ -32,6 +32,43 @@ func requireTargets(t *testing.T, ctx context.Context, q store.Queryer, what, ro
 	}
 }
 
+func TestAHeadKeysTheCIRowsStoredBeforeIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const checkRun = `ci_check_runs where repo = $1 and check_run_id = $2`
+	storeCheckRun := func(id int, head string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			insert into ci_check_runs (stub, check_run_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values (true, $1, 'acme/widgets', $2, now(), now(), $1, 1, 'check-run-' || $1::bigint)`, id, head); err != nil {
+			t.Fatalf("store the check run of %s: %v", head, err)
+		}
+	}
+	issue := seedHeadIssue(t, ctx, pool, 8105)
+	head := attributedHeadRow(8105, &issue, sourceTitleBody)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: head.Repo, Number: head.Number, Title: head.Title, URL: head.URL, Author: "alice", IssueKey: &issue,
+		Attribution: ownHead(head.Repo, AttributionInputs{TitleOnlyKeys: []string{issue}, TitleKeys: []string{issue}}),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	storeCheckRun(1, head.HeadSHA)
+	requireTargets(t, ctx, pool, "the check run before its head", checkRun, head.Repo, 1, `[]`)
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	requireTargets(t, ctx, pool, "the check run after its head", checkRun, head.Repo, 1, targetsDeliveryProject)
+
+	replaced, pushed := strings.Repeat("8b", 20), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	storeCheckRun(2, replaced)
+	requireTargets(t, ctx, pool, "the check run before the push that names its commit", checkRun, head.Repo, 2, `[]`)
+	head.HeadSHA, head.EventAt, head.FromEvent, head.Before = strings.Repeat("9c", 20), &pushed, true, replaced
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	requireTargets(t, ctx, pool, "the check run after the push that names its commit", checkRun, head.Repo, 2, targetsDeliveryProject)
+}
+
 func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -59,7 +96,7 @@ func TestPullRequestHeadCopiesLiveKeysBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	head.IssueKey = &right
+	head = attributedHeadRow(head.Number, &right, sourceTitleBody)
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, nil, head); err != nil {
 		t.Fatal(err)
 	}
@@ -132,43 +169,6 @@ func TestDeliveryPullRequestCopiesLiveKeysBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireTargets(t, ctx, pool, "the changes after that transaction rolled back", changesOfPullRequest, pr.Repo, pr.Number, targetsDeliveryProject)
-}
-
-func TestAHeadKeysTheCIRowsStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	const checkRun = `ci_check_runs where repo = $1 and check_run_id = $2`
-	storeCheckRun := func(id int, head string) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `
-			insert into ci_check_runs (stub, check_run_id, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
-			values (true, $1, 'acme/widgets', $2, now(), now(), $1, 1, 'check-run-' || $1::bigint)`, id, head); err != nil {
-			t.Fatalf("store the check run of %s: %v", head, err)
-		}
-	}
-	issue := seedHeadIssue(t, ctx, pool, 8105)
-	head := attributedHeadRow(8105, &issue, sourceTitleBody)
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: head.Repo, Number: head.Number, Title: head.Title, URL: head.URL, Author: "alice", IssueKey: &issue,
-		Attribution: ownHead(head.Repo, AttributionInputs{TitleOnlyKeys: []string{issue}, TitleKeys: []string{issue}}),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	storeCheckRun(1, head.HeadSHA)
-	requireTargets(t, ctx, pool, "the check run before its head", checkRun, head.Repo, 1, `[]`)
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-		t.Fatal(err)
-	}
-	requireTargets(t, ctx, pool, "the check run after its head", checkRun, head.Repo, 1, targetsDeliveryProject)
-
-	replaced, pushed := strings.Repeat("8b", 20), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	storeCheckRun(2, replaced)
-	requireTargets(t, ctx, pool, "the check run before the push that names its commit", checkRun, head.Repo, 2, `[]`)
-	head.HeadSHA, head.EventAt, head.FromEvent, head.Before = strings.Repeat("9c", 20), &pushed, true, replaced
-	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
-		t.Fatal(err)
-	}
-	requireTargets(t, ctx, pool, "the check run after the push that names its commit", checkRun, head.Repo, 2, targetsDeliveryProject)
 }
 
 func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {

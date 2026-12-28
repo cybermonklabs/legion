@@ -1,4 +1,5 @@
--- A stored count without source-reader metadata is not reusable by a request reader.
+-- A stored count that does not say whether a request may read every source of it is not reusable by a request reader.
+set local lock_timeout = '3s';
 
 alter table public.backlink_counts add column source_restricted boolean;
 
@@ -10,4 +11,3 @@ begin
 end
 $$;
 insert into public.backlink_pending (kind, key) values ('everything', '');
-

@@ -6,4 +6,5 @@
 ["TestAnIdleCloseRetriedAfterItsCommentClosesWhenGitHubMovedTheUpdateTimeByASecond"]	300
 ["TestCloseAttemptAnswers"]	300
 ["TestCloseRepair"]	300
+["TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue"]	300
 ["TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues"]	300

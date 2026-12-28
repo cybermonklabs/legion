@@ -94,4 +94,5 @@ go_test(
     name = "refstest_test",
     srcs = ["graph_view_test.go"],
     embed = [":refstest"],
+    deps = ["//packages/envoy/internal/dispatch/store"],
 )

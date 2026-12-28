@@ -18,6 +18,7 @@ import (
 func (f *sharedCatalogueFixture) uses(t *testing.T, as tourCaller, source string) {
 	t.Helper()
 	f.requireEntry(t, as, "botec", f.source)
+	f.requireEntry(t, as, "five-whys", f.otherSource)
 
 	lens := "dispatch://lens/" + f.lens(t, as, f.issue, "botec")
 	f.requireEdge(t, as, lens, "has_kind", sharedCatalogueEntry)
@@ -42,12 +43,32 @@ func (f *sharedCatalogueFixture) uses(t *testing.T, as tourCaller, source string
 	f.requireConstrains(t, as, source)
 }
 
-// requireEntry requires as to read an entry, its source, the relation between them and exactly their current rows.
 func (f *sharedCatalogueFixture) requireEntry(t *testing.T, as tourCaller, id, source string) {
 	t.Helper()
 	entry, named := sharedCatalogueNode{kind: "lens_kind", id: id}, sharedCatalogueNode{kind: "constraint", id: source}
 	f.requireNode(t, as, entry)
 	f.requireNode(t, as, named)
+	for _, path := range []string{"/api/v1/schema/blocks", "/api/v2/lens-kinds"} {
+		response := f.call(t, as, http.MethodGet, path, nil)
+		requireSharedCatalogueStatus(t, "read the catalogue at "+path, response, http.StatusOK)
+		var entries []lensKindRead
+		if path == "/api/v1/schema/blocks" {
+			entries = decodeBody[blockSchemaRead](t, response).LensKinds
+		} else {
+			entries = decodeBody[lensKindsRead](t, response).Items
+		}
+		at := slices.IndexFunc(entries, func(read lensKindRead) bool { return read.ID == id })
+		if at < 0 {
+			t.Fatalf("the catalogue at %s holds no %s: %s", path, entry.address(), response.Body.String())
+		}
+		read, words, citation := entries[at], f.texts[entry.address()], f.texts[named.address()]
+		if read.Ref != entry.address() || read.Words != words.words || len(read.Sources) != 1 ||
+			read.Sources[0].ID != source || read.Sources[0].Ref != named.address() ||
+			read.Sources[0].Standard != citation.words || read.Sources[0].Reference != citation.reference {
+			t.Fatalf("the catalogue at %s reads %+v, want %s with words %q and source %s with standard %q and reference %q",
+				path, read, entry.address(), words.words, named.address(), citation.words, citation.reference)
+		}
+	}
 	f.requireEdge(t, as, entry.address(), "constrained_by", named.address())
 	f.requireCurrentRows(t, entry, "constrained_by", "state", "visibility", "words")
 	f.requireCurrentRows(t, named, "reference", "standard", "state", "visibility")
@@ -170,7 +191,6 @@ func (f *sharedCatalogueFixture) rawForbiddenWrites(t *testing.T) {
 	f.requireState(t, before)
 }
 
-// An agent's credential takes the exception within its own project list and its own scopes.
 func (f *sharedCatalogueFixture) agent(t *testing.T) {
 	t.Helper()
 	invoke := func(as tourCaller, issue string) *httptest.ResponseRecorder {
@@ -196,7 +216,6 @@ func (f *sharedCatalogueFixture) agent(t *testing.T) {
 	requireSharedCatalogueStatus(t, "a token with the person scope lists them", f.call(t, tourBearer(f.personal), http.MethodGet, nodes, nil), http.StatusOK)
 }
 
-// A retired kind leaves the catalogue, so its lens reads as one with no kind, and must still take no second kind.
 func (f *sharedCatalogueFixture) retired(t *testing.T) {
 	t.Helper()
 	const id = "retired-kind"

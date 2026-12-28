@@ -147,8 +147,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
 		left join artifacts doc on doc.id = item.artifact_id
-		where item.id >= `+low+`::uuid and item.id <= `+high+`::uuid
-		  and (item.issue_key is null or issue.project_key is not null)`+scoped+visible+` order by item.id limit `+prefixLimit,
+		where item.id >= `+low+`::uuid and item.id <= `+high+`::uuid`+scoped+visible+` order by item.id limit `+prefixLimit,
 		args.values...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s an id prefix names: %w", table, err)

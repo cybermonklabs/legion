@@ -53,12 +53,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 
 	const (
 		timeoutBookkeepingStatements = 3
-		snapshotViewerStatements     = 1
-		snapshotViewerRoundTrips     = 2
-		derivedGraphStatement        = 1
-		owedCompactionStatement      = 1
-		graphSourceLock              = 1 + timeoutBookkeepingStatements
-		recipientAccessReads         = 2
+		// A snapshot resolves its viewer inside itself, then takes on what it resolved in a trip of its own.
+		snapshotViewerStatements = 1
+		snapshotViewerRoundTrips = 2
+		// The graph rows that the server derives from an answer, and the compaction that an edited document
+		// owes, are written as the tables' owner, each by a statement of its own in the write's batch.
+		derivedGraphStatement   = 1
+		owedCompactionStatement = 1
+		graphSourceLock         = 1 + timeoutBookkeepingStatements
+		recipientAccessReads    = 2
 	)
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13 + timeoutBookkeepingStatements,

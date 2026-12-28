@@ -1,19 +1,13 @@
 package main
 
-import (
-	"log/slog"
-
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
-)
+import "log/slog"
 
 func (state *startupState) startPrivacyAnswer() {
-	if state.natsClient == nil {
+	if state.privacyAnswer == nil {
 		return
 	}
-	guard := &privacyanswer.Guard{Client: state.natsClient, Clock: clock.Real()}
-	if err := guard.Check(state.ctx, state.database); err != nil {
+	if err := state.privacyAnswer.Check(state.ctx, state.database); err != nil {
 		slog.Warn("dispatch: reconcile the stored privacy answer at startup", "error", err)
 	}
-	go guard.Run(state.ctx, state.database)
+	go state.privacyAnswer.Run(state.ctx, state.database)
 }

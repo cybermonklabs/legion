@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -341,37 +342,45 @@ type writtenNode struct {
 // Two writes of one id at one time take turns: the insert that makes the node comes before the
 // read of what it holds, and that read locks the row (for update), so the second write waits for
 // the first to commit and then reads everything the first wrote, its maker included.
+//
+// The insert and that read run as the tables' owner. An id is one key for the nodes of every issue,
+// and in the caller's view a node of an issue hidden from it would refuse the insert as a row the
+// caller may not write, or be missing from the read.
 func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []string, error) {
 	writer, err := json.Marshal(write.actor)
 	if err != nil {
 		return writtenNode{}, nil, fmt.Errorf("encode the writer of %s %s: %w", write.kind, write.id, err)
 	}
-	made := false
-	if write.makes {
-		var inserted string
-		err := tx.QueryRow(ctx, `
-			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
-			on conflict (kind, id) do nothing
-			returning id
-		`, write.kind, write.id, write.at, writer, NoEvent).Scan(&inserted)
-		switch {
-		case err == nil:
-			made = true
-		case !errors.Is(err, pgx.ErrNoRows):
-			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-		}
-	}
-
+	made, found := false, false
 	var node writtenNode
-	err = tx.QueryRow(ctx, `
-		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return writtenNode{}, nil, errNoNode
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerHoldsWorkflowNode, func(b *store.WriteBatch) {
+			if write.makes {
+				b.Queue("make the node", `
+					insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+					values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
+					on conflict (kind, id) do nothing
+					returning id
+				`, write.kind, write.id, write.at, writer, NoEvent).QueryRow(func(row pgx.Row) error {
+					var err error
+					made, err = scanned(row, new(string))
+					return err
+				})
+			}
+			b.Queue("read the node", `
+				select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
+			`, write.kind, write.id).QueryRow(func(row pgx.Row) error {
+				var err error
+				found, err = scanned(row, &node.attributes, &node.madeBy, &node.madeAt)
+				return err
+			})
+		})
+		return nil
+	}); err != nil {
+		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
-	if err != nil {
-		return writtenNode{}, nil, fmt.Errorf("read %s %s: %w", write.kind, write.id, err)
+	if !found {
+		return writtenNode{}, nil, errNoNode
 	}
 	var held map[string]json.RawMessage
 	if err := json.Unmarshal(node.attributes, &held); err != nil {
@@ -448,6 +457,15 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
 	}
 	return node, set, nil
+}
+
+// scanned scans row into dest and reports whether there was one.
+func scanned(row pgx.Row, dest ...any) (bool, error) {
+	err := row.Scan(dest...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a

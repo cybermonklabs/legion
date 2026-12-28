@@ -15,7 +15,8 @@ const (
 	moveSecondPullRequest      = `update pull_request_heads set issue_key = 'KEYCASE-3' where number = 2`
 
 	pullRequestTargetMetadata = `array['target_project_keys', 'target_owner_required', 'target_parties',
-		'copied_project_keys', 'copied_owner_required', 'copied_parties', 'item_claim_issue_keys', 'item_claims_unread']`
+		'copied_project_keys', 'copied_owner_required', 'copied_parties', 'source_rule_required', 'words_unread',
+		'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread']`
 
 	pullRequestTargetRows = `
 		select 'pull_request_heads ' || number as place, to_jsonb(t) as held from pull_request_heads t
@@ -50,24 +51,26 @@ func seedMoveIssues(t *testing.T, database *Store) {
 		('KEYCASE-4', 'BETA', 4, 'beta source control', '00000000000000000004', '{"kind":"user","id":"carol"}')`)
 }
 
+// pullRequestTargetProblems compares the stored keys of the seeded rows. The words of these pull requests are unread, so
+// only the source rule keeps the rows from a limited member.
 func pullRequestTargetProblems(t *testing.T, q Queryer, first, shared, second string) []string {
 	t.Helper()
 	held := map[string]string{}
 	if err := q.QueryRow(t.Context(), `select jsonb_object_agg(place, concat_ws(' ',
 		held ->> 'target_project_keys', held ->> 'target_owner_required', held ->> 'target_parties',
-		held ->> 'project_key', held ->> 'owner', held ->> 'parties')) from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
+		held ->> 'project_key', held ->> 'owner', held ->> 'parties', held ->> 'source_rule_required')) from (`+pullRequestTargetRows+`) stored`).Scan(&held); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"pull_request_heads 1":     first + ` false []`,
-		"pull_request_heads 2":     second + ` false []`,
-		"pull_request_heads 3":     first + ` false []`,
-		"ci_workflow_runs 10":      shared + ` false []`,
-		"ci_workflow_runs 30":      first + ` false []`,
-		"delivery_runs 20":         second + ` false []`,
-		"delivery_run_jobs 20":     second + ` false []`,
-		"delivery_changes run":     second + ` false []`,
-		"delivery_changes run_job": second + ` false []`,
+		"pull_request_heads 1":     first + ` false [] true`,
+		"pull_request_heads 2":     second + ` false [] true`,
+		"pull_request_heads 3":     first + ` false [] true`,
+		"ci_workflow_runs 10":      shared + ` false [] true`,
+		"ci_workflow_runs 30":      first + ` false [] true`,
+		"delivery_runs 20":         second + ` false [] true`,
+		"delivery_run_jobs 20":     second + ` false [] true`,
+		"delivery_changes run":     second + ` false [] true`,
+		"delivery_changes run_job": second + ` false [] true`,
 	}
 	var problems []string
 	for _, place := range slices.Sorted(maps.Keys(want)) {
@@ -87,102 +90,69 @@ func pullRequestTargetSources(t *testing.T, q Queryer) string {
 	return held
 }
 
-func TestPullRequestTargetsReachEveryRunThroughTheInstalledStages(t *testing.T) {
+func TestPullRequestTargetsReachEveryRun(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []struct {
-		name        string
-		version     int
-		first       string
-		shared      string
-		second      string
-		movedShared string
-		movedSecond string
-	}{
-		{"graph stage", 20261225204641, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`, `["GAMMA", "SEEDA"]`, `["GAMMA"]`},
-		{"newest schema", latestVersion, `["*", "SEEDA"]`, `["*", "SEEDA", "SEEDB"]`, `["*", "SEEDB"]`, `["*", "GAMMA", "SEEDA"]`, `["*", "GAMMA"]`},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			t.Parallel()
-			database := openMigratedTestStore(t, stage.version)
-			require := func(when string, q Queryer, shared, second string) {
-				t.Helper()
-				for _, problem := range pullRequestTargetProblems(t, q, stage.first, shared, second) {
-					t.Errorf("%s: %s", when, problem)
-				}
-			}
-			seedPullRequestTargets(t, database)
-			seedMoveIssues(t, database)
-			settleItems(t, database)
-			require("after the inserts", database.Pool, stage.first, `[]`)
-			changeRow(t, database, attributeSecondPullRequest)
-			settleItems(t, database)
-			require("after the late attribution", database.Pool, stage.shared, stage.second)
+	database := openTestStore(t)
+	require := func(when string, q Queryer, shared, second string) {
+		t.Helper()
+		for _, problem := range pullRequestTargetProblems(t, q, `["SEEDA"]`, shared, second) {
+			t.Errorf("%s: %s", when, problem)
+		}
+	}
+	seedPullRequestTargets(t, database)
+	seedMoveIssues(t, database)
+	settleItems(t, database)
+	require("after the inserts", database.Pool, `["SEEDA"]`, `[]`)
+	changeRow(t, database, attributeSecondPullRequest)
+	settleItems(t, database)
+	require("after the late attribution", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
 
-			before := pullRequestTargetSources(t, database.Pool)
-			tx, err := database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), moveSecondPullRequest); err != nil {
-				t.Fatal(err)
-			}
-			if stage.version >= repositoryItemClaimsVersion {
-				settleItemIn(t, tx, 2)
-			}
-			require("inside the moving transaction", tx, stage.movedShared, stage.movedSecond)
-			if err := tx.Rollback(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			require("after the move rolls back", database.Pool, stage.shared, stage.second)
-			changeRow(t, database, moveSecondPullRequest)
-			settleItems(t, database)
-			require("after the move commits", database.Pool, stage.movedShared, stage.movedSecond)
-			want := strings.Replace(before, `"issue_key": "KEYCASE-2"`, `"issue_key": "KEYCASE-3"`, 1)
-			if after := pullRequestTargetSources(t, database.Pool); after != want {
-				t.Errorf("the move changed more than the attribution and the targets: %s, want %s", after, want)
-			}
-		})
+	before := pullRequestTargetSources(t, database.Pool)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), moveSecondPullRequest); err != nil {
+		t.Fatal(err)
+	}
+	settleItemIn(t, tx, 2)
+	require("inside the moving transaction", tx, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	require("after the move rolls back", database.Pool, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
+	changeRow(t, database, moveSecondPullRequest)
+	settleItems(t, database)
+	require("after the move commits", database.Pool, `["GAMMA", "SEEDA"]`, `["GAMMA"]`)
+	want := strings.Replace(before, `"issue_key": "KEYCASE-2"`, `"issue_key": "KEYCASE-3"`, 1)
+	if after := pullRequestTargetSources(t, database.Pool); after != want {
+		t.Errorf("the move changed more than the attribution and the targets: %s, want %s", after, want)
 	}
 }
 
-func TestPullRequestTargetsShowAStageWithoutATableOrItsPropagation(t *testing.T) {
+func TestPullRequestTargetsShowATableWithoutItsStampOrItsPropagation(t *testing.T) {
 	t.Parallel()
-	for _, control := range []struct{ name, omitted, held string }{
-		{"stage without the runs", "ci_workflow_runs", ``},
-		{"stage without the pull requests", "pull_request_heads", `[] false []`},
-		{"pull requests that do not propagate", "", `["SEEDA"] false []`},
+	for _, control := range []struct{ name, without, held string }{
+		{"runs without their stamp", `drop trigger zz_row_security_stamp on ci_workflow_runs; drop trigger if exists zz_row_security_stamp_unfilled on ci_workflow_runs`, ``},
+		{"items that do not propagate", `drop trigger zz_row_security_propagate on pull_request_items; drop trigger zz_row_security_propagate on pull_request_item_heads`, `HELD`},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
-			database := openMigratedTestStore(t, 20261225204641)
-			if control.omitted == "" {
-				changeRow(t, database, `drop trigger zz_row_security_propagate on pull_request_heads`)
-			} else {
-				classes, tables := graphStageRegistry()
-				omitted := classes[control.omitted]
-				omitted.TargetOnly = false
-				classes[control.omitted] = omitted
-				statements, err := rowSecuritySQL(classes, slices.DeleteFunc(tables, func(name string) bool { return name == control.omitted }))
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, trigger := range []string{"zz_row_security_stamp", "zz_row_security_stamp_unfilled", "zz_row_security_propagate"} {
-					changeRow(t, database, "drop trigger if exists "+trigger+" on public."+control.omitted)
-				}
-				changeRow(t, database, statements.Stamps)
-			}
+			database := openTestStore(t)
+			changeRow(t, database, control.without)
 			seedPullRequestTargets(t, database)
 			changeRow(t, database, attributeSecondPullRequest)
+			settleItems(t, database)
 			problems := pullRequestTargetProblems(t, database.Pool, `["SEEDA"]`, `["SEEDA", "SEEDB"]`, `["SEEDB"]`)
-			if want := fmt.Sprintf("ci_workflow_runs 10 holds %q, want %q", control.held, `["SEEDA", "SEEDB"] false []`); !slices.Contains(problems, want) {
+			if want := fmt.Sprintf("ci_workflow_runs 10 holds %q, want %q", control.held, `["SEEDA", "SEEDB"] false [] true`); !slices.Contains(problems, want) {
 				t.Errorf("the comparison finds %q, want %q", problems, want)
 			}
 		})
 	}
 }
 
-func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
+func TestEveryTargetOnlyTableFillsItsKeysAndTakesItsOwnPolicy(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	names := targetOnlyRelations(RowSecurityClasses)
@@ -194,6 +164,7 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at)
 		values ('acme/widgets', 1, 'shared', 'head', 'github', 'seed-1', now())`)
 	relationshipSeed(t, database, names)
+	settleItems(t, database)
 	content := func(name string) string {
 		t.Helper()
 		var held string
@@ -218,8 +189,8 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		t.Helper()
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		changeRow(t, database, "alter table "+relation+" disable trigger user; update "+relation+
-			" set target_project_keys = null, target_owner_required = null, target_parties = null; alter table "+relation+
-			" enable trigger user")
+			" set target_project_keys = null, target_owner_required = null, target_parties = null, source_rule_required = null, words_unread = null;"+
+			" alter table "+relation+" enable trigger user")
 	}
 	targetsUnfilled := func(name string) bool {
 		t.Helper()
@@ -229,9 +200,9 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		}
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		var unfinished bool
-		if err := database.Pool.QueryRow(t.Context(), "select count(*) = 0 or bool_or(t.target_project_keys is null or "+
-			"(t.target_project_keys, t.target_owner_required, t.target_parties) is distinct from "+
-			"(k.key_target_project_keys, k.key_target_owner_required, k.key_target_parties)) from "+
+		if err := database.Pool.QueryRow(t.Context(), "select count(*) = 0 or bool_or("+RowSecurityClasses.unfilledRow(name, "t")+" or "+
+			"(t.target_project_keys, t.target_owner_required, t.target_parties, t.source_rule_required, t.words_unread) is distinct from "+
+			"(k.key_target_project_keys, k.key_target_owner_required, k.key_target_parties, k.key_source_rule_required, k.key_words_unread)) from "+
 			relation+" t cross join lateral ("+keys+") k").Scan(&unfinished); err != nil {
 			t.Fatalf("read the targets of %s: %v", name, err)
 		}
@@ -253,8 +224,8 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		var rows int64
 		var cleared bool
-		if err := database.Pool.QueryRow(t.Context(), "select count(*), bool_and(target_project_keys is null and "+
-			"target_owner_required is null and target_parties is null) from "+relation).Scan(&rows, &cleared); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), "select count(*), bool_and(target_project_keys is null and target_owner_required is null and "+
+			"target_parties is null and source_rule_required is null and words_unread is null) from "+relation).Scan(&rows, &cleared); err != nil {
 			t.Fatal(err)
 		}
 		if rows == 0 || !cleared {
@@ -306,10 +277,18 @@ func TestEveryTargetOnlyTableFillsItsTargetsAndTakesNoPolicy(t *testing.T) {
 			requireTargetOnlyServerPolicies(t, database, name)
 			continue
 		}
-		var secured bool
-		if err := database.Pool.QueryRow(t.Context(), `select c.relrowsecurity or exists (select from pg_policy p where p.polrelid = c.oid)
-			from pg_class c where c.oid = ('public.' || $1)::regclass`, name).Scan(&secured); err != nil || secured {
-			t.Errorf("target-only %s takes a row policy (%v)", name, err)
+		metadata, err := RowSecurityMetadataFor(RowSecurityClasses, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			differences, err := contentPolicyDifferences(t.Context(), tx, name, metadata.Policies)
+			for _, difference := range differences {
+				t.Error(difference)
+			}
+			return err
+		}); err != nil {
+			t.Errorf("read the policies of %s: %v", name, err)
 		}
 	}
 	for _, name := range names {

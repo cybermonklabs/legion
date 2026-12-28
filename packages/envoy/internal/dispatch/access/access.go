@@ -51,13 +51,13 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
 // jsonb array, whether it is a restricted member, whether any project is private or is being made
-// private (dispatch_privacy_active), whether Resolve answers its list as Viewer.Lists, whether it sees
-// every project (Viewer.EveryProject), and whether the credential's session has a tuple mark
+// private (dispatch_privacy_active), whether Resolve answers its list as Viewer.Lists, whether it
+// sees every project (Viewer.EveryProject), and whether its credential's session has a tuple mark
 // (Viewer.SessionTuplesMarked). Its parameters are $1 the person (null for a credential that names
 // none), $2 whether the credential is a broker token, whose person reads as a full member when no
-// people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is an
-// agent credential rather than a browser, $4 its list of projects (null or empty for none), and $5
-// its session (null for none).
+// people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
+// an agent credential rather than a browser, $4 its list of projects (null or empty for none), and
+// $5 its session (null for none).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it, which is CredentialCovers in SQL: a

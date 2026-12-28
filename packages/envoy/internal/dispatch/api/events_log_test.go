@@ -361,15 +361,13 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 						found = true
 						var fields, original map[string]any
 						if err := json.Unmarshal(event.Payload, &fields); err != nil {
-							t.Fatalf("decode projected record %d payload %s: %v", event.ID, event.Payload, err)
+							t.Fatalf("decode record %d payload %s: %v", event.ID, event.Payload, err)
 						}
 						if err := json.Unmarshal(record.Payload, &original); err != nil {
 							t.Fatal(err)
 						}
-						if reader.inside {
-							if !event.Actor.SameAs(record.Actor) || !reflect.DeepEqual(fields, original) {
-								t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
-							}
+						if !event.Actor.SameAs(record.Actor) || !reflect.DeepEqual(fields, original) {
+							t.Fatalf("authorized reader lost record identity or payload: %+v payload=%s want=%s", event.Actor, event.Payload, record.Payload)
 						}
 					}
 					if found != reader.inside {
@@ -377,7 +375,7 @@ func TestEventLogsKeepHiddenProjectsOutOfPresentAndPastPages(t *testing.T) {
 					}
 				}
 				if !reader.inside {
-					for _, secret := range []string{hidden, child, document.ID, "Hidden document history", "Private document words."} {
+					for _, secret := range []string{hidden, child, document.ID, "Hidden document history", "Private document words.", "Keep this unrelated record detail."} {
 						if strings.Contains(response.Body.String(), secret) {
 							t.Fatalf("event page disclosed %q: %s", secret, response.Body)
 						}

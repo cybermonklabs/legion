@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -11,9 +12,9 @@ import (
 )
 
 func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop *deliveryPopulation, earlier *[]delivery.DeliveryPullRequest) error {
-	viewer := viewerFrom(ctx)
-	if viewer.All {
-		return nil
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewer.All {
+		return err
 	}
 	populations := [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting}
 	if earlier != nil {
@@ -50,23 +51,24 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 	if err != nil {
 		return err
 	}
-	visibleSessions, _, err := sessionRows(ctx, q, sessions, viewer)
+	named := make([]contracts.DispatchWorkflowActor, len(sessions))
+	for i, id := range sessions {
+		named[i] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
+	}
+	hides, err := hiddenAgents(ctx, q, viewer, named)
 	if err != nil {
 		return err
+	}
+	hidesSession := func(id string) bool {
+		return hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id})
 	}
 	project := func(rows []delivery.DeliveryPullRequest) []delivery.DeliveryPullRequest {
 		rows = slices.DeleteFunc(slices.Clone(rows), func(row delivery.DeliveryPullRequest) bool {
 			return denied[delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}] || row.IssueKey != nil && hidden[*row.IssueKey]
 		})
 		for i := range rows {
-			if len(rows[i].Sessions) > 0 && !visibleSessions[rows[i].Sessions[0]] {
-				if pop.hiddenParent == nil {
-					pop.hiddenParent = make(map[delivery.PullRequestKey]bool)
-				}
-				pop.hiddenParent[delivery.PullRequestKey{Repo: rows[i].Repo, Number: rows[i].Number}] = true
-			}
-			if slices.ContainsFunc(rows[i].Sessions, func(id string) bool { return !visibleSessions[id] }) {
-				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), func(id string) bool { return !visibleSessions[id] })
+			if slices.ContainsFunc(rows[i].Sessions, hidesSession) {
+				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), hidesSession)
 			}
 		}
 		return rows
@@ -76,15 +78,6 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 		*earlier = project(*earlier)
 	}
 	return nil
-}
-
-func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
-	ctx, tx, viewer, err := s.beginItemRead(ctx)
-	if err != nil {
-		return delivery.RunsWithJobs{}, err
-	}
-	defer tx.Rollback(ctx)
-	return s.projectDeliveryCheckRunsOn(ctx, tx, viewer, repo, checks)
 }
 
 func (s *server) projectDeliveryCheckRunsOn(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {

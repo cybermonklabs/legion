@@ -37,29 +37,13 @@ func TestGitHubRepositoryObservationSchemaKeepsEvidenceSeparateFromGrants(t *tes
 		if !enabled || held {
 			t.Fatalf("%s row_security=%t request rights=%t, want row security and no right", relation, enabled, held)
 		}
-		var row []byte
-		if err := database.Pool.QueryRow(ctx, `select to_jsonb(t) from `+relation+` t limit 1`).Scan(&row); err != nil {
-			t.Fatal(err)
-		}
 		for _, viewer := range []relationshipPolicyCase{
 			{name: "full", person: "reader", open: true},
 			{name: "limited", person: "party"},
 			{name: "unset", unset: true},
 		} {
-			tx := relationshipProbeTransaction(t, database)
-			relationshipGrantRequestRights(t, tx, relation)
-			relationshipSetViewer(t, tx, viewer)
-			var count int
-			if err := tx.QueryRow(ctx, `select count(*) from `+relation).Scan(&count); err != nil || count != 0 {
-				t.Fatalf("%s %s request read %d rows: %v", relation, viewer.name, count, err)
-			}
-			if tag, err := tx.Exec(ctx, `delete from `+relation); err != nil || tag.RowsAffected() != 0 {
-				t.Fatalf("%s %s request delete = %v, %v", relation, viewer.name, tag, err)
-			}
-			_, denied := tx.Exec(ctx, `insert into `+relation+` select * from jsonb_populate_record(null::`+relation+`, $1::jsonb)`, row)
-			var privilege *pgconn.PgError
-			if !errors.As(denied, &privilege) || privilege.Code != "42501" {
-				t.Fatalf("%s %s request insert returned %v, want insufficient privilege", relation, viewer.name, denied)
+			for _, fault := range serverTableFaults(t, relationshipProbeTransaction(t, database), relation, viewer) {
+				t.Errorf("a %s request: %s", viewer.name, fault)
 			}
 		}
 	}

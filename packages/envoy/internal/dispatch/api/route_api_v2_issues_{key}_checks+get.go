@@ -9,13 +9,10 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps, store.OwnerStoresPullRequestHeads, store.OwnerReadsRepositoryReferences},
-		Method:     http.MethodGet,
-		Pattern:    "/issues/{key}/checks",
-		Caller:     callerRule{Kind: callerSignedIn},
-		Versions:   onlyV2,
-		Sight:      sightPath,
-		Read:       declaredRead("GET /api/v1/issues/{key}/results"),
+		OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads, store.OwnerReadsRepositoryReferences, store.OwnerJudgesCheckStanding, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps},
+		Method:     http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Sight: sightPath,
+		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
@@ -34,6 +31,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"default_branch check the default branch, including the merge that landed the work there where known. A linked repository basis carries repo. " +
 			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
 			"including the merge required on a branch and the current deploy of a production or graph check. " +
+			"Where the caller may not read that deploy, pass_stands keeps its answer, reason, roles and results and " +
+			"leaves out deploy and commit. " +
 			"Names ignore case and strip one trailing .git. " +
 			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
 			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +

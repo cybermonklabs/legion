@@ -191,8 +191,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !d.refresh(ctx) {
 			return false
 		}
-		epoch := d.epoch
 		page := events[:min(len(events), maxEventPage)]
+		if slices.ContainsFunc(page, d.missesNewProject) {
+			d.server.socketAccess.Invalidate()
+			if !d.refresh(ctx) {
+				return false
+			}
+		}
+		epoch := d.epoch
 		visible, err := d.visiblePage(page)
 		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read events under the receiving viewer", err: err})
@@ -217,6 +223,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		events = events[len(page):]
 	}
 	return true
+}
+
+// missesNewProject reports whether event makes a project that the socket's open viewer lacks. The build of the release
+// before gives no notice of a new project, and nothing else renews an open viewer.
+func (d *socketEventDelivery) missesNewProject(event relayedEvent) bool {
+	reader, socket := model.SocketReader(d.ctx)
+	return socket && event.Event.Type == "project.created" && reader.Viewer != nil &&
+		access.SeesEveryRow(*reader.Viewer) && !slices.Contains(reader.Viewer.Sees, event.Event.Project)
 }
 
 // visiblePage answers the events of page that the socket's reader sees, each as that reader may
@@ -260,7 +274,8 @@ func (d *socketEventDelivery) visiblePage(page []relayedEvent) ([]relayedEvent, 
 
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
-		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
+		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Type == model.CheckStateChangedEventType ||
+		event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
@@ -288,7 +303,7 @@ func (d *socketEventDelivery) pageReader(page []relayedEvent) (model.Actor, erro
 	if caller.Credential != nil && !viewer.All && (!access.SeesEveryRow(viewer) ||
 		slices.ContainsFunc(page, func(event relayedEvent) bool { return liveEventNeedsProjection(event.Event) })) {
 		var err error
-		if viewer, err = d.server.resolveSocketViewer(d.ctx, caller); err != nil {
+		if viewer, err = d.server.eventReaderViewer(d.ctx, caller); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -333,7 +348,7 @@ func (d *socketEventDelivery) withoutHiddenRecords(page []relayedEvent) ([]relay
 }
 
 func isWorkflowRecord(event model.Event) bool {
-	return event.Type == model.StepRecordedEventType || event.Type == model.PlanRecordedEventType
+	return slices.Contains(model.RecordEventTypes, event.Type)
 }
 
 func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, error) {
@@ -356,7 +371,7 @@ func (d *socketEventDelivery) workflowRecordVisible(event model.Event) (bool, er
 		return false, err
 	}
 	var visible bool
-	err = d.server.deps.Store.Pool.QueryRow(systemLogRead(d.ctx), workflowRecordVisibilitySQL("$3")+`select `+workflowRecordVisibleSQL+`
+	err = d.server.deps.Store.Pool.QueryRow(systemLogRead(d.ctx), workflowRecordVisibilitySQL(access.ResolveArgumentSQL("$3"))+`select `+workflowRecordVisibleSQL+`
 		from events e left join issues i on i.key = e.issue_key
 		where e.id = $1 and e.created_at = $2
 	`, event.ID, event.CreatedAt, credential).Scan(&visible)

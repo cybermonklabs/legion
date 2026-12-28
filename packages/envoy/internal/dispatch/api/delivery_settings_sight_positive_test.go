@@ -111,8 +111,14 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 						return
 					}
 					wantStatus(t, "complete delivery settings as "+reader.login, response, http.StatusOK)
-					if !sameJSON(t, response.Body.Bytes(), []byte(expected)) {
-						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), expected)
+					want := expected
+					if private && !reader.control {
+						// The time and the words of a reconcile can tell of a repository that the reader does not see.
+						want = strings.NewReplacer(`"2026-12-20T01:02:03Z"`, `null`,
+							`Settings reconcile is waiting for its next scheduled pass.`, scopedDeliveryFreshnessError).Replace(expected)
+					}
+					if !sameJSON(t, response.Body.Bytes(), []byte(want)) {
+						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), want)
 					}
 					observation.mu.Lock()
 					ctx := requestContext
@@ -121,7 +127,17 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 						t.Fatal("the mounted settings read produced no observed request SQL")
 					}
 					ctx = store.WithRequestViewerObserverForTest(ctx, nil)
-					requireSettingsClosedToRequest(t, ctx, served.deps.Store.Pool)
+					// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
+					requireClosedToPool := func() {
+						t.Helper()
+						if err := pgx.BeginFunc(ctx, served.deps.Store.Pool, func(tx pgx.Tx) error {
+							requireClosedToRequest(t, ctx, tx, "delivery_settings")
+							return nil
+						}); err != nil {
+							t.Fatalf("read the settings table as %s: %v", reader.login, err)
+						}
+					}
+					requireClosedToPool()
 					tx, err := served.deps.Store.Pool.Begin(ctx)
 					expectedProjects := "PUB"
 					if reader.full && (!private || reader.control) {
@@ -132,9 +148,9 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					}
 					defer tx.Rollback(context.WithoutCancel(ctx))
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
-					requireSettingsClosedToRequest(t, ctx, tx)
-					undeclared := store.WithOwnerRules(expectRuleRefusal(t, ctx, delivery.OwnerReadsDeliverySettings), route.Method+" "+route.Pattern, nil)
-					if _, err := delivery.GetSettings(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+					requireClosedToRequest(t, ctx, tx, "delivery_settings")
+					undeclared := store.WithOwnerRules(ctx, route.Method+" "+route.Pattern, nil)
+					if _, err := delivery.GetSettings(expectRuleRefusal(t, undeclared, delivery.OwnerReadsDeliverySettings), tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 						t.Fatalf("undeclared settings read = %v, want ErrOwnerRuleNotDeclared", err)
 					}
 					called := false
@@ -148,12 +164,12 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					if err != nil || settings.DeployRepo != "example/settings-production" {
 						t.Fatalf("declared settings read = %+v (%v), want the seeded settings", settings, err)
 					}
-					requireSettingsClosedToRequest(t, ctx, tx)
+					requireClosedToRequest(t, ctx, tx, "delivery_settings")
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatal(err)
 					}
-					requireSettingsClosedToRequest(t, ctx, served.deps.Store.Pool)
+					requireClosedToPool()
 					observation.requireDeclared(t, route, ownerReads, reader.login, false)
 				})
 			}

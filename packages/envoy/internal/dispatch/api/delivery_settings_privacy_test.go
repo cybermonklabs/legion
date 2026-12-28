@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -194,10 +197,12 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 				switch p.kind {
 				case "settings":
 					assertDeliveryPrivacyKeys(t, answer, "deploy_repo", "deploy_workflow_path", "production_job_names", "production_apply_step_name", "pr_checks_workflow_path", "population_authors", "excluded_repos", "staging_e2e_job_name", "staging_apply_job_name", "pr_checks_rollup_job_name", "last_event_at", "last_reconcile_at", "last_error", "updated_by", "updated_at")
-					assertDeliveryPrivacyError(t, answer, want)
-					got := decodeDeliveryPrivacyBody[delivery.DeliverySettings](t, raw)
-					got.LastError = stored.LastError
-					assertDeliveryPrivacySettings(t, got, stored)
+					shown := stored
+					if login != accessOwner {
+						shown.LastEventAt, shown.LastError = nil, new(scopedDeliveryFreshnessError)
+					}
+					assertDeliveryPrivacySettings(t, decodeDeliveryPrivacyBody[delivery.DeliverySettings](t, raw), shown)
+					answer["last_event_at"], answer["last_error"] = "<reader-specific time>", "<reader-specific error>"
 				case deliveryLiveTimeline:
 					body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, raw)
 					if len(body.PRs) != 1 || body.PRs[0].ID != "acme/widgets#41" || len(body.Runs) != 1 || body.Runs[0].ID != 941 {
@@ -221,7 +226,7 @@ func TestDeliverySettingsAndFreshnessProjectReconcileErrorsForEveryHTTPReader(t 
 				if unchanged == nil {
 					unchanged = answer
 				} else if !reflect.DeepEqual(answer, unchanged) {
-					t.Errorf("reader %s changed the response beyond hidden last_error text: got %#v, want %#v", login, answer, unchanged)
+					t.Errorf("reader %s changed the response beyond the delivery freshness: got %#v, want %#v", login, answer, unchanged)
 				}
 			}
 			if p.kind == "settings" {
@@ -292,7 +297,7 @@ func assertDeliveryPrivacySettings(t *testing.T, got, want delivery.DeliverySett
 	}
 }
 
-func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(t *testing.T) {
+func TestDeliverySettingsProtectTheWriterAndTheErrorAloneWithoutMutatingSharedValues(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
@@ -334,15 +339,7 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	if err := json.Unmarshal(encoded, &want); err != nil {
 		t.Fatal(err)
 	}
-	want.DeployRepo = "acme/"
-	want.DeployWorkflowPath = ".github/workflows/.yml"
-	want.PRChecksWorkflowPath = ".github/workflows/-checks.yml"
-	want.ProductionJobNames = []string{"release gate", "  public  whitespace  "}
-	want.ProductionApplyStepName = new("apply step")
-	want.PopulationAuthors = []string{"author-", "octocat"}
-	want.ExcludedRepos = []string{"acme/", "acme/unrelated"}
-	want.StagingE2EJobName = new("e2e run")
-	want.LastError = new("failed beside " + visible + "; NOISSUE-73")
+	want.LastError = new(scopedDeliveryFreshnessError)
 	want.UpdatedBy.Origin.Cwd = "/workspace/"
 	want.UpdatedBy.Origin.SessionTitle = "work safely"
 	want.UpdatedBy.Act.Session = "delegated-"
@@ -366,11 +363,13 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	}
 	served := directServer(f.deps)
 	for _, allowed := range []bool{false, true, false} {
-		viewer := model.Viewer{Person: accessFull, Open: true, AnyPrivate: true, Sees: []string{"CONFIGOPEN"}}
-		expected := want
+		login, expected := accessFull, want
 		if allowed {
-			viewer.Person, viewer.Sees = accessOwner, []string{"CONFIGHIDE", "CONFIGOPEN"}
-			expected = stored
+			login, expected = accessOwner, stored
+		}
+		viewer, err := served.viewerAt(t.Context(), model.BrowserActor(login))
+		if err != nil {
+			t.Fatal(err)
 		}
 		got, err := served.projectDeliverySettings(withHeldViewer(t.Context(), viewer), stored)
 		if err != nil {
@@ -383,44 +382,66 @@ func TestDeliverySettingsProjectOnlyHiddenReferencesWithoutMutatingSharedValues(
 	}
 }
 
-func TestPutDeliverySettingsProjectsHiddenReferencesOnFirstAnswer(t *testing.T) {
+func TestAnOutsiderSavesTheDeliverySettingsAsTheyRead(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
-	f := newAccessFixture(t, architectureAppOptions(t, deliverySettingsGitHub()))
-	visible, hidden := f.project(t, "PUTOPEN"), f.project(t, "PUTHIDE")
+	github := deliverySettingsGitHub()
+	f := newAccessFixture(t, architectureAppOptions(t, github))
+	hidden := f.project(t, "PUTHIDE")
+	f.project(t, "PUTOPEN")
 	f.makePrivate(t, "PUTHIDE")
 	wantStatus(t, "list limited reader on visible project", f.send(t, http.MethodPut,
 		"/api/v2/projects/PUTOPEN/access/persons/"+accessRestricted, nil, accessOwner), http.StatusOK)
-	body := map[string]any{
-		"deploy_repo":             "acme/widgets",
-		"deploy_workflow_path":    ".github/workflows/deploy.yml",
-		"production_job_names":    []string{"release " + hidden + " " + visible + " gate"},
-		"pr_checks_workflow_path": ".github/workflows/pr-checks.yml",
-		"population_authors":      []string{"octocat"},
-		"excluded_repos":          []string{"acme/" + hidden, "acme/unrelated"},
+	// The route stores a repository's name in lower case, so only that spelling can come back as it was typed.
+	repo, workflow := strings.ToLower("acme/widgets-"+hidden), ".github/workflows/"+hidden+".yml"
+	github.installations[repo] = "read"
+	github.workflows[workflow] = workflow
+	names := map[string]any{
+		"deploy_repo":                repo,
+		"deploy_workflow_path":       workflow,
+		"production_job_names":       []any{"release " + hidden + " gate"},
+		"production_apply_step_name": "apply " + hidden + " step",
+		"pr_checks_workflow_path":    ".github/workflows/pr-checks.yml",
+		"population_authors":         []any{"author-" + hidden, "octocat"},
+		"excluded_repos":             []any{"acme/" + hidden, "acme/unrelated"},
+		"staging_e2e_job_name":       "e2e " + hidden + " run",
+		"staging_apply_job_name":     nil,
+		"pr_checks_rollup_job_name":  "checks " + hidden,
+	}
+	form := func(answer *httptest.ResponseRecorder) map[string]any {
+		fields := decodeBody[map[string]any](t, answer)
+		for name := range fields {
+			if _, typed := names[name]; !typed {
+				delete(fields, name)
+			}
+		}
+		return fields
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		limited := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessRestricted)
+		route := prefix + "/settings/delivery"
+		limited := f.send(t, http.MethodPut, route, names, accessRestricted)
 		if limited.Code != http.StatusForbidden || gateRefusalOf(limited).Code != "RESTRICTED_MEMBER" {
-			t.Fatalf("PUT %s/settings/delivery as limited member = %d %s, want 403 RESTRICTED_MEMBER", prefix, limited.Code, limited.Body.String())
+			t.Fatalf("PUT %s as limited member = %d %s, want 403 RESTRICTED_MEMBER", route, limited.Code, limited.Body.String())
 		}
-		outsider := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessFull)
-		wantStatus(t, "PUT "+prefix+"/settings/delivery as full outsider", outsider, http.StatusOK)
-		if strings.Contains(outsider.Body.String(), hidden) {
-			t.Fatalf("PUT %s/settings/delivery leaked hidden issue %s in first answer: %s", prefix, hidden, outsider.Body.String())
+		wantStatus(t, "PUT "+route+" as authorized owner", f.send(t, http.MethodPut, route, names, accessOwner), http.StatusOK)
+		read := f.send(t, http.MethodGet, route, nil, accessFull)
+		wantStatus(t, "GET "+route+" as full outsider", read, http.StatusOK)
+		saved := f.send(t, http.MethodPut, route, form(read), accessFull)
+		wantStatus(t, "PUT "+route+" as full outsider", saved, http.StatusOK)
+		if got := form(saved); !reflect.DeepEqual(got, names) {
+			t.Errorf("PUT %s answers the outsider %v, want %v", route, got, names)
 		}
-		gotOutsider := decodeBody[delivery.DeliverySettings](t, outsider)
-		if !reflect.DeepEqual(gotOutsider.ProductionJobNames, []string{"release " + visible + " gate"}) ||
-			!reflect.DeepEqual(gotOutsider.ExcludedRepos, []string{"acme/", "acme/unrelated"}) {
-			t.Fatalf("PUT %s/settings/delivery outsider = %+v, want hidden key blanked", prefix, gotOutsider)
+		if got := form(f.send(t, http.MethodGet, route, nil, accessOwner)); !reflect.DeepEqual(got, names) {
+			t.Errorf("after the outsider saved what %s gave them, the settings hold %v, want %v", route, got, names)
 		}
-		owner := f.send(t, http.MethodPut, prefix+"/settings/delivery", body, accessOwner)
-		wantStatus(t, "PUT "+prefix+"/settings/delivery as authorized owner", owner, http.StatusOK)
-		gotOwner := decodeBody[delivery.DeliverySettings](t, owner)
-		if !reflect.DeepEqual(gotOwner.ProductionJobNames, []string{"release " + hidden + " " + visible + " gate"}) ||
-			!reflect.DeepEqual(gotOwner.ExcludedRepos, []string{"acme/" + hidden, "acme/unrelated"}) {
-			t.Fatalf("PUT %s/settings/delivery owner = %+v, want unredacted fields", prefix, gotOwner)
-		}
+	}
+	cut := workflow
+	outsider := withHeldViewer(t.Context(), model.Viewer{Person: accessFull, Open: true, AnyPrivate: true, Sees: []string{"PUTOPEN"}})
+	if err := directServer(f.deps).projectRelationshipText(outsider, f.database.Pool, &cut); err != nil {
+		t.Fatal(err)
+	}
+	if cut == workflow {
+		t.Errorf("control: the outsider's cut leaves %q whole, so a cut name would pass this test", workflow)
 	}
 }
 
@@ -494,7 +515,20 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 	if _, err := delivery.GetSettings(ctx, requests.Pool); err != nil {
 		t.Fatalf("declared configured settings read: %v", err)
 	}
-	requireSettingsClosedToRequest(t, ctx, requests.Pool)
+	// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
+	if err := pgx.BeginFunc(ctx, requests.Pool, func(tx pgx.Tx) error {
+		requireClosedToRequest(t, ctx, tx, "delivery_settings")
+		return nil
+	}); err != nil {
+		t.Fatalf("read the settings table as a request: %v", err)
+	}
+	seedExec(t, f.database, "open the settings table", `alter table delivery_settings disable row level security`)
+	seedExec(t, f.database, "grant the settings table", `grant select on delivery_settings to dispatch_app`)
+	probe, _ := storetest.WithOwnRequestStatements(ctx)
+	var rows int
+	if err := requests.Pool.QueryRow(probe, `select count(*) from delivery_settings`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("with the settings table open a request reads %d rows (%v), want the one row that the refusal hid", rows, err)
+	}
 }
 
 func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t *testing.T) {
@@ -639,8 +673,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := deliveryViewContext(served.requestContext(deliveryPrivacyViewerContext(t, true, "CARDOPEN", "CARDHIDE")))
-	population, err := served.readPipelinePopulation(owner, rawSettings, at)
+	population, err := served.readPipelinePopulation(asServer(t.Context()), rawSettings, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,16 +714,26 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		after.StagingApplyJobName == nil || *after.StagingApplyJobName != *settings.StagingApplyJobName {
 		t.Fatalf("pipeline projection changed stored card configuration: %+v (%v)", after, err)
 	}
+	// Pull request 46 names the repository for CARDHIDE. A member outside CARDHIDE then reads the runs there only while a
+	// project they see holds the repository, and pull request 45's run only once its words are read.
+	seedExec(t, f.database, "let CARDOPEN hold the repository", `update projects set default_repo = $1 where key = 'CARDOPEN'`, settings.DeployRepo)
 	for _, pull := range []struct {
 		number      int
 		head, issue string
 	}{{45, "visible-check-head", visible}, {46, "hidden-check-head", hidden}} {
 		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: pull.head, HeadRef: "work", BaseRef: "main", State: "open",
+			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: pull.head, HeadRef: "work", BaseRef: "main", State: "merged",
 			IssueKey: &pull.issue, AttributionSource: "title_body", AttributionComplete: true, Title: pull.issue + ": check work",
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
+		Repo: settings.DeployRepo, Number: 45, Title: visible + ": check work", URL: "https://github.com/acme/widgets/pull/45",
+		Author: "octocat", CreatedAt: &started, MergedAt: new(started.Add(time.Hour)), IssueKey: &visible,
+		Attribution: &delivery.AttributionInputs{TitleKeys: []string{visible}, HeadRepo: &settings.DeployRepo},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	seedExec(t, f.database, "attribute the newest check runs", `
 		update delivery_runs set pr_number = case run_id when 1000 then 46 else 45 end
@@ -710,7 +753,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		}
 		if answer.PRChecks.Run.Total.N != wantCount || answer.PRChecks.Run.Total.Failure != wantCount ||
 			len(answer.PRChecks.FailingJobs) != 3 {
-			t.Fatalf("pipeline attributed population as %s = %+v, want %d failures in three raw job groups", login, answer.PRChecks, wantCount)
+			t.Fatalf("pipeline attributed population as %s counts %d runs, want %d failures in three raw job groups: %+v", login, answer.PRChecks.Run.Total.N, wantCount, answer.PRChecks)
 		}
 		for _, job := range answer.PRChecks.FailingJobs {
 			if job.Results != wantCount || job.Failures != wantCount || job.LastRunURL != wantURL {
@@ -721,7 +764,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 			t.Errorf("filtering an attributed PR-check run changed repository-only deploy timing: %+v", answer.ProductionApply)
 		}
 	}
-	unprojected, err := served.readPipelinePopulation(owner, rawSettings, at)
+	unprojected, err := served.readPipelinePopulation(asServer(t.Context()), rawSettings, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,8 +773,12 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 		t.Fatal(err)
 	}
 	for _, allowed := range []bool{false, true, false} {
-		projected, err := served.projectDeliveryCheckRuns(deliveryPrivacyViewerContext(t, allowed, "CARDOPEN", "CARDHIDE"),
-			settings.DeployRepo, unprojected.checks)
+		ctx, tx, viewer, err := served.beginItemRead(deliveryPrivacyViewerContext(t, allowed, "CARDOPEN", "CARDHIDE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		projected, err := served.projectDeliveryCheckRunsOn(ctx, tx, viewer, settings.DeployRepo, unprojected.checks)
+		tx.Rollback(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -751,6 +798,7 @@ func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t 
 	seedExec(t, f.database, "retarget the newest check run's pull request through its own title", `
 		update pull_request_heads set issue_key = $3, title = $3 || ': check work' where repo = $1 and number = $2`,
 		settings.DeployRepo, 46, visible)
+	f.settleClaims(t)
 	retargetedAt := at.Add(2 * time.Second)
 	retargetedView := livePipelineView(&retargetedAt)
 	for _, login := range []string{accessFull, accessRestricted, accessOwner, accessFull, accessRestricted} {
@@ -874,8 +922,7 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 		}
 	}
 	served := directServer(f.deps)
-	owner := deliveryViewContext(served.requestContext(deliveryPrivacyViewerContext(t, true, "JOBOPEN", "JOBHIDE")))
-	population, err := served.readDeliveryPopulation(owner, settings, at.Add(-12*time.Hour), at.Add(12*time.Hour), nil, true)
+	population, err := served.readDeliveryPopulation(asServer(t.Context()), settings, at.Add(-12*time.Hour), at.Add(12*time.Hour), nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -912,6 +959,8 @@ func TestDeliveryTimelineAndMeasuresMatchProductionBeforeProjectingJobNames(t *t
 	}
 }
 
+// A pull request whose own title names an issue of a private project is absent for a member outside it. A key that no
+// issue has claims nothing: its pull request stays, and the key leaves the title and what a search of it finds.
 func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T) {
 	requireRelationshipSnapshotDatabase(t)
 	t.Parallel()
@@ -928,51 +977,69 @@ func TestDeliveryTitleSelectionProjectsOnlyCallerLocalDisplayFields(t *testing.T
 	if _, err := delivery.PutSettings(t.Context(), f.database.Pool, settings, model.Actor{Kind: "user", ID: accessOwner}); err != nil {
 		t.Fatal(err)
 	}
+	const unissued = "QUERYHIDE-999"
+	unclaimed := "Visible " + unissued + " plain marker"
 	merged := at.Add(-time.Hour)
-	if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
-		Repo: settings.DeployRepo, Number: 45, HeadSHA: strings.Repeat("4", 40), HeadRef: "legion/" + visible,
-		BaseRef: "main", State: "merged", IssueKey: &visible, AttributionSource: "branch", AttributionComplete: true,
-		Title: title, URL: "https://github.com/acme/widgets/pull/45", EventAt: &merged,
-	}); err != nil {
-		t.Fatal(err)
+	for _, pull := range []struct {
+		number     int
+		title, key string
+	}{{45, title, hidden}, {46, unclaimed, unissued}} {
+		url := fmt.Sprintf("https://github.com/acme/widgets/pull/%d", pull.number)
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, nil, delivery.PullRequestHead{
+			Repo: settings.DeployRepo, Number: pull.number, HeadSHA: fmt.Sprintf("%040d", pull.number), HeadRef: "legion/" + visible,
+			BaseRef: "main", State: "merged", IssueKey: &visible, AttributionSource: "branch", AttributionComplete: true,
+			Title: pull.title, URL: url, EventAt: &merged,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
+			Repo: settings.DeployRepo, Number: pull.number, Title: pull.title, URL: url,
+			Author: "octocat", CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, IssueKey: &visible,
+			Attribution: &delivery.AttributionInputs{TitleKeys: []string{pull.key}, BranchKeys: []string{visible}, HeadRepo: &settings.DeployRepo},
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := delivery.UpsertPullRequest(t.Context(), f.database.Pool, delivery.DeliveryPullRequest{
-		Repo: settings.DeployRepo, Number: 45, Title: title, URL: "https://github.com/acme/widgets/pull/45",
-		Author: "octocat", CreatedAt: new(merged.Add(-time.Hour)), MergedAt: &merged, IssueKey: &visible,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, query := range []string{hidden, "plain", visible} {
-		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
-		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+query)
+	for _, search := range []struct {
+		query         string
+		member, owner map[string]string
+	}{
+		{query: hidden, owner: map[string]string{"acme/widgets#45": title}},
+		{query: unissued, owner: map[string]string{"acme/widgets#46": unclaimed}},
+		{
+			query: "plain", member: map[string]string{"acme/widgets#46": "Visible plain marker"},
+			owner: map[string]string{"acme/widgets#45": title, "acme/widgets#46": unclaimed},
+		},
+		{query: visible},
+	} {
+		timeline := timelineRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+search.query)
+		measures := measuresRange(at.Add(-12*time.Hour), at.Add(12*time.Hour), "q="+search.query)
 		for _, login := range []string{accessFull, accessOwner, accessFull, accessRestricted, accessOwner, accessRestricted} {
 			if login == accessRestricted {
 				assertRelationshipDeliveryViewRefusal(t, f.handler, timeline, login)
 				assertRelationshipDeliveryViewRefusal(t, f.handler, measures, login)
 				continue
 			}
+			want := search.member
+			if login == accessOwner {
+				want = search.owner
+			}
 			response := readRelationshipDeliveryView(t, f.handler, timeline, login)
 			body := decodeDeliveryPrivacyBody[deliveryTimelineWithMeasures](t, response)
-			count := 1
-			if query == hidden && login != accessOwner || query == visible {
-				count = 0
-			}
-			if len(body.PRs) != count || body.FacetCounts["repo"][settings.DeployRepo] != count {
-				t.Errorf("timeline q=%s as %s selected hidden raw title: prs=%+v facets=%v, want %d", query, login, body.PRs, body.FacetCounts, count)
-			}
-			if count == 1 && len(body.PRs) == 1 {
-				want := "Visible plain marker"
-				if login == accessOwner {
-					want = title
+			titles := map[string]string{}
+			for _, pr := range body.PRs {
+				titles[pr.ID] = pr.Title
+				if pr.IssueTitle == nil || *pr.IssueTitle != title || body.IssueTitles[visible] != title {
+					t.Errorf("timeline q=%s as %s gives %s the issue title %q beside %v, want the typed %q", search.query, login, pr.ID, deref(pr.IssueTitle), body.IssueTitles, title)
 				}
-				if body.PRs[0].Title != want || body.PRs[0].IssueTitle == nil || *body.PRs[0].IssueTitle != title || body.IssueTitles[visible] != title {
-					t.Errorf("selected display title = %+v map=%v, want the pull request's %q and the issue's typed %q", body.PRs[0], body.IssueTitles, want, title)
-				}
+			}
+			if !maps.Equal(titles, want) || body.FacetCounts["repo"][settings.DeployRepo] != len(want) {
+				t.Errorf("timeline q=%s as %s shows the titles %v with the facets %v, want %v", search.query, login, titles, body.FacetCounts, want)
 			}
 			measured := readRelationshipDeliveryView(t, f.handler, measures, login)
 			spread := decodeDeliveryPrivacyBody[deliveryMeasuresResponse](t, measured).Measures.LeadTime.OpenedToMerge
-			if count == 0 && spread.MedianMinutes != nil || count == 1 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
-				t.Errorf("measures q=%s as %s matched hidden raw title: %+v, want count %d", query, login, spread, count)
+			if len(want) == 0 && spread.MedianMinutes != nil || len(want) > 0 && (spread.MedianMinutes == nil || *spread.MedianMinutes != 60) {
+				t.Errorf("measures q=%s as %s = %+v, want those of %d pull requests", search.query, login, spread, len(want))
 			}
 		}
 	}

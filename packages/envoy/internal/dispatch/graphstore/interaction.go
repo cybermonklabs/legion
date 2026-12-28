@@ -36,6 +36,12 @@ const (
 // SourceGoingRequests identifies a short answer, whose one-hour sweep leaves other sources alone.
 const SourceGoingRequests = "going_requests"
 
+// RunProjectSQL is the project that a going_requests row's node states: the row's own, but none
+// where the row's stored keys put it in no project or in another. Such a name is of a project that
+// does not exist or that the run's asker does not see, and a node that states it would give the run
+// to a project made later.
+const RunProjectSQL = `case when project_key = project or (project_key is null and owner is null) then project else '' end`
+
 // InteractionSourceAgentRun identifies a command-bar run, with one node per going_runs row.
 const InteractionSourceAgentRun = "going_runs"
 
@@ -65,13 +71,6 @@ var RowlessRunSQL = `n.kind = '` + KindInteraction + `' and n.state <> '` + Stat
 // interactionFrames). Where run is null, no row answers it, and the test is true.
 func RunRowGoneSQL(run string) string {
 	return `not exists (select 1 from going_requests r where r.id = ` + run + `)`
-}
-
-// RunProjectConfirmedSQL is true of the going_requests row whose columns carry the prefix run (`r.`, or nothing) where its
-// key confirms the project it names, or where no fill has reached its keys. Any other name is of a project that does not
-// exist or that its asker does not see, and a node that names it would give the run to a project made later.
-func RunProjectConfirmedSQL(run string) string {
-	return run + `project_key = ` + run + `project or (` + run + `project_key is null and ` + run + `owner is null)`
 }
 
 // Interaction is one run of the command bar as the store holds it: ID, the run's own uuid in the
@@ -358,10 +357,7 @@ func WriteRun(ctx context.Context, tx pgx.Tx, id string) (RunWritten, error) {
 	var run Interaction
 	var author []byte
 	err := tx.QueryRow(ctx, `
-		select id::text, author,
-		       case when `+RunProjectConfirmedSQL("")+`
-		            then project else '' end,
-		       words, created_at, ends_at
+		select id::text, author, `+RunProjectSQL+`, words, created_at, ends_at
 		from going_requests
 		where id = $1::uuid
 		for no key update

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,7 +26,7 @@ func TestCILaneEvidenceReadsHiddenCoversAndHoldsInTheRequestSnapshot(t *testing.
 		values (1, $1, $2, now(), 'check_run', 'hidden-hold')`, testRepo, sha); err != nil {
 		t.Fatal(err)
 	}
-	hideCIEvidenceRows(t, pool, "ci_lane_covers", "ci_lane_head_holds")
+	hideCIEvidenceRows(t, pool, "ci_lane_head_holds")
 	request := storetest.Request(t, database).Pool
 	viewer := store.WithViewer(ctx, store.Viewer{Open: true})
 	ctx = store.WithOwnerRules(viewer, t.Name(), []store.OwnerRule{store.OwnerReadsCILaneEvidence})
@@ -75,7 +76,6 @@ func TestCIReceiptGapsReadOnlyTheRequestedHeadAndKeepCoverageRules(t *testing.T)
 			('another/repo', 1, $2, 'check_run', 2, 'another-repo', 0, 'other-repo', $3, 10, now())`, testRepo, sha, testEpoch, headSHA(10023)); err != nil {
 		t.Fatal(err)
 	}
-	hideCIEvidenceRows(t, pool, "ci_receipt_debts", "ci_lane_covers")
 	request := storetest.Request(t, database).Pool
 	viewer := store.WithViewer(ctx, store.Viewer{Open: true})
 	ctx = store.WithOwnerRules(viewer, t.Name(), []store.OwnerRule{store.OwnerReadsCIReceiptGaps})
@@ -92,9 +92,8 @@ func TestCIReceiptGapsReadOnlyTheRequestedHeadAndKeepCoverageRules(t *testing.T)
 		if !slices.Equal(head.Missing, expected) {
 			t.Fatalf("receipt gaps = %+v; want %+v", head.Missing, expected)
 		}
-		var raw int
-		if err := request.QueryRow(ctx, `select count(*) from ci_receipt_uncovered`).Scan(&raw); err != nil || raw != 0 {
-			t.Fatalf("raw uncovered receipts=%d, %v; want none", raw, err)
+		if _, err := request.Exec(ctx, `select from ci_receipt_uncovered`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Fatalf("a raw read of the uncovered receipts answers %v; want SQLSTATE 42501", err)
 		}
 	}
 	assertGaps(true)
@@ -138,7 +137,7 @@ func TestCIRecordOwnerEvidenceDoesNotElevateItsContent(t *testing.T) {
 	activatedLongAgo(t, pool)
 	sha := headSHA(10022)
 	statusAt(t, pool, sha, "ci/private", 10022, time.Now(), 1)
-	hideCIEvidenceRows(t, pool, "ci_commit_statuses", "ci_lane_covers", "ci_lane_head_holds", "ci_receipt_debts")
+	hideCIEvidenceRows(t, pool, "ci_commit_statuses", "ci_lane_head_holds")
 	request := storetest.Request(t, database).Pool
 	ctx = store.WithOwnerRules(store.WithViewer(ctx, store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
 		store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps,

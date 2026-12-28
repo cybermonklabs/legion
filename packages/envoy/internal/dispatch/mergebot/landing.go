@@ -160,9 +160,13 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
+		named := make([]int, len(unit))
+		for i, m := range unit {
+			named[i] = m.Number
+		}
 		for i, m := range unit {
 			if pulls[i].Merged {
-				return unitStopped, "", nil, l.failFor(ctx, m, reason)
+				return unitStopped, "", nil, l.failFor(ctx, m, reason, slices.DeleteFunc(named, func(number int) bool { return number == m.Number }))
 			}
 		}
 	}
@@ -285,7 +289,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	top := unit[len(unit)-1]
 	stack := len(unit) > 1 || prs[top.Number].Stack != nil
 	if stack && !l.b.Stacks[l.s.Repo] {
-		return false, "", l.failFor(ctx, unit[0], fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo))
+		return false, "", l.failFor(ctx, unit[0], fmt.Sprintf("%s: the stack route of %s is not proven", LeftOutStackNotProven, l.s.Repo), []int{})
 	}
 	for i, m := range unit {
 		base := seen.snapshot.DefaultBranch
@@ -293,7 +297,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			base = prs[unit[i-1].Number].HeadRef
 		}
 		if pull := pulls[i]; pull.Closed || pull.Merged || pull.Head != m.Head || (pull.Base != "" && pull.Base != base) {
-			return false, "", l.failFor(ctx, m, "member head, state or base changed")
+			return false, "", l.failFor(ctx, m, "member head, state or base changed", []int{})
 		}
 	}
 	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
@@ -308,7 +312,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 					wait = true
 					continue
 				}
-				return false, "", l.failFor(ctx, m, err.Error())
+				named := []int{}
+				if errors.Unwrap(err) != nil {
+					// The words of a failed read can name any pull request.
+					named = nil
+				}
+				return false, "", l.failFor(ctx, m, err.Error(), named)
 			}
 		}
 		if wait {
@@ -684,9 +693,12 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	return l.rollback(ctx, found.waiting, reason)
 }
 
-func (l *landing) failFor(ctx context.Context, member Member, reason string) error {
+// failFor fails the landing for member. named is each other pull request that reason may name, and nil where that is
+// not known.
+func (l *landing) failFor(ctx context.Context, member Member, reason string, named []int) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason)
+	left.Named = named
 	if left.IssueKey == "" {
 		left.IssueKey = l.b.issueKeyOf(l.s.Repo, member.Number)
 	}
