@@ -41,7 +41,10 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		return item, json.Unmarshal(payload, &item.event.Payload)
+		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
+			return nil, err
+		}
+		return item, nil
 	})
 }
 
