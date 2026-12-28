@@ -9,7 +9,7 @@
 LEGION_E2E_IMAGE=<worker image@sha256> bash scripts/e2e/controller-sweep-kind.sh     # → "controller sweep kind e2e: PASS in <n>s", exit 0
 ```
 
-Runs on an amd64 (x86_64) Linux host only, with the tools `burstable-kind.sh` needs;
+Runs on an amd64 (x86_64) Linux host only, with `jq` and the tools `burstable-kind.sh` needs;
 its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-controller-sweep-<pid>`, deleted on any exit with the Postgres container the run starts beside it on the kind network.
 
 | check | what it holds |
