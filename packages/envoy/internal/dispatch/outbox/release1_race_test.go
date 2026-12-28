@@ -717,3 +717,76 @@ func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
 		t.Errorf("the first message's intent reads %+v, want it pending with no try counted", left)
 	}
 }
+
+func TestACopyBehindTheMentionALaterReleaseTookIsDueAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		prepare func(t *testing.T, rig *relayRig, comment string, intent model.DeliveryIntent)
+	}{
+		{"the relay reads the comment", func(*testing.T, *relayRig, string, model.DeliveryIntent) {}},
+		{"no build reads the comment and the mention is past its day", func(t *testing.T, rig *relayRig, comment string, intent model.DeliveryIntent) {
+			execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
+			ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+			db := rig.database
+			claimIssue(t, db, relayIssue, model.Actor{Kind: "session", ID: laterRaced})
+			comment := rig.mention(t, "Please look.", nil, "session:"+laterRaced)
+			intent := requireCommittedIntents(t, db, comment, 1)[0]
+			created := eventOfPost(t, db, "comment.created", comment)
+			row.prepare(t, rig, comment, intent)
+			deps, failures := countingRefusals(rig.deps(t))
+			relay := deps.Intents
+			deps.Intents = func(ctx context.Context, relayed model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+				laterExec(t, db, "the later release's message intent, which takes the mention's attempt", `
+					insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+					                              dedupe_id, claimed_at)
+					select 'message', post_id, target, attempt, event_owner, addressee, 'direct', delivery, dedupe_id, claimed_at
+					from delivery_intents where id = $1
+				`, intent.ID)
+				return relay(ctx, relayed, turn, fence)
+			}
+			outbox := holding(t, deps)
+			scan := func() batchResult {
+				t.Helper()
+				result, err := scanBatch(testwait.Context(t), outbox.deps, unfenced{}, outbox.instance)
+				if err != nil {
+					t.Fatalf("scan a batch: %v", err)
+				}
+				return result
+			}
+			copies := func() int { return countOfCopies(rig.listener.lanes.of(laterRaced), envelopeKey(created)) }
+
+			if first := scan(); first.blocked || first.natsLost {
+				t.Errorf("the batch reads %+v, want neither blocked nor NATS lost: nothing it sent failed", first)
+			}
+			event := readEventRow(t, db, created)
+			if event.publishedAt != nil || event.attempts != 0 || event.nextAttempt == nil {
+				t.Errorf("the event has published_at %v, attempt_count %d and next_attempt_at %v, want it unpublished, with no attempt counted and due again",
+					event.publishedAt, event.attempts, event.nextAttempt)
+			}
+			if sends, copied := rig.listener.allSends(), copies(); len(sends) != 0 || copied != 0 {
+				t.Errorf("the batch sent %v and %d copies, want neither", sends, copied)
+			}
+			response := httptest.NewRecorder()
+			failures.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if body := response.Body.String(); strings.Contains(body, "envoy_dispatch_outbox_publish_failures_total{") {
+				t.Errorf("/metrics body = %q, want no publish failure counted", body)
+			}
+
+			dueNow(t, db, created)
+			scan()
+
+			if sends, copied := rig.listener.allSends(), copies(); len(sends) != 0 || copied != 1 {
+				t.Errorf("after the next batch the listener took %v and the session has %d copies, want no send of the mention and one copy", sends, copied)
+			}
+			if publishedAt(t, db, created) == nil {
+				t.Error("the event is not published once its copy went out")
+			}
+		})
+	}
+}

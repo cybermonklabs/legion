@@ -332,8 +332,8 @@ func intentNamesSQL(kinds, post, target, attempt string) string {
 // neither intent of the pair.
 //
 // An intent this is true of still makes its event one with intents. The publisher adds no relay
-// destination for it (internal/dispatch/outbox, selectEventDestinations), and no copy of its event
-// waits on its attempt or ends for it (MentionLeftToLaterReleaseSQL).
+// destination for it (internal/dispatch/outbox, selectEventDestinations), and while its attempt is
+// pending no copy of its event waits on it or ends for it (MentionLeftToLaterReleaseSQL).
 func LaterReleaseIntentSQL(row string) string {
 	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
 			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))
@@ -357,12 +357,12 @@ func LaterReleaseMessageAttemptSQL(row string) string {
 		`(select later_message.target from messages later_message where later_message.id = `+row+`.message_id)`, row+`.attempt`)
 }
 
-// LaterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
+// laterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
 // later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), except
 // a mirror of a message attempt this build owns, or an attempt that both kinds of intent name.
 // A message attempt with no comment intent stays this build's before and after adoption. Such an
 // attempt can still fail, so it decides no copy of its comment (MentionLeftToLaterReleaseSQL).
-func LaterReleaseSendsAloneSQL(row string) string {
+func laterReleaseSendsAloneSQL(row string) string {
 	return `(` + row + `.state = 'pending' and ((` + LaterReleasePostSQL(row+`.comment_id`) + `
 		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
 			and exists (select 1 from messages base_message
@@ -375,12 +375,12 @@ func LaterReleaseSendsAloneSQL(row string) string {
 
 // MentionLeftToLaterReleaseSQL is true of the pending comment_deliveries row named row that this
 // build sends nothing for until the later release settles an attempt: one only that release sends
-// (LaterReleaseSendsAloneSQL), or one that waits behind such a newer attempt of its mention. The
+// (laterReleaseSendsAloneSQL), or one that waits behind such a newer attempt of its mention. The
 // outbox leaves it out of each read that decides a copy, so the copy goes out as if the attempt
 // were not there, and its session can be shown the comment twice.
 func MentionLeftToLaterReleaseSQL(row string) string {
-	return `(` + row + `.state = 'pending' and (` + LaterReleaseSendsAloneSQL(row) + `
-		or ` + mentionLaterAttemptSQL(row, LaterReleaseSendsAloneSQL("later")) + `))`
+	return `(` + row + `.state = 'pending' and (` + laterReleaseSendsAloneSQL(row) + `
+		or ` + mentionLaterAttemptSQL(row, laterReleaseSendsAloneSQL("later")) + `))`
 }
 
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was

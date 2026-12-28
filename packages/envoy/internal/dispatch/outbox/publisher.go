@@ -897,7 +897,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 			}
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
-			blockers = append(blockers, blocker{event: send.heldBy})
+			// A send that another send of this event holds back adds no blocker: that one is waiting or
+			// failed, which settles the event, and the event's own outcome is not written yet.
+			if send.heldBy != event {
+				blockers = append(blockers, blocker{event: send.heldBy})
+			}
 		case skipped:
 			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
 			// to that session (D4, decidePostIntentCopy). The subject goes into neither

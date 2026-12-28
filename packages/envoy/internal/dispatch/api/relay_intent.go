@@ -50,6 +50,9 @@ func (s *server) relayIntent(
 		failure = earlier + "; " + failure
 	}
 	outcome, settleErr := s.endUnreadableIntent(ctx, intent, failure, fence)
+	if settleErr == nil && outcome.LeftToLaterRelease {
+		return outcome, nil
+	}
 	if settleErr != nil || !outcome.Settled {
 		return model.IntentOutcome{}, errors.Join(err, settleErr)
 	}
@@ -344,6 +347,8 @@ func (s *server) settleRelayIntent(
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
 }
 
+var errLeftToLaterRelease = errors.New("a later release sends this attempt")
+
 func (s *server) endUnreadableIntent(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
 ) (model.IntentOutcome, error) {
@@ -354,6 +359,8 @@ func (s *server) endUnreadableIntent(
 	defer func() { _ = tx.Rollback(ctx) }()
 	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
 	switch {
+	case errors.Is(err, errLeftToLaterRelease):
+		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case errors.Is(err, pgx.ErrNoRows):
 		state, lastError = model.DeliveryStateFailed, &failure
 	case err != nil:

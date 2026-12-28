@@ -51,38 +51,10 @@ func decidePostIntentCopy(
 	if len(named) == 0 {
 		return false, "", nil
 	}
-	var attempts []intentCopyAttempt
-	if err := deps.lanes.statement(func() error {
-		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target,
-			       coalesce(m.delivery, d.delivery),
-			       d.attempt,
-			       i.dedupe_id,
-			       `+intentAttemptStateSQL+`,
-			       d.session_id is null and d.target like 'role:%',
-			       `+model.MentionAbandonedSQL("d")+`,
-			       `+ofEventSQL("$4")+`,
-			       `+model.MentionAttemptStandsSQL("d")+`
-			from comment_deliveries d
-			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
-			left join `+attemptIntentSQL+`
-			where d.comment_id = $1
-			  and d.target = any($3)
-			  and (`+model.MentionSessionSQL("d")+` = $2
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, named, ` and (`+model.MentionSessionSQL("d")+` = $4
 			       or (d.session_id is null and d.target like 'role:%'
-			           and d.state not in `+model.DeliveryTakenStatesSQL+`))
-			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
-			order by d.target, d.attempt desc
-		`, commentID, sessionID, named, eventID)
-		if qErr != nil {
-			return qErr
-		}
-		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
-			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned, &read.ofEvent, &read.stands)
-		})
-		return qErr
-	}); err != nil {
+			           and d.state not in `+model.DeliveryTakenStatesSQL+`))`, sessionID)
+	if err != nil {
 		return false, "", err
 	}
 	seenNewest, seenOfEvent := map[string]bool{}, map[string]bool{}
@@ -147,19 +119,50 @@ func ofEventSQL(param string) string { return `coalesce(i.event_id = ` + param +
 const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
 			  and i.target = d.target and i.attempt = d.attempt`
 
+// readCopyAttempts reads the attempts of comment commentID's mentions of targets that decide a copy
+// of event eventID, each target's newest first, less each one that waits for the later release
+// (model.MentionLeftToLaterReleaseSQL). filter is a further condition on the row d, over args from
+// $4 on.
+func readCopyAttempts(
+	ctx context.Context, deps Deps, commentID string, eventID int64, targets []string, filter string, args ...any,
+) (attempts []intentCopyAttempt, err error) {
+	err = deps.lanes.statement(func() error {
+		rows, err := deps.Store.Pool.Query(ctx, `
+			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id,
+			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`
+			from comment_deliveries d
+			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
+			left join `+attemptIntentSQL+`
+			where d.comment_id = $1 and d.target = any($2)
+			  and not `+model.MentionLeftToLaterReleaseSQL("d")+filter+`
+			order by d.target, d.attempt desc
+		`, append([]any{commentID, targets, eventID}, args...)...)
+		if err != nil {
+			return err
+		}
+		attempts, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
+			var read intentCopyAttempt
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID,
+				&read.abandoned, &read.ofEvent, &read.stands)
+		})
+		return err
+	})
+	return attempts, err
+}
+
 // intentCopyAttempt is one comment_deliveries row the copy decision read: its mention's attempt
-// and the key its sends go under (mentionAttempt), the attempt's state, whether it is an attempt
-// of a role target that names no session yet, whether it reads abandoned
+// and the key its sends go under (mentionAttempt), the attempt's state, the session it names, nil
+// where it names none yet, whether it reads abandoned
 // (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve,
 // whether it is of the copy's event (ofEventSQL), and whether no later attempt stands in its place
 // (model.MentionAttemptStandsSQL).
 type intentCopyAttempt struct {
 	mentionAttempt
-	state        string
-	unpinnedRole bool
-	abandoned    bool
-	ofEvent      bool
-	stands       bool
+	state     string
+	sessionID *string
+	abandoned bool
+	ofEvent   bool
+	stands    bool
 }
 
 // intentCopyTargets are the targets among targets whose attempts can name sessionID: the
@@ -204,7 +207,7 @@ func copyWaitsForIntentAttempt(
 	if !read.stands || (read.attempt == 1 && !read.ofEvent) {
 		return false
 	}
-	if !read.unpinnedRole {
+	if read.sessionID != nil || !strings.HasPrefix(read.target, "role:") {
 		return true
 	}
 	resolved, err := resolveRole(ctx, deps, strings.TrimPrefix(read.target, "role:"))
@@ -276,33 +279,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 func decideKeptIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role string, targets []string,
 ) (skip bool, settledKeys map[string]string, err error) {
-	type keptCopyAttempt struct {
-		mentionAttempt
-		state     string
-		sessionID *string
-		ofEvent   bool
-	}
-	var attempts []keptCopyAttempt
-	if err := deps.lanes.statement(func() error {
-		rows, qErr := deps.Store.Pool.Query(ctx, `
-			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, d.session_id,
-			       `+ofEventSQL("$3")+`
-			from comment_deliveries d
-			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
-			left join `+attemptIntentSQL+`
-			where d.comment_id = $1 and d.target = any($2)
-			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
-			order by d.target, d.attempt desc
-		`, commentID, targets, eventID)
-		if qErr != nil {
-			return qErr
-		}
-		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptCopyAttempt, error) {
-			var read keptCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.sessionID, &read.ofEvent)
-		})
-		return qErr
-	}); err != nil {
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, targets, "")
+	if err != nil {
 		return false, nil, err
 	}
 	settledKeys = map[string]string{}

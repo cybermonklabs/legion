@@ -252,7 +252,7 @@ func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure str
 		return "", nil, err
 	}
 	if laterRelease {
-		return model.DeliveryStatePending, nil, nil
+		return "", nil, errLeftToLaterRelease
 	}
 	err = tx.QueryRow(ctx, `
 		with ended as (

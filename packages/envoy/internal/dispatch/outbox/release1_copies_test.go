@@ -291,7 +291,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 				`, post, target, relayIssue, model.MessageIdempotencyKey(post, "steer"))
 			}
 			var laterOnly bool
-			if err := db.Pool.QueryRow(ctx, `select `+model.LaterReleaseSendsAloneSQL("d")+` from comment_deliveries d where comment_id = $1 and target = $2`, post, target).Scan(&laterOnly); err != nil {
+			if err := db.Pool.QueryRow(ctx, `select `+model.MentionLeftToLaterReleaseSQL("d")+` from comment_deliveries d where comment_id = $1 and target = $2`, post, target).Scan(&laterOnly); err != nil {
 				t.Fatal(err)
 			}
 			if laterOnly {

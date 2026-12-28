@@ -187,9 +187,9 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // IntentOutcome is what one relay of one delivery intent ended in: the intent's state when the
 // relay settled it (Settled true, State one of the settled Intent* constants), or a retryable
 // failure (Retry true, Error the last error text) that the outbox backs the intent off for and
-// tries again. When Settled and Retry are both false, the intent is waiting on another sender
-// (for example, an attempt another sender claimed after a lapse) and left pending without
-// counting a failure.
+// tries again. When Settled and Retry are both false, the intent is left pending without counting a
+// failure: another sender holds its attempt, such as one that claimed it after a lapse, or a later
+// release took the attempt (LeftToLaterRelease).
 type IntentOutcome struct {
 	Settled bool
 	State   string
