@@ -14,7 +14,6 @@ WEB_WIDE_READS = {
 WEB_READS = WEB_WIDE_READS | {
     "../design/checks/classes-in-build-css.ts": [],
     "../design/checks/design-rules.ts": ["../design/checks/rules/"],
-    "../design/checks/font-hash.ts": [],
     "../design/checks/raw-color-pattern.ts": [],
     "../proof-editor/src/lib.css": ["../proof-editor/src/nesting-room.css", "../proof-editor/src/outliner.css"],
     "../test-fixtures/src/deadline.ts": [],
@@ -70,7 +69,6 @@ WEB_READS = WEB_WIDE_READS | {
 WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../design/checks/classes-in-build-css.ts",
     "../design/checks/design-rules.ts",
-    "../design/checks/font-hash.ts",
     "../design/checks/raw-color-pattern.ts",
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
