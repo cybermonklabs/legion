@@ -1,0 +1,249 @@
+package markstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// ErrNoStore is wrapped by the error of an act that needs the identity of the store of marks, where the
+// owner has no reader there or its reader carries none. Nobody could tell a loss of a mark that is set then.
+var ErrNoStore = errors.New("the owner's reader does not name the store of marks")
+
+const readerBatch = 256
+
+// Owner is one owner's side of the marks: its own keys in the store of marks, and the answers of fan-out and
+// the role service to them. It keeps nothing of what it finds, so any number of processes of the owner and
+// of goroutines may use one beside the other. marks.Agent judges each Look.
+type Owner struct {
+	name   string
+	conn   *nats.Conn
+	js     jetstream.JetStream
+	endTTL time.Duration
+}
+
+// Look is what the owner found under Key.
+type Look struct {
+	Key native.MarkKeyName
+	marks.Found
+
+	connection connection
+}
+
+// NewOwner returns the side of owner over conn, which must send nothing again after a reconnect
+// (nats.ReconnectBufSize(-1)): a write belongs to the connection on which its condition was read.
+func NewOwner(conn *nats.Conn, owner string) (*Owner, error) {
+	if err := sendsOnce(conn); err != nil {
+		return nil, err
+	}
+	if _, err := native.CompleteKey(owner); err != nil {
+		return nil, fmt.Errorf("markstore: %w", err)
+	}
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return nil, fmt.Errorf("markstore: %w", err)
+	}
+	return &Owner{name: owner, conn: conn, js: js, endTTL: native.MarkEndedTTL}, nil
+}
+
+// Store returns the identity of the store of marks, which the owner's reader there carries. An owner asks for
+// it before each pass, and compares it with the one in its record.
+func (o *Owner) Store(ctx context.Context) (string, error) {
+	op := "read the identity of the store of marks for " + o.name
+	reader, err := o.reader(ctx, native.MarksBucket)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		return "", &Refused{Op: op, Err: fmt.Errorf("%w: %w", ErrNoStore, err)}
+	}
+	if err != nil {
+		return "", &Outage{Op: op, Err: err}
+	}
+	store := reader.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
+	if store == "" {
+		return "", &Refused{Op: op, Err: ErrNoStore}
+	}
+	return store, nil
+}
+
+// Look asks for one key: the mark of session, the answer of fan-out or of the role service to it, or, with an
+// empty session, the owner's complete key. kind is the key's MarkKind. Any server that holds the store can
+// answer, also with an older value, and it answers with nothing for a value that it cannot read. A look that
+// nobody answers is an Outage.
+func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
+	op := fmt.Sprintf("look at the %s key of %s under %s", kind, session, o.name)
+	bucket, key, err := o.key(kind, session)
+	if err != nil {
+		return Look{}, &Refused{Op: op, Err: err}
+	}
+	look := Look{Key: native.MarkKeyName{Kind: kind, Owner: o.name, Session: session}, connection: connectionOf(o.conn)}
+	stored, err := bus.DirectValue(ctx, bus.JetStreamAPI{Requests: o.conn}, "KV_"+bucket, "$KV."+bucket+"."+key)
+	if err != nil {
+		return Look{}, &Outage{Op: op, Err: err}
+	}
+	look.Found = marks.Found{Data: stored.Data, Revision: stored.Seq}
+	return look, nil
+}
+
+// Changes waits for what the owner's reader brings next in the store that holds the keys of kind, and returns
+// nothing where wait passes first. It makes a wake fast, and no more: a value can come late, go to another
+// process of the owner, or stay behind one that the server cannot read. So what it does not bring says
+// nothing, and the owner looks at the keys of each agent that does not run in each of its passes.
+func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([]Look, error) {
+	op := fmt.Sprintf("read the changes of the %s keys under %s", kind, o.name)
+	bucket, err := bucketOf(kind)
+	if err != nil {
+		return nil, &Refused{Op: op, Err: err}
+	}
+	at := connectionOf(o.conn)
+	reader, err := o.reader(ctx, bucket)
+	if err != nil {
+		return nil, &Outage{Op: op, Err: err}
+	}
+	waiting, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	batch, err := reader.Fetch(1, jetstream.FetchContext(waiting))
+	if err != nil {
+		return nil, &Outage{Op: op, Err: err}
+	}
+	looks, err := looksOf(batch, bucket, at)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = nil
+	}
+	if err == nil && len(looks) > 0 {
+		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
+			var more []Look
+			more, err = looksOf(batch, bucket, at)
+			looks = append(looks, more...)
+		}
+	}
+	if err != nil {
+		return looks, &Outage{Op: op, Err: err}
+	}
+	return looks, nil
+}
+
+// Restart sets the owner's reader in the store of marks back to the first number, so that Changes brings every
+// key again. An owner calls it in each pass: so it finds a mark that its record does not expect, as one that
+// an old process wrote late.
+func (o *Owner) Restart(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	if _, err := o.js.ResetConsumerToSequence(ctx, stream, topology.OwnerReaderName(o.name), 1); err != nil {
+		return &Outage{Op: "set back the reader of " + o.name, Err: err}
+	}
+	return nil
+}
+
+// Set writes mark over what at found, and returns its number. store is what Store answered: without it the
+// owner sets no mark (ErrNoStore).
+func (o *Owner) Set(ctx context.Context, store string, at Look, mark native.Mark) (uint64, error) {
+	op := "set the mark of " + at.Key.Session + " under " + o.name
+	if store == "" {
+		return 0, &Refused{Op: op, Err: ErrNoStore}
+	}
+	return o.put(ctx, op, at, mark)
+}
+
+// End ends the mark that at found, as Store.End does. The owner looks at the key first, then reads its own
+// record, and then ends the mark on what the look found.
+func (o *Owner) End(ctx context.Context, at Look, reason string, when time.Time) (uint64, error) {
+	op := "end the mark of " + at.Key.Session + " under " + o.name
+	standing, mark := marks.Judge(nil, o.name, "", nil, at.Data)
+	ended, err := endOf(standing, mark, reason, when)
+	if err != nil {
+		return 0, &Refused{Op: op, Err: err}
+	}
+	return o.put(ctx, op, at, ended)
+}
+
+// SetComplete writes over what at found that every mark of the owner is right in store.
+func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64, error) {
+	op := "write the complete key of " + o.name
+	if store == "" {
+		return 0, &Refused{Op: op, Err: ErrNoStore}
+	}
+	write, err := completeWrite(o.conn, o.name, store)
+	if err != nil {
+		return 0, &Refused{Op: op, Err: err}
+	}
+	return o.write(ctx, op, at, native.MarkKindComplete, write)
+}
+
+func (o *Owner) put(ctx context.Context, op string, at Look, mark native.Mark) (uint64, error) {
+	write, err := markWrite(o.conn, o.name, at.Key.Session, mark, o.endTTL)
+	if err != nil {
+		return 0, &Refused{Op: op, Err: err}
+	}
+	return o.write(ctx, op, at, native.MarkKindMark, write)
+}
+
+func (o *Owner) write(ctx context.Context, op string, at Look, kind string, write publish) (uint64, error) {
+	if at.Key.Kind != kind || at.Key.Owner != o.name {
+		return 0, &Refused{Op: op, Err: fmt.Errorf("the look was at the %s key of %s", at.Key.Kind, at.Key.Owner)}
+	}
+	return written(op, o.conn, at.connection, func() (uint64, error) { return write(ctx, at.Revision) })
+}
+
+func (o *Owner) reader(ctx context.Context, bucket string) (jetstream.Consumer, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	return o.js.Consumer(ctx, "KV_"+bucket, topology.OwnerReaderName(o.name))
+}
+
+func bucketOf(kind string) (string, error) {
+	switch kind {
+	case native.MarkKindMark, native.MarkKindComplete:
+		return native.MarksBucket, nil
+	case native.MarkKindMail:
+		return native.FanoutBucket, nil
+	case native.MarkKindRoles:
+		return topology.RoleAnswersBucket, nil
+	default:
+		return "", fmt.Errorf("an owner reads no key of the kind %q", kind)
+	}
+}
+
+func (o *Owner) key(kind, session string) (bucket, key string, err error) {
+	if bucket, err = bucketOf(kind); err != nil {
+		return "", "", err
+	}
+	switch kind {
+	case native.MarkKindComplete:
+		key, err = native.CompleteKey(o.name)
+	case native.MarkKindMark:
+		key, err = native.MarkKey(o.name, session)
+	case native.MarkKindMail:
+		key, err = native.MailKey(o.name, session)
+	case native.MarkKindRoles:
+		key, err = native.RolesKey(o.name, session)
+	}
+	return bucket, key, err
+}
+
+func looksOf(batch jetstream.MessageBatch, bucket string, at connection) (looks []Look, err error) {
+	for msg := range batch.Messages() {
+		key, ok := native.ParseMarkKey(strings.TrimPrefix(msg.Subject(), "$KV."+bucket+"."))
+		if !ok {
+			continue
+		}
+		meta, err := msg.Metadata()
+		if err != nil {
+			return looks, err
+		}
+		look := Look{Key: key, Found: marks.Found{Revision: meta.Sequence.Stream}, connection: at}
+		if !bus.IsKeyMarker(msg.Headers()) {
+			look.Data = append([]byte{}, msg.Data()...)
+		}
+		looks = append(looks, look)
+	}
+	return looks, batch.Error()
+}

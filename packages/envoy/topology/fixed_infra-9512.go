@@ -13,7 +13,8 @@ import (
 // owner's complete.<owner>.
 const SessionMarksBucket = native.MarksBucket
 
-const roleAnswersBucket = "envoy_role_succession"
+// RoleAnswersBucket is the role service's store, which holds its answers to the marks.
+const RoleAnswersBucket = "envoy_role_succession"
 
 // SessionMarksMaxKeys is the most mark keys at once: ten times today's live sessions with a mark that
 // stands, and as many ends, which stay for native.MarkEndedTTL.
@@ -99,6 +100,6 @@ func OwnerReaders(identity, owner string) ([]OwnerReader, error) {
 		reader(SessionMarksBucket, map[string]string{consumernames.StreamIdentityMetadataKey: identity},
 			native.MarkKindMark+"."+owner+".*", native.MarkKindComplete+"."+owner),
 		reader(native.FanoutBucket, nil, native.MarkKindMail+"."+owner+".*"),
-		reader(roleAnswersBucket, nil, native.MarkKindRoles+"."+owner+".*"),
+		reader(RoleAnswersBucket, nil, native.MarkKindRoles+"."+owner+".*"),
 	}, nil
 }

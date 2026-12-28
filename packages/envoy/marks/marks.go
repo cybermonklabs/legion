@@ -70,11 +70,18 @@ func Judge(owners Owners, owner, store string, complete, mark []byte) (Standing,
 		}
 	}
 	if owners.Has(owner) {
-		if c, err := native.DecodeComplete(complete); err != nil || c.Store != store {
+		if !IsCompleteIn(store, complete) {
 			return Unknown, native.Mark{}
 		}
 	}
 	return Absent, native.Mark{}
+}
+
+// IsCompleteIn reports whether complete, the stored value or nil, says that the owner has put its marks
+// right in the store with this identity.
+func IsCompleteIn(store string, complete []byte) bool {
+	c, err := native.DecodeComplete(complete)
+	return err == nil && c.Store == store
 }
 
 // Copy names one copy: its number, and the identity of the mailbox that numbers it. The zero Copy is
