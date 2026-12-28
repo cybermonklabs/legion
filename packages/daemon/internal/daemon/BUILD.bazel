@@ -1,6 +1,7 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:vet_internal.bzl", "vet_findings")  # keep
 load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
@@ -456,4 +457,25 @@ filegroup(
         "rig_launch_test.go",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+# The test files that no test program builds, since the tests run on Linux. The darwin vet builds them.
+# keep
+go_library(
+    name = "off_linux_test_files",
+    testonly = True,
+    srcs = [
+        "omphome_other_test.go",
+        "role_prompt_rule_terminal_other_test.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/daemon/off_linux_test_files",
+    tags = ["manual"],
+)
+
+# keep
+vet_findings(
+    name = "vet_findings",
+    compiled = [":off_linux_test_files"],
+    test = "daemon_test",
+    visibility = ["//packages/daemon:__pkg__"],
 )
