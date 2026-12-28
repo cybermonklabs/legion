@@ -54,29 +54,29 @@ type Config struct {
 	Pool                                              bool
 	selfPID                                           int
 
-	containerInit                           func() bool
-	newMemoryGuard                          func(memoryguard.Config) *memoryguard.Guard
-	newGuest                                func(memoryguard.GuestConfig) *memoryguard.Guest
-	newCensus                               func(memoryguard.CensusConfig) *memoryguard.Census
-	podTrimmer                              func(context.Context, *trimmer)
-	roleHome, roleHomeMounts, roleFixedRoot string
-	roleInitLaunch                          roleInitLauncher
-	trimDeleteLaunch                        trimDeleteLauncher
-	workspaceReadLaunch                     workspaceReadLauncher
-	gitLock                                 gitLockConfig
-	peerProc, ptraceScopeFile               string
-	launcherExecutable                      func() (string, error)
-	resumeLookup                            resumeLookup
-	keeperSaved                             func()
-	credentialPoll                          time.Duration
-	redialClock                             redialClock
-	watchmanLaunch                          func(WatchmanConfig) ([]string, []string, error)
-	watchmanRestartDelay                    time.Duration
-	testPG                                  testPGConfig
+	containerInit                                        func() bool
+	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
+	newGuest                                             func(memoryguard.GuestConfig) *memoryguard.Guest
+	newCensus                                            func(memoryguard.CensusConfig) *memoryguard.Census
+	podTrimmer                                           func(context.Context, *trimmer)
+	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir string
+	roleInitLaunch                                       roleInitLauncher
+	trimDeleteLaunch                                     trimDeleteLauncher
+	workspaceReadLaunch                                  workspaceReadLauncher
+	gitLock                                              gitLockConfig
+	peerProc, ptraceScopeFile                            string
+	launcherExecutable                                   func() (string, error)
+	resumeLookup                                         resumeLookup
+	keeperSaved                                          func()
+	credentialPoll                                       time.Duration
+	redialClock                                          redialClock
+	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
+	watchmanRestartDelay                                 time.Duration
+	testPG                                               testPGConfig
 }
 
 func (c Config) cover() RoleCover {
-	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot()}
+	cover := RoleCover{RolesDir: c.RolesDir, Home: Home, HomeMounts: HomeMountsDir, FixedRoot: c.fixedRoot(), TempDir: c.tempDir()}
 	if c.roleHome != "" {
 		cover.Home = c.roleHome
 	}
