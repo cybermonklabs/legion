@@ -70,6 +70,11 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
+// errLegacyStepWaits marks the store's refusal of a new report at a step that
+// waits for its inputs or its gate. stageLegacyCompletion answers it with the
+// positional reader's own refusal.
+var errLegacyStepWaits = errors.New("the step waits for its inputs or its gate")
+
 func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, grant credential.Grant, worker supervise.Claim, req HandoffCompleteRequest) {
 	if !s.grants.StillMatches(grant, worker) {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
@@ -79,17 +84,28 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 		s.logRequestFailure(r, err, "api: keep the observed start of a completing claim's run", "claim", worker.Token)
 	}
 	facts := req.reportFacts()
-	var scoped bool
-	var err error
-	if grant.Role == claim.RoleReviewer && worker.Abandoned.Session != "" {
-		prior := store.LegacyReviewReplay{Session: worker.Abandoned.Session,
-			Generation: worker.ServingRun(), Entry: worker.ServingEntry(claim.RoleReviewer)}
-		scoped, err = store.StageResumedLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, prior, facts)
-	} else {
-		scoped, err = store.StageLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, facts)
+	problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
+		return
 	}
+	// A step that waits for its inputs or its gate takes no new report, also
+	// none bound by the import. The import's own records judge a replay first.
+	var refuseNew error
+	if problem != nil && problem.tryAgain {
+		refuseNew = errLegacyStepWaits
+	}
+	var prior store.LegacyReviewReplay
+	if grant.Role == claim.RoleReviewer && worker.Abandoned.Session != "" {
+		prior = store.LegacyReviewReplay{Session: worker.Abandoned.Session,
+			Generation: worker.ServingRun(), Entry: worker.ServingEntry(claim.RoleReviewer)}
+	}
+	scoped, err := store.StageNewLegacyTaskWorkflowReport(r.Context(), s.pool, grant.Issue, grant.Claim, worker.Session, worker.Generation, prior, facts, refuseNew)
 	var invalid *store.InvalidLegacyTaskReport
 	switch {
+	case errors.Is(err, errLegacyStepWaits):
+		s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
 	case errors.As(err, &invalid):
 		s.writeFailure(w, r, http.StatusBadRequest, invalid.Refusal.Code, invalid.Refusal.Message)
 	case errors.Is(err, store.ErrLegacyTaskReportRecorded), errors.Is(err, store.ErrLegacyTaskReportUnproven):
@@ -104,12 +120,6 @@ func (s *server) stageLegacyCompletion(w http.ResponseWriter, r *http.Request, g
 	case !scoped:
 		// The positional reader only explains refusals for reports with no
 		// retained launch. It must not decide a report bound by the import.
-		problem, err := s.legacyAttestation(r.Context(), grant, worker, req)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read whether a legacy attestation already stands", "issue", grant.Issue)
-			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
-			return
-		}
 		if problem != nil {
 			s.writeFailure(w, r, problem.refusal.Status, problem.refusal.Code, problem.refusal.Message)
 			return

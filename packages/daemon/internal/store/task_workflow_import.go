@@ -965,7 +965,7 @@ type StagedTaskWorkflowReport struct {
 }
 
 func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts, nil)
 }
 
 type LegacyReviewReplay struct {
@@ -975,10 +975,18 @@ type LegacyReviewReplay struct {
 }
 
 func StageResumedLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts)
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts, nil)
 }
 
-func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts) (bool, error) {
+// StageNewLegacyTaskWorkflowReport stages a report as StageResumedLegacyTaskWorkflowReport does
+// (an empty prior stages as StageLegacyTaskWorkflowReport does). When refuseNew is not nil, it
+// returns refuseNew and writes nothing in place of staging a report that the launch has not
+// staged yet. A replay is still judged first by the import's own records.
+func StageNewLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts, refuseNew error) (bool, error) {
+	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, prior, facts, refuseNew)
+}
+
+func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, prior LegacyReviewReplay, facts report.Facts, refuseNew error) (bool, error) {
 	var scoped bool
 	err := Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var legacy, tasks, payload json.RawMessage
@@ -1152,6 +1160,16 @@ func stageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue strin
 				return ErrLegacyTaskReportChanged
 			}
 			return err
+		}
+		if refuseNew != nil {
+			var staged bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from task_workflow_import_reports
+				where issue = $1 and attempt = $2::uuid and launch = $3)`, issue, attempt, int64(generation)).Scan(&staged); err != nil {
+				return err
+			}
+			if !staged {
+				return refuseNew
+			}
 		}
 		var same bool
 		err = tx.QueryRow(ctx, `insert into task_workflow_import_reports as kept (issue, attempt, launch, session, facts)
