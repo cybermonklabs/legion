@@ -2628,7 +2628,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit"]	300	-
 //packages/daemon/internal/claudebridge:claudebridge_test	go	["TestUnknownRequestsAreRefusedByName"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestABlankPrivateNameRulesFileIsRefused"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestAControllerTurnOpenPastItsBoundIsEnded"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt"]	300	-
@@ -2651,7 +2650,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAPrivateKeySecretRefusalNamesNoKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAProviderKeyMayNameAFileUnderTmux"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestAStallBackstopBelowTheLadderIsRefusedWithItsArithmetic"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAStateDirThatHoldsALineBreakIsRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet"]	300	-
@@ -2660,7 +2658,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAVariantNamesHowItsIssuesAreDone"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAWarnedKeyLoadsWithEveryOtherValueIntact"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestAZeroedStallCallBoundIsTheWorkersWatchOffAndNotABoundOfZero"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAdmissionP0BoundReadsAPositiveIntegerAndRefusesLess"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAdvertiseHostAcceptsABareHostOrIPAddress"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestAdvertiseHostMustBeABareHost"]	300	-
@@ -2712,7 +2709,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestEachDefaultStepsThisReleaseDoesNotCarryOutYetIsRefused"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestEndpointURLKeepsAPath"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestEnvoyTokenFileIsOptionalWithAgentSecrets"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestEveryBoundTheReaderTakesLeavesAPositiveLadderAndDefault"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestExchangeAudienceNeedsAgentSecrets"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestFactScopeDefaultsToTreeAndRefusesUnknownValues"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp"]	300	-
@@ -2856,10 +2852,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestSandboxAnyMicroVMWhileAnIssuePodRunsInAMicroVM"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestSessionEvidenceNeedsAnExactSessionIdentity"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestSettledRequestFallsBackToTheDefaultsRequest"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestStallBackstopRefusals"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestStallDefaultsGolden"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestStallMillisecondsReadsThePluginsOwnSetOfStrings"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestStalledTreeNoticeHoursRefuses"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTestPostgresSettlesFromTheFile"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheCheckAcrossKeysSeesEveryKeyItJudges"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheConsumerNamingModeIsTheFilesConsumerNames"]	300	-
@@ -2883,11 +2875,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestTheRepositoryCacheCanRequestLessMemoryThanItsLimit"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheSandboxBlockRefusesEachShapeNamingItsKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheSandboxBlockSettlesEachAcceptedShape"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestTheStallBackstopDefaultsToTwiceTheRolesOwnBound"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestTheStallBackstopFloorCoversACallsOwnDeclaredDeadline"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestTheStallBackstopFloorReadsTheEnvironmentsBound"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestTheStallBackstopTakesAPerRoleBound"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheTmuxBlockReadsAPaneUser"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheTmuxBlockRefusesWhatTheRuntimeOwnsOrWhatHoldsAPassword"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestTheTmuxBlockSettlesPaneVariablesAndOverlays"]	300	-
@@ -2908,15 +2895,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsChooseClaudePerRole"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsDefaultEveryRoleToOmp"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerBackendsRefusals"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerBackgroundDefaultsToFourHours"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerBackgroundReadsAnEmptyKeyAsTheDefault"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerBackgroundRefusesAValueThatIsNoPositiveBoundedNumber"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceDefaultsToHalfAnHour"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceReadsAnEmptyKeyAsTheDefault"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceRefusesAValueThatIsNoPositiveBoundedNumber"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceRefusesAValueUnderTheFloor"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceTakesEveryValueFromTheFloorUp"]	300	-
-//packages/daemon/internal/config:config_test	go	["TestWorkerSilenceUnderTheFloorNamesAValueOfATokensRunByItsKey"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWorkerStreamPortDefaultsToOnePastPort"]	300	-
 //packages/daemon/internal/config:config_test	go	["TestWriteVariantInstructionsWritesTheHeadedCopyPerVariant"]	300	-
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	go	["TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten"]	300	-
