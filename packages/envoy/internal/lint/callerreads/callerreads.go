@@ -83,9 +83,8 @@ type Entry struct {
 }
 
 const (
-	limitedTokenCheck = "the limited-token gate's check (refuseLimitedToken), outside the caller gate, of the caller decided before it (resolvedActor)"
-	documentSocket    = "the document socket (GET /ws/doc/{room}), mounted beside the route table"
-	agentMessage      = "the agent listener's answer to a command-bar agent's message, which no route's gate runs: the listener's gate (authorizeCall, authorizeCallOn) decides its caller from the run's grant, and a read it sends through the route chain passes that chain's gate (serveRead)"
+	documentSocket = "the document socket (GET /ws/doc/{room}), mounted beside the route table"
+	agentMessage   = "the agent listener's answer to a command-bar agent's message, which no route's gate runs: the listener's gate (authorizeCall, authorizeCallOn) decides its caller from the run's grant, and a read it sends through the route chain passes that chain's gate (serveRead)"
 )
 
 // Allowed are the functions of package api that may resolve the request's caller, each with the
@@ -110,25 +109,19 @@ var Allowed = []Entry{
 	{Function: "server.decideBrokerToken", CalledBy: []string{"server.routeHandler", "server.liveSocketHandler", "server.documentSocketHandler"}, Reads: []string{"resolvedCallerKey"}, Reason: "decides a DPoP presentation once, outside every layer that resolves the caller on a route and on both sockets, and carries the decision (resolvedCallerKey), since its proof is single use"},
 	{Function: "server.decideServiceToken", CalledBy: []string{"server.routeHandler"}, Reads: []string{"resolvedCallerKey"}, Reason: "resolves a service-account token before the route does anything and carries the decision (resolvedCallerKey), so a token off its route is refused on a public route too"},
 	{Function: "server.routeHandler", CalledBy: []string{"server.mountRouteTable"}, Reason: "builds each route's chain, the token decisions outside its caller gate among them (decideServiceToken, decideBrokerToken)"},
-	{Function: "server.refuseLimitedToken", CalledBy: []string{"server.routeLayers", "server.liveSocketHandler", "server.refuseDocumentSocketCredential"}, Reason: "the limited-token gate, outside the caller gate: it resolves a personal token (resolvePersonalToken) before it refuses a limited one"},
-	{Function: "server.resolvePersonalToken", CalledBy: []string{"server.pageLogin", "server.refuseLimitedToken"}, Reads: []string{"resolvedCallerKey"}, Reason: "the resolution of a personal token outside the caller gate, by the limited-token gate and for GET /auth/whoami (pageLogin), carried on the context (withResolvedCaller) so the token is looked up once a request"},
-	{Function: "resolvedActor", CalledBy: []string{"isDispatchJudge", "legionPublisherRequest", "resolvedCredential"}, Reads: []string{"resolvedCallerKey"}, Reason: "the one read of the caller decided before the caller gate (resolvedCallerKey), which the limited-token gate's checks share"},
-	{Function: "resolvedCredential", CalledBy: []string{"approveOnlyRequest", "delegatedRequest", "deploysOnlyRequest", "nameTokenExpiry", "readOnlyCredential", "resultsOnlyRequest", "JudgeAdmission.admits", "signInApproveRequest", "server.asOfGate"}, Reason: "the credential of the caller decided before the caller gate (resolvedActor), which the limited-token gate's checks and the as_of gate read"},
-	{Function: "legionPublisherRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the Legion full-suite publisher's part of " + limitedTokenCheck},
-	{Function: "isDispatchJudge", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the broker's model judge's part of " + limitedTokenCheck},
-	{Function: "JudgeAdmission.admits", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the broker's model judge's part of " + limitedTokenCheck},
-	{Function: "readOnlyCredential", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the read-only token's part of " + limitedTokenCheck},
-	{Function: "approveOnlyRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the approve-only token's part of " + limitedTokenCheck},
-	{Function: "delegatedRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the delegation-only token's part of " + limitedTokenCheck},
-	{Function: "deploysOnlyRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the deploys-only token's part of " + limitedTokenCheck},
-	{Function: "signInApproveRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the confirmed box sign-in token's part of " + limitedTokenCheck},
-	{Function: "resultsOnlyRequest", CalledBy: []string{"server.refuseLimitedToken"}, Reason: "the results token's part of " + limitedTokenCheck},
-	{Function: "nameTokenExpiry", CalledBy: []string{"server.pageLogin", "server.refuseLimitedToken"}, Reason: "names a personal token's expiry from the caller decided before the caller gate (resolvedCredential); the limited-token gate and the page's admission call it before anything is answered"},
-	{Function: "server.routeLayers", CalledBy: []string{"server.routeHandler", "referenceReadsMux"}, Reason: "builds each route's layers around its handler, the caller gate (gateCallerScopes) and the as_of gate (asOfGate) among them"},
-	{Function: "server.gateCallerScopes", CalledBy: []string{"server.routeLayers", "server.socketGate"}, Reason: "the caller gate's scope part: it resolves the caller (optionalActor) and carries the caller it admits (admittedCallerKey)"},
+	{Function: "server.refuseLimitedToken", CalledBy: []string{"routeLayerTable"}, Reason: "the limited-token gate of a route (limitedTokenGate)"},
+	{Function: "server.refuseSocketLimitedToken", CalledBy: []string{"server.liveSocketHandler", "server.refuseDocumentSocketCredential"}, Reason: "the limited-token gate of a socket (limitedTokenGate)"},
+	{Function: "server.limitedTokenGate", CalledBy: []string{"server.refuseLimitedToken", "server.refuseSocketLimitedToken"}, Reason: "the limited-token gate, outside the caller gate: it resolves a personal token (resolvePersonalToken) and reads the caller decided before the caller gate (resolvedActor) to refuse a limited one"},
+	{Function: "server.resolvePersonalToken", CalledBy: []string{"server.pageLogin", "server.limitedTokenGate"}, Reads: []string{"resolvedCallerKey"}, Reason: "the resolution of a personal token outside the caller gate, by the limited-token gate and for GET /auth/whoami (pageLogin), carried on the context (withResolvedCaller) so the token is looked up once a request"},
+	{Function: "resolvedActor", CalledBy: []string{"server.limitedTokenGate", "resolvedCredential"}, Reads: []string{"resolvedCallerKey"}, Reason: "the one read of the caller decided before the caller gate (resolvedCallerKey), which the limited-token gate and resolvedCredential share"},
+	{Function: "resolvedCredential", CalledBy: []string{"nameTokenExpiry", "server.asOfGate"}, Reason: "the credential of the caller decided before the caller gate (resolvedActor), which a personal token's expiry and the as_of gate read"},
+	{Function: "nameTokenExpiry", CalledBy: []string{"server.pageLogin", "server.limitedTokenGate"}, Reason: "names a personal token's expiry from the caller decided before the caller gate (resolvedCredential); the limited-token gate and the page's admission call it before anything is answered"},
+	{Function: "server.routeLayers", CalledBy: []string{"server.routeHandler", "referenceReadsMux"}, Reason: "builds each route's layers around its handler from the table of layers (routeLayerTable)"},
+	{Function: "routeLayerTable", CalledBy: []string{"server.routeLayers", "server.judgeStep"}, Reason: "lists the layers of a route, the limited-token gate (refuseLimitedToken), the caller gate (gateCallerScopes) and the as_of gate (asOfGate) among them"},
+	{Function: "server.gateCallerScopes", CalledBy: []string{"routeLayerTable", "server.socketGate"}, Reason: "the caller gate's scope part: it resolves the caller (optionalActor) and carries the caller it admits (admittedCallerKey)"},
 	{Function: "admitCaller", CalledBy: []string{"server.gateCallerScopes", "server.refuseDocumentSocketCredential"}, Reads: []string{"resolvedCallerKey"}, Reason: "carries the caller a gate admitted (admittedCallerKey) and, where no layer outside decided one, that caller as the decided one (resolvedCallerKey)"},
 	{Function: "server.socketGate", CalledBy: []string{"server.liveSocketHandler", "server.documentSocketHandler"}, Reason: "builds a socket's caller gate, the gate its rule names or the route table's (gateCallerScopes)"},
-	{Function: "server.asOfGate", CalledBy: []string{"server.routeLayers"}, Reads: []string{"resolvedCallerKey"}, Reason: "on a row whose caller rule admits no credential, where no caller gate runs, it reads the caller decided before it (resolvedCredential), or resolves it and carries it (withResolvedCaller) before it binds a cut"},
+	{Function: "server.asOfGate", CalledBy: []string{"routeLayerTable"}, Reads: []string{"resolvedCallerKey"}, Reason: "on a row whose caller rule admits no credential, where no caller gate runs, it reads the caller decided before it (resolvedCredential), or resolves it and carries it (withResolvedCaller) before it binds a cut"},
 	{Function: "server.liveSocketHandler", CalledBy: []string{"registerWith"}, Reason: "builds the chain of GET /ws/live, mounted beside the route table, with the broker token's decision (decideBrokerToken) outside its gate"},
 	{Function: "server.callerStillResolves", CalledBy: []string{"server.liveSocketHandler"}, Reads: []string{"server.brokerTokenCheck"}, Reason: "the live socket's check, around its handler for the socket's life: it resolves the upgrade's credential again (optionalActor)"},
 	{Function: "server.documentSocketHandler", CalledBy: []string{"server.mountDocumentSocket"}, Reason: "builds the chain of " + documentSocket + ", with the broker token's decision (decideBrokerToken) outside its gate"},
@@ -172,12 +165,14 @@ var Allowed = []Entry{
 // Exempt are the functions an entry of Allowed names as callers that need no entry of their own,
 // each with the reason: a mount that serves no request itself, a helper whose callee's entry
 // permits its one read, a terminal route that checks a stored run or approval grant rather than
-// the request's credential, or the agent listener's own gate for an agent's message.
+// the request's credential, the agent listener's own gate for an agent's message, or the
+// capability check, which runs the table's judges and none of its gates.
 var Exempt = []Entry{
 	{Function: "Register", Reason: "mounts every route and socket on the caller's mux (register)"},
 	{Function: "server.background", Reason: "wires the work Register answers beside the routes, GET /auth/whoami's person (pageLogin) among it, and serves no request itself"},
 	{Function: "referenceReadsMux", Reason: "mounts each record's single read for the read of several records (routeLayers)"},
 	{Function: "callerKind.facts", Reason: "names the document socket's credential rule (refuseDocumentSocketCredential) as the socket gate of callerPageOrBrokerToken, and callerPersonalCredential's late part (gateRunGrant)"},
+	{Function: "server.judgeStep", Reason: "runs the judge of each layer (routeLayerTable) on the caller the capability check's own gate admitted, and none of the gates"},
 	{Function: "server.githubAccount", Reason: "links a GitHub account to the verified principal of the person at a browser its route's rule admitted (browserPrincipal)"},
 	{Function: "server.snippetReader", Reason: "reads a snippet through the GitHub account linked to the verified principal of the person at a browser the gate admitted (browserPrincipal)"},
 	{Function: "server.postPushSubscription", Reason: "stores a push subscription under the current browser session of the person at a browser its route's rule admitted (currentBrowserSession)"},
@@ -196,11 +191,12 @@ var Exempt = []Entry{
 // RuleDecisions are the functions of package api that decide a caller rule, each with the
 // functions that may call it: the gate that decides the rule, so no handler decides it again.
 var RuleDecisions = []Entry{
-	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second"},
+	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.sightPassesUnread"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second"},
 	{Function: "provesBoxSession", CalledBy: []string{"callerKind.facts"}, Reason: "callerBoxSession (a session's own box sign-in token)"},
 	{Function: "provesServiceAlone", CalledBy: []string{"callerKind.facts"}, Reason: "callerServiceAlone (a verified service-account token, or the broker token of an account entry that names no person and no project)"},
 	{Function: "readsExclusionRoster", CalledBy: []string{"callerKind.facts"}, Reason: "callerExclusionRosterReader (the read-only broker token of the service DISPATCH_EXCLUSION_ROSTER_READERS names for the project)"},
-	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store"},
+	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.sightPassesUnread"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists, on an acknowledgement for the {store} it names), and the sight gate's reach of a privacy store"},
+	{Function: "server.sightPassesUnread", CalledBy: []string{"server.holdToSightClass", "server.judgeSight"}, Reason: "the sight gate's reach of a privacy store, an administrator and the membership answer's reader (privacyStoreOf, listsServiceAccount), which the capability check's sight judge reads too"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKind.facts"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 
