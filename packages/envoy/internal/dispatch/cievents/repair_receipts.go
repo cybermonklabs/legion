@@ -217,7 +217,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), receiptReleaseTimeout)
 		defer cancel()
 		err = errors.Join(err, pgx.BeginFunc(release, s.Pool, func(tx pgx.Tx) error {
-			if err := lockReceiptObject(release, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
+			if err := error(nil); err != nil {
 				return err
 			}
 			_, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
