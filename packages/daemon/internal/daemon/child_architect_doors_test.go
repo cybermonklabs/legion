@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -42,11 +44,14 @@ type childArchitectRig struct {
 	pool      *store.Pool
 	records   record.Store
 	handlers  []intake.Handler
+	admission *admit.Admission
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
 	published *outboxPublisher
 	dispatch  *outboxDispatch
+	owesRead  atomic.Bool
+	reads     int
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -97,8 +102,8 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
-	return &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, sup: sup, rt: rt, published: published, dispatch: client,
+	rig := &childArchitectRig{
+		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission, sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -111,6 +116,40 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
+	// Production wires Dispatch's workflow read into admission (workflow_configuration.go): a todo child that
+	// carries no legion label starts only once that read binds it to its parent (R72).
+	admission.UseTaskAdmission(localWorkflowRead(pool, records, "LEGION"), func(string) { rig.owesRead.Store(true) })
+	return rig
+}
+
+// read gives ctx the workflow read of every issue in the workflow, as the daemon reads before its admission passes.
+func (r *childArchitectRig) read(ctx context.Context) context.Context {
+	r.t.Helper()
+	return workflowRead(r.t, ctx, r.pool, r.records, r.admission)
+}
+
+// settle pays what admission owes: its owed passes and rank asks, each after a fresh workflow read, and the pass a
+// read it found stale owes, which the daemon's issue reconcile pays with a fresh read.
+func (r *childArchitectRig) settle() {
+	r.t.Helper()
+	for range 8 {
+		ctx := r.read(pg.Worker(r.ctx, pg.ClassSupervise))
+		if err := payOwedPasses(ctx, r.pool, r.handlers...); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := testrank.DrainAdmission(ctx, r.pool, r.admission, r.handlers...); err != nil {
+			r.t.Fatal(err)
+		}
+		if !r.owesRead.Swap(false) {
+			return
+		}
+		r.reads++
+		if _, err := intake.ApplyFact(r.read(pg.Worker(r.ctx, pg.ClassSupervise)), r.pool, "controller", fmt.Sprintf("workflow-read-%d", r.reads),
+			intake.ControllerTick{}, r.admission); err != nil {
+			r.t.Fatalf("apply the pass after the owed workflow read: %v", err)
+		}
+	}
+	r.t.Fatal("admission still owes a workflow read after 8 passes")
 }
 
 func (r *childArchitectRig) put(issues ...record.Issue) {
@@ -127,12 +166,17 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+	result, err := intake.ApplyFact(r.read(r.ctx), r.pool, "test", id, fact, r.handlers...)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
+	}
+	r.settle()
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	r.t.Helper()
 	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+	r.settle()
 }
 
 func (r *childArchitectRig) written(id string, issue dispatch.Issue) {
@@ -148,8 +192,7 @@ func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	began := time.Now().UTC()
 	for range 8 {
-		settleOwedPasses(r.t, r.pool, r.handlers...)
-		testrank.Drain(r.t, r.pool, r.handlers...)
+		r.settle()
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)

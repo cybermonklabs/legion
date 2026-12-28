@@ -329,6 +329,7 @@ func newLeftRig(t *testing.T) *leftRig {
 		specs: specs, clock: clock, dispatch: client, logs: logs, seq: 10,
 		ran: map[string]int64{}, suspended: map[int64]bool{}, conns: map[claim.Token]*leftConn{}}
 	client.running = r.runningRelease
+	admission.UseTaskAdmission(localWorkflowRead(pool, records, "LEGION"), func(string) {})
 	workspaceDir := t.TempDir()
 	r.runner = &outbox{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, dispatchProject: "LEGION", project: "legion",
 		records: records, supervisor: sup, dispatch: client, notices: &outboxPublisher{}, handlers: handlers,
@@ -356,8 +357,7 @@ func (r *leftRig) apply(id string, fact intake.Fact) {
 
 func (r *leftRig) admitPass() {
 	r.t.Helper()
-	r.tick++
-	r.apply(fmt.Sprintf("tick-%d", r.tick), intake.ControllerTick{})
+	r.workflowPass()
 }
 
 func (r *leftRig) nextSeq() int64 {
