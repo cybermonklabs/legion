@@ -135,9 +135,13 @@ func checkConditionSubject(subject string) error {
 //
 // A refusal stored nothing, with one exception: while a subject of the stream is replaced by another that
 // covers the same messages, the server can take one write twice and answer with the refusal of the
-// second. So a caller that was refused goes on under the same Condition, or reads first. It is a
-// WrongLast, an ErrWriteUnderWay, a nats.ErrPermissionViolation for a subject that the connection may not
-// publish to, or another jetstream.APIError of the server, or it comes before the first message is sent:
+// second. So a caller that was refused reads before it writes again. It may leave that out where its
+// Condition covers the subject of the write itself, since a stored write then makes the same Condition
+// fail.
+//
+// The refusal is a WrongLast, an ErrWriteUnderWay, a nats.ErrPermissionViolation for the first or the last
+// subject where the connection may not publish to it, or another jetstream.APIError of the server, or it
+// comes before the first message is sent:
 //
 //   - for the batch: it has no message, it has a Condition on a subject that an earlier message is on
 //     or a Purge of one, or it is an ErrBatchTooLarge;
