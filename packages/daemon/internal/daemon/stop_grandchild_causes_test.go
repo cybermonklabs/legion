@@ -838,6 +838,20 @@ func (b *gcBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawM
 	return raw, found, nil
 }
 
+// EventsPage serves the events stored on key after `after` in sequence order, as Dispatch does, so
+// the issue worker's read of a history it missed runs here as in production.
+func (b *gcBoard) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var stored []json.RawMessage
+	for at, raw := range b.events {
+		if at.issue == key {
+			stored = append(stored, raw)
+		}
+	}
+	return storedEventsPage(key, after, stored)
+}
+
 func (b *gcBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

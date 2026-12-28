@@ -176,6 +176,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
+		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
 		drop := e.store.DropStatusWrites
 		if ownClose {
@@ -529,4 +532,10 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+// ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
+// and not a root whose tree still lingers.
+func ClosedHere(issue record.Issue) bool {
+	return issue.Phase == phase.Done && issue.Status == record.DoneStatus && !issue.Lingers()
 }
