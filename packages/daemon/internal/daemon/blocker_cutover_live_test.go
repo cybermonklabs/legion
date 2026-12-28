@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,23 +21,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Dispatch gives the daemon structured eligibility, and the daemon keeps no copy of the blocker
+// list and reads no repository evidence to judge a wait (R68, spec.md:473). These tests hold a
+// dependent while Dispatch holds it on its blocker and start it once Dispatch says it is eligible.
+// Dispatch's rule for when a blocker is met is Dispatch's own (store.IssueUnmetBlockersOf).
+
 func TestBlockersWaitForDoneUntilDeployCutoverLive(t *testing.T) {
 	t.Parallel()
-	premature := os.Getenv("LEGION_BLOCKER_MERGE_BEFORE_CUTOVER") == "1"
-	r := newBlockerCutoverLive(t, premature)
+	r := newBlockerCutoverLive(t, false)
 	b1, d1 := r.pair(t, "deploy-only", 1)
 	b2, d2 := r.pair(t, "ledger reconciliation", 2)
 	r.tick(t)
@@ -46,17 +48,13 @@ func TestBlockersWaitForDoneUntilDeployCutoverLive(t *testing.T) {
 	r.mergeAttributed(t, 1)
 	r.mergeAttributed(t, 2)
 	r.tick(t)
-	if premature {
-		r.wantStarted(t, d1)
-		r.wantStarted(t, d2)
-	}
 	t.Run("deploy-dependent-still-held-at-merge", func(t *testing.T) { r.wantHeld(t, d1, b1) })
 	t.Run("code-dependent-still-held-at-merge", func(t *testing.T) { r.wantHeld(t, d2, b2) })
 	if t.Failed() {
 		return
 	}
 	if got := r.github.pullReads.Load(); got != 0 {
-		t.Fatalf("read %d pull requests before the cutover", got)
+		t.Fatalf("read %d pull requests to judge a blocker; Dispatch alone judges it", got)
 	}
 
 	setDispatchStatus(t, r.base, b1, "done")
@@ -65,7 +63,7 @@ func TestBlockersWaitForDoneUntilDeployCutoverLive(t *testing.T) {
 	t.Run("deploy-dependent-starts-at-done", func(t *testing.T) { r.wantStarted(t, d1) })
 	t.Run("code-dependent-starts-at-done", func(t *testing.T) { r.wantStarted(t, d2) })
 
-	client := dispatch.New(r.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.token, nil))
+	client := r.client()
 	before, err := client.IssueRow(t.Context(), d1)
 	if err != nil || before.LastSeq == 0 || !slices.Equal(before.BlockedBy, []string{b1}) {
 		t.Fatalf("read before deploy-only link removal: %+v, %v", before, err)
@@ -85,14 +83,13 @@ func TestBlockersWaitForDoneUntilDeployCutoverLive(t *testing.T) {
 	r.wantHeld(t, d3, b3)
 	r.mergeAttributed(t, 3)
 	r.tick(t)
-	t.Run("code-dependent-starts-within-one-tick-of-merge", func(t *testing.T) {
-		r.wantStarted(t, d3)
-		issue, err := client.IssueRow(t.Context(), b3)
-		if err != nil || issue.Status != "in_progress" {
-			t.Fatalf("blocker at the dependent's start: status %q, %v", issue.Status, err)
-		}
-	})
+	t.Run("code-dependent-still-held-at-merge-after-cutover", func(t *testing.T) { r.wantHeld(t, d3, b3) })
+	if t.Failed() {
+		return
+	}
 	setDispatchStatus(t, r.base, b3, "done")
+	r.tick(t)
+	t.Run("code-dependent-starts-at-done-after-cutover", func(t *testing.T) { r.wantStarted(t, d3) })
 }
 
 func TestBlockerMergeUnstartedPlanTaskHoldsDespiteAttributedPullLive(t *testing.T) {
@@ -103,349 +100,6 @@ func TestBlockerMergeUnstartedPlanTaskHoldsDespiteAttributedPullLive(t *testing.
 	r.mergeAttributed(t, 11)
 	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
-}
-
-func TestBlockerMergeBoundPlanPullStartsDependentLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "selected plan", 11)
-	r.putPlan(t, blocker)
-	r.mergeAttributed(t, 11)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-	r.bindMerge(t, blocker, 12)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-	r.github.merge(12, r.dispatchTime(t))
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantBlockerOpen(t, blocker)
-	if r.github.conditionalBranchReads.Load() == 0 {
-		t.Fatal("the next tick did not revalidate the branch listing with its ETag")
-	}
-}
-
-func TestBlockerMergeWaitsForMergeStepEndLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	const number = 12
-	blocker, dependent := r.pair(t, "open merge run", number)
-	r.putPlan(t, blocker)
-	finish := r.startMerge(t, blocker, number)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-
-	r.mergeAttributed(t, number)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-
-	finish()
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantBlockerOpen(t, blocker)
-}
-
-func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "daemon merge step", 0)
-	r.putPlan(t, blocker)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-
-	r.d.stop()
-	rebindHeldPorts(t, &r.cfg)
-
-	const number = 12
-	r.github.open(number, blocker, r.dispatchTime(t))
-	started := r.dispatchTime(t)
-	step := record.StepRecord{ID: uuid.NewString(), Task: "ship", Kind: record.PlaceMerge,
-		Role: "merger", Agent: "legion-test-merger", Generation: 1, StartedAt: &started,
-		EndedAt: &started, Result: new("passed"),
-		StepPullRequest: &record.StepPullRequest{Repo: "acme/widgets", Number: number}}
-	enqueueOutbox(t, r.st.Pool(), record.NewStore(), mustOutboxRow(t, blocker, step, r.clock.Now()))
-
-	r.boot(true)
-	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "the daemon's merge step in Dispatch", func() bool {
-		status, body := dispatchAnswerAs(t, r.base, http.MethodGet, "/api/v1/issues/"+blocker+"/steps", nil, asPerson)
-		if status != http.StatusOK {
-			t.Fatalf("read %s's steps: %d %s", blocker, status, body)
-		}
-		var steps struct {
-			Tasks []struct {
-				Steps []struct {
-					ID          string `json:"id"`
-					Repo        string `json:"repo"`
-					PullRequest int    `json:"pull_request"`
-				} `json:"steps"`
-			} `json:"tasks"`
-		}
-		if err := json.Unmarshal(body, &steps); err != nil {
-			t.Fatal(err)
-		}
-		for _, task := range steps.Tasks {
-			for _, read := range task.Steps {
-				if read.ID != step.ID {
-					continue
-				}
-				if read.Repo != "acme/widgets" || read.PullRequest != number {
-					t.Fatalf("Dispatch step %s: repo=%q pull_request=%d; want repo=%q pull_request=%d",
-						step.ID, read.Repo, read.PullRequest, "acme/widgets", number)
-				}
-				return true
-			}
-		}
-		return false
-	})
-
-	r.github.merge(number, r.dispatchTime(t))
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantBlockerOpen(t, blocker)
-}
-
-func TestBlockerMergeOpenLinkedPullWithoutHeadHoldsLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "open linked pull", 61)
-	r.wantHeld(t, dependent, blocker)
-	r.github.open(62, "another-branch", r.dispatchTime(t))
-	seq := r.patchIssue(t, blocker, map[string]any{
-		"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/62"}},
-	})
-	evidence, err := r.client().BlockerEvidence(cutoverContext(t), blocker)
-	if err != nil || evidence.Issue.LastSeq < seq ||
-		!slices.Contains(evidence.PullRequests, dispatch.BlockerPull{Repo: "acme/widgets", Number: 62}) {
-		t.Fatalf("Dispatch blocker evidence at sequence %d does not name acme/widgets#62: %+v, %v", seq, evidence, err)
-	}
-	r.tick(t)
-	r.awaitMirrored(t, blocker, seq)
-	r.mergeAttributed(t, 61)
-	r.tick(t)
-
-	ctx := cutoverContext(t)
-	var cached bool
-	err = r.dispatchDB.QueryRow(ctx, `select exists (
-		select 1 from pull_request_heads where lower(repo) = 'acme/widgets' and number = 62
-	)`).Scan(&cached)
-	if err != nil || cached {
-		t.Fatalf("linked pull #62 must have no cached head: exists=%v, %v", cached, err)
-	}
-	wantKnown := func(want bool) {
-		t.Helper()
-		var known bool
-		err := r.st.Pool().QueryRow(ctx, `
-			select (evidence->>'known')::boolean from blocker_merge_reads
-			where project = $1 and issue = $2 and dispatch_seq >= $3
-		`, r.cfg.Project, blocker, seq).Scan(&known)
-		if err != nil || known != want {
-			t.Fatalf("blocker evidence for %s is known=%v, %v; want %v", blocker, known, err, want)
-		}
-	}
-	wantKnown(true)
-	r.wantHeld(t, dependent, blocker)
-
-	r.github.unreadablePull.Store(62)
-	r.tick(t)
-	wantKnown(false)
-	r.wantHeld(t, dependent, blocker)
-	r.github.unreadablePull.Store(0)
-
-	r.github.finish(62, r.dispatchTime(t), false)
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantBlockerOpen(t, blocker)
-}
-
-func TestBlockerMergeBusyBlockerStillStartsDependentLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "busy blocker", 21)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-	var count int
-	err := r.dispatchDB.QueryRow(cutoverContext(t), `
-		with held as (select last_seq from issues where key = $1 for update),
-		appended as (
-			insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-			select $1, held.last_seq + i, 'comment.created', '{"kind":"person","id":"smoke"}', '{}', false, now()
-			from held cross join generate_series(1, 4001) as n(i)
-			returning seq, created_at
-		),
-		updated as (
-			update issues set last_seq = appended.seq, last_event_at_seq = appended.seq, last_event_at = appended.created_at
-			from appended where key = $1 and appended.seq = (select max(seq) from appended)
-			returning key
-		)
-		select count(*) from appended cross join updated
-	`, blocker).Scan(&count)
-	if err != nil || count != 4001 {
-		t.Fatalf("append a dense log to %s: %d events, %v", blocker, count, err)
-	}
-	r.mergeAttributed(t, 21)
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantBlockerOpen(t, blocker)
-}
-
-func TestBlockerMergeConfirmsProvisionalSlotAfterReopenLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.startAtDoneAndReopen(t, 31)
-	r.tick(t)
-	r.wantSlot(t, dependent)
-	r.wantAcceptance(t, dependent, blocker, "merge")
-}
-
-func TestBlockerMergeRefutesProvisionalSlotAfterReopenLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.startAtDoneAndReopen(t, 0)
-	r.tick(t)
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-}
-
-func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blocker, dependent string) {
-	t.Helper()
-	blocker, dependent = r.pair(t, "provisional slot", number)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-	if number != 0 {
-		r.mergeAttributed(t, number)
-	}
-	r.patchIssue(t, blocker, map[string]any{"status": "done"})
-	r.wantStarted(t, dependent)
-	r.openDesign(t, dependent)
-	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
-	r.awaitMirrored(t, blocker, reopened)
-	witness := r.dependent(t, "admission after reopen", nil)
-	r.wantStarted(t, witness)
-	r.wantSlot(t, dependent)
-	r.wantAcceptance(t, dependent, blocker, "done")
-	return blocker, dependent
-}
-
-func TestBlockerMergeStartedDependentRegainsSlotAfterMissedWindowLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker := r.blocker(t, "missed merge", 41)
-	dependent := r.startUnblocked(t, "missed merge")
-	r.linkStarted(t, dependent, blocker)
-	r.tick(t)
-	reopened := r.missDoneAndReopen(t, blocker, func() { r.mergeAttributed(t, 41) })
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-	r.tick(t)
-	r.awaitMirrored(t, blocker, reopened)
-	r.wantSlot(t, dependent)
-	r.wantAcceptance(t, dependent, blocker, "merge")
-}
-
-func TestBlockerMergeWindowBeforeLinkKeepsStartedDependentWaitingLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker := r.blocker(t, "merge before link", 42)
-	dependent := r.startUnblocked(t, "merge before link")
-	r.tick(t)
-	reopened := r.missDoneAndReopen(t, blocker, func() { r.mergeAttributed(t, 42) })
-	r.linkStarted(t, dependent, blocker)
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-	r.tick(t)
-	r.awaitMirrored(t, blocker, reopened)
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-}
-
-func TestBlockerMergeMissedWindowKeepsUnstartedDependentWaitingLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "missed merge", 43)
-	r.wantHeld(t, dependent, blocker)
-	r.tick(t)
-	reopened := r.missDoneAndReopen(t, blocker, func() { r.mergeAttributed(t, 43) })
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-	r.tick(t)
-	r.awaitMirrored(t, blocker, reopened)
-	r.wantHeld(t, dependent, blocker)
-}
-
-func TestBlockerMergePullOpenThroughReopenPreventsWindowLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker := r.blocker(t, "branch also open", 0)
-	r.putPlan(t, blocker)
-	r.bindMerge(t, blocker, 44)
-	r.github.open(45, "selected-"+blocker, r.dispatchTime(t))
-	dependent := r.startUnblocked(t, "branch also open")
-	r.linkStarted(t, dependent, blocker)
-	r.tick(t)
-	reopened := r.missDoneAndReopen(t, blocker, func() { r.github.merge(44, r.dispatchTime(t)) })
-	r.github.finish(45, r.dispatchTime(t), false)
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-	r.tick(t)
-	r.awaitMirrored(t, blocker, reopened)
-	var raw json.RawMessage
-	err := r.st.Pool().QueryRow(cutoverContext(t), `
-		select evidence from blocker_merge_reads
-		where project = $1 and issue = $2 and dispatch_seq = $3
-	`, r.cfg.Project, blocker, reopened).Scan(&raw)
-	var read record.BlockerMerge
-	if err != nil {
-		t.Fatalf("read merge evidence for %s at reopen %d: %v", blocker, reopened, err)
-	}
-	if err := json.Unmarshal(raw, &read); err != nil || !read.Known {
-		t.Fatalf("no complete merge evidence for %s at reopen %d: %s, %v", blocker, reopened, raw, err)
-	}
-	since, linked := read.LinkedAt(dependent)
-	if !linked {
-		t.Fatalf("merge evidence for %s at reopen %d omits when %s linked it", blocker, reopened, dependent)
-	}
-	control := read
-	control.Pulls = slices.DeleteFunc(slices.Clone(read.Pulls), func(pull record.BlockerPull) bool { return pull.Number == 45 })
-	if !control.MergedSince(since) {
-		t.Fatalf("merge evidence for %s cannot establish a positive window for #44 even with #45 absent: %s", blocker, raw)
-	}
-	if read.MergedSince(since) {
-		t.Fatalf("merge evidence for %s establishes a window despite #45 being open through the reopen: %s", blocker, raw)
-	}
-	r.wantWaiting(t, dependent, blocker)
-	r.wantAcceptance(t, dependent, blocker, "")
-}
-
-func TestBlockerMergeBlockerEditDoesNotMarkAcceptedHolderWaitingLive(t *testing.T) {
-	t.Parallel()
-	r := newBlockerCutoverLive(t, true)
-	blocker, dependent := r.pair(t, "holder after merge", 51)
-	r.tick(t)
-	r.wantHeld(t, dependent, blocker)
-	r.mergeAttributed(t, 51)
-	r.tick(t)
-	r.wantStarted(t, dependent)
-	r.wantAcceptance(t, dependent, blocker, "merge")
-
-	var readSeq int64
-	if err := r.st.Pool().QueryRow(cutoverContext(t), `
-		select dispatch_seq from blocker_merge_reads where project = $1 and issue = $2
-	`, r.cfg.Project, blocker).Scan(&readSeq); err != nil {
-		t.Fatalf("read the evidence that admitted %s: %v", dependent, err)
-	}
-	seq := r.patchIssue(t, blocker, map[string]any{"title": "Blocker renamed after merge"})
-	if seq <= readSeq {
-		t.Fatalf("the edit of %s did not make its evidence stale: edit at %d, read at %d", blocker, seq, readSeq)
-	}
-	r.awaitMirrored(t, blocker, seq)
-	if slot := r.wantSlot(t, dependent); slot.State == "" || slot.State == "issue" {
-		t.Fatalf("%s has holder state %q after an edit to %s; want a state other than issue", dependent, slot.State, blocker)
-	}
-	var waiting bool
-	err := r.st.Pool().QueryRow(cutoverContext(t), `select exists(select 1 from slot_waits where issue = $1)`, dependent).Scan(&waiting)
-	if err != nil || waiting {
-		t.Fatalf("slot_waits row for %s after an edit to %s: exists=%v, %v; want no row", dependent, blocker, waiting, err)
-	}
 }
 
 type blockerCutoverLive struct {
@@ -462,7 +116,6 @@ type blockerCutoverLive struct {
 	github     *cutoverGitHub
 	logs       syncBuffer
 	dispatchDB *pgx.Conn
-	missed     sync.Map
 }
 
 const (
@@ -536,13 +189,6 @@ func newBlockerCutoverLive(t *testing.T, active bool) *blockerCutoverLive {
 	r.rt.InPod = true
 	r.o = fakeRuntime(r.rt, &built{})
 	r.o.clock, r.o.controllerTicks = r.clock, r.ticks
-	r.o.dropConsumedEvent = func(fact intake.Fact) bool {
-		if issue, ok := fact.(intake.DispatchIssue); ok {
-			_, missed := r.missed.Load(issue.Key)
-			return missed
-		}
-		return false
-	}
 	r.o.workflowTokens = &workflowTokenRecorder{}
 	r.o.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: r.github.serveHTTP})
 	r.boot(active)
@@ -596,62 +242,6 @@ func (r *blockerCutoverLive) dependent(t *testing.T, kind string, blockers []str
 	return dependent
 }
 
-func (r *blockerCutoverLive) startUnblocked(t *testing.T, kind string) string {
-	t.Helper()
-	dependent := r.dependent(t, kind, nil)
-	r.wantStarted(t, dependent)
-	r.openDesign(t, dependent)
-	return dependent
-}
-
-func (r *blockerCutoverLive) openDesign(t *testing.T, key string) {
-	t.Helper()
-	project, err := claim.ProjectToken(r.cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := cutoverContext(t)
-	issue, err := r.client().IssueRow(ctx, key)
-	if err != nil || issue.PrimaryArtifactID == "" {
-		t.Fatalf("read %s's design document: artifact=%q, %v", key, issue.PrimaryArtifactID, err)
-	}
-	grant := architectGrants(t, r.d, lastLaunch(t, r.rt, architect), key)
-	status, body := r.d.requestUnder(ctx, http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: issue.PrimaryArtifactID, Version: 1,
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s's design gate: %d %s", key, status, body)
-	}
-	r.awaitState(t, key+"'s design gate open", func(state api.State) bool {
-		gate := state.Issues[key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
-}
-
-func (r *blockerCutoverLive) linkStarted(t *testing.T, dependent, blocker string) {
-	t.Helper()
-	r.patchIssue(t, dependent, map[string]any{"blocked_by": []string{blocker}})
-	r.awaitState(t, dependent+" to give back its slot while waiting on "+blocker, func(state api.State) bool {
-		waits, listed := blockedOn(state, dependent)
-		return listed && slices.Equal(waits, []string{blocker}) && state.Issues[dependent].Slot == nil
-	})
-}
-
-func (r *blockerCutoverLive) missDoneAndReopen(t *testing.T, blocker string, merge func()) int64 {
-	t.Helper()
-	r.missed.Store(blocker, struct{}{})
-	merge()
-	done := r.patchIssue(t, blocker, map[string]any{"status": "done"})
-	reopened := r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
-	r.awaitMissed(t, blocker, done)
-	r.awaitMissed(t, blocker, reopened)
-	return reopened
-}
-
 func (r *blockerCutoverLive) awaitState(t *testing.T, what string, want func(api.State) bool) {
 	t.Helper()
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, what, func() bool {
@@ -661,17 +251,29 @@ func (r *blockerCutoverLive) awaitState(t *testing.T, what string, want func(api
 	})
 }
 
+// readState reads the daemon's state. The state route answers a retryable 503 when the state
+// changes under three reads in a row (api/state_route.go), so it reads again until ctx ends.
 func (r *blockerCutoverLive) readState(ctx context.Context, t *testing.T) api.State {
 	t.Helper()
-	status, body := r.d.requestUnder(ctx, http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
+	for {
+		status, body := r.d.requestUnder(ctx, http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusServiceUnavailable && bytes.Equal(bytes.TrimSpace(body), []byte(`{"error":"state changed while reading"}`)) {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("GET the state still answered %d %s when its wait ended: %v", status, body, ctx.Err())
+			case <-time.After(testwait.Poll):
+			}
+			continue
+		}
+		if status != http.StatusOK {
+			t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			t.Fatalf("decode the state %s: %v", body, err)
+		}
+		return state
 	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state
 }
 
 func (r *blockerCutoverLive) dispatchTime(t *testing.T) time.Time {
@@ -711,108 +313,6 @@ func (r *blockerCutoverLive) putPlan(t *testing.T, blocker string) {
 	}
 }
 
-func (r *blockerCutoverLive) bindMerge(t *testing.T, blocker string, number int) {
-	t.Helper()
-	at := r.dispatchTime(t)
-	r.github.open(number, "selected-"+blocker, at)
-	finish := r.startMerge(t, blocker, number)
-	finish()
-}
-
-func (r *blockerCutoverLive) startMerge(t *testing.T, blocker string, number int) func() {
-	t.Helper()
-	id := uuid.NewString()
-	at := r.dispatchTime(t)
-	client := r.client()
-	step := dispatch.StepWrite{
-		Task: "ship", Kind: "merge", Role: "merger", Agent: "legion-test-merger", Generation: 1,
-		StartedAt: &at,
-	}
-	if err := client.PutStep(cutoverContext(t), blocker, id, step); err != nil {
-		t.Fatalf("start merge step %s: %v", id, err)
-	}
-	return func() {
-		t.Helper()
-		step.EndedAt = new(r.dispatchTime(t))
-		step.Result = new("passed")
-		step.StepPullRequest = &dispatch.StepPullRequest{Repo: "acme/widgets", Number: number}
-		if err := client.PutStep(cutoverContext(t), blocker, id, step); err != nil {
-			t.Fatalf("end merge step %s: %v", id, err)
-		}
-	}
-}
-
-func (r *blockerCutoverLive) patchIssue(t *testing.T, key string, patch map[string]any) int64 {
-	t.Helper()
-	var issue scratchIssue
-	dispatchCall(t, r.base, http.MethodPatch, "/api/v1/issues/"+key, patch, &issue)
-	if issue.Key != key || issue.LastSeq == 0 {
-		t.Fatalf("Dispatch answered the patch of %s without its sequence: %+v", key, issue)
-	}
-	if status, changesStatus := patch["status"].(string); changesStatus && issue.Status != status {
-		t.Fatalf("Dispatch shows %s at status %q after its patch; want %q", key, issue.Status, status)
-	}
-	return issue.LastSeq
-}
-
-func (r *blockerCutoverLive) awaitMirrored(t *testing.T, key string, seq int64) {
-	t.Helper()
-	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, fmt.Sprintf("mirror %s at Dispatch sequence %d", key, seq), func() bool {
-		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
-		defer cancel()
-		var mirrored bool
-		err := r.st.Pool().QueryRow(ctx, `select exists(
-			select 1 from dispatch_issues where key = $1 and dispatch_seq >= $2)`, key, seq).Scan(&mirrored)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return mirrored
-	})
-}
-
-func (r *blockerCutoverLive) awaitMissed(t *testing.T, key string, seq int64) {
-	t.Helper()
-	var id int64
-	if err := r.dispatchDB.QueryRow(cutoverContext(t), `select id from events where issue_key = $1 and seq = $2`, key, seq).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, fmt.Sprintf("the daemon to consume and skip %s at Dispatch sequence %d", key, seq), func() bool {
-		ctx, cancel := context.WithTimeout(t.Context(), blockerCutoverRead)
-		defer cancel()
-		var consumed, mirrored bool
-		err := r.st.Pool().QueryRow(ctx, `select
-			exists(select 1 from processed_events where source = 'dispatch' and event_id = $1),
-			exists(select 1 from dispatch_issues where key = $2 and dispatch_seq >= $3)
-		`, intake.DispatchEventID(id), key, seq).Scan(&consumed, &mirrored)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mirrored {
-			t.Fatalf("the daemon mirrored %s at Dispatch sequence %d before the tick", key, seq)
-		}
-		return consumed
-	})
-}
-
-func (r *blockerCutoverLive) wantAcceptance(t *testing.T, dependent, blocker, want string) {
-	t.Helper()
-	var kind string
-	err := r.st.Pool().QueryRow(cutoverContext(t), `
-		select coalesce((select kind from blocker_merge_acceptances where dependent = $1 and blocker = $2), '')
-	`, dependent, blocker).Scan(&kind)
-	if err != nil || kind != want {
-		t.Fatalf("%s's acceptance of %s = %q, %v; want %q", dependent, blocker, kind, err, want)
-	}
-}
-
-func (r *blockerCutoverLive) wantBlockerOpen(t *testing.T, blocker string) {
-	t.Helper()
-	issue, err := r.client().IssueRow(cutoverContext(t), blocker)
-	if err != nil || issue.Status != "in_progress" {
-		t.Fatalf("%s at its dependent's start: status %q, %v; want in_progress", blocker, issue.Status, err)
-	}
-}
-
 func (r *blockerCutoverLive) tick(t *testing.T) {
 	t.Helper()
 	r.clock.advanceTo(r.dispatchTime(t))
@@ -845,24 +345,21 @@ func (r *blockerCutoverLive) wantHeld(t *testing.T, dependent, blocker string) {
 	}
 }
 
+// wantWaiting checks that Dispatch holds dependent on exactly blocker and that the daemon keeps it in
+// the admission line with no slot. The daemon keeps no copy of the blocker list (R68), so the
+// state's admission.blocked does not name the wait: Dispatch's workflow read does.
 func (r *blockerCutoverLive) wantWaiting(t *testing.T, dependent, blocker string) {
 	t.Helper()
-	state := r.readState(cutoverContext(t), t)
-	waits, listed := blockedOn(state, dependent)
-	if slices.Contains(state.Admission.Active, dependent) || state.Issues[dependent].Slot != nil || !listed || !slices.Equal(waits, []string{blocker}) {
-		t.Fatalf("%s has a slot or lost its wait for %s: active=%v waiting=%v blocked=%v", dependent, blocker,
-			state.Admission.Active, state.Admission.Waiting, state.Admission.Blocked)
+	snapshot, err := r.client().WorkflowSnapshot(cutoverContext(t), dependent)
+	if err != nil || snapshot.Admission.Eligible || !slices.Equal(snapshot.Admission.BlockedBy, []string{blocker}) {
+		t.Fatalf("Dispatch does not hold %s on %s: admission %+v, %v", dependent, blocker, snapshot.Admission, err)
 	}
-}
-
-func (r *blockerCutoverLive) wantSlot(t *testing.T, dependent string) *api.SlotView {
-	t.Helper()
 	state := r.readState(cutoverContext(t), t)
-	slot := state.Issues[dependent].Slot
-	if slot == nil || !slices.Contains(state.Admission.Active, dependent) {
-		t.Fatalf("%s has no active slot: %+v", dependent, state.Admission)
+	if slices.Contains(state.Admission.Active, dependent) || state.Issues[dependent].Slot != nil ||
+		!slices.Contains(state.Admission.Waiting, dependent) {
+		t.Fatalf("%s has a slot or left the admission line while Dispatch holds it on %s: active=%v waiting=%v",
+			dependent, blocker, state.Admission.Active, state.Admission.Waiting)
 	}
-	return slot
 }
 
 func (r *blockerCutoverLive) wantStarted(t *testing.T, dependent string) {
@@ -881,12 +378,10 @@ func (r *blockerCutoverLive) wantStarted(t *testing.T, dependent string) {
 }
 
 type cutoverGitHub struct {
-	t                      *testing.T
-	mu                     sync.Mutex
-	pulls                  map[int]githubrest.PullRequest
-	pullReads              atomic.Int32
-	unreadablePull         atomic.Int32
-	conditionalBranchReads atomic.Int32
+	t         *testing.T
+	mu        sync.Mutex
+	pulls     map[int]githubrest.PullRequest
+	pullReads atomic.Int32
 }
 
 const cutoverHead = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -952,35 +447,16 @@ func (g *cutoverGitHub) serveHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		g.mu.Lock()
 		listed := []githubrest.PullRequest{}
-		var newest time.Time
 		for _, pull := range g.pulls {
 			if pull.Head.Ref == branch && (state == "all" || pull.State == "open") {
 				listed = append(listed, pull)
-				if pull.UpdatedAt.After(newest) {
-					newest = pull.UpdatedAt
-				}
 			}
 		}
 		g.mu.Unlock()
-		if state == "all" {
-			etag := fmt.Sprintf(`"%d-%d"`, newest.UnixNano(), len(listed))
-			w.Header().Set("ETag", etag)
-			if sent := req.Header.Get("If-None-Match"); sent != "" {
-				g.conditionalBranchReads.Add(1)
-				if sent == etag {
-					w.WriteHeader(http.StatusNotModified)
-					return
-				}
-			}
-		}
 		answer = listed
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/"):
 		g.pullReads.Add(1)
 		number, err := strconv.Atoi(strings.TrimPrefix(path, "/pulls/"))
-		if number == int(g.unreadablePull.Load()) && number > 0 {
-			http.NotFound(w, req)
-			return
-		}
 		g.mu.Lock()
 		pull, found := g.pulls[number]
 		g.mu.Unlock()
