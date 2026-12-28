@@ -63,14 +63,19 @@ func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	}
 }
 
-// requireRefusedAndCounted signs in again where a slow machine missed the limit of a read, since such a
-// read counts as no_answer in place of what the database holds.
+// requireRefusedAndCounted signs in again only where a slow machine missed the limit of a read, since such
+// a read counts as no_answer in place of what the database holds.
 func (p pathSession) requireRefusedAndCounted(t *testing.T, token, when string, want map[string]float64) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a refused sign-in %s to raise the count of reads by %v", when, want), func() (map[string]float64, bool) {
 		counted := p.reads(t)
-		p.refused(t, token, when)
+		in := testwait.Receive(t, "the hub's answer to "+p.name, p.signInMeanwhile(token))
+		p.requireRefused(t, in, when)
 		rose := p.countedSince(t, counted)
+		late := in.took >= hubPathLimit && slices.ContainsFunc(slices.Collect(maps.Keys(rose)), func(pair string) bool { return strings.HasSuffix(pair, " no_answer") })
+		if !maps.Equal(rose, want) && !late {
+			t.Fatalf("a refused sign-in %s raised the count of reads by %v after %s, want %v", when, rose, in.took, want)
+		}
 		return rose, maps.Equal(rose, want)
 	})
 }
@@ -264,14 +269,14 @@ func TestTheCountOfReadsTellsAMissingStopRowFromOneThatDoesNotVerify(t *testing.
 
 	s.holdWriters(t, holdKey)
 	database := connectTo(t, s.databaseURL)
-	for damage, when := range map[string]string{
-		`sig = 'AAAA'`:            "while the stop record's row does not verify",
-		`updated_at = 'infinity'`: "while the stop record's row does not scan",
+	for _, row := range []struct{ damage, when string }{
+		{`sig = 'AAAA'`, "while the stop record's row does not verify"},
+		{`updated_at = 'infinity'`, "while the stop record's row does not scan"},
 	} {
-		if _, err := database.Exec(t.Context(), `update nats_hold set reason = 'example', `+damage); err != nil {
+		if _, err := database.Exec(t.Context(), `update nats_hold set reason = 'example', `+row.damage); err != nil {
 			t.Fatal(err)
 		}
-		p.requireRefusedAndCounted(t, token, when, map[string]float64{"token ok": 1, "stop_record bad_row": 1})
+		p.requireRefusedAndCounted(t, token, row.when, map[string]float64{"token ok": 1, "stop_record bad_row": 1})
 	}
 }
 

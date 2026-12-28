@@ -8,9 +8,9 @@
  	"fmt"
  	"log/slog"
 +	"slices"
+ 	"strings"
  	"time"
  
- 	"github.com/nats-io/jwt/v2"
 @@ -378,7 +379,11 @@
  }
  

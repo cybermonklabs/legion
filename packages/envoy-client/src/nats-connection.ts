@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { hostPort } from "nats/lib/nats-base-client/servers";
+import { newTransport, type Transport } from "nats/lib/nats-base-client/transport";
 import { WsTransport } from "nats.ws/transport";
 import { LoggableError, natsFailureReason } from "./errors";
 import { natsAuthOptions } from "./nats-auth";
@@ -71,6 +72,9 @@ export function natsConnectionOptions(input: {
     }
     for (const server of input.servers) wssServerUrl(server);
   }
+  const asksForTls = input.servers.some(
+    (server) => /(?:^|,)\s*tls:/i.test(server) && server.includes("://")
+  );
   return {
     servers: [...input.servers],
     ...(websocket
@@ -81,6 +85,7 @@ export function natsConnectionOptions(input: {
           transportFactory: () => new WsTransport(),
         }
       : {}),
+    ...(asksForTls ? { tls: {} } : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
@@ -286,12 +291,12 @@ function errorCode(error: unknown): string | undefined {
 }
 
 interface BrokerDialRefusals {
-  readonly refused: (code: string | undefined) =>
+  readonly refused: (errors: Iterable<unknown>) =>
     | {
         readonly waitMs: number;
-        readonly dropped: boolean;
+        readonly droppedOn: unknown;
         readonly asksAgain: boolean;
-        readonly listDiffers: string | undefined;
+        readonly listHeld: NatsListHeldError | undefined;
       }
     | undefined;
   readonly askAgain: (boundMs: number) => Promise<void>;
@@ -304,21 +309,34 @@ function brokerDialRefusals(
 ): BrokerDialRefusals | undefined {
   if (credential?.kind !== "broker") return undefined;
   const { broker } = credential;
-  let refusals = 0;
+  let refusedRounds = 0;
   return {
-    refused: (code) => {
-      if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
-      refusals += 1;
-      const refusal = broker.refused(code);
-      const dropped = refusal?.dropped === true;
-      if (dropped && !broker.file) {
+    refused: (errors) => {
+      let refused = false;
+      let droppedOn: unknown;
+      let asksAgain = false;
+      let listHeld: NatsListHeldError | undefined;
+      for (const error of errors) {
+        const code = errorCode(error);
+        if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) continue;
+        refused = true;
+        const refusal = broker.refused(code);
+        if (refusal?.listDiffers !== undefined) {
+          listHeld = new NatsListHeldError(refusal.listDiffers);
+        }
+        if (refusal?.dropped === true) droppedOn = listHeld ?? error;
+        if (refusal?.asksAgain === true) asksAgain = true;
+      }
+      if (!refused) return undefined;
+      refusedRounds += 1;
+      if (droppedOn !== undefined && !broker.file) {
         void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
       }
       return {
-        waitMs: brokerRedialWaitMs(refusals, random),
-        dropped,
-        asksAgain: refusal?.asksAgain === true,
-        listDiffers: refusal?.listDiffers,
+        waitMs: brokerRedialWaitMs(refusedRounds, random),
+        droppedOn,
+        asksAgain,
+        listHeld,
       };
     },
     askAgain: async (boundMs) => {
@@ -358,25 +376,25 @@ export async function connectNats(
       )
     );
     const dialedAt = Date.now();
+    const dialErrors = new Set<unknown>();
     try {
       const nc = await boundedDial(
         connect,
         {
-          ...options,
+          ...(brokerRefusals === undefined ? options : collectingDialErrors(options, dialErrors)),
           timeout: Math.min(bound, Math.max(NATS_MIN_REDIAL_BOUND_MS, Math.floor(bound / servers))),
         },
         bound,
         clock
       );
-      keepWholeTimeout(nc, timeout);
+      restoreCallerOptions(nc, options, timeout);
       brokerRefusals?.admitted(dialedAt);
       return nc;
     } catch (thrown) {
-      const refusal = brokerRefusals?.refused(errorCode(thrown));
-      const error =
-        refusal?.listDiffers === undefined ? thrown : new NatsListHeldError(refusal.listDiffers);
+      const refusal = brokerRefusals?.refused(dialErrors.add(thrown));
+      const error = refusal?.listHeld ?? thrown;
       failed = error;
-      if (refusal?.dropped === true) hooks.onTokenDropped?.(error, attempt);
+      if (refusal?.droppedOn !== undefined) hooks.onTokenDropped?.(refusal.droppedOn, attempt);
       const waitMs = refusal?.waitMs ?? delayMs;
       if (
         !redialCures(error, options) ||
@@ -396,15 +414,40 @@ export async function connectNats(
   }
 }
 
-function keepWholeTimeout(nc: NatsConnection, timeout: number): void {
-  if (!(nc instanceof NatsConnectionImpl)) return;
-  const opened: ConnectionOptions & AbandonOption = nc.options;
-  opened.timeout = timeout;
-  delete opened.abandonSignal;
+interface UntypedOptions {
+  abandonSignal?: AbortSignal;
+  transportFactory?: (() => Transport) | undefined;
 }
 
-interface AbandonOption {
-  abandonSignal?: AbortSignal;
+function collectingDialErrors(
+  options: ConnectionOptions & UntypedOptions,
+  errors: Set<unknown>
+): ConnectionOptions & UntypedOptions {
+  const openTransport = options.transportFactory ?? newTransport;
+  return {
+    ...options,
+    transportFactory: () => {
+      const transport = openTransport();
+      const close = transport.close.bind(transport);
+      transport.close = (error) => {
+        errors.add(error);
+        return close(error);
+      };
+      return transport;
+    },
+  };
+}
+
+function restoreCallerOptions(
+  nc: NatsConnection,
+  { transportFactory }: ConnectionOptions & UntypedOptions,
+  timeout: number
+): void {
+  if (!(nc instanceof NatsConnectionImpl)) return;
+  const opened: ConnectionOptions & UntypedOptions = nc.options;
+  opened.timeout = timeout;
+  opened.transportFactory = transportFactory;
+  delete opened.abandonSignal;
 }
 
 async function boundedDial(
@@ -414,7 +457,7 @@ async function boundedDial(
   clock: NatsDialClock
 ): Promise<NatsConnection> {
   const abandon = new AbortController();
-  const withAbandon: ConnectionOptions & AbandonOption = {
+  const withAbandon: ConnectionOptions & UntypedOptions = {
     ...options,
     abandonSignal: abandon.signal,
   };

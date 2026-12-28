@@ -11,7 +11,10 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"log/slog"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -49,7 +52,8 @@ type Database struct {
 
 type preparedPool struct {
 	*pgxpool.Pool
-	prepare func(context.Context, *pgx.Conn) error
+	use   string
+	ready func(context.Context, *pgx.Conn) error
 }
 
 // In is the login's tables in schema of st, a database that is open already. Whoever opened st closes it.
@@ -74,7 +78,8 @@ func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 
 // Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx
 // ends leaves none of its changes, and the next one makes them all. That one waits for the lock of the
-// migrations until the server has ended the first one's connection.
+// migrations until the server has ended the first one's connection: at the latest idleInTransaction after
+// the last statement that came over it.
 func (d *Database) Migrate(ctx context.Context) error {
 	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
@@ -97,7 +102,10 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 	return key, nil
 }
 
-const readyingLimit = 5 * time.Second
+const (
+	readyingLimit  = 5 * time.Second
+	preparingLimit = 5 * time.Second
+)
 
 // OpenPool opens a pool of size connections of its own to d for use, and does not wait for them. The pool
 // opens them all at once and keeps them, since a login that waits for a new one can run out of its time
@@ -117,7 +125,7 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}
-	config.BeforeClose = closeUnanswered
+	leaveDeadConnections(config)
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		readying, cancel := context.WithTimeout(ctx, readyingLimit)
 		defer cancel()
@@ -132,29 +140,31 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	if err != nil {
 		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
 	}
-	d.pools = append(d.pools, preparedPool{Pool: pool, prepare: config.AfterConnect})
+	d.pools = append(d.pools, preparedPool{Pool: pool, use: use, ready: ready})
 	return pool, nil
 }
 
 // PreparePools prepares the statements of a login on every connection of the pools of OpenPool, since the
 // database refused them on each that opened before the tables were made. Call it once the tables are made
 // and before the first login: it holds all connections of a pool at once, so that it also waits for one
-// that is just opening.
+// that is just opening. It ends within preparingLimit. A connection that it could not get or prepare by
+// then keeps the statements that it has, which it logs: the first login on it takes the trips more, and can
+// run out of its time.
 func (d *Database) PreparePools(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, preparingLimit)
+	defer cancel()
 	d.mu.Lock()
 	pools := slices.Clone(d.pools)
 	d.mu.Unlock()
 	var preparing sync.WaitGroup
 	for _, pool := range pools {
 		taken := make([]*pgxpool.Conn, pool.Config().MaxConns)
+		left := make([]error, len(taken))
 		for i := range taken {
 			preparing.Go(func() {
-				conn, err := pool.Acquire(ctx)
-				if err != nil {
-					return
+				if taken[i], left[i] = pool.Acquire(ctx); left[i] == nil {
+					left[i] = pool.ready(ctx, taken[i].Conn())
 				}
-				_ = pool.prepare(ctx, conn.Conn())
-				taken[i] = conn
 			})
 		}
 		defer func() {
@@ -163,9 +173,31 @@ func (d *Database) PreparePools(ctx context.Context) {
 					conn.Release()
 				}
 			}
+			if left = slices.DeleteFunc(left, func(err error) bool { return err == nil }); len(left) > 0 {
+				slog.Warn("the NATS login's database: connections without the statements of a login", "pool", pool.use, "connections", len(left), "error", left[0])
+			}
 		}()
 	}
 	preparing.Wait()
+}
+
+const (
+	dialLimit         = 2 * time.Second
+	idleInTransaction = time.Minute
+)
+
+// leaveDeadConnections has a pool find out that a connection is dead, and give up its place.
+//
+// The other machine's kernel answers the keepalive also while a long statement runs, so a connection that
+// leaves it unanswered for 25 seconds is dead, however long its statement may take. Where a proxy stands on
+// this machine, the keepalive reaches the proxy alone.
+//
+// The limit of the dial also holds for pgx's request to cancel a statement. pgx sends it to the address of
+// the dead connection, where after a failover nobody may answer, and the pool waits for it.
+func leaveDeadConnections(config *pgxpool.Config) {
+	config.BeforeClose = closeUnanswered
+	dialer := &net.Dialer{Timeout: dialLimit, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}}
+	config.ConnConfig.DialFunc = dialer.DialContext
 }
 
 // closeUnanswered closes the socket of a connection that pgx has given up, after a read without an
@@ -181,12 +213,16 @@ func closeUnanswered(conn *pgx.Conn) {
 // Close closes the database that Open answered.
 func (d *Database) Close() { d.store.Close() }
 
-const defaultSchema = "public"
+const (
+	defaultSchema            = "public"
+	idleInTransactionSetting = "idle_in_transaction_session_timeout"
+)
 
 // Open answers the database at databaseURL without a connection to it, so that the broker starts while
 // it is away, and names setting in each error. The schema of its tables is the one search_path of the
 // URL, or else public. No attempt to connect lasts longer than dial, unless the URL sets a
-// connect_timeout.
+// connect_timeout. The server ends a connection that says nothing for a minute within a transaction, unless
+// the URL sets idle_in_transaction_session_timeout: a dead one would keep its locks.
 func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string
 	var fault error
@@ -194,7 +230,10 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 		if pool.ConnConfig.ConnectTimeout <= 0 {
 			pool.ConnConfig.ConnectTimeout = dial
 		}
-		pool.BeforeClose = closeUnanswered
+		leaveDeadConnections(pool)
+		if _, set := pool.ConnConfig.RuntimeParams[idleInTransactionSetting]; !set {
+			pool.ConnConfig.RuntimeParams[idleInTransactionSetting] = strconv.FormatInt(idleInTransaction.Milliseconds(), 10)
+		}
 		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
 	})...)
 	if err != nil {

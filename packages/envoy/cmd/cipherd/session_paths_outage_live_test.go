@@ -164,15 +164,10 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 		})
 	})
 	s.movePathTables(t, false)
-	back := time.Now()
+	back, known := time.Now(), len(pathHostEvents(t, host.Output.String()))
 	admitted, events := host.admittedOn(t, "native", refused)
-	last := refused
-	for i, e := range events[:admitted] {
-		if e.Event == "refused" && e.Path == "" {
-			last = i
-		}
-	}
-	waited := time.Duration((events[admitted].TradedAtMs - events[last].TradedAtMs) * float64(time.Millisecond))
+	asked := known + slices.IndexFunc(events[known:], func(e pathHostEvent) bool { return e.Trade > events[known-1].Trade })
+	waited := time.Duration((events[admitted].TradedAtMs - events[asked].TradedAtMs) * float64(time.Millisecond))
 	if took := time.Since(back) + waited - waited/clockRate; took > time.Minute {
 		t.Errorf("the host was back on its path %s after the outage, want one minute at most", took)
 	}

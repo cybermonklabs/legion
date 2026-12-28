@@ -528,8 +528,14 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
 
 - **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
   way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
-  in small letters and without quotes: a start refuses each other name, since Postgres reads `Login` as
-  `login`. The broker makes the tables at its start, so its user needs the right to create tables there.
+  with the letters `a` to `z`, digits and `_` alone: a start refuses each other name, since Postgres
+  reads `Login` as `login`. The broker makes the tables at its start, so its user needs the right to
+  create tables there. Each connection sets `idle_in_transaction_session_timeout` to a minute in its
+  startup message, unless the URL sets another time, so a pooler on the way has to pass that parameter.
+- **A dead connection** gives up its place in the broker at once when a login on it gets no answer. One
+  that nobody uses, and one whose statement runs long, the broker's machine finds out within 25 seconds,
+  since the other machine's kernel no longer answers it. Where a proxy to the database runs beside the
+  broker, only the proxy can find that out.
 - **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
   to be read there is refused. A broker that has not read the database since its start admits the
   operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
@@ -542,11 +548,12 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
 - **Where tables have to be made**, at the first start with a database and at a release that adds a
   table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
-  tables and the others wait. If the connection of that one goes silent, all of them wait, and the hub
-  admits the operator alone: a copy is healthy after its first 5 seconds, so a rollout has replaced the
-  older ones by then. In the log each copy that waits has a line `the NATS login's database` with `state`
-  `migrating`, and none with `ready` after it. A restart need not help, since the server can hold the
-  lock for a connection that is gone. End that connection on the database's server. This finds it:
+  tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
+  seconds, so a rollout has replaced the older ones by then. In the log each copy that waits has a line
+  `the NATS login's database` with `state` `migrating`, and none with `ready` after it. If the connection
+  of the one that makes them goes silent, the server ends it a minute after its last statement, and the
+  next copy makes the tables. To end it sooner, end that connection on the database's server. This finds
+  it:
 
   ```sql
   select a.pid, a.client_addr, a.state, a.state_change
@@ -555,10 +562,10 @@ stand in. Unset, they stand in the broker's own database, and rows that are ther
   ```
 
   `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
-  that is minutes ago, says that the server waits for a copy that does not answer. Then run
+  that is many seconds ago, says that the server waits for a copy that does not answer. Then run
   `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
-  The copy that had the connection may not learn that it is gone, and wait for its 10 minutes: restart
-  the one that still has no line with `ready`.
+  Behind a proxy beside the broker, the copy that had the connection may not learn that it is gone, and
+  wait for its 10 minutes: restart the one that still has no line with `ready`.
 - **A database that another build wrote to** stops the start, as the broker's own does, where it records
   another file for a version that this release has. A later version that this release does not have stops
   nothing, so a stack can go back to an older release. Where the database is reached only after the
@@ -667,7 +674,8 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
 2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
    The login's own database is restored into a new instance, once the old one is closed. Each pod that
    reaches the hub gets the new address together with `restore`, never before it. Then set the row of
-   the writer hold by its own log, before any path. A stop that was held when the backup was taken is
+   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   `row_exists`, and that row stands. A stop that was held when the backup was taken is
    `held` again under its own hold id, and ends in the ordinary way
    ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
    names an address at which nothing listens takes these requests also while no pod reaches the hub.
@@ -703,7 +711,7 @@ labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record b
 `registration` is one session's own, also where several sessions share a pod or a machine. The digits
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
-stack to stack.
+stack to stack. An operator that signs in before the broker has read that key carries no label.
 
 ## The hub's listener
 

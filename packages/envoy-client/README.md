@@ -356,7 +356,13 @@ after each admission (`BrokerNatsCredential.admitted`). A seed or no credential 
 A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
 default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
 the configured addresses, not server-advertised addresses, so a private load balancer remains the
-route after a hub restart. TCP discovery and connection options are unchanged.
+route after a hub restart. A TCP connection also reconnects to the addresses its server advertises.
+One `tls://` address, in any letter case, makes the connection ask every server of its list for TLS,
+as the Go clients do (`AsksForTLS` in `packages/envoy/natsurl`), and the advertised ones too. A server
+that offers none gets no CONNECT, so no credential in clear, and its dial fails with nats.js's
+`SERVER_OPT_NA`; `connectNats` does not dial again once a `connect()` ended with that error. nats.js
+adds up to 1 s to the 2 s wait of such a connection under a seed or no credential. A list with no
+`tls://` address uses TLS with each server that offers it, and connects in clear to one that does not.
 
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
@@ -366,8 +372,11 @@ unless no redial can cure the failure. Under a broker token (`hooks.credential`)
 waits on the broker-token backoff instead, 2-4 s, 4-8 s, 8-16 s, then 10-20 s, and a token it
 refuses twice is dropped and another trade started at once, once for the session until a dial is
 admitted, on the count the credential keeps and its keeper shares
-(`BrokerNatsCredential.refused`); the host logs each drop as it is made, whether or not another
-dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds and the budget's
+(`BrokerNatsCredential.refused`). Each refusal in one `connect()` counts on its own, one for each
+server and each address of a name that refuses, also when another server's failure ended that
+`connect()`, and the backoff waits once for all of them; the host logs each drop as it is made,
+whether or not another dial follows (`hooks.onTokenDropped`, `NATS_DIAL_TOKEN_DROPPED`). The bounds
+and the budget's
 reading are those of `hooks.clock` (`NatsDialClock`), the process's own unless a test hands it a
 clock it drives, and so are the waits, the broker-token backoff's included, unless a test sets
 `hooks.delay`, which then waits each of them in place of the clock's `sleep`. A server that
@@ -2555,11 +2564,11 @@ At a cut the first line of the output is always `Left out at <cut>: …`, except
 where the line goes to stderr and stdout is the JSON alone (`withLeftOut`). It names each part
 that the command did not read, and each field that an answer named in `Dispatch-As-Of-Absent`, in
 words (`absentFieldWords`), or it says `nothing`. `ABSENT_FIELD_WORDS` holds words for each
-member that `asof.AbsentFields` (`packages/envoy/internal/dispatch/asof/absent.go`) names, and a
-test of `dispatch-as-of.test.ts` reads that file and fails on a member with no words and on words
-for no member.
+member that a Dispatch route's declaration names in its `AbsentFields`, and a test of
+`dispatch-as-of.test.ts` reads those lists in `packages/envoy/internal/dispatch/asof/testdata/absent-fields.json`
+and fails on a member with no words and on words for no member.
 It also holds words for members that a later server leaves out, so that the readers already deployed can read that server's answers.
-The test's reader-first list names those keys, and the test fails once `AbsentFields` names one of them, until that key leaves the list.
+The test's reader-first list names those keys, and the test fails once a declaration names one of them, until that key leaves the list.
 The matcher also supports a pointer that names an array element by its index, such as
 `/open_asks/0/options/1/id`.
 It treats that index as `*` (`options/*/id`) and selects the longest matching suffix.

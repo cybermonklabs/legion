@@ -181,7 +181,8 @@ func TestARollbackThatGetsNoAnswerEndsAndItsConnectionIsClosed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			address, silent, endRelay := silentFrom(t, storetest.URL(t), "rollback")
+			const serverEndsNothing = "&idle_in_transaction_session_timeout=0"
+			address, silent, endRelay := silentFrom(t, storetest.URL(t)+serverEndsNothing, "rollback")
 			defer endRelay()
 			login := open(t, address)
 			ended := make(chan error, 1)
