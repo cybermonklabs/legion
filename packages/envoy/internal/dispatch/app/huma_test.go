@@ -119,7 +119,7 @@ func TestTheHumaAPIKeepsTheRules(t *testing.T) {
 			forms.answers(t, prefix+", a body of "+media, write(media, newPaint), http.StatusCreated, created)
 		}
 		forms.answers(t, prefix+", a body of no JSON type", write("text/plain", newPaint), http.StatusUnsupportedMediaType, `{"code":"JSON_CONTENT_TYPE",`)
-		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusCreated, created)
+		forms.answers(t, prefix+", a body with more after its JSON", write("application/json", newPaint+"}"), http.StatusBadRequest, `{"code":"INVALID_JSON",`)
 		forms.answers(t, prefix+", a body past its bound", write("application/json", `{"name":"`+strings.Repeat("a", 32<<20)+`"}`), http.StatusRequestEntityTooLarge, `{"code":"`)
 	}
 	documents := []string{"GET /openapi.json", "GET /openapi.yaml", "GET /openapi-3.0.json", "GET /openapi-3.0.yaml", "GET /docs", "GET /schemas/{schema}"}
