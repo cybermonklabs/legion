@@ -10,8 +10,6 @@ body: |-
   requests wait until their caller's deadline, or ten seconds when the caller gives none, in place
   of a fixed ten seconds. A session pull's Detach and Release arm their confirmation flush's bound
   on a clock the tests can hold.
-  Memory-filesystem NATS fixtures check tmpfs capacity without treating ramfs's unreported block
-  allowance as an exhausted filesystem.
 time: 2026-12-20T20:50:00Z
 custom:
   Issue: INFRA-8447
