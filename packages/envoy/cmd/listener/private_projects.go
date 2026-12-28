@@ -134,12 +134,13 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	return nil
 }
 
-func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) (kept []string, err error) {
+func narrowRecorded(ctx context.Context, d *listenerDeps, sessionID string, named []string) (kept []string, ended func(), err error) {
+	ended = func() {}
 	if d.consumers != nil {
-		d.consumers.admissions.narrow(sessionID, named)
+		ended = d.consumers.admissions.narrow(sessionID, named)
 	}
 	kept, _, err = d.sessions.NarrowCredentialWithin(ctx, sessionID, named)
-	return kept, err
+	return kept, ended, err
 }
 
 func recordsBeyond(ctx context.Context, d *listenerDeps, sessionID string, named []string) bool {

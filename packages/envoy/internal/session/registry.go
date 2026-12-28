@@ -1195,15 +1195,24 @@ func (c ClaimRegistration) Holds(entry SessionEntry) bool {
 	return entry.AdmissionToken == c.AdmissionToken && entry.UpdatedAt == c.UpdatedAt
 }
 
+// ClaimCredentialWithin records the credential of a role claim that landed on sessionID's entry:
+// projects, those its token names, and whether that is a broker token. A broker token that names no
+// project leaves the entry's credential as one nothing recorded, as NarrowCredentialWithin does, so
+// only a service's claim records a session as one of no project, which every token is shown. It
+// writes only while the entry carries registration, the one the claim's refresh left.
 func (r *SessionRegistry) ClaimCredentialWithin(ctx context.Context, sessionID string, registration ClaimRegistration, projects []string, brokerToken bool) error {
 	return r.rewriteStoredEntry(ctx, sessionID, "record the claim's credential", nil, func(entry *SessionEntry) bool {
 		if !registration.Holds(*entry) {
 			return false
 		}
-		if entry.CredentialRecorded() && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
+		credentialAt := entry.UpdatedAt
+		if brokerToken && len(projects) == 0 {
+			credentialAt = 0
+		}
+		if entry.CredentialAt == credentialAt && entry.BrokerToken == brokerToken && slices.Equal(entry.Projects, projects) {
 			return false
 		}
-		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, entry.UpdatedAt
+		entry.Projects, entry.BrokerToken, entry.CredentialAt = projects, brokerToken, credentialAt
 		return true
 	}, nil)
 }
@@ -1226,7 +1235,7 @@ func KeptProjects(recorded, named []string) []string {
 // every token, which neither the token that wrote it nor the registration's may be, while a scope
 // nothing recorded is held as a private project's the reader's token does not name, and its frames
 // of a private project are given back, not dropped, until a registration, or a role claim that
-// lands with a broker token, records a scope.
+// lands with a broker token that names a project, records a scope.
 //
 // It is fenced to the credential its first read finds: it writes at that read's revision
 // (rewriteStoredEntry), and a write that loses reads the entry again and narrows it only while the

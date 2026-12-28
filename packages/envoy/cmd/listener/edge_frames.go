@@ -294,6 +294,7 @@ func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {
 type edgeAdmissions struct {
 	mu       sync.Mutex
 	admitted map[string]edgeAdmission
+	changing map[string]int
 }
 
 type edgeAdmission struct {
@@ -312,13 +313,24 @@ func (a *edgeAdmissions) admit(sessionID string, projects []string) {
 	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
 }
 
-func (a *edgeAdmissions) narrow(sessionID string, named []string) {
+func (a *edgeAdmissions) narrow(sessionID string, named []string) (ended func()) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if admission, admitted := a.admitted[sessionID]; admitted {
 		admission.projects = session.KeptProjects(admission.projects, named)
 		a.admitted[sessionID] = admission
 	}
+	if a.changing == nil {
+		a.changing = map[string]int{}
+	}
+	a.changing[sessionID]++
+	return sync.OnceFunc(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.changing[sessionID]--; a.changing[sessionID] == 0 {
+			delete(a.changing, sessionID)
+		}
+	})
 }
 
 func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
@@ -326,6 +338,13 @@ func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
 	defer a.mu.Unlock()
 	admission, admitted := a.admitted[sessionID]
 	return admission.projects, admitted
+}
+
+func (a *edgeAdmissions) standing(sessionID string) (projects []string, stands, admitted bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission, admitted := a.admitted[sessionID]
+	return admission.projects, a.changing[sessionID] == 0, admitted
 }
 
 func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {

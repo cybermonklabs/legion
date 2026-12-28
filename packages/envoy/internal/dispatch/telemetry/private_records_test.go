@@ -331,8 +331,8 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	proofSnapshot := telemetry.NewSnapshotForTest(store.Client(withoutProofWrite), proofCurrent)
 	proofCurrent[1].Visibility = model.ProjectPrivate
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := proofSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return proofCurrent, nil }); !telemetry.IsCode(err, accessDenied) {
-		t.Fatalf("refused AA proof while closing BB reported %v, want ACCESS_DENIED", err)
+	if _, err := proofSnapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return proofCurrent, nil }); !telemetry.IsCode(err, accessDenied) || !strings.Contains(err.Error(), "ON events.dispatch_record_publications") {
+		t.Fatalf("refused AA proof while closing BB reported %v, want ACCESS_DENIED on events.dispatch_record_publications", err)
 	}
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[]")
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "event_id = 3502", "[]")
@@ -519,7 +519,6 @@ func TestAnUpgradeStoppedAtTheTimelineRefreshKeepsPublicVisitSegments(t *testing
 }
 
 func TestAStoredProofMarksItsTimelineAlsoWhenItsViewFails(t *testing.T) {
-	const throwIfRaised = 395
 	store := migratedStore(t)
 	admin := store.Client(telemetrytest.Admin)
 	c := privateRecordDerivativeCases[0]
@@ -543,8 +542,8 @@ func TestAStoredProofMarksItsTimelineAlsoWhenItsViewFails(t *testing.T) {
 	current := publicTimelineVisibility()
 	snapshot := telemetry.NewSnapshotForTest(store.Client(telemetrytest.Schema), current)
 	store.AwaitLaterVisibilityWrite(t)
-	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); !telemetry.IsCode(err, throwIfRaised) {
-		t.Fatalf("a proof insert whose view fails reported %v, want ClickHouse's code %d", err, throwIfRaised)
+	if _, err := snapshot.Refresh(t.Context(), func(context.Context) ([]telemetry.Visibility, error) { return current, nil }); !telemetry.IsCode(err, throwIfValueIsNonZero) {
+		t.Fatalf("a proof insert whose view fails reported %v, want ClickHouse's code %d", err, throwIfValueIsNonZero)
 	}
 	if got := count(t, store, "SELECT uniqExact(event_id) FROM events.dispatch_record_publications WHERE issue_key = '"+c.issue+"'"); got != 2 {
 		t.Fatalf("the failed view left %d stored proofs of %s, want both", got, c.issue)

@@ -233,6 +233,64 @@ func TestAClaimsCredentialIsWrittenOnlyOverTheRegistrationItsRefreshLeft(t *test
 	}
 }
 
+// TestAClaimThatNamesNoProjectIsRecordedOnlyForAService: a claim whose broker token names no project
+// leaves the session's entry and its known-session record as ones nothing recorded, whatever they
+// named before. A service's claim over its own session leaves that session a service's.
+func TestAClaimThatNamesNoProjectIsRecordedOnlyForAService(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	r, known := openBindingRegistry(t, client), openKnown(t, time.Now)
+	ctx := testwait.Context(t)
+	const principal = "person:ada@example.com"
+	for _, row := range []struct {
+		name, sessionID string
+		registered      SessionEntry
+		broker          bool
+	}{
+		{"a broker claim over a private project's session", "ses_none_private", SessionEntry{MachineID: "listener-a", Projects: []string{"PRIV"}, BrokerToken: true}, true},
+		{"a broker claim over a session of no project", "ses_none_broker", SessionEntry{MachineID: "listener-a", Projects: []string{}, BrokerToken: true}, true},
+		{"a broker claim over a service's session", "ses_none_service", SessionEntry{MachineID: "listener-a", Projects: []string{}}, true},
+		{"a service's claim over its own session", "ses_none_own", SessionEntry{MachineID: "listener-a", Projects: []string{}}, false},
+	} {
+		if _, _, err := r.PutWithin(ctx, row.sessionID, row.registered, nil); err != nil {
+			t.Fatalf("%s: register: %v", row.name, err)
+		}
+		if err := register(t, known, scoped(row.sessionID, principal, row.registered.Projects)); err != nil {
+			t.Fatalf("%s: record the registration: %v", row.name, err)
+		}
+		_, _, registration, err := r.PutClearingGap(ctx, row.sessionID, "listener-a", true)
+		if err != nil {
+			t.Fatalf("%s: refresh: %v", row.name, err)
+		}
+		if err := r.ClaimCredentialWithin(ctx, row.sessionID, registration, []string{}, row.broker); err != nil {
+			t.Fatalf("%s: record the claim's credential: %v", row.name, err)
+		}
+		stored, found, err := r.StoredByWriter(ctx, row.sessionID)
+		if err != nil || !found {
+			t.Fatalf("%s: read the entry: found %t, %v", row.name, found, err)
+		}
+		if len(stored.Projects) != 0 || stored.BrokerToken != row.broker || stored.CredentialRecorded() == row.broker {
+			t.Errorf("%s: the entry reads projects %v, broker token %t, recorded %t; want none, %t, recorded %t",
+				row.name, stored.Projects, stored.BrokerToken, stored.CredentialRecorded(), row.broker, !row.broker)
+		}
+		if !row.broker {
+			continue
+		}
+		live := func(ctx context.Context) (SessionEntry, bool, error) { return r.StoredByWriter(ctx, row.sessionID) }
+		if err := known.RecordClaimScopeWithin(ctx, row.sessionID, []string{}, registration, live, nil); err != nil {
+			t.Fatalf("%s: record the claim's scope: %v", row.name, err)
+		}
+		record, found, err := known.Read(ctx, row.sessionID)
+		if err != nil || !found {
+			t.Fatalf("%s: read the record: found %t, %v", row.name, found, err)
+		}
+		if record.ScopeRecorded() || len(record.ScopeProjects()) != 0 || record.Principal != principal || !record.PrincipalRecorded {
+			t.Errorf("%s: the record reads scope %v, recorded %t, under %q, recorded %t; want no scope under the registration's %q",
+				row.name, record.ScopeProjects(), record.ScopeRecorded(), record.Principal, record.PrincipalRecorded, principal)
+		}
+	}
+}
+
 // A refused registration narrows the projects an entry records to those the refused token names,
 // and only over the credential its first read found (NarrowCredentialWithin): an entry of
 // [INFRA PRIV] refused for a token naming [INFRA NEW] reads [INFRA], never NEW, with every other

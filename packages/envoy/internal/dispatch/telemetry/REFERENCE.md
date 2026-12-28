@@ -70,6 +70,7 @@ Before each fresh source read, `Snapshot.Refresh` captures up to 1,000 unrelease
 An empty boot observation selects no candidates; a project just reopened can release records on a later existing pass, including when Hp did not change.
 Candidate selection grants no access: only the fresh source read can authorize the captured records.
 Capture has a separate one-second budget, including response decoding, and a 20 MB result bound; overflow or failure discards the capture without skipping the source read or visibility write.
+A pass can also fail after its proofs are stored, when a view that their insert feeds fails: the proofs stand, and the pass had marked the issues' timelines changed before it stored them.
 Exact proof insertion follows the visibility write, has its own one-second budget, and failure leaves the uncaptured or unproved records private for a later pass.
 Before the proofs, with a one-second budget of its own, the pass inserts one `events.timeline_changes` row for each issue whose records it is about to prove.
 A pass never captures a proved record again, so a mark that only followed the proof could be lost with a failed view.

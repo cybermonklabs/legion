@@ -61,6 +61,7 @@ type repositoryStandIn struct {
 	outage  *unreadablekeysettest.Answer
 	calls   atomic.Int64
 	bearers []string
+	held    chan struct{}
 }
 
 func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]string) *repositoryStandIn {
@@ -72,6 +73,12 @@ func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]st
 			return
 		}
 		stand.calls.Add(1)
+		stand.mu.Lock()
+		held := stand.held
+		stand.mu.Unlock()
+		if held != nil {
+			<-held
+		}
 		stand.mu.Lock()
 		stand.bearers = append(stand.bearers, r.Header.Get("Authorization"))
 		status, outage, answers, serves := stand.status, stand.outage, stand.answers, stand.serves
@@ -122,6 +129,19 @@ func (s *repositoryStandIn) failWith(status int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.status = status
+}
+
+func (s *repositoryStandIn) hold() (release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := make(chan struct{})
+	s.held = held
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.held = nil
+		s.mu.Unlock()
+		close(held)
+	})
 }
 
 func (s *repositoryStandIn) replay(outage *unreadablekeysettest.Answer) {

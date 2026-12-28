@@ -177,10 +177,11 @@ type sessionDelivery struct {
 // admitHeld records the admission of r, sessionID's registration or role-claim refresh, that an
 // edge listener's relay holds the session's frames to: the projects of its broker token
 // (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. A registration and a role-claim refresh each record the admission
-// of their own token so the relay they start here has it before the session's next registration.
-// It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one).
+// session it admitted none of. A registration, and a role claim whose token a registration of the
+// session accepts, record the admission of their own token before the relay they start here, so it
+// has one before the session's next registration. It records nothing on every other listener, whose
+// relay reads the session's replicated entry (privateWithholds), and nothing for a nil delivery (a
+// listener built without one).
 func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
 	if d == nil {
 		return
