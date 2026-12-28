@@ -123,6 +123,18 @@ type copyCensus struct {
 	SearchWindows         []copyKindCount          `json:"search_windows"`
 	Sizes                 copySizes                `json:"sizes"`
 	EventTypes            copyEventTypes           `json:"event_types"`
+	LiveSessions          *copyLiveSessions        `json:"live_sessions,omitempty"`
+}
+
+type copyLiveSessions struct {
+	Clone copyLiveSessionCount `json:"clone"`
+	Copy  copyLiveSessionCount `json:"copy"`
+}
+
+type copyLiveSessionCount struct {
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Count int64     `json:"count"`
 }
 
 type copyEventTypes struct {

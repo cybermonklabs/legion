@@ -372,6 +372,8 @@ Each `replay-mix`/`tenfold --report-note TEXT` (repeatable, deciding nothing) an
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
 | `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
 | `copy.events.check_state_changed` | `check.state_changed`'s count and share of all events in *copy.json*'s census at the dump and the copy's multiple; reported. |
+| `production.at_snapshot` | Under *REPORT.md*'s run line: issues, events and live sessions (an event in the 24 h before) at the snapshot beside the copy's, and each multiple; reported. |
+| `production.peak` | Beside it, given `--production-peak FILE` (`loadgen production-peak -h`): production's busiest hour of the day before the snapshot and the listener's peak sessions beside the run's; reported. |
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured without either count. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent and of the scheduled live sessions held, gated under `-floors tenfold`. |
@@ -416,8 +418,6 @@ An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_e
 `requests.sent` and mix entry/minute sends count each completed transport write once; `requests.last_sent` is the latest. Lost replies count; failed dials and auth setup do not.
 Other judge lines are reported: the count, p50 and 5xx count of each family and kind and each route over 1,000 requests a day, `GET /api/v1/projects/{key}/artifacts`'s p95, p99 and largest answer, each pool's acquire p99, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts per mix entry, and each family's p95 beside its request lines' p95.
 Histogram deltas retain boundary observations, with outside-count and collection-time bounds; only the guaranteed in-window population qualifies a sample floor. Request-line diagnostics use `[window_start, window_end)`.
-Sizing joins pool gauges to acquire labels; legacy labels remain readable. `dispatch_db_pool_backend_conns` counts pooled, hijacked and direct backends once; without it, a role's measured peak is unknown, not its boot ceiling.
-`envoy_dispatch_live_delivery_commit_stamps_abandoned_total{reason="backlog_full"|"shutdown"}` records stamps the bounded sender cannot deliver, which stay missing timing evidence.
 *REPORT.md*'s Disturbed pods section lists each run pod the cluster preempted, evicted or failed, and where in the step; it gates nothing (`cluster.sh --help`).
 
 ## Command help

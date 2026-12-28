@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,8 +15,9 @@ import (
 )
 
 type judgedStep struct {
-	Run      reportRun `json:"run"`
-	Measures []measure `json:"measures"`
+	Run        reportRun        `json:"run"`
+	Measures   []measure        `json:"measures"`
+	Production reportProduction `json:"production"`
 }
 
 func judgeStep(t *testing.T, dir string) (judgedStep, string, int) {
@@ -722,4 +724,168 @@ func TestTheTextTreeFillIsReportedAtTheWindowsStart(t *testing.T) {
 			t.Errorf("with no background count, %s is %+v, want unmeasured naming %s", startID, e, backgroundStartFile)
 		}
 	})
+}
+
+// TestTheReportSetsProductionAtTheSnapshotBesideTheCopy: REPORT.md's line after the run's gives the
+// source's issues, events and live sessions at the dump's snapshot (copy.json's
+// source.snapshot_time), the copy's count and its multiple of each to two significant digits, and
+// says what a live session is and that one that only polls is not counted; report.json's
+// production.at_snapshot holds the same and no measure comes of it. A copy.json from before the
+// sessions were counted, which names no source either, gives its clone's recovery point, the other
+// two counts and the sessions not counted. A seed's copy and a step with no copy.json each give a
+// line saying why there is no number.
+func TestTheReportSetsProductionAtTheSnapshotBesideTheCopy(t *testing.T) {
+	t.Parallel()
+	snapshot := time.Date(2026, 12, 19, 3, 0, 0, 0, time.UTC)
+	started := time.Date(2026, 12, 19, 9, 30, 0, 0, time.UTC)
+	kinds := []copyKindCount{{Kind: copyKindIssues, Clone: 41_230, Copy: 412_300}, {Kind: copyKindComments, Clone: 7, Copy: 70},
+		{Kind: copyKindEvents, Clone: 3_100_000, Copy: 30_450_000}}
+	sessions := &copyLiveSessions{
+		Clone: copyLiveSessionCount{From: snapshot.Add(-24 * time.Hour), To: snapshot, Count: 1234},
+		Copy:  copyLiveSessionCount{From: started.Add(-24 * time.Hour), To: started, Count: 1250},
+	}
+	judged := func(t *testing.T, rec *copyRecord) (reportAtSnapshot, string, []measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		if rec != nil {
+			writeJudgeStepJSON(t, dir, copyRecordFile, rec)
+		}
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		var line string
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Production at the snapshot") {
+				if line != "" {
+					t.Errorf("REPORT.md gives production at the snapshot twice:\n%s", md)
+				}
+				line = l
+			}
+		}
+		return rep.Production.AtSnapshot, line, rep.Measures
+	}
+	const definition = " A live session is a session that wrote an event in the 24 hours before the snapshot (a distinct actor id of the events whose actor is a session;" +
+		" on the copy, those 24 hours moved by its time shift); a session that only polls and writes no event is not counted."
+
+	got, line, measures := judged(t, &copyRecord{Schema: copySchema, Multiple: 10, Kinds: kinds,
+		Clone:  copyClone{RecoveryPoint: snapshot},
+		Source: copySource{Kind: copySourceDump, SnapshotTime: snapshot, BuildStartedAt: snapshot.Add(time.Hour)},
+		Census: copyCensus{LiveSessions: sessions}})
+	want := reportAtSnapshot{Snapshot: new(snapshot), SnapshotField: "source.snapshot_time",
+		Issues: &reportSnapshotCount{Source: new(int64(41_230)), Copy: new(int64(412_300)), Multiple: new(10.0)},
+		Events: &reportSnapshotCount{Source: new(int64(3_100_000)), Copy: new(int64(30_450_000)), Multiple: new(9.8)},
+		LiveSessions: &reportSnapshotCount{Source: new(int64(1234)), Copy: new(int64(1250)), Multiple: new(1.0),
+			Window: &reportWindow{From: snapshot.Add(-24 * time.Hour), To: snapshot}, CopyWindow: &reportWindow{From: started.Add(-24 * time.Hour), To: started},
+			Definition: liveSessionsDefinition}}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("report.json's production.at_snapshot is\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+	if want := "Production at the snapshot (2026-12-19T03:00:00Z, copy.json source.snapshot_time), reported and deciding nothing:" +
+		" issues 41230, the copy 412300 (10×); events 3100000, the copy 30450000 (9.8×); live sessions 1234, the copy 1250 (1.0×)." + definition; line != want {
+		t.Errorf("REPORT.md's production line is\n%s\nwant\n%s", line, want)
+	}
+	for _, m := range measures {
+		if strings.HasPrefix(m.ID, "production") {
+			t.Errorf("production at the snapshot gives the measure %+v, want none", m)
+		}
+	}
+
+	got, line, _ = judged(t, &copyRecord{Schema: copySchema, Multiple: 10, Kinds: kinds, Clone: copyClone{RecoveryPoint: snapshot}})
+	if got.LiveSessions == nil || got.LiveSessions.Unread != "copy.json from before the count" || got.LiveSessions.Source != nil || got.SnapshotField != "clone.recovery_point" {
+		t.Errorf("a copy.json from before the count gives production.at_snapshot %+v, want the live sessions unread and the clone's recovery point", got)
+	}
+	if want := "Production at the snapshot (2026-12-19T03:00:00Z, copy.json clone.recovery_point), reported and deciding nothing:" +
+		" issues 41230, the copy 412300 (10×); events 3100000, the copy 30450000 (9.8×); live sessions not counted (copy.json from before the count)." + definition; line != want {
+		t.Errorf("REPORT.md's production line of a copy.json from before the count is\n%s\nwant\n%s", line, want)
+	}
+
+	for _, c := range []struct {
+		name, line string
+		rec        *copyRecord
+	}{
+		{"a seed", "Production at the snapshot: none; the copy is of a seed, which holds no dump of production.", &copyRecord{Schema: copySchema, Multiple: 1, Kinds: kinds,
+			Source: copySource{Kind: copySourceSeed, SnapshotTime: snapshot, BuildStartedAt: snapshot}, Census: copyCensus{LiveSessions: sessions}}},
+		{"no copy.json", "Production at the snapshot: none; the step holds no copy.json.", nil},
+	} {
+		got, line, _ := judged(t, c.rec)
+		if line != c.line || got.Issues != nil || got.LiveSessions != nil {
+			t.Errorf("%s gives REPORT.md's production line %q and report.json's %+v, want %q and no count", c.name, line, got, c.line)
+		}
+	}
+}
+
+// TestTheReportSetsProductionsBusiestHourBesideTheRun: with production-peak.json in the step,
+// REPORT.md's line after production at the snapshot gives production's busiest hour, its source and
+// its requests a second, the run's own rate, summary.json's sent requests over the 1800 s window,
+// and its multiple of production's; then the listener's peak and mean live sessions with their
+// definition, beside the sessions that wrote an event at the snapshot, and the run's listener's
+// live sessions at the window's end with their multiple. report.json's production.peak holds the
+// same and no measure comes of it. A step with no production-peak.json says production's rate was
+// not given.
+func TestTheReportSetsProductionsBusiestHourBesideTheRun(t *testing.T) {
+	t.Parallel()
+	busiest := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	judged := func(t *testing.T, peak *productionPeak) (reportPeak, string, []measure) {
+		t.Helper()
+		dir := judgeInputFixture(t)
+		b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sum summary
+		if err := json.Unmarshal(b, &sum); err != nil {
+			t.Fatal(err)
+		}
+		entry := issueReadPlanned
+		entry.Offered, entry.Sent = 6_000_000, 5_940_000
+		sum.Mix.Entries = []mixEntryRecord{entry}
+		sum.Sessions.ActiveAtWindowEnd = new(int64(22_890))
+		writeJudgeStepJSON(t, dir, summaryFileName, sum)
+		snapshot := time.Date(2026, 12, 1, 4, 37, 0, 0, time.UTC)
+		writeJudgeStepJSON(t, dir, copyRecordFile, copyRecord{Schema: copySchema, Multiple: 10,
+			Source: copySource{Kind: copySourceDump, SnapshotTime: snapshot, BuildStartedAt: snapshot.Add(time.Hour)},
+			Census: copyCensus{LiveSessions: &copyLiveSessions{Clone: copyLiveSessionCount{From: snapshot.Add(-24 * time.Hour), To: snapshot, Count: 1234}}}})
+		if peak != nil {
+			writeJudgeStepJSON(t, dir, productionPeakFile, peak)
+		}
+		readAssembledInput(t, dir)
+		rep, md, _ := judgeStep(t, dir)
+		var line string
+		for l := range strings.SplitSeq(md, "\n") {
+			if strings.HasPrefix(l, "Production's busiest hour") {
+				line = l
+			}
+		}
+		return rep.Production.Peak, line, rep.Measures
+	}
+
+	got, line, measures := judged(t, &productionPeak{Schema: productionPeakSchema, Source: productionSourcePrometheus,
+		Busiest:  productionBusiestHour{Hour: busiest, Requests: 1_036_800, PerSecond: 288, PickedBy: "the requests of each hour by Dispatch's request counter"},
+		Sessions: productionListenerSessions{Query: mixTestSessionsQuery, Definition: listenerSessionsDefinition, Points: 1440, Peak: 1650, PeakAt: busiest, Mean: 121.0625}})
+	want := reportPeak{Hour: new(busiest), Source: productionSourcePrometheus, PickedBy: "the requests of each hour by Dispatch's request counter",
+		Requests: new(int64(1_036_800)), PerSecond: new(288.0), RunPerSecond: new(3300.0), RunWindowSeconds: new(1800.0), RateMultiple: new(11.0),
+		ListenerPeak: new(1650.0), ListenerMean: new(121.0625), ListenerDefinition: listenerSessionsDefinition, RunSessions: new(int64(22_890)), SessionsMultiple: new(14.0)}
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("report.json's production.peak is\n%s\nwant\n%s", gotJSON, wantJSON)
+	}
+	if want := "Production's busiest hour, reported and deciding nothing: 2026-11-30T15:00Z of the 24 hours before the snapshot, 288.0 requests a second" +
+		" (source prometheus: the requests of each hour by Dispatch's request counter); the run sent 3300.0 a second over its 1800 s window, 11× that." +
+		" The listener's peak live sessions over those hours: 1650 (mean 121.1), the listener's gauge of connected sessions, which counts sessions that only poll," +
+		" beside the 1234 that wrote an event in the 24 hours before the snapshot; the run's listener held 22890 at the window's end" +
+		" (summary.json sessions.active_at_window_end), 14× that."; line != want {
+		t.Errorf("REPORT.md's busiest-hour line is\n%s\nwant\n%s", line, want)
+	}
+	for _, m := range measures {
+		if strings.HasPrefix(m.ID, "production") {
+			t.Errorf("production's busiest hour gives the measure %+v, want none", m)
+		}
+	}
+
+	got, line, _ = judged(t, nil)
+	if want := "Production's busiest hour: not given; the step holds no production-peak.json (loadgen production-peak, cluster.sh --production-peak)."; line != want || got.PerSecond != nil {
+		t.Errorf("a step with no %s gives REPORT.md's line %q and report.json's %+v, want %q and no number", productionPeakFile, line, got, want)
+	}
 }

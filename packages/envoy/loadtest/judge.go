@@ -80,6 +80,7 @@ type judgeInput struct {
 	Copy                  *copyFacts
 	Merges                *mergesRecord
 	Load                  *loadFacts
+	ProductionPeak        *productionPeak
 	Floors                string
 	ArtifactsLargestBytes *int64
 	Layout                *stepLayout
@@ -835,6 +836,7 @@ func renderReportMarkdown(r report) string {
 			r.Run.DumpServerVersion, r.Run.CopyServerVersion)
 	}
 	fmt.Fprintf(&b, ".\n\nRun %s, image %s, commit %s.\n\n", r.Run.RunID, r.Run.ServerImageDigest, r.Run.ServerCommit)
+	renderProductionMarkdown(&b, r.Production)
 	if r.Run.MixMode != "" {
 		fmt.Fprintf(&b, "Mix mode `%s`", r.Run.MixMode)
 		if r.Run.CreateProject != "" {
@@ -951,6 +953,7 @@ type judgeInputJSON struct {
 	Copy                  *copyFacts               `json:"copy,omitempty"`
 	Merges                *mergesRecord            `json:"merges,omitempty"`
 	Load                  *loadFacts               `json:"load,omitempty"`
+	ProductionPeak        *productionPeak          `json:"production_peak,omitempty"`
 	ArtifactsLargestBytes *int64                   `json:"artifacts_largest_bytes,omitempty"`
 	Layout                *stepLayout              `json:"layout,omitempty"`
 	Background            reportBackground         `json:"background"`
@@ -1017,6 +1020,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Copy:                  j.Copy,
 		Merges:                j.Merges,
 		Load:                  j.Load,
+		ProductionPeak:        j.ProductionPeak,
 		ArtifactsLargestBytes: j.ArtifactsLargestBytes,
 		Layout:                j.Layout,
 		Background:            j.Background,

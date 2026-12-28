@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1747,7 +1748,20 @@ func countCopySide(ctx context.Context, pool *store.Pool, rec *copyRecord) error
 	if rec.Census.EventTypes.Copy, err = countEventTypes(ctx, pool); err != nil {
 		return err
 	}
+	if ls := rec.Census.LiveSessions; ls != nil {
+		shift := copyShiftDuration(rec.TimeShiftSeconds)
+		if ls.Copy, err = countLiveSessions(ctx, pool, ls.Clone.From.Add(shift), ls.Clone.To.Add(shift)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func copyShiftDuration(shift float64) time.Duration {
+	if copyShiftLiteral(shift) == "" {
+		return 0
+	}
+	return time.Duration(math.RoundToEven(shift*1e6)) * time.Microsecond
 }
 
 func checkCopySizes(rec *copyRecord) error {

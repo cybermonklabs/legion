@@ -196,6 +196,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	peak, peakFound, err := readStepFile[productionPeak](filepath.Join(step, productionPeakFile), "production's peak", "loadgen production-peak's file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 	vectors, err := readCopyVectors(step)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -277,6 +281,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	if hubStoreFound {
 		j.HubStore = &hubStore
+	}
+	if peakFound {
+		j.ProductionPeak = &peak
 	}
 	j.BusStream = busStream
 	j.CILane = ciLane
@@ -527,13 +534,26 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed, projectSpans: rec.ProjectSpans}
+	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed,
+		LiveSessions: rec.Census.LiveSessions, projectSpans: rec.ProjectSpans}
 	if types := rec.Census.EventTypes; types.Clone.ByType != nil && types.Copy.ByType != nil {
 		facts.EventTypes = &types
+	}
+	for _, k := range rec.Kinds {
+		switch k.Kind {
+		case copyKindIssues:
+			facts.Issues = &k
+		case copyKindEvents:
+			facts.Events = &k
+		}
 	}
 	if !rec.Source.SnapshotTime.IsZero() {
 		snapshot := rec.Source.SnapshotTime
 		facts.SourceKind, facts.SnapshotTime = rec.Source.Kind, &snapshot
+	}
+	if !rec.Clone.RecoveryPoint.IsZero() {
+		recovery := rec.Clone.RecoveryPoint
+		facts.RecoveryPoint = &recovery
 	}
 	if !rec.Source.BuildStartedAt.IsZero() {
 		built := rec.Source.BuildStartedAt

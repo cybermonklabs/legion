@@ -256,3 +256,52 @@ func TestASetHeldThreeTimesKeepsItsQuantiles(t *testing.T) {
 		t.Errorf("the sizes each three times measure %+v, want %+v", thrice, want)
 	}
 }
+
+// TestCopyCensusCountsTheSessionsThatWroteAnEventInTheDayBeforeTheSnapshot writes session events
+// around a recovery point three days old and copies the database at multiple 3. The clone's count
+// takes [recovery point - 24 h, recovery point): a session at the window's start is counted, one at
+// its end and one a microsecond before its start are not, a person's event is not, and a session
+// with two events is counted once. The copy's count takes the same window moved by the copy's time
+// shift and reads the rows the shift moved, so the same edges hold; the replicas keep each event's
+// actor, so the copy counts the same three sessions.
+func TestCopyCensusCountsTheSessionsThatWroteAnEventInTheDayBeforeTheSnapshot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "LIVE", 1)
+	recovery := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Microsecond)
+	from := recovery.Add(-24 * time.Hour)
+	for i, e := range []struct {
+		kind, id string
+		at       time.Time
+	}{
+		{"session", "ses-at-from", from},
+		{"session", "ses-inside", recovery.Add(-time.Hour)},
+		{"session", "ses-twice", recovery.Add(-2 * time.Hour)},
+		{"session", "ses-twice", recovery.Add(-3 * time.Hour)},
+		{"session", "ses-at-to", recovery},
+		{"session", "ses-before", from.Add(-time.Microsecond)},
+		{"user", "alice-inside", recovery.Add(-time.Hour)},
+	} {
+		if _, err := database.Pool.Exec(ctx, `insert into events (seq, type, actor, payload, notify, created_at)
+			values ($1, 'loadtest.fixture', jsonb_build_object('kind', $2::text, 'id', $3::text), '{}'::jsonb, false, $4)`, i+1, e.kind, e.id, e.at); err != nil {
+			t.Fatalf("write the event of %s: %v", e.id, err)
+		}
+	}
+	rec, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: recovery,
+	})
+	if err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	got := rec.Census.LiveSessions
+	if got == nil {
+		t.Fatal("copy.json's census counts no live sessions")
+	}
+	if c := got.Clone; !c.From.Equal(from) || !c.To.Equal(recovery) || c.Count != 3 {
+		t.Errorf("the clone's live sessions are %d from %s to %s, want 3 from %s to %s", c.Count, c.From, c.To, from, recovery)
+	}
+	if c := got.Copy; c.Count != 3 || c.To.Sub(c.From) != 24*time.Hour || c.To.Sub(rec.StartedAt).Abs() >= time.Microsecond {
+		t.Errorf("the copy's live sessions are %d from %s to %s, want 3 over the 24 hours before the copy's start at %s", c.Count, c.From, c.To, rec.StartedAt)
+	}
+}

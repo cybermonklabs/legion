@@ -419,7 +419,7 @@
 #       finds them unmeasured with the span's reason.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
-#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
+#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--production-peak FILE]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -566,6 +566,11 @@
 #       phase on a copy with --github-fake needs --webhook-rates, or --webhook-no-record WHY, the
 #       words that state the named day holds no delivery, which the log gives; a run without the
 #       phase, a control or a reduced one, may leave both out.
+#       --production-peak FILE (loadgen production-peak's file: production's busiest hour of the
+#       24 before the dump's snapshot and the listener's peak live sessions) goes into
+#       <step>/production-peak.json, where judge-input reads it for the report's line beside the
+#       run's rate and sessions; it decides nothing. A missing, unreadable or malformed file is
+#       refused before anything is made.
 #       The named day: --embed-sample and --webhook-rates are of the mix's named day (its
 #       source.from to source.to), and so is each sample up kept the day of (state.json
 #       named_days, up's help); one of another day, or a state.json that records none, is refused
@@ -804,7 +809,7 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
+#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D] [--production-peak FILE]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -872,7 +877,8 @@
 #       --mix, --schedule or --reuse-copy file, a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
-#       --webhook-rates or --background-base, one ConfigMap holding them, mounted read-only; files
+#       --webhook-rates, --background-base or --production-peak, one ConfigMap holding them,
+#       mounted read-only; files
 #       over 1 MiB, alone or together, are refused, since Kubernetes holds one ConfigMap's data to
 #       1 MiB. Carrying a sample needs loadgen sample-filter on PATH or the prebuilt
 #       LOADTEST_CLUSTER_LOADGEN; in-cluster it uses the baked loadgen. Raw inputs stay unchanged;
@@ -1199,6 +1205,7 @@
 # gone_at}]}), background-before.json, background-drain.json and background-held.json, phase/ (step
 # 3's loadgen run directory, with loadgen webhooks' webhooks.json) and, given --background-base,
 # background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates);
+# production-peak.json, production's busiest hour and the listener's peak (--production-peak);
 # pr-subscribers.json, loadgen pr-subscribers' record of the subscribed pull requests and their
 # sessions (see `loadgen pr-subscribers -h`), under --github-fake; on a copy of a seed,
 # attribution-passes.json, the window's attribution passes and the staging (see `loadgen
@@ -5991,7 +5998,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -6631,6 +6638,12 @@ replay_mix_check_opts() {
       die "$cmd: --mix-hour $hour differs from --schedule '$schedule' hour $schedule_hour"
   elif [ -n "${OPT[schedule-start-minute]+set}" ]; then
     die "$cmd: --schedule-start-minute needs --schedule"
+  fi
+  if [ -n "${OPT[production-peak]+set}" ]; then
+    { [ -f "${OPT[production-peak]}" ] && [ -r "${OPT[production-peak]}" ]; } ||
+      die "$cmd: --production-peak '${OPT[production-peak]}' is not a readable file"
+    jq -e '.schema == 1 and (.busiest.per_second | type) == "number" and (.sessions.peak | type) == "number"' "${OPT[production-peak]}" >/dev/null 2>&1 ||
+      die "$cmd: --production-peak '${OPT[production-peak]}' is not loadgen production-peak's file: schema 1 with busiest.per_second and sessions.peak"
   fi
   if [ -n "$probe" ]; then
     [ "$probe" = both ] || [ "$probe" = one ] ||
@@ -7280,7 +7293,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7905,6 +7918,7 @@ replay_mix_run() {
   fi
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
+  [ -z "${OPT[production-peak]:-}" ] || runner_put "${OPT[production-peak]}" "/work/steps/$name/production-peak.json"
   replay_credentials_prepare "$name"
   delivery_settings_give "$name"
 
@@ -8345,7 +8359,7 @@ cmd_run_job() {
   fi
   for ((i = 0; i < ${#inner[@]}; i++)); do
     case ${inner[i]} in
-      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --ci-backfill-check)
+      --mix | --schedule | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
