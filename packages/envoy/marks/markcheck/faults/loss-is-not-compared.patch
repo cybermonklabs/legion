@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -114,6 +114,9 @@
+@@ -118,6 +118,9 @@
  func (m *Marks) Started() {
  	m.mu.Lock()
  	defer m.mu.Unlock()
@@ -10,7 +10,7 @@
  	m.hasStarted, m.starts = true, true
  	for session, of := range m.sessions {
  		for owner, known := range of {
-@@ -143,7 +146,7 @@
+@@ -147,7 +150,7 @@
  	newest, isKnown := m.slice.Newest(session)
  	upTo := known.answer.UpTo
  	return known.stands && known.answer.State == native.AnswerStateNone && upTo != nil &&

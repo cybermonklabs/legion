@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -290,7 +290,7 @@
+@@ -332,7 +332,7 @@
  }
  
  func (w *work) end(ctx context.Context, stores Stores) (bool, error) {

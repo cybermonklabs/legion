@@ -6,6 +6,8 @@
 // Slice. Each event only makes a mark due, and Run works on those beside the slice: a store of marks
 // without a leader holds up no copy. It reads for several marks side by side, since a message to a topic can
 // make many due at once, and opens one batch at a time, since the servers limit the open batches of a stream.
+// A mark that a copy wakes goes before all others: a start of the slice makes every mark due, and working on
+// those takes seconds.
 //
 // # The order of the reads
 //

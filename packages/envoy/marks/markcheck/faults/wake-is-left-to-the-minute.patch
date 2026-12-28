@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -84,7 +84,7 @@
+@@ -86,7 +86,7 @@
  	m.mu.Lock()
  	defer m.mu.Unlock()
  	for owner, known := range m.sessions[session] {
 -		if known.stands || known.answer.State == native.AnswerStateNone {
 +		if known == nil {
- 			m.makeDue(Name{owner, session})
+ 			m.woken[Name{owner, session}] = struct{}{}
+ 			m.signal()
  		}
- 	}

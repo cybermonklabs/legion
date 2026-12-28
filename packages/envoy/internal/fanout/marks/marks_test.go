@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"sync"
@@ -49,6 +50,7 @@ type fakeSlice struct {
 
 	answers  map[key]markstore.Value
 	projects map[key]native.Projects
+	revision uint64
 	written  int
 	open     int
 	mostOpen int
@@ -61,10 +63,18 @@ type fakeSlice struct {
 
 func (s *fakeSlice) Stores() marks.Stores { return s.stores }
 func (s *fakeSlice) Passed(_ string, end marks.Position) bool {
-	return end.Log == s.stores.Log && s.passed >= end.Number
+	hasPassed := end.Log == s.stores.Log && s.passed >= end.Number
+	s.done("passed")
+	return hasPassed
 }
-func (s *fakeSlice) Newest(session string) (uint64, bool) { return s.newest[session], !s.unknown }
-func (s *fakeSlice) List(string) marks.List               { return s.list }
+
+func (s *fakeSlice) Newest(session string) (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.newest[session], !s.unknown
+}
+
+func (s *fakeSlice) List(string) marks.List { return s.list }
 
 func (s *fakeSlice) counts(call string) {
 	s.mu.Lock()
@@ -152,7 +162,8 @@ func (s *fakeSlice) Write(_ context.Context, change marks.Change) error {
 	if err != nil {
 		return err
 	}
-	s.answers[at] = markstore.Value{Data: value, Revision: uint64(100 + s.written)}
+	s.revision++
+	s.answers[at] = markstore.Value{Data: value, Revision: s.revision}
 	if change.Projects != nil {
 		s.projects[at] = *change.Projects
 	}
@@ -268,7 +279,9 @@ func (r *rig) waits(id string) *native.Answer {
 }
 
 func (r *rig) arrives() {
+	r.slice.mu.Lock()
 	r.slice.newest[session]++
+	r.slice.mu.Unlock()
 	r.marks.NewestRose(session)
 }
 
@@ -294,6 +307,7 @@ func TestAMarkThatFailsIsTriedAgainAndHoldsUpNoOther(t *testing.T) {
 		r := newRig(t)
 		var failures []error
 		go r.marks.Run(t.Context(), func(err error) { failures = append(failures, err) })
+		synctest.Wait()
 		r.slice.fails["record"] = context.DeadlineExceeded
 		r.set(first)
 		synctest.Wait()
@@ -335,6 +349,65 @@ func TestMarksAreReadSideBySideAndWrittenOneAtATime(t *testing.T) {
 		require.Len(t, r.slice.answers, len(sessions))
 		require.Equal(t, 1, r.slice.mostOpen)
 	})
+}
+
+func TestAWakeGoesBeforeEveryOtherMarkThatIsDue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.frozen()
+		for n := range 100 {
+			r.marks.MarkChanged(owner, fmt.Sprintf("ses_%d", n))
+		}
+		r.slice.takes = time.Second
+		r.slice.after = func(call string) {
+			if call == "answer" {
+				time.Sleep(time.Second)
+			}
+		}
+		worked := make(chan error, 1)
+		go func() { worked <- r.marks.Work(t.Context()) }()
+		time.Sleep(2500 * time.Millisecond)
+		r.arrives()
+		time.Sleep(time.Second)
+		r.arrives()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Equal(t, r.waits(first), r.answer())
+		require.NoError(t, <-worked, "no two of them write the same answer")
+	})
+}
+
+func TestAMarkThatWaitsReadsNothingBeforeItsTurn(t *testing.T) {
+	for name, waits := range map[string]func(*rig){
+		"for the end of the log": func(r *rig) { r.slice.passed = 9 },
+		"for the newest copy":    func(r *rig) { r.slice.unknown = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			waits(r)
+			r.set(first)
+			r.work()
+			clear(r.slice.reads)
+			r.marks.Progressed()
+			r.work()
+			require.Empty(t, r.slice.reads)
+		})
+	}
+}
+
+func TestAnEndThatIsPassedWhileItsMarkIsWorkedOnIsNotMissed(t *testing.T) {
+	r := newRig(t)
+	r.slice.passed = 9
+	r.slice.after = func(call string) {
+		if call == "passed" && r.slice.passed == 9 {
+			r.slice.passed = 10
+			r.marks.Progressed()
+		}
+	}
+	r.set(first)
+	r.work()
+	r.work()
+	require.Equal(t, r.none(first, 7), r.answer())
 }
 
 func TestAMarkIsAnsweredOnceTheSliceHasPassedTheEndOfTheLog(t *testing.T) {

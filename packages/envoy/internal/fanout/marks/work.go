@@ -5,11 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sync"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -43,7 +40,8 @@ func (m *Marks) Run(ctx context.Context, failed func(error)) {
 	}
 }
 
-// Work works once on each mark that is due, on up to 8 of them side by side. One that fails stays due.
+// Work works once on each mark that is due, on up to 8 of them side by side. A mark that a copy wakes
+// meanwhile goes before the rest. One that fails stays due.
 func (m *Marks) Work(ctx context.Context) error {
 	if !m.isStarted() {
 		return nil
@@ -52,24 +50,22 @@ func (m *Marks) Work(ctx context.Context) error {
 		return err
 	}
 	due := m.takeDue()
-	failures := make([]error, len(due))
+	failures := make([]error, sideBySide)
 	var outage outage
-	var workers errgroup.Group
-	workers.SetLimit(sideBySide)
-	for i, of := range due {
-		workers.Go(func() error {
-			err := m.settle(ctx, of, &outage)
-			switch {
-			case errors.Is(err, errSilent):
-				m.later(of)
-			case err != nil:
-				failures[i] = fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err)
-				m.again(of)
+	var workers sync.WaitGroup
+	for i := range failures {
+		workers.Go(func() {
+			for of, ok := m.next(due); ok; of, ok = m.next(due) {
+				err := m.settle(ctx, of, &outage)
+				if err != nil && !errors.Is(err, errSilent) {
+					failures[i] = errors.Join(failures[i], fmt.Errorf("the mark of %s under %s: %w", of.Session, of.Owner, err))
+				}
+				m.finish(of, err)
 			}
-			return nil
 		})
 	}
-	return errors.Join(workers.Wait(), errors.Join(failures...), outage.is())
+	workers.Wait()
+	return errors.Join(errors.Join(failures...), outage.is())
 }
 
 type outage struct {
@@ -118,24 +114,70 @@ func (m *Marks) start(ctx context.Context) error {
 	return nil
 }
 
-func (m *Marks) takeDue() []Name {
+func (m *Marks) takeDue() map[Name]struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	due := slices.Collect(maps.Keys(m.due))
-	clear(m.due)
+	if m.hasProgressed {
+		m.hasProgressed = false
+		for of := range m.waiting {
+			if m.isReady(of) {
+				m.due[of] = struct{}{}
+			}
+		}
+	}
+	due := m.due
+	maps.Copy(due, m.woken)
+	m.due = map[Name]struct{}{}
 	return due
 }
 
-func (m *Marks) again(of Name) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.due[of] = struct{}{}
+func (m *Marks) isReady(of Name) bool {
+	known := m.sessions[of.Session][of.Owner]
+	switch {
+	case known == nil:
+		return true
+	case known.hasPassed:
+		_, isKnown := m.slice.Newest(of.Session)
+		return isKnown
+	default:
+		return m.slice.Passed(of.Session, known.waitsFor)
+	}
 }
 
-func (m *Marks) later(of Name) {
+func (m *Marks) next(due map[Name]struct{}) (Name, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.silent[of] = struct{}{}
+	if len(due) == 0 {
+		return Name{}, false
+	}
+	for of := range m.woken {
+		if _, isBusy := m.busy[of]; !isBusy {
+			return m.takes(of, due), true
+		}
+	}
+	for of := range due {
+		return m.takes(of, due), true
+	}
+	return Name{}, false
+}
+
+func (m *Marks) takes(of Name, due map[Name]struct{}) Name {
+	delete(m.woken, of)
+	delete(due, of)
+	m.busy[of] = struct{}{}
+	return of
+}
+
+func (m *Marks) finish(of Name, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.busy, of)
+	switch {
+	case errors.Is(err, errSilent):
+		m.silent[of] = struct{}{}
+	case err != nil:
+		m.due[of] = struct{}{}
+	}
 }
 
 func (m *Marks) settle(ctx context.Context, of Name, outage *outage) error {
@@ -230,7 +272,7 @@ func (w *work) silent(ctx context.Context) error {
 				return err
 			}
 		case !isKnown:
-			next.waitsID = w.answer.ID
+			next.waitsID, next.hasPassed = w.answer.ID, true
 		}
 	}
 	w.keep(next)
@@ -274,7 +316,7 @@ func (w *work) stands(ctx context.Context, standing native.Mark) error {
 	}
 	switch {
 	case !isReady:
-		next.waitsFor, next.waitsID, next.asked = end, standing.ID, w.known.asked
+		next.waitsFor, next.hasPassed, next.waitsID, next.asked = end, hasPassed, standing.ID, w.known.asked
 	case !(isAnswered && answer.State == native.AnswerStateNone && *answer.UpTo == *w.answer.UpTo):
 		change := Change{Answer: &answer}
 		if !isAnswered && list.IsStated {
@@ -398,5 +440,7 @@ func (w *work) keep(next mark) {
 		delete(w.waiting, w.of)
 	} else {
 		w.waiting[w.of] = struct{}{}
+		w.hasProgressed = true
+		w.signal()
 	}
 }

@@ -26,9 +26,9 @@ type Marks struct {
 	writes             chan struct{}
 	mu                 sync.Mutex
 	sessions           map[string]map[string]*mark
-	due                map[Name]struct{}
-	silent             map[Name]struct{}
-	waiting            map[Name]struct{}
+	due, woken, busy   map[Name]struct{}
+	silent, waiting    map[Name]struct{}
+	hasProgressed      bool
 	hasStarted, starts bool
 	wake               chan struct{}
 }
@@ -40,13 +40,14 @@ type mark struct {
 	asks, asked uint64
 	waitsFor    Position
 	waitsID     string
+	hasPassed   bool
 }
 
 // New returns the marks of slice in store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
 	return &Marks{slice: slice, records: records, store: store, now: now, sessions: map[string]map[string]*mark{},
-		due: map[Name]struct{}{}, silent: map[Name]struct{}{}, waiting: map[Name]struct{}{}, wake: make(chan struct{}, 1),
-		writes: make(chan struct{}, 1)}
+		due: map[Name]struct{}{}, woken: map[Name]struct{}{}, busy: map[Name]struct{}{}, silent: map[Name]struct{}{},
+		waiting: map[Name]struct{}{}, wake: make(chan struct{}, 1), writes: make(chan struct{}, 1)}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
@@ -79,13 +80,15 @@ func (m *Marks) StoreAnswers() {
 	clear(m.silent)
 }
 
-// NewestRose says that the slice has copied a message for session.
+// NewestRose says that the slice has copied a message for session. Its marks go before all others that
+// are due.
 func (m *Marks) NewestRose(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for owner, known := range m.sessions[session] {
 		if known.stands || known.answer.State == native.AnswerStateNone {
-			m.makeDue(Name{owner, session})
+			m.woken[Name{owner, session}] = struct{}{}
+			m.signal()
 		}
 	}
 }
@@ -104,8 +107,9 @@ func (m *Marks) ListChanged(session string) {
 func (m *Marks) Progressed() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for of := range m.waiting {
-		m.makeDue(of)
+	if len(m.waiting) > 0 {
+		m.hasProgressed = true
+		m.signal()
 	}
 }
 

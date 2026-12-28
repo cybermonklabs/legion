@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -351,7 +351,7 @@
+@@ -393,7 +393,7 @@
  		return true, nil
  	case err != nil:
  		return false, err

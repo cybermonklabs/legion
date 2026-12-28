@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -312,7 +312,7 @@
+@@ -354,7 +354,7 @@
  			return Position{}, false, err
  		}
  	}

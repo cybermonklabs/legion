@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/work.go
 +++ b/packages/envoy/internal/fanout/marks/work.go
-@@ -223,9 +223,9 @@
+@@ -265,9 +265,9 @@
  	next := w.known
  	next.answer = w.answer
  	if w.answer.State == native.AnswerStateNone {
@@ -12,7 +12,7 @@
  			if err := w.wakes(ctx, &next); err != nil {
  				return err
  			}
-@@ -260,7 +260,7 @@
+@@ -302,7 +302,7 @@
  			return err
  		}
  	}
