@@ -71,7 +71,7 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 // answer waits for it.
 func (c *ciCopyEpoch) Read(ctx context.Context) (int64, error) {
 	if !c.mu.TryLock() {
-		return c.ask(ctx)
+		return c.epoch.Load(), nil
 	}
 	defer c.mu.Unlock()
 	epoch, err := c.ask(ctx)
