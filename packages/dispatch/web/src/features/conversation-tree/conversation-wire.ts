@@ -1,0 +1,89 @@
+import type { Actor, IssueTreeNode, IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
+
+import { api, type WriteBounds, type WriteRequest } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
+
+export interface NodeAnswer {
+  readonly by: Actor;
+  readonly at: string;
+  readonly selected: readonly string[];
+  readonly text: string;
+  readonly text_tree?: DisplayTree;
+}
+
+export type ConversationNode = Omit<IssueTreeNode, "text_tree"> & {
+  readonly text_tree?: DisplayTree;
+  readonly answer?: NodeAnswer;
+  readonly revision?: string;
+  readonly serves?: readonly string[];
+};
+
+export type ConversationPage = Omit<IssueTreeRead, "nodes"> & {
+  readonly nodes: readonly ConversationNode[];
+  readonly agent_threads: number;
+  readonly may_write: boolean;
+  readonly may_settle: boolean;
+};
+
+export type NodeState = ConversationNode["state"];
+
+export type StateOperation = "settle" | "delete" | "restore" | "unsettle";
+
+export type NodeOperation =
+  | { readonly op: StateOperation; readonly node: string; readonly revision?: string }
+  | {
+      readonly op: "text";
+      readonly node: string;
+      readonly text: string;
+      readonly revision?: string;
+    };
+
+export interface NodeOperationResult {
+  readonly address: string;
+  readonly state: NodeState;
+  readonly revision: string;
+}
+
+export interface NodeOperationsAnswer {
+  readonly nodes: readonly NodeOperationResult[];
+}
+
+export const NODE_CHANGED = "NODE_CHANGED";
+
+export function conversationTreeKey(issueKey: string): readonly unknown[] {
+  return ["conversation-tree", issueKey];
+}
+
+export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string {
+  return `dispatch://${node.kind}/${node.id}`;
+}
+
+export function readConversationPage(
+  issueKey: string,
+  cursor: string | null,
+  signal: AbortSignal
+): Promise<ConversationPage> {
+  const query = { view: "conversation", ...(cursor === null ? {} : { cursor }) };
+  return api.get("/api/v2/issues/{key}/tree", { key: issueKey }, query as never, {
+    signal,
+  }) as Promise<ConversationPage>;
+}
+
+export function nodeOperationsRequest(
+  issueKey: string,
+  ops: readonly NodeOperation[]
+): WriteRequest<NodeOperationsAnswer> {
+  return {
+    body: { ops },
+    method: "POST",
+    path: `/api/v2/issues/${encodeURIComponent(issueKey)}/node-operations`,
+  };
+}
+
+export function sendNodeOperations(
+  issueKey: string,
+  ops: readonly NodeOperation[],
+  bounds: WriteBounds
+): Promise<NodeOperationsAnswer> {
+  return api.send(nodeOperationsRequest(issueKey, ops), bounds);
+}

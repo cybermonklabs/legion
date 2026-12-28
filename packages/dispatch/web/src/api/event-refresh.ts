@@ -1506,7 +1506,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
     }
-    targets.push({ queryKey: ["asks", key] });
+    targets.push({ queryKey: ["asks", key] }, { queryKey: ["conversation-tree", key] });
     targets.push({ queryKey: ["decisions", key] });
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
@@ -1530,7 +1530,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isCommentLikeEvent(event)) {
-    targets.push({ queryKey: ["comments", key] });
+    targets.push({ queryKey: ["comments", key] }, { queryKey: ["conversation-tree", key] });
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);
@@ -1556,7 +1556,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    targets.push({ queryKey: ["issue-messages", key] }, { queryKey: ["issue-message", key] });
+    targets.push(
+      { queryKey: ["issue-messages", key] },
+      { queryKey: ["issue-message", key] },
+      { queryKey: ["conversation-tree", key] }
+    );
     if (event.type === "message.edited" || event.type === "message.deleted") {
       const id = payloadString(event, "id");
       if (id !== undefined) {

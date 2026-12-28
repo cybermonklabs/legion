@@ -31,6 +31,7 @@ export type IssueRoute =
   | { key: string; kind: "collaborators" }
   | { key: string; kind: "handoff"; handoffId: string }
   | { key: string; kind: "dashboard" }
+  | { key: string; kind: "tree" }
   | { key: string; kind: "threads"; record?: string }
   | ({
       key: string;
@@ -75,6 +76,7 @@ export const ISSUE_TABS = [
   "decisions",
   "dashboard",
   "collaborators",
+  "tree",
 ] as const;
 export type IssueTab = Exclude<(typeof ISSUE_TABS)[number], "steps">;
 
@@ -124,6 +126,9 @@ export function issueTabForRoute(
   }
   if (route.kind === "dashboard") {
     return "dashboard";
+  }
+  if (route.kind === "tree") {
+    return "tree";
   }
   if (route.kind === "artifact") {
     return isPrimaryDocumentArtifactRoute(route, artifact) ? "spec" : "artifacts";
@@ -221,6 +226,9 @@ export function parseIssuePath(pathname: string, search = ""): IssueRoute | unde
   }
   if (target === "dashboard") {
     return { key, kind: "dashboard" };
+  }
+  if (target === "tree") {
+    return { key, kind: "tree" };
   }
   if (target === "threads") {
     return { key, kind: "threads" };
@@ -327,6 +335,9 @@ export function buildIssuePath(route: IssueRoute): string {
   }
   if (route.kind === "dashboard") {
     return `${issue}/dashboard`;
+  }
+  if (route.kind === "tree") {
+    return `${issue}/tree`;
   }
   if (route.kind === "threads") {
     return route.record === undefined
