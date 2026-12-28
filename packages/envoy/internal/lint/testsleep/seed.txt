@@ -221,10 +221,8 @@ packages/envoy/cmd/dispatch/multiprocess_test.go 36
 packages/envoy/cmd/dispatch/nats_unreachable_test.go 3
 packages/envoy/cmd/dispatch/one_answer_test.go 5
 packages/envoy/cmd/dispatch/outbox_load_steps_test.go 1
-packages/envoy/cmd/dispatch/person_drop_test.go 1
 packages/envoy/cmd/dispatch/previous_build_answer_test.go 2
 packages/envoy/cmd/dispatch/processes_test.go 1
-packages/envoy/cmd/dispatch/restore_approvals_test.go 4
 packages/envoy/cmd/dispatch/served_addresses_e2e_test.go 4
 packages/envoy/cmd/dispatch/stale_lens_test.go 1
 packages/envoy/cmd/dispatch/stream_owner_multiprocess_test.go 1
