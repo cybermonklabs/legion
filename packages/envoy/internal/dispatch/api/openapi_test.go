@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -305,6 +306,13 @@ var committedOpenAPIEntries = sync.OnceValues(func() (map[apiVersion][]byte, err
 
 func committedOpenAPIOf(t testing.TB, version apiVersion) []byte {
 	t.Helper()
+	if path := os.Getenv("KF_DOC"); path != "" && version == apiV2 {
+		read, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
 	documents, err := committedOpenAPIEntries()
 	if err != nil {
 		t.Fatalf("read the committed /api/v%d document: %v", version, err)
