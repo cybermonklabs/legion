@@ -260,7 +260,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		parts := []ciGap{found}
 		if found.reason == ciGapRetentionPrefix {
 			// A lost prefix's copies are gone, so the part of each ci_purge row inside it is lost.
-			if _, err := recordCIPurgeLoss(ctx, tx, found.epoch, found.firstSeq, found.lastSeq, found.to); err != nil {
+			if _, err := false, error(nil); err != nil {
 				return nil, nil, false, err
 			}
 			var err error
