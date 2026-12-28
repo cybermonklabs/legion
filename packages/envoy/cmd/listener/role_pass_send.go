@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -177,17 +179,21 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 }
 
 func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, role string) bool {
-	ended := make(chan error, 1)
+	ended := make(chan bool, 1)
 	if !startHandover(cfg, role, func(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-		ended <- errors.Join(drainKeptRoleReported(ctx, cfg, role), ctx.Err())
+		ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
+		defer cancel()
+		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now)
+		reportKeptRoleDrain(cfg, role, err)
+		ended <- err == nil && ctx.Err() == nil && !slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled })
 	}) {
 		return false
 	}
 	wait, cancel := cfg.clk().WithTimeout(context.Background(), keptHandOverWait)
 	defer cancel()
 	select {
-	case err := <-ended:
-		return err == nil
+	case settled := <-ended:
+		return settled
 	case <-wait.Done():
 		return false
 	}
