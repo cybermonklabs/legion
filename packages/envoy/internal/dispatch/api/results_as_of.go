@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -79,6 +80,18 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, index in
 			leaveOut(ctx, result+"/not_counted")
 		}
 	}
+}
+
+func keepResultsThatMayStand(check *displaymodel.CheckBlock) {
+	count := len(check.Results)
+	check.ResultCount = &count
+	if count == 0 {
+		return
+	}
+	newest := check.Results[0].ID
+	check.Results = slices.DeleteFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.NotCounted != "" && result.ID != newest
+	})
 }
 
 func qualificationLeftOut(check *displaymodel.CheckBlock, result *displaymodel.CheckResult) bool {
