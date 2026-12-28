@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -109,7 +111,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 		         when i.key is not null then '/issues/' || i.key || '/comments/' || c.id::text
 		         else '/projects/' || a.project_key || '/documents/' || a.slug || '?comment=' || c.id::text
 		       end as href,
-		       h.from_kind as stored_kind, c.edited_at, c.deleted_at, c.deleted_by,
+		       h.from_kind as stored_kind, c.author, c.edited_at, c.deleted_at, c.deleted_by,
 		       coalesce(i.project_key, a.project_key) as project
 		from held h
 		join comments c on h.from_kind = '` + graphstore.KindComment + `' and h.from_id = c.id::text
@@ -119,7 +121,7 @@ var personNodesQuery = personNodesHeld + `, items as (
 		union all
 		select standing.kind, standing.id, standing.relations, null::text, standing.made_at, standing.stored_state,
 		       standing.stored_visibility, '/issues/' || standing.issue_key, standing.stored_kind,
-		       null::timestamptz, null::timestamptz, null::jsonb, standing.project
+		       null::jsonb, null::timestamptz, null::timestamptz, null::jsonb, standing.project
 		from (
 			select ` + graphstore.AddressKindSQL("h.from_kind", "h.from_id") + ` as kind, h.from_id as id, h.relations,
 			       n.made_at, h.stored_state, h.stored_visibility, ` + refs.StandingIssueSQL("n.kind", "n.id") + ` as issue_key,
@@ -132,17 +134,17 @@ var personNodesQuery = personNodesHeld + `, items as (
 		where standing.issue_key is not null
 		union all
 		select h.from_kind, h.from_id, h.relations, coalesce(n.attributes->>'` + graphstore.AttributeWords + `', ''), n.made_at,
-		       h.stored_state, h.stored_visibility, '', h.from_kind, null::timestamptz, null::timestamptz, null::jsonb, n.project_key
+		       h.stored_state, h.stored_visibility, '', h.from_kind, null::jsonb, null::timestamptz, null::timestamptz, null::jsonb, n.project_key
 		from held h
 		join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 		where h.from_kind = '` + graphstore.KindInteraction + `'
 	)
 	select page.total, page.kind, page.id, page.relations, coalesce(page.text, ` + refs.StandingTextSQL("n", "$2") + `, ''),
-	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.edited_at, page.deleted_at, page.deleted_by,
+	       page.created_at, page.href, page.stored_state, page.stored_visibility, page.author, page.edited_at, page.deleted_at, page.deleted_by,
 	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
 	from (
 		select count(*) over () as total, kind, id, relations, text, created_at, href, stored_state, stored_visibility, stored_kind,
-		       edited_at, deleted_at, deleted_by
+		       author, edited_at, deleted_at, deleted_by
 		from items
 		where cardinality($5::text[]) = 0 or project = any($5::text[])
 		order by created_at desc, kind, id desc
@@ -210,13 +212,20 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 		var body string
 		var stored refs.StoredNode
 		var editedAt, deletedAt *time.Time
-		var deletedBy []byte
+		var author, deletedBy []byte
 		var scope *string
 		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
-			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
+			&stored.State, &stored.Visibility, &author, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
+		if author != nil {
+			var by model.Actor
+			if err := json.Unmarshal(author, &by); err != nil {
+				return personNodes{}, false, fmt.Errorf("decode the author of comment %s: %w", row.ID, err)
+			}
+			body = projectStatusComment(ctx, by, body)
+		}
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {

@@ -24,7 +24,7 @@ body: |-
   A generated status comment no longer shows its reader an issue of a project that the reader may
   not see: in the name and the tree of a reference target that is the comment or a block of it, in
   the references of an issue, in the titles of the search records, in the subject and first line of
-  a thread of their replies and Inbox, and among the matches of a short id.
+  a thread of their replies and Inbox, among the matches of a short id, and on a person's page.
   A check appears under one reachable parent, permanently unprojectable block addresses do not
   cause endless index retries, and generated status comments conceal private-child details.
   Search SQL and Go conceal those generated lines by the same project-extraction grammar,

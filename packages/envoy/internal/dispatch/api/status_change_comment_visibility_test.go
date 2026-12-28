@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -390,6 +393,18 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 		requireTaken(t, "a person who may not see the issue answers it too", dispatchRequest(t, rig.handler, http.MethodPost,
 			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, unlistedPerson), http.StatusCreated)
 		sessionComment(t, rig.handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
+		if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+			const session = "the-unlisted-persons-session"
+			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
+			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+					ToID: unlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
+			})
+		}); err != nil {
+			t.Fatalf("deliver the repair comment to a session of %s: %v", unlistedPerson, err)
+		}
 		twin := id[:8] + "-0000-4000-8000-000000000001"
 		seedExec(t, rig.database, "a comment whose id starts as the repair comment's does", `
 			insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A twin.')`, twin, parent)
@@ -401,6 +416,8 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			{"/api/v2/me/threads", http.StatusOK},
 			{"/api/v2/me/inbox", http.StatusOK},
 			{"/api/v1/comments/" + id[:8], http.StatusConflict},
+			{"/api/v1/people/" + unlistedPerson + "/nodes", http.StatusOK},
+			{"/api/v2/nodes?person=" + unlistedPerson, http.StatusOK},
 		} {
 			inside := rig.asPerson(t, http.MethodGet, read.path, nil)
 			requireTaken(t, "read "+read.path+" with both projects", inside, read.code)
