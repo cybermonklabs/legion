@@ -1,7 +1,7 @@
 // Command dispatch-seed fills an empty, migrated Dispatch database with a deterministic data set.
 // By default it writes ten times production's row counts at --scale 1, and that shape times
-// --scale at any other. The expert-press profile uses a recent production census for six route
-// traces. Each profile scales independently. Every key, uuid and timestamp comes from one fixed
+// --scale at any other. The expert-press profile uses a recent production census. Each profile
+// scales independently. Every key, uuid and timestamp comes from one fixed
 // base time and one fixed random seed. The block ids come from a counter each version's render
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
@@ -9,9 +9,8 @@
 // document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
-// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn),
-// the record of the document_search fill an older build runs (settleDocumentSearchFill) and the
-// keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
+// the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueueIn) and
+// the keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
 // no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
