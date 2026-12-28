@@ -302,6 +302,7 @@ beforeAll(() => {
     ".github/scripts/repo-paths.sh",
     "packages/envoy/scripts/extract-envoy-image.sh",
     "packages/dispatch/e2e/acceptance/release-smoke.sh",
+    "packages/dispatch/e2e/acceptance/release-smoke-phases.json",
     "packages/dispatch/e2e/acceptance/with-harness.sh",
     "packages/dispatch/e2e/acceptance/release-smoke-check-pair.ts",
   ]) {
@@ -431,6 +432,11 @@ function serverEnvironment(name: "A" | "B", server: StandInServer | undefined) {
   );
 }
 
+const socketAnnotation = (value: unknown) => ({
+  type: "socket-schema",
+  description: JSON.stringify(value),
+});
+
 async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
   const dir = mkdtempSync(join(fixtures, "run-"));
   const tmp = join(dir, "tmp");
@@ -445,6 +451,20 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       .map(([reference, digest]) => `${reference}\t${digest}\n`)
       .join("")
   );
+  const rowAnnotations = stub.rowAnnotations ?? [
+    socketAnnotation({
+      phase: "before CLI delete",
+      document: "00000000-0000-4000-8000-000000000019",
+      pageBuild: "a",
+      server: "a",
+      servingCommit: tagCommit,
+      servingInstance: tagInstance,
+      page: { version: 23, creatable: 18 },
+      live: [writablePair().live[0]],
+      expected: "read-write",
+      observed: { kind: "authenticated", scope: "read-write" },
+    }),
+  ];
   const result = await runSmokeChild(
     ["bash", join(mini, "packages/dispatch/e2e/acceptance/release-smoke.sh"), ...args],
     dir,
@@ -463,8 +483,8 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
       STUB_REAL_BUN: process.execPath,
       STUB_REGISTRY: registry,
       STUB_ROW: stub.row ?? "expected",
-      STUB_ROW_TITLE: stub.rowTitle ?? "row",
-      STUB_ROW_ANNOTATIONS: JSON.stringify(stub.rowAnnotations ?? []),
+      STUB_ROW_TITLE: stub.rowTitle ?? "safe delete: release smoke: CLI delete and restore",
+      STUB_ROW_ANNOTATIONS: JSON.stringify(rowAnnotations),
       STUB_ROW_DELAY: String(stub.rowDelay ?? 0),
       STUB_SCHEMA_PAIRS: JSON.stringify(stub.schemaPairs ?? [JSON.stringify(writablePair())]),
       STUB_TAGS: join(dir, "tags"),
@@ -756,10 +776,7 @@ describe.concurrent("release-smoke.sh", () => {
     });
     const before = reading("before delete");
     const after = reading("after restore");
-    const annotation = (value: unknown) => ({
-      type: "socket-schema",
-      description: JSON.stringify(value),
-    });
+    const annotation = socketAnnotation;
     const missed = await smoke([tag, scopeRow], {
       rowTitle,
       rowAnnotations: [annotation(before)],
@@ -792,6 +809,40 @@ describe.concurrent("release-smoke.sh", () => {
     expect(passed.rowManifest?.text).toBe(tagManifest);
     expect(passed.record?.rows[0]?.socket_schema).toEqual([before, after]);
   }, 40_000);
+
+  test(
+    "a smoke row with no socket phase table entry is UNKNOWN",
+    async () => {
+      const rowTitle = "safe delete: release smoke: an unlisted row";
+      const result = await smoke([tag, `e2e/cross-build.multiprocess.e2e.ts:${rowTitle}`], {
+        rowTitle,
+        rowAnnotations: [],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.record?.rows[0]).toMatchObject({
+        result: "UNKNOWN",
+        detail: `no socket-phase table entry for ${rowTitle}`,
+      });
+    },
+    rowLimit("short")
+  );
+
+  test("each smoke socket phase title identifies one browser test", () => {
+    const source = readFileSync(join(import.meta.dir, "cross-build.multiprocess.e2e.ts"), "utf8");
+    const titles = [...source.matchAll(/\btest\(\s*["`]([^"`\n]*)/gu)].map(
+      ([, title]) => title ?? ""
+    );
+    const phases = JSON.parse(
+      readFileSync(join(import.meta.dir, "acceptance/release-smoke-phases.json"), "utf8")
+    ) as Record<string, { prefix?: boolean }>;
+    expect(Object.keys(phases).length).toBeGreaterThan(0);
+    for (const [title, entry] of Object.entries(phases)) {
+      expect(
+        titles.filter((actual) => (entry.prefix ? actual.startsWith(title) : actual === title)),
+        title
+      ).toHaveLength(1);
+    }
+  });
 
   test("a failed precondition with an unreadable schema annotation still writes the row", async () => {
     const refused = await smoke([tag, earlierRow, "--earlier", earlier], {
