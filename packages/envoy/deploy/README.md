@@ -283,7 +283,12 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. After health succeeds, the deployer
+reports that it did not become healthy. `/healthz` answers `503` while the
+NATS server refuses a new Dispatch the outbox's inbox, which Dispatch's grant for
+`DISPATCH_MACHINE_ID` must hold, so a deployment whose outbox would send nothing
+fails the check. The deployer then stops it and restores the previous image,
+unless the failed image changed the applied migrations (below). So grant the row
+on the NATS hub before you set `DISPATCH_MACHINE_ID`. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
@@ -708,13 +713,15 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server has refused the outbox's inbox and not confirmed it since Dispatch started, so `docker compose ps` shows Dispatch unhealthy then.
+Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.
@@ -724,6 +731,7 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
+| `DISPATCH_MACHINE_ID` | Optional. The machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: the outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches. Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time. It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
