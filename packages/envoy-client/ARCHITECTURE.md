@@ -11,6 +11,10 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 - Inbound delivery: the envelope renderer, the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, and the topic policy the hosts share.
   A host keeps only how it shows a card, warns and persists.
 
+- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role.
+  "Role mail" below says what is there.
+  Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
+
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
 - Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
@@ -45,6 +49,32 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
   A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
   Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
+
+## Role mail
+
+The lease (`lease.ts`) says who holds a role, and which call to the role service is due next.
+It gets the time and the random numbers as arguments and reaches nothing outside, so a test can play any order of events.
+A lint rule in `biome.json` holds that.
+
+- What is still to be asked about a role stays in its lease until a definite answer ends it.
+  So no lost answer, new connection or change of rights can drop it.
+  A question of the host asks for a read of its own, since a claim that is granted settles what the library wanted to know and not what the host did.
+
+- What the host asked for stays asked until a claim that went for it has a definite answer.
+  Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.
+
+- A role that the host was told is lost counts as one that it does not want, until it asks again.
+  Else a claim from before the loss, a new connection or new rights would give the session a role that its host knows as lost.
+
+- A claim can reach the service a little more than 10 minutes after it was sent, since a connection of the service lives that long at most.
+  Heartbeats are 90 seconds apart, so the session looks for 12 minutes, at each heartbeat, for a lease that it does not know of, and keeps or releases it.
+  After a change of rights it claims again at each heartbeat for those 12 minutes, since a late claim of the old rights would send the pushes to a name on which nobody listens.
+
+- A claim that follows a lost lease keeps a growing distance to the last one, so that nothing goes round without a pause.
+  It counts there also where a new connection or new rights make it due at once.
+
+- A wait (`wait.ts`) cannot be made without the time that ends it.
+  A pause that the service named is never shortened, since it speaks of the service and not of the connection, the rights or the hold.
 
 ## Decisions
 
