@@ -498,12 +498,13 @@
 #       same shape; stub_embed_documents); behind the Service stub-embed, its certificate
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at https://<host>, of <deployment>, SSL_CERT_FILE its certificate),
-#       so the window embeds in production's form. <host> and <deployment> made the copy's vectors
-#       (loadgen copy-vectors, before the roll, into <step>/vectors-before.json; the stand-in's own
-#       name for a copy with none), since Dispatch clears each vector another embedder made; each
-#       Dispatch pod resolves <host> to the Service by a host alias, and no load starts until each
-#       running one does. After the window copy-vectors counts them again (vectors-after.json) for
-#       the judge's void.embed.vectors_dropped. The stub embedder stops at the
+#       so the window embeds in production's form. Every run first counts the copy's vectors by the
+#       embedder that made them (loadgen copy-vectors, before the roll, into
+#       <step>/vectors-before.json); the copy's first run takes <host> and <deployment> from that
+#       count (the stand-in's own name for a copy with none), since Dispatch clears each vector
+#       another embedder made; each Dispatch pod resolves <host> to the Service by a host alias, and
+#       no load starts until each running one does. After the window copy-vectors counts them again
+#       (vectors-after.json) for the judge's void.embed.vectors_dropped. The stub embedder stops at the
 #       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
@@ -1101,7 +1102,7 @@
 # run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
 # replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its answer times,
 # likewise), secrets.stub_embed_key, stub_embed_host and stub_embed_deployment (the embedder that
-# made the copy's vectors, read once a copy) and stub_embed_ip (the cluster IP of Service
+# made the copy's vectors, read by the copy's first run) and stub_embed_ip (the cluster IP of Service
 # stub-embed, which each Dispatch pod resolves stub_embed_host to).
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.

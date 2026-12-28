@@ -89,8 +89,15 @@ func TestARunWhoseServersDropTheCopysVectorsIsVoid(t *testing.T) {
 	if _, err := count(reused, "after"); err != nil {
 		t.Fatal(err)
 	}
-	if m := verdict(reused); m.State != measurePass {
-		t.Errorf("a second run on the same copy reads %+v, want no vector dropped", m)
+	if m := verdict(reused); m.State != measurePass || m.Value == nil || *m.Value != 0 {
+		t.Errorf("a second run on the same copy, over a row the first run left with no vector, reads %+v (%v), want it measured with none dropped", m, shown(m.Value))
+	}
+	exec(`update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null where id = 'EX-4'`)
+	if _, err := count(reused, "after"); err != nil {
+		t.Fatal(err)
+	}
+	if m := verdict(reused); m.State != measureFail || m.Value == nil || *m.Value != 1 {
+		t.Errorf("a second run on the same copy whose server dropped a vector reads %+v (%v), want one", m, shown(m.Value))
 	}
 	exec(`update embeddings set embedding = null, model = null, embedded_hash = null, embedded_at = null where id = 'EX-1'`)
 	if m := after(); m.State != measureFail || m.Value == nil || *m.Value != 1 {
