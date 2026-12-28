@@ -1504,6 +1504,7 @@ If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a lat
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query, including one whose fill tables do not exist yet, does not confirm completion.
 If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Once a row of `legion_fences` holds an epoch above 0, such a release cannot start, so bring the answer to `0` before the first raise of a fence; [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once) says how to go back past a standing fence.
 Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
 
 ```sql
@@ -1686,6 +1687,9 @@ Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first 
 (cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
 build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
 is admitted, and only the floor keeps it out; fix forward instead.
+Once a row of `legion_fences` holds an epoch above 0, the floor is the release that brought the
+Legion fence: the database refuses the registration of a build before it
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

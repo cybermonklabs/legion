@@ -769,8 +769,9 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 		t.Fatalf("the repeat past the lease: status=%d body=%s, want run 2", takeover.Code, takeover.Body.String())
 	}
 	releaseOnce()
-	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.Is(err, errRequestKeyTakenOver) {
-		t.Fatalf("the slow holder's commit = %v, want %v", err, errRequestKeyTakenOver)
+	var rolledBack *store.BeforeCommitError
+	if err := testwait.Receive(t, "the old holder's commit result", slow); !errors.As(err, &rolledBack) || rolledBack.Err != errRequestKeyTakenOver {
+		t.Fatalf("the slow holder's commit = %v, want %v rolled back before its COMMIT", err, errRequestKeyTakenOver)
 	}
 	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
 		t.Fatalf("the slow holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
@@ -883,6 +884,22 @@ func TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone(t *testing.T) {
 	}
 	if runs := rig.runs.Load(); runs != 1 {
 		t.Fatalf("the handler ran %d times, want once", runs)
+	}
+}
+
+func TestAFenceRefusalPastTheKeptSizeFreesItsKey(t *testing.T) {
+	t.Parallel()
+	rig := newKeyedRig(t, func(_ int32, w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusConflict, errorBody{Code: contracts.StaleEpochCode, Error: strings.Repeat("x", keyedAnswerKept)})
+	})
+	for run := int32(1); run <= 2; run++ {
+		answer := rig.send(t, "a", nil, "alice", "large-refusal")
+		if code, _ := refusalOf(t, answer); answer.Code != http.StatusConflict || code != contracts.StaleEpochCode || replayed(answer) || rig.runs.Load() != run {
+			t.Fatalf("send %d: status=%d code=%s replayed=%v after %d runs, want 409 %s from a run of its own", run, answer.Code, code, replayed(answer), rig.runs.Load(), contracts.StaleEpochCode)
+		}
+		if rows := rig.rows(t); rows != 0 {
+			t.Fatalf("send %d left %d rows of its key, want none", run, rows)
+		}
 	}
 }
 
