@@ -61,6 +61,12 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-journal-failed-unrepaired", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it"},
 		{"label-journal-time-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:00.7Z while merge-window:held did not match it"},
 		{"peer-gap-placed-write-after-unplaced", 1, "App 5341240's merge-window:held labeled at 2026-12-07T14:00:01.6Z came before its next decision"},
+		{"label-skewed-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it"},
+		{"label-aligned-trigger-after-tamper", 1, "#12 stayed held at 2026-12-07T00:00:01.7Z while merge-window:held did not match it"},
+		{"label-unrelated-removal-distinct-rows", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
+		{"label-unnamed-removal-in-its-second", 3, "unlabeled event at 2026-12-07T17:20:05Z with no label name"},
+		{"label-unrelated-removal-second-before", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
+		{"label-unrelated-removal-second-before-aligned", 1, "#12 changed to free at 2026-12-07T17:20:05.2Z, and no merge-window:held unlabeled by App 5341240 follows it"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
