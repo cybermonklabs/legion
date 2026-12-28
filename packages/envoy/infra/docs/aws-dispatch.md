@@ -56,12 +56,20 @@ healthy 0%), so a deploy never starts a second node that would take a suffixed n
 The file system has a mount target in each subnet, on the component's own network or on the one `vpcId` and `subnetIds` name.
 See the [shared network example](aws-nats-and-webhooks.md#the-defaults).
 
+With `ownReplyInbox`, the task gets the component's name as `ENVOY_MACHINE_ID`, the machine id
+Dispatch runs as. A Dispatch image that reads the variable then takes the replies to its outbox's
+sends under `_INBOX_envoy.dispatch.<N>`. Before you turn it on, let the NATS server grant Dispatch's
+user the subscribe `_INBOX_envoy.dispatch.<N>.>`. Without the grant, the server refuses the
+subscription, no new Dispatch task becomes healthy, and the outbox sends nothing. Without the
+variable, such an image starts, takes those replies under `_INBOX.`, and sends one event at a time.
+
 ### Inputs
 
 | Input | Default | What it is |
 | --- | --- | --- |
 | `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
 | `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `ownReplyInbox` | `false` | gives Dispatch its machine id, `<N>`, so that it takes its outbox's replies under a prefix of its own; the NATS server must grant that prefix first (above) |
 | `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
 | `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
 | `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
@@ -288,6 +296,11 @@ Before a later major upgrade, stop all Dispatch processes.
 While the server still loads the library, run `DROP EXTENSION pg_textsearch CASCADE` in Dispatch's database.
 Only then attach the default parameter group and perform the required restart and upgrade.
 After the upgrade, repeat the loading procedure above with the new PostgreSQL family's parameter group to return to BM25, including `pg_textsearch.compress_segments=off` below version 1.6.0 and creation of the extension.
+
+### Backup and restore
+
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
 
 ### Moving an existing deployment onto it
 

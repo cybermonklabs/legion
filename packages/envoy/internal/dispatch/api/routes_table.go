@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -206,18 +207,27 @@ func declareRow(row func(*server) routeRow) bool {
 	return true
 }
 
-func declaredRoute(name string) (routeDecl, bool) {
-	for index := range routeRegistry {
-		if route := &routeRegistry[index]; namesRoute(name, route.Method, route.Pattern) {
-			return *route, true
+var declaredRoutesByName = sync.OnceValue(func() map[string]*routeDecl {
+	return indexRouteDeclarations(routeRegistry)
+})
+
+func indexRouteDeclarations(routes []routeDecl) map[string]*routeDecl {
+	index := make(map[string]*routeDecl, len(routes))
+	for i := range routes {
+		route := &routes[i]
+		name := route.Method + " " + route.Pattern
+		if _, exists := index[name]; !exists {
+			index[name] = route
 		}
 	}
-	return routeDecl{}, false
+	return index
 }
 
-func namesRoute(name, method, pattern string) bool {
-	return len(name) == len(method)+1+len(pattern) && name[len(method)] == ' ' &&
-		strings.HasPrefix(name, method) && strings.HasSuffix(name, pattern)
+func declaredRoute(name string) (routeDecl, bool) {
+	if route := declaredRoutesByName()[name]; route != nil {
+		return *route, true
+	}
+	return routeDecl{}, false
 }
 
 // the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
