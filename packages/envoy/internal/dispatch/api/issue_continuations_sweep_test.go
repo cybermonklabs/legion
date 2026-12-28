@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedIssueContinuations(t *testing.T, database *store.Store, count int, expiresIn string) []string {
@@ -138,9 +139,10 @@ func TestAFailedContinuationSweepStillLetsTheNextSweepRun(t *testing.T) {
 
 // TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure holds the continuation sweep to its
 // pass's cutoff over one expired continuation: a pass at its cutoff before the sweep starts no
-// delete, a pass that reaches it while the delete runs ends the delete, and neither logs a failure
-// of the sweep, since the next pass deletes the row. A delete that fails in a running pass, here
-// because the table is renamed away, is logged once.
+// delete, a pass that reaches it while PostgreSQL runs the delete, here one that waits on a row
+// another transaction holds, ends the delete, and neither logs a failure of the sweep, since the
+// next pass deletes the row. A delete that fails in a running pass, here because the table is
+// renamed away, is logged once.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
@@ -167,12 +169,7 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 				match: func(_ context.Context, sql string) bool {
 					return strings.HasPrefix(sql, "delete from issue_continuations ")
 				},
-				start: func(string) {
-					deletes++
-					if c.during {
-						ticks.Advance(MaintenanceSweepInterval)
-					}
-				},
+				start: func(string) { deletes++ },
 			}
 			pool := storetest.Traced(t, database.Pool, trace, nil)
 			pass, stop := withSweepCutoff(t.Context(), ticks, MaintenanceSweepInterval)
@@ -181,7 +178,11 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 				ticks.Advance(MaintenanceSweepInterval)
 			}
 			logged := captureLog(t)
-			maintenancePass(pass, pool)
+			if c.during {
+				stopTheDeleteThatWaitsOnARow(t, database, expired[0], ticks, func() { maintenancePass(pass, pool) })
+			} else {
+				maintenancePass(pass, pool)
+			}
 			if deletes != c.deletes {
 				t.Errorf("the pass started %d deletes of the continuations, want %d", deletes, c.deletes)
 			}
@@ -195,5 +196,41 @@ func TestTheContinuationSweepStopsWithItsPassAndLogsOnlyAFailure(t *testing.T) {
 			maintenancePass(t.Context(), database.Pool)
 			requireIssueContinuationsLeft(t, database, "after the next pass", nil, expired)
 		})
+	}
+}
+
+func stopTheDeleteThatWaitsOnARow(t *testing.T, database *store.Store, id string, ticks *clocktest.Fake, pass func()) {
+	t.Helper()
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the row: %v", err)
+	}
+	defer holder.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := holder.Exec(t.Context(), `select from issue_continuations where id = $1::uuid for update`, id); err != nil {
+		t.Fatalf("hold the continuation's row: %v", err)
+	}
+	waits := func(want bool) func() bool {
+		return func() bool {
+			var waiting bool
+			if err := database.Pool.QueryRow(t.Context(), `
+				select exists (select 1 from pg_stat_activity
+					where datname = current_database() and pid <> pg_backend_pid()
+					  and wait_event_type = 'Lock' and query like '%delete from issue_continuations%')`).Scan(&waiting); err != nil {
+				t.Fatalf("read whether the delete waits: %v", err)
+			}
+			return waiting == want
+		}
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		pass()
+	}()
+	testwait.Eventually(t, "the delete to wait on the held row", waits(true))
+	ticks.Advance(MaintenanceSweepInterval)
+	testwait.Receive(t, "the pass to end at its cutoff while the row is held", ended)
+	testwait.Eventually(t, "PostgreSQL to end the delete", waits(false))
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatalf("let the row go: %v", err)
 	}
 }
