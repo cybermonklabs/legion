@@ -3,8 +3,9 @@ body: |-
   The check that `dispatch artifact` makes before an upload (`POST /api/v1/markdown/round-trip` and
   `POST /api/v1/markdown/file-round-trip`) takes about half the time for a text that Dispatch stores
   as it was written, and a quarter to a third less for any other. It no longer copies the document
-  to compare it with itself, and it compares two blocks without listing the attributes of each. An
-  upload still keeps copies of its own. No answer and no refusal changes.
+  to compare it with itself, and it no longer builds a map and a sorted list of the attributes of
+  each two blocks that it compares. An upload still keeps copies of its own. No answer and no
+  refusal changes.
 time: 2026-12-28T22:00:00Z
 custom:
   Issue: INFRA-7366
