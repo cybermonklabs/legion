@@ -31,7 +31,7 @@ func undeliveredCount(t *testing.T, database *store.Store, eventID int64) int {
 		var named []int64
 		if err := database.Pool.QueryRow(context.Background(), `
 			select coalesce(array_agg(id), '{}') from events
-			where strpos($1, coalesce('/' || (payload ->> 'id') || ')', 'event ' || id || ')')) > 0
+			where strpos($1, '/' || (payload ->> 'id') || ' ') > 0
 		`, comment.body).Scan(&named); err != nil {
 			t.Fatalf("read which event the outbox's comment names: %v", err)
 		}

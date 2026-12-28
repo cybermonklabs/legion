@@ -80,19 +80,25 @@ func endWindows(t *testing.T, database *store.Store, role string) {
 	}
 }
 
-func TestAnOlderBuildsNoteIsStillPosted(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-by-an-older-build"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
+func seedOlderNote(t *testing.T, rig *roleRig, role, reference string) model.Event {
+	t.Helper()
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	const reference = "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"
-	if _, err := rig.database.Pool.Exec(ctx, `
+	if _, err := rig.database.Pool.Exec(context.Background(), `
 		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, item_ref, window_opened_at)
 		values ($1, $2, 'T-1', $3, 3, $4, $5, now())
 	`, event.ID, role, event.Type, model.RoleUndeliveredExpired, reference); err != nil {
 		t.Fatalf("write the note an older build left of event %d: %v", event.ID, err)
 	}
+	return event
+}
+
+func TestAnOlderBuildsNoteIsStillPosted(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "undelivered-by-an-older-build"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	const reference = "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"
+	event := seedOlderNote(t, rig, role, reference)
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 
 	outbox.passKeptExpiries(ctx, unfenced{})
@@ -114,6 +120,37 @@ func TestAnOlderBuildsNoteIsStillPosted(t *testing.T) {
 	}
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the outbox wrote %+v about an event an older build ended, want no comment", comments)
+	}
+}
+
+func TestAnOlderBuildsNotePostedAgainAfterACrashIsOneMessage(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "undelivered-mark-lost"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	seedOlderNote(t, rig, role, "dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001")
+	endWindows(t, rig.database, role)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.passKeptExpiries(ctx, unfenced{})
+	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
+		t.Fatalf("T-1 holds the system messages %+v once the note's hour ended, want one", posted)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update outbox_role_undelivered_notes set posted_at = null, message_id = null where role = $1
+	`, role); err != nil {
+		t.Fatalf("undo the note's mark, as a crash before it would leave it: %v", err)
+	}
+
+	outbox.passKeptExpiries(ctx, unfenced{})
+
+	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
+		t.Fatalf("T-1 holds the system messages %+v after the note was posted again, want the one", posted)
+	}
+	var unposted int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from outbox_role_undelivered_notes where role = $1 and posted_at is null
+	`, role).Scan(&unposted); err != nil || unposted != 0 {
+		t.Fatalf("%d notes are unposted after the second post (%v), want none", unposted, err)
 	}
 }
 

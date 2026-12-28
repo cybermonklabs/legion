@@ -2351,10 +2351,14 @@ builds that copy from the event's own row, as the first copy was built, under th
 the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
 A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
 mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
-A copy that NATS refuses goes once more with its payload left out (`standInEnvelope`), as a first
-copy does. After the third keep (`maxRoleKeeps`) has expired, the outbox stops and writes one
-comment that names the event, the role, when the event was first kept, when the outbox stopped, why,
-and what to do (`model.UndeliveredSend`). The comment is on the event's issue, on the issue of the
+A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
+goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
+refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
+place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
+outbox stops and writes one comment that names the event, the role, when the event was first kept,
+when the outbox stopped, why, and what to do (`model.UndeliveredSend`). Where the last notice carries
+`forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
+does not know (`model.MayHaveArrived`). The comment is on the event's issue, on the issue of the
 document the event is about, or on the project document. Its author is a system actor, so it wakes
 no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
 the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the

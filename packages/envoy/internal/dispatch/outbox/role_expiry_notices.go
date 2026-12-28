@@ -440,5 +440,9 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 			attempts, "keeps", attempt, "next_attempt", attempt+1)
 		return nil, nil
 	}
-	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, reason: undeliveredAfterEveryKeep})
+	end := undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, arrival: model.NotDelivered, reason: undeliveredAfterEveryKeep}
+	if notice.ForwardUnconfirmed {
+		end.arrival, end.reason = model.MayHaveArrived, undeliveredLastKeepUnproven
+	}
+	return endRoleDelivery(ctx, deps, tx, end)
 }

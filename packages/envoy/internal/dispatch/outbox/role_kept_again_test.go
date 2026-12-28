@@ -3,7 +3,9 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -215,5 +217,66 @@ func TestALargeEventIsKeptAgainWithItsPayloadLeftOut(t *testing.T) {
 	}
 	if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
 		t.Fatalf("the outbox wrote %+v about an event it kept again, want no comment", comments)
+	}
+}
+
+func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, role, holder string
+	}{
+		{name: "for the role's next holder", role: "kept-again-in-place"},
+		{name: "for the session that holds the role by then", role: "forwarded-in-place", holder: "ses_forwarded_in_place"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			rig.silent(t, contracts.RoleTopicPrefix+row.role)
+			seedIssue(t, rig.database, "T-1", new("role:"+row.role))
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			large := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
+				Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", int(rig.conn.MaxPayload()))},
+			})
+			written := []string{fmt.Sprint(large.ID)}
+			for range 5 {
+				written = append(written, fmt.Sprint(rig.laterEvent(t, "T-1", alice).ID))
+			}
+			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox.scan(ctx, unfenced{})
+			lane := keptLane(t, rig.client, row.role)
+			var kept []string
+			for _, stored := range lane {
+				kept = append(kept, envelopeOf(t, stored).SourceEventID)
+			}
+			if !slices.Equal(kept, written) {
+				t.Fatalf("role %s's kept lane holds the events %v, want %v as they were written", row.role, kept, written)
+			}
+			var recv *receiver
+			if row.holder != "" {
+				recv = rig.receiver(t, row.holder)
+				rig.claim(t, row.role, row.holder, session.SessionEntry{SelfSubscribed: true})
+			}
+			for _, stored := range lane {
+				expire(t, rig.client, row.role, stored)
+			}
+
+			outbox.passKeptExpiries(ctx, unfenced{})
+
+			var again []string
+			if recv != nil {
+				for _, item := range recv.receivedNow(t, rig.client) {
+					again = append(again, item.SourceEventID)
+				}
+			} else {
+				for _, stored := range keptLane(t, rig.client, row.role)[len(lane):] {
+					again = append(again, envelopeOf(t, stored).SourceEventID)
+				}
+			}
+			if !slices.Equal(again, written) {
+				t.Fatalf("the events went again in the order %v, want %v", again, written)
+			}
+		})
 	}
 }

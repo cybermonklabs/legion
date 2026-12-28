@@ -15,7 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const undeliveredAfterEveryKeep = "it was kept for this role three times, and no session took it"
+const (
+	undeliveredAfterEveryKeep   = "it waited for this role three times, for an hour each, and no session took it"
+	undeliveredLastKeepUnproven = "it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived"
+)
 
 func undeliveredRefused(refusal error) string {
 	return fmt.Sprintf("Envoy refused it, and would refuse it again (`%v`)", refusal)
@@ -25,14 +28,15 @@ type undeliveredCopy struct {
 	eventID int64
 	role    string
 	keeps   int
+	arrival model.Arrival
 	reason  string
 }
 
 func commentUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredCopy, firstKept, stopped time.Time) (model.CommitComment, error) {
 	event, err := readUndeliveredEvent(ctx, tx, end.eventID)
-	attrs := []any{"event_id", end.eventID, "event_type", event.eventType, "role", end.role, "keeps", end.keeps, "reason", end.reason}
+	attrs := []any{"event_id", end.eventID, "event_type", event.eventType, "role", end.role, "keeps", end.keeps, "arrival", end.arrival, "reason", end.reason}
 	untold := func(why string) (model.CommitComment, error) {
-		slog.Error("dispatch outbox: an event's copy for a role reached no session, and no comment tells of it", append(attrs, "why", why)...)
+		slog.Error("dispatch outbox: the delivery of an event to a role ended, and no comment tells of it", append(attrs, "why", why)...)
 		return nil, nil
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -48,7 +52,7 @@ func commentUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, end undeliver
 	commit, err := deps.QueueSystemComment(ctx, tx, graphWriter, model.SystemComment{
 		IssueKey: issueKey, ArtifactID: artifactID,
 		Body: model.UndeliveredSend{
-			What: event.name(end.eventID), Role: end.role, FirstKept: firstKept, Stopped: stopped, Reason: end.reason,
+			What: event.name(), Role: end.role, Arrival: end.arrival, FirstKept: firstKept, Stopped: stopped, Reason: end.reason,
 		}.Comment(),
 	})
 	if errors.Is(err, model.ErrCommentDocumentDeleted) {
@@ -57,8 +61,13 @@ func commentUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, end undeliver
 	if err != nil {
 		return nil, fmt.Errorf("comment on event %d, undelivered to role %s: %w", end.eventID, end.role, err)
 	}
-	slog.Warn("dispatch outbox: an event's copy for a role reached no session; a comment on its issue or document tells of it", attrs...)
-	return commit, nil
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+		if err := commit(ctx, last); err != nil {
+			return err
+		}
+		slog.Warn("dispatch outbox: the delivery of an event to a role ended; a comment on its issue or document tells of it", attrs...)
+		return nil
+	}, nil
 }
 
 type undeliveredEvent struct {
@@ -66,6 +75,7 @@ type undeliveredEvent struct {
 	issueKey   *string
 	artifactID *string
 	postID     string
+	writtenAt  time.Time
 	document   undeliveredDocument
 }
 
@@ -83,13 +93,13 @@ func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (undeli
 	var event undeliveredEvent
 	document := &event.document
 	err := tx.QueryRow(ctx, `
-		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''),
+		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''), e.created_at,
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
 		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false)
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
 		where e.id = $1
-	`, eventID).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID,
+	`, eventID).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt,
 		&document.id, &document.issueKey, &document.project, &document.session, &document.slug, &document.kind, &document.primary)
 	return event, err
 }
@@ -104,15 +114,20 @@ func (e undeliveredEvent) owner() (issueKey, artifactID *string) {
 	return nil, e.artifactID
 }
 
-func (e undeliveredEvent) name(eventID int64) string {
-	named := e.reference()
-	switch {
-	case named == "":
-		named = fmt.Sprintf("event %d", eventID)
-	case text.Units16(named) > undeliveredReferenceUnits && e.document.id != nil:
-		named = "the document with id " + *e.document.id
+func (e undeliveredEvent) name() string {
+	about := e.reference()
+	switch _, artifactID := e.owner(); {
+	case about == "":
+		about = "this issue"
+		if artifactID != nil {
+			about = "this document"
+		}
+		// The last comma closes the aside, since the sentence goes on after the name.
+		about += ", written at " + model.CommentTime(e.writtenAt) + ","
+	case text.Units16(about) > undeliveredReferenceUnits && e.document.id != nil:
+		about = "the document with id " + *e.document.id
 	}
-	return fmt.Sprintf("`%s` (%s)", e.eventType, named)
+	return fmt.Sprintf("`%s` about %s", e.eventType, about)
 }
 
 func (e undeliveredEvent) reference() string {

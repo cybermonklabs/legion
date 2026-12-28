@@ -76,6 +76,30 @@ func lastExpiry(t *testing.T, database *store.Store, eventID int64, role string)
 	return outcome, settledAt
 }
 
+func endAfterEveryKeep(t *testing.T, rig *roleRig, outbox *Outbox, role string, eventID int64, forwardUnconfirmed bool) (comment undeliveredComment, last bus.KeptCopyExpiry) {
+	t.Helper()
+	ctx := context.Background()
+	firstKept := time.Date(2026, 11, 3, 10, 2, 33, 0, time.UTC)
+	for keep := range maxRoleKeeps {
+		if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
+			t.Fatalf("the outbox wrote %+v after %d keeps, want nothing before the last one ends", comments, keep)
+		}
+		last = expiryNoticeOf(t, role, newestCopyOf(t, rig, role, eventID))
+		keptAt := firstKept.Add(time.Duration(keep) * time.Hour)
+		last.KeptAt, last.DroppedAt = keptAt.UnixMilli(), keptAt.Add(time.Hour).UnixMilli()
+		last.ForwardUnconfirmed = forwardUnconfirmed && keep == maxRoleKeeps-1
+		if err := rig.client.PublishKeptCopyExpiry(ctx, last); err != nil {
+			t.Fatalf("store the notice of keep %d: %v", keep+1, err)
+		}
+		outbox.passKeptExpiries(ctx, unfenced{})
+	}
+	comments := undeliveredComments(t, rig.database)
+	if len(comments) != 1 {
+		t.Fatalf("the outbox's comments are %+v after the third keep ended, want one", comments)
+	}
+	return comments[0], last
+}
+
 func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
@@ -86,41 +110,27 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 
-	firstKept := time.Date(2026, 11, 3, 10, 2, 33, 0, time.UTC)
-	var last bus.KeptCopyExpiry
-	for keep := range maxRoleKeeps {
-		if comments := undeliveredComments(t, rig.database); len(comments) != 0 {
-			t.Fatalf("the outbox wrote %+v after %d keeps, want nothing before the last one ends", comments, keep)
-		}
-		last = expiryNoticeOf(t, role, newestCopyOf(t, rig, role, event.ID))
-		keptAt := firstKept.Add(time.Duration(keep) * time.Hour)
-		last.KeptAt, last.DroppedAt = keptAt.UnixMilli(), keptAt.Add(time.Hour).UnixMilli()
-		if err := rig.client.PublishKeptCopyExpiry(ctx, last); err != nil {
-			t.Fatalf("store the notice of keep %d: %v", keep+1, err)
-		}
-		outbox.passKeptExpiries(ctx, unfenced{})
-	}
+	comment, last := endAfterEveryKeep(t, rig, outbox, role, event.ID, false)
 
-	comments := undeliveredComments(t, rig.database)
-	if len(comments) != 1 || comments[0].issue != "TT-1" {
-		t.Fatalf("the outbox's comments are %+v after the third keep ended, want one on TT-1", comments)
+	if comment.issue != "TT-1" {
+		t.Fatalf("the outbox's comment is %+v, want it on TT-1", comment)
 	}
 	outcome, stopped := lastExpiry(t, rig.database, event.ID, role)
 	if outcome != expiryUndelivered {
 		t.Fatalf("event %d's last expiry is settled %q, want %s", event.ID, outcome, expiryUndelivered)
 	}
 	const messageID = "8f14e45f-ceea-467a-9c1e-000000000001"
-	want := "Dispatch did not deliver `message.created` (dispatch://TT-1/message/" + messageID + ") to the role `" + role + "`. " +
+	want := "Dispatch did not deliver `message.created` about dispatch://TT-1/message/" + messageID + " to the role `" + role + "`. " +
 		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
-		"it was kept for this role three times, and no session took it. " +
+		"it waited for this role three times, for an hour each, and no session took it. " +
 		"To deliver it, find the session that should hold this role, and send it the work again."
-	if comments[0].body != want {
-		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comments[0].body, want)
+	if comment.body != want {
+		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comment.body, want)
 	}
-	if linked := text.Extract(comments[0].body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
+	if linked := text.Extract(comment.body, text.Origins{}); len(linked) != 1 || linked[0].Kind != "message" || linked[0].ID != messageID {
 		t.Fatalf("the comment links %+v, want the event's message %s alone", linked, messageID)
 	}
-	if comments[0].notify {
+	if comment.notify {
 		t.Fatal("the comment's event notifies, want one that wakes no route")
 	}
 
@@ -141,14 +151,35 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	if events, notes := olderRecords(t, rig.database); events != 0 || notes != 0 {
 		t.Fatalf("the outbox wrote %d role.undelivered events and %d notes beside the comment, want none", events, notes)
 	}
-	if publishedAt(t, rig.database, comments[0].eventID) == nil {
+	if publishedAt(t, rig.database, comment.eventID) == nil {
 		t.Fatal("the scan left the comment's own event unpublished")
 	}
-	if _, _, destinations := eventState(t, rig.database, comments[0].eventID); strings.Contains(strings.Join(destinations, " "), contracts.RoleTopicPrefix) {
+	if _, _, destinations := eventState(t, rig.database, comment.eventID); strings.Contains(strings.Join(destinations, " "), contracts.RoleTopicPrefix) {
 		t.Fatalf("the comment went to %v, want no role among them", destinations)
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != maxRoleKeeps {
 		t.Fatalf("role %s's kept lane holds %d copies, want the event's %d keeps and none of the comment", role, len(lane), maxRoleKeeps)
+	}
+}
+
+func TestTheCommentDoesNotDenyACopyThatMayHaveArrived(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "expiry-may-have-arrived"
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	event := rig.routedEvent(t, "TT-1", role, model.Actor{Kind: "user", ID: "alice"})
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox.scan(ctx, unfenced{})
+
+	comment, _ := endAfterEveryKeep(t, rig, outbox, role, event.ID, true)
+
+	_, stopped := lastExpiry(t, rig.database, event.ID, role)
+	want := "Dispatch does not know whether `message.created` about dispatch://TT-1/message/8f14e45f-ceea-467a-9c1e-000000000001 reached the role `" + role + "`. " +
+		"It was first kept at 2026-11-03 10:02 UTC, and Dispatch stopped at " + stopped.UTC().Format("2006-01-02 15:04") + " UTC: " +
+		"it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived. " +
+		"The agent may have acted on it all the same: look before you ask for the work again."
+	if comment.body != want {
+		t.Fatalf("the comment on TT-1 is\n%s\nwant\n%s", comment.body, want)
 	}
 }
 
@@ -232,11 +263,29 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 	}{
 		{name: "an issue's document", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event := issueDocumentEdit(t, rig, role)
-			return event.ID, undeliveredComment{issue: "T-1", body: "`artifact.human_edited` (dispatch://T-1/spec)"}, nil
+			return event.ID, undeliveredComment{issue: "T-1", body: "`artifact.human_edited` about dispatch://T-1/spec"}, nil
 		}},
 		{name: "a project's document", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event, askID, documentID := projectDocumentAnswer(t, rig, role)
-			return event, undeliveredComment{document: documentID, body: "`ask.answered` (dispatch://TT/artifact/notes-md/ask/" + askID + ")"}, nil
+			return event, undeliveredComment{document: documentID, body: "`ask.answered` about dispatch://TT/artifact/notes-md/ask/" + askID}, nil
+		}},
+		{name: "an issue's change, which has no reference", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
+			seedIssue(t, rig.database, "T-1", new("role:"+role))
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"title": "Renamed"},
+			})
+			if _, err := rig.database.Pool.Exec(context.Background(), `update events set created_at = '2026-12-27T21:15:40Z' where id = $1`, event.ID); err != nil {
+				t.Fatalf("date event %d: %v", event.ID, err)
+			}
+			return event.ID, undeliveredComment{issue: "T-1", body: "`issue.updated` about this issue, written at 2026-12-27 21:15 UTC,"}, nil
+		}},
+		{name: "a closed issue", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
+			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			return event.ID, undeliveredComment{issue: "T-1", body: "`message.created` about dispatch://T-1/message/8f14e45f-ceea-467a-9c1e-000000000001"}, func() {
+				if _, err := rig.database.Pool.Exec(context.Background(), `update issues set status = 'done', closed_at = now() where key = 'T-1'`); err != nil {
+					t.Fatalf("close T-1: %v", err)
+				}
+			}
 		}},
 		{name: "a project's document that is deleted", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			event, _, documentID := projectDocumentAnswer(t, rig, role)
@@ -274,6 +323,14 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the later notice back: %v", err)
 			}
+			statusOf := func() (status string) {
+				t.Helper()
+				if err := rig.database.Pool.QueryRow(ctx, `select coalesce((select status from issues where key = $1), '')`, want.issue).Scan(&status); err != nil {
+					t.Fatalf("read the status of %s: %v", want.issue, err)
+				}
+				return status
+			}
+			status := statusOf()
 
 			outbox.passKeptExpiries(ctx, unfenced{})
 
@@ -304,6 +361,9 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			}
 			if lines != "" {
 				t.Fatalf("the outbox logged that no comment tells of event %d beside its comment:\n%s", event, lines)
+			}
+			if after := statusOf(); after != status {
+				t.Fatalf("the comment moved %s from %q to %q", want.issue, status, after)
 			}
 		})
 	}
@@ -373,6 +433,9 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 	})
 
 	t.Run("the comment cannot be written", func(t *testing.T) {
+		const told = "a comment on its issue or document tells of it"
+		logs := &storetest.LockedLog{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 		ctx := context.Background()
 		rig := newRoleRig(t)
 		const role = "end-with-no-room-for-a-comment"
@@ -393,12 +456,18 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		}
 
 		requireNeitherEndNorComment(t, rig, event, role, cursor)
+		if lines := logs.Lines(told); lines != "" {
+			t.Fatalf("the outbox logged a comment that it could not write:\n%s", lines)
+		}
 		if _, err := rig.database.Pool.Exec(ctx, `drop trigger refuse_comments on comments`); err != nil {
 			t.Fatalf("take comments again: %v", err)
 		}
 		outbox.passKeptExpiries(ctx, unfenced{})
 		outbox.passKeptExpiries(ctx, unfenced{})
 		requireOneEndAndOneComment(t, rig, event, role)
+		if lines := logs.Lines(told); strings.Count(lines, "\n") != 1 {
+			t.Fatalf("the outbox logged %q once the comment was written, want one line", lines)
+		}
 	})
 
 	t.Run("another transaction holds the issue's row", func(t *testing.T) {
@@ -481,6 +550,7 @@ func TestAnExpiredCopyWhoseEventIsGoneEndsWithALogLine(t *testing.T) {
 func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 	t.Parallel()
 	issue, document := new("T-1"), new("0b5a2f3e-0c57-4f0e-9a39-5b8f6f1d2c44")
+	writtenAt := time.Date(2026, 12, 27, 21, 15, 40, 0, time.UTC)
 	spec := undeliveredDocument{id: document, issueKey: issue, project: "TT", slug: "spec", kind: "doc", primary: true}
 	notes := undeliveredDocument{id: document, project: "TT", slug: "notes-md", kind: "doc"}
 	long := undeliveredDocument{id: document, project: "TT", slug: strings.Repeat("a", 5000), kind: "doc"}
@@ -489,17 +559,20 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 		event undeliveredEvent
 		want  string
 	}{
-		{"an issue's comment", undeliveredEvent{eventType: "comment.created", issueKey: issue, postID: "c1"}, "`comment.created` (dispatch://T-1/comment/c1)"},
-		{"an issue's suggestion", undeliveredEvent{eventType: "suggestion.accepted", issueKey: issue, postID: "c2"}, "`suggestion.accepted` (dispatch://T-1/comment/c2)"},
-		{"an issue's answer", undeliveredEvent{eventType: "ask.answered", issueKey: issue, postID: "a1"}, "`ask.answered` (dispatch://T-1/ask/a1)"},
+		{"an issue's comment", undeliveredEvent{eventType: "comment.created", issueKey: issue, postID: "c1"}, "`comment.created` about dispatch://T-1/comment/c1"},
+		{"an issue's suggestion", undeliveredEvent{eventType: "suggestion.accepted", issueKey: issue, postID: "c2"}, "`suggestion.accepted` about dispatch://T-1/comment/c2"},
+		{"an issue's answer", undeliveredEvent{eventType: "ask.answered", issueKey: issue, postID: "a1"}, "`ask.answered` about dispatch://T-1/ask/a1"},
 		{"a project document's comment", undeliveredEvent{eventType: "comment.created", artifactID: document, postID: "c3", document: notes},
-			"`comment.created` (dispatch://TT/artifact/notes-md/comment/c3)"},
-		{"an issue's document", undeliveredEvent{eventType: "artifact.version", issueKey: issue, document: spec}, "`artifact.version` (dispatch://T-1/spec)"},
-		{"no reference of its own", undeliveredEvent{eventType: "issue.updated", issueKey: issue}, "`issue.updated` (event 123)"},
+			"`comment.created` about dispatch://TT/artifact/notes-md/comment/c3"},
+		{"an issue's document", undeliveredEvent{eventType: "artifact.version", issueKey: issue, document: spec}, "`artifact.version` about dispatch://T-1/spec"},
+		{"an issue's event with no reference", undeliveredEvent{eventType: "issue.updated", issueKey: issue, writtenAt: writtenAt},
+			"`issue.updated` about this issue, written at 2026-12-27 21:15 UTC,"},
+		{"a project document's event with no reference", undeliveredEvent{eventType: "artifact.renamed", artifactID: document, writtenAt: writtenAt},
+			"`artifact.renamed` about this document, written at 2026-12-27 21:15 UTC,"},
 		{"a reference too long to write", undeliveredEvent{eventType: "artifact.version", artifactID: document, document: long},
-			"`artifact.version` (the document with id " + *document + ")"},
+			"`artifact.version` about the document with id " + *document},
 	} {
-		if got := row.event.name(123); got != row.want {
+		if got := row.event.name(); got != row.want {
 			t.Errorf("%s is named %.200s, want %s", row.name, got, row.want)
 		}
 	}

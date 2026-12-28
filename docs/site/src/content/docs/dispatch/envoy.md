@@ -733,10 +733,12 @@ as a role message is. When that hour ends with no session taking it, Dispatch ke
 for the role again, up to three times in all; a session that holds the role by then is sent it
 instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
-kept the event, when it stopped and why, and what to do. It is on the event's issue, or on the
-issue of the document the event is about, or on the project document. An event whose project
-document is deleted gets no comment, only a line in the server's log. Dispatch writes the comment
-itself, so the comment notifies no route and is not sent to the role either.
+kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
+last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project
+document. An event whose project document is deleted gets no comment, only a line in the server's
+log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
+role either.
 
 ### What a restored session gets
 

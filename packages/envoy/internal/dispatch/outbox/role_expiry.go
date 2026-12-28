@@ -227,9 +227,16 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		item    contracts.Envelope
 		forward *roleForward
 		answer  <-chan error
+		standIn bool
+	}
+	attrsOf := func(held expiredCopy) []any {
+		return []any{"event_id", held.eventID, "role", held.role, "next_attempt", held.attempt + 1}
 	}
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
+	sendStandIn := func(keep *sentKeep) {
+		keep.standIn, keep.answer = true, keep.forward.send(ctx, deps, sender, standInEnvelope(keep.item), handed)
+	}
 	var sent []sentKeep
 	for _, held := range claimed {
 		if ctx.Err() != nil {
@@ -263,24 +270,36 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
-			sent = append(sent, sentKeep{held: held, item: event.item, forward: forward, answer: forward.send(ctx, deps, sender, event.item, handed)})
+			keep := sentKeep{held: held, item: event.item, forward: forward}
+			var refusal error
+			if refusal, keep.answer = refusedAtOnce(forward.send(ctx, deps, sender, keep.item, handed)); refusal != nil {
+				judgeSend(ctx, deps, refusal, "expired copy", attrsOf(held)...)
+				// Sent before the next event, so that the role reads its events in order.
+				sendStandIn(&keep)
+			}
+			sent = append(sent, keep)
 		}
 	}
 	for _, item := range sent {
-		attrs := []any{"event_id", item.held.eventID, "role", item.held.role, "next_attempt", item.held.attempt + 1}
+		attrs := attrsOf(item.held)
 		err := awaitAnswer(ctx, item.answer)
-		verdict := judgeSend(ctx, deps, err, "expired copy", attrs...)
-		if verdict.outcome == sendRefused {
-			err = awaitAnswer(ctx, item.forward.send(ctx, deps, sender, standInEnvelope(item.item), handed))
-			switch {
-			case err == nil:
-				slog.Warn("dispatch outbox: the stand-in of an expired copy went out with the payload left out", attrs...)
-				verdict = sendVerdict{outcome: sendReached}
-			case errors.Is(err, bus.ErrRefused):
-				slog.Error("dispatch outbox: the stand-in of an expired copy was refused too", append(attrs, "error", err)...)
-			default:
-				verdict = judgeSend(ctx, deps, err, "the stand-in of an expired copy", attrs...)
+		var verdict sendVerdict
+		if !item.standIn {
+			if verdict = judgeSend(ctx, deps, err, "expired copy", attrs...); verdict.outcome == sendRefused {
+				sendStandIn(&item)
+				err = awaitAnswer(ctx, item.answer)
 			}
+		}
+		switch {
+		case !item.standIn:
+		case err == nil:
+			slog.Warn("dispatch outbox: the stand-in of an expired copy went out with the payload left out", attrs...)
+			verdict = sendVerdict{outcome: sendReached}
+		case errors.Is(err, bus.ErrRefused):
+			slog.Error("dispatch outbox: the stand-in of an expired copy was refused too", append(attrs, "error", err)...)
+			verdict = sendVerdict{outcome: sendRefused}
+		default:
+			verdict = judgeSend(ctx, deps, err, "the stand-in of an expired copy", attrs...)
 		}
 		switch verdict.outcome {
 		case sendReached:
@@ -338,6 +357,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 // claimed for no longer than this.
 const expiryClaim = time.Minute
 
+// The last order by is what keeps a role's events in order: an update returns its rows in any order.
 const expiryClaimQuery = `
 		with claimed as (
 			update outbox_role_copy_expiries set next_attempt_at = now() + $2
@@ -353,11 +373,12 @@ const expiryClaimQuery = `
 				limit $1
 				for update of pending skip locked
 			)
-			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, attempt_count, next_attempt_at
+			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, attempt_count, next_attempt_at, received_at
 		)
 		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.attempt_count, c.next_attempt_at,
 			coalesce(e.type = '` + model.ControllerFeedEventType + `', false)
 		from claimed c left join events e on e.id = c.event_id
+		order by c.received_at, c.copy_sequence
 	`
 
 func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]expiredCopy, error) {
@@ -471,7 +492,9 @@ func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row ca
 				"event_id", held.eventID, "role", held.role, "attempt", held.attempt, "sequence", held.sequence, "reason", row.reason)
 			return holderWrite{}, nil
 		}
-		commit, err := endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: held.eventID, role: held.role, keeps: held.attempt, reason: row.reason})
+		commit, err := endRoleDelivery(ctx, deps, tx, undeliveredCopy{
+			eventID: held.eventID, role: held.role, keeps: held.attempt, arrival: model.NotDelivered, reason: row.reason,
+		})
 		return holderWrite{commitComment: commit}, err
 	})
 }

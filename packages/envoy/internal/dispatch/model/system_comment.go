@@ -29,12 +29,21 @@ type CommitComment func(ctx context.Context, last func(context.Context, pgx.Tx) 
 // transaction it was asked in can go on without the comment.
 var ErrCommentDocumentDeleted = errors.New("the document is deleted")
 
-// UndeliveredSend is a send to a role that ended with no session taking it, as the comment that
-// Dispatch writes about it tells it.
+// Arrival is how much Dispatch knows of a send that ended, and so what the comment about it may claim.
+type Arrival string
+
+const (
+	NotDelivered   Arrival = "not delivered"
+	MayHaveArrived Arrival = "may have arrived"
+)
+
+// UndeliveredSend is a send to a role that ended with no session known to have taken it, as the
+// comment that Dispatch writes about it tells it.
 type UndeliveredSend struct {
-	// What names what was sent, in Markdown: an event by its type and its reference.
-	What string
-	Role string
+	// What names what was sent, in Markdown: an event by its type and what it is about.
+	What    string
+	Role    string
+	Arrival Arrival
 	// FirstKept is when the first copy was kept for the role, and Stopped when Dispatch stopped.
 	FirstKept time.Time
 	Stopped   time.Time
@@ -42,12 +51,19 @@ type UndeliveredSend struct {
 	Reason string
 }
 
-const undeliveredTimeLayout = "2006-01-02 15:04 UTC"
-
 // Comment is the body of the comment about s.
 func (s UndeliveredSend) Comment() string {
-	return fmt.Sprintf("Dispatch did not deliver %s to the role `%s`. "+
-		"It was first kept at %s, and Dispatch stopped at %s: %s. "+
-		"To deliver it, find the session that should hold this role, and send it the work again.",
-		s.What, s.Role, s.FirstKept.UTC().Format(undeliveredTimeLayout), s.Stopped.UTC().Format(undeliveredTimeLayout), s.Reason)
+	outcome := fmt.Sprintf("Dispatch did not deliver %s to the role `%s`", s.What, s.Role)
+	advice := "To deliver it, find the session that should hold this role, and send it the work again."
+	if s.Arrival == MayHaveArrived {
+		outcome = fmt.Sprintf("Dispatch does not know whether %s reached the role `%s`", s.What, s.Role)
+		advice = "The agent may have acted on it all the same: look before you ask for the work again."
+	}
+	return fmt.Sprintf("%s. It was first kept at %s, and Dispatch stopped at %s: %s. %s",
+		outcome, CommentTime(s.FirstKept), CommentTime(s.Stopped), s.Reason, advice)
+}
+
+// CommentTime is how a comment of Dispatch's own writes a moment.
+func CommentTime(at time.Time) string {
+	return at.UTC().Format("2006-01-02 15:04 UTC")
 }

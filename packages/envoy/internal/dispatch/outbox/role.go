@@ -360,10 +360,13 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	stored := sender.Request(subject, item, bus.RequestOptions{
+	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
 		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
 		Timeout: roleForwardAckTimeout,
-	})
+	}))
+	if refusal != nil {
+		return failedAnswer(refusal)
+	}
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
@@ -410,7 +413,10 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	if refusal != nil {
+		return failedAnswer(refusal)
+	}
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
