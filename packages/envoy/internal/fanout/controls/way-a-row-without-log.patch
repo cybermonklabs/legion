@@ -1,0 +1,19 @@
+--- a/packages/envoy/topology/way_a_sizes_test.go
++++ b/packages/envoy/topology/way_a_sizes_test.go
+@@ -28,7 +28,6 @@
+ 	Newest uint64 `json:"newest"`
+ 	Time   string `json:"time"`
+ 	From   uint64 `json:"from"`
+-	Log    string `json:"log"`
+ 	Change uint64 `json:"change"`
+ }
+ 
+@@ -96,7 +95,7 @@
+ 		{
+ 			name:    "the session's row in envoy_fanout",
+ 			old:     wayARowV90{Newest: wayANumber, Time: wayATime, From: wayANumber},
+-			new:     wayARowV101{Newest: wayANumber, Time: wayATime, From: wayANumber, Log: wayAStream, Change: wayANumber},
++			new:     wayARowV101{Newest: wayANumber, Time: wayATime, From: wayANumber, Change: wayANumber},
+ 			wantOld: wayAObject(wayAMember("newest", number), wayAMember("time", stamp), wayAMember("from", number)),
+ 			wantNew: wayAObject(wayAMember("newest", number), wayAMember("time", stamp), wayAMember("from", number),
+ 				wayAMember("log", stream), wayAMember("change", number)),

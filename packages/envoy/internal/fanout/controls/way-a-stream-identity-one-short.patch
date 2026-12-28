@@ -1,0 +1,11 @@
+--- a/packages/envoy/topology/way_a_sizes_test.go
++++ b/packages/envoy/topology/way_a_sizes_test.go
+@@ -13,7 +13,7 @@
+ 
+ var (
+ 	wayANumber = uint64(math.MaxUint64)
+-	wayAStream = strings.Repeat("s", native.StreamIDMaxBytes)
++	wayAStream = strings.Repeat("s", native.StreamIDMaxBytes-1)
+ 	wayATime   = "9999-12-31T23:59:59.999999999Z"
+ 	wayADigest = strings.Repeat("f", 64)
+ )

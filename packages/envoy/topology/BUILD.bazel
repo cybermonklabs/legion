@@ -37,6 +37,7 @@ go_test(
         "request_info_test.go",
         "stored_size_live_test.go",
         "topology_test.go",
+        "way_a_sizes_test.go",
     ],
     deps = [
         ":topology",
