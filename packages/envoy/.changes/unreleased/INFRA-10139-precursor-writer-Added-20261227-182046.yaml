@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch declares DISPATCH_MERGE_WRITER so config check and migrate accept the
+  variable. This build does not use, parse or validate its value. Set it on an
+  image containing this declaration before deploying the image that enforces it.
+time: 2026-12-27T18:20:46Z
+custom:
+  Issue: INFRA-10139
