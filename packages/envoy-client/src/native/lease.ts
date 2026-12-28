@@ -34,17 +34,13 @@ interface DueClaim {
 export interface Lease {
   readonly me: { readonly session: string; readonly process: string };
   readonly wanted: boolean;
-  /** The host's own request: due, or sent in a claim that has no definite answer yet. */
   readonly asked: "no" | "due" | "sent";
   readonly epoch: bigint | undefined;
   readonly stale: boolean;
-  /** The service answered `claim_again` for the epoch, so its release waits for nothing. */
   readonly voided: boolean;
   readonly leaving: RoleReleaseMode | undefined;
-  /** How the host last let the role go, for an epoch that a late claim gives after that. */
   readonly goesBy: RoleReleaseMode;
   readonly drop: bigint | undefined;
-  /** The last release that went out and has no definite answer, with the host's last word on it. */
   readonly tried: { readonly epoch: bigint; readonly mode: RoleReleaseMode } | undefined;
   readonly force: { readonly seen: bigint | undefined } | undefined;
   readonly previous: string | undefined;
@@ -54,10 +50,8 @@ export interface Lease {
   readonly holderBy: number | undefined;
   readonly open: LeaseCall | undefined;
   readonly denied: boolean;
-  /** When the last claim went out that can still arrive, and make the session a holder. */
   readonly claimedAt: number;
   readonly lookedAt: number;
-  /** When the rights changed, while a claim of the older ones can still arrive. */
   readonly rightsAt: number;
   readonly said: HoldNotice | undefined;
 }
@@ -187,7 +181,6 @@ export function sent(lease: Lease, call: LeaseCall, now: number): Lease {
   };
 }
 
-/** What goes out in place of `open`, a call that got no answer. */
 export function again(open: LeaseCall, lease: Lease, now: number, settled: boolean): LeaseCall {
   if (open.verb === "release") return release(lease, open.epoch, open.mode);
   const { call } = nextCall(lease, now, settled);
