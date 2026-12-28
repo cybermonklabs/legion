@@ -182,7 +182,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Stored documents: the test of a revoked slow page.**
   Measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
-  Do the test's database work before waiting for a stalled write, revoke as soon as one is seen, and find the write in flight from the socket's record afterwards: a stalled write can return while the page's kernel still takes bytes.
+  Do the test's database work before waiting for a stalled write, and hold that write from returning until the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
   Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
 
 - **Stored documents: ygo's encoding.**
