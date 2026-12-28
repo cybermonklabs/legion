@@ -223,12 +223,26 @@ const roundEndToLateMembersLine = "supervise: the replacement of this update rou
 
 func TestARoundsFinishedRecordIsForgottenAtTheFirstSweepAfterItsMembersLeftTheRound(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	held, release := make(chan struct{}), make(chan struct{})
+	var holding atomic.Bool
+	var let sync.Once
+	letGo := func() { let.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{beforeDecision: func(token claim.Token, ev supervise.Event) {
+		open, ok := ev.(supervise.PodUpdateOpen)
+		if !ok || open.Restate || open.Round != podUpdateRound || !strings.HasSuffix(string(token), "-"+string(claim.RoleTester)) || !holding.CompareAndSwap(false, true) {
+			return
+		}
+		close(held)
+		<-release
+	}}, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
+	testwait.Receive(t, "the tester's open of the round to wait before its decision", held)
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.clockAt(podUpdateBound)
-	rig.awaitReplacement(1, "at the bound")
+	rig.awaitReplacement(1, "at the bound, with the tester's open of the round not yet decided")
+	letGo()
 	rig.settleAll()
 	var late []string
 	for _, c := range rig.snapshot() {
@@ -236,7 +250,9 @@ func TestARoundsFinishedRecordIsForgottenAtTheFirstSweepAfterItsMembersLeftTheRo
 			late = append(late, string(c.Role))
 		}
 	}
-	t.Logf("once the replacement settled, the members that still record the round are %v", late)
+	if len(late) != 1 || late[0] != string(claim.RoleTester) {
+		t.Fatalf("once the tester decided its open of the round after the replacement read the claims, the members that record the round are %v, want the tester alone: the tester did not join the round late", late)
+	}
 	if kept := rig.replacementRows(`record->'finished' is not null`); kept != 1 {
 		t.Errorf("once the round's pod is replaced and before the next sweep, the store holds %d finished records, want the round's one: the finish keeps it until a sweep reads that no claim holds the round", kept)
 	}
@@ -264,6 +280,9 @@ func TestARoundsFinishedRecordIsForgottenAtTheFirstSweepAfterItsMembersLeftTheRo
 				sent++
 			}
 		}
+	}
+	if sent < 1 {
+		t.Errorf("the sweeps after the replacement logged the end of the round for late members naming the tester %d times, want at least once: the tester saved the round after its end", sent)
 	}
 	t.Logf("after the replacement, the sweeps sent the tester the round's end %d more time(s)", sent)
 }
