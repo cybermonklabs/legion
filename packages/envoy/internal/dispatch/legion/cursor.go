@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -343,8 +344,8 @@ func writeSkipped(ctx context.Context, tx pgx.Tx, project string, stateIDs []str
 	return nil
 }
 
-func writeReadStart(ctx context.Context, db Execer, project string, started time.Time) error {
-	if _, err := db.Exec(ctx, `
+func writeReadStart(ctx context.Context, db duty.Writer, project string, started time.Time) error {
+	if _, err := duty.ExecFenced(ctx, db, `
 		insert into legion_event_cursors (project, state_url, last_read_started_at)
 		select $1, '', $2
 		where exists (select 1 from legion_settings where project = $1)

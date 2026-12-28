@@ -53,30 +53,24 @@ func writtenAuthor(node graphstore.Node) *reasoningAuthor {
 }
 
 type reasoningCaller struct {
-	proving, recorded model.Actor
+	proving, recorded, reader model.Actor
 }
-
-func (c reasoningCaller) reader() model.Actor { return c.proving.Recorded() }
 
 func (s *server) reasoningCallerOf(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (reasoningCaller, bool) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	recorded, ok := s.requireActor(w, resolved, supplied)
+	recorded, ok := s.requireActor(w, r, supplied)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	return reasoningCaller{proving: proving, recorded: recorded}, true
-}
-
-func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
-	actor, human, err := s.optionalActor(r)
+	reader, err := s.graphReader(r.Context(), proving)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
+		s.writeHandlerError(w, r, err)
+		return reasoningCaller{}, false
 	}
-	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
+	return reasoningCaller{proving: proving, recorded: recorded, reader: reader.Reader()}, true
 }
 
 type storedEnd struct{ kind, id string }
@@ -313,7 +307,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -429,7 +423,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	lens, _, err := findWrittenNode(ctx, tx, caller.reader(), key, r.PathValue("id"))
+	lens, _, err := findWrittenNode(ctx, tx, caller.reader, key, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -506,7 +500,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

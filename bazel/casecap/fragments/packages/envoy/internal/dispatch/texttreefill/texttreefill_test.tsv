@@ -18,6 +18,7 @@
 ["TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo"]	300
 ["TestRetentionUsesBuildVersions"]	300
 ["TestTheFillEndsDoneAndTakesNoFurtherBatch"]	300
+["TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers"]	300
 ["TestTheFillLogsTheRowsLeftItsRateAndItsTimeLeft"]	300
 ["TestTheFillReadsOnlyTheRowsBeforeItsTimeBound"]	300
 ["TestTheFillRestsAsLongAsEachBatchRanSoItStoresAtMostHalfItsUnpacedRate"]	300

@@ -46,7 +46,7 @@ The cutover, in this order:
 3. **Leave none running.**
    Step 1's listing prints no pod before the next step, unless it is the pod of an issue whose loss you have chosen to accept.
    An issue nobody stops still cuts over, and when depends on its claims.
-   One whose claims are suspended, stopped in step 2 or before the upgrade, cuts over at its next launch, whenever that launch comes, since any launch replaces a Sandbox of the previous shape.
+   One whose claims were stopped in step 2 or before the upgrade cuts over at its next launch, whenever that launch comes, since any launch replaces a Sandbox of the previous shape.
    One whose claims are live has no such grace:
    its launch is the boot itself, which replaces its Sandbox and deletes the volume, taking whatever was unpushed, before step 6's census can be read.
    The census logs before anything is relaunched, so it still names that Sandbox, as work to do, when the Sandbox and its disk are already gone;
@@ -95,15 +95,15 @@ The cutover, in this order:
      awk -F'\t' '$2 !~ /^Pod\// { print }'
    ```
 
-   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume`.
-   With `keep_volume`, it also prints each kept-volume claim, which is right as it is.
+   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume` or `codex_issues`.
+   Where an issue keeps its volume, it also prints each kept-volume claim, which is right as it is.
    Every printed line names a claim no pod owns.
    It is an old-shape issue volume (step 8), a valid kept-volume claim, or something that is not Legion's.
    The three names it passes over are exceptions, each owned by a Sandbox or by nothing and each right as it is:
    every repository cache's claim, `cache-legion-<project>-cache-<owner>-<repo>-<hash>` ([The repository cache](the-repository-cache.md#the-repository-cache));
    the project controller's, `issue-legion-<project>-controller` ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), which is there only under `controller: daemon`;
    and the claim the daemon's own Deployment mounts for its `state_dir`, whose name is the deployment's own.
-   Under `keep_volume`, `issue-legion-<project>-<issue>` is the fourth valid exception.
+   Under `keep_volume`, or for an issue admitted under `codex_issues`, `issue-legion-<project>-<issue>` is the fourth valid exception.
    The script prints it because its issue's Sandbox owns it, not a Pod.
    It carries `legion.dev/volume=kept` ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
    That label distinguishes a valid kept-volume claim from an old-shape issue volume with the same name and owner.

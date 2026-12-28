@@ -88,3 +88,4 @@
 ["TestTheSentenceRuleCountsTwentySentencesAsAReaderDoes"]	300
 ["TestTheStatedLimitsOfTheForm"]	300
 ["TestTheWordRuleReadsEachSentenceAfterTheWriterPutsTheSpaceIn"]	300
+["TestTheWorkVerdictFailsAWalkForEachPairACountOfNoneAndACounterThatWraps"]	300

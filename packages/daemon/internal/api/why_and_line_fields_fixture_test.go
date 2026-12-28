@@ -27,8 +27,7 @@ func whyAndLineFieldsState() State {
 		issues[key] = issue
 	}
 	issues["LEGION-60"] = Issue{Key: "LEGION-60", Phase: phase.Implementing, Status: "in_progress",
-		Why: &WhyView{State: WhyClaimStopped,
-			Reason: "Its phase is implementing and the implementer's claim is stranded at failed, so nothing will wake it."}}
+		Why: &WhyView{State: WhyBlocked, Reason: "It waits on its open Dispatch children: LEGION-301."}}
 	state.Issues = issues
 	return state
 }

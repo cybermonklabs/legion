@@ -328,7 +328,7 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	states := seedEveryCoverageState(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireIssuesCurrent := func(stage string, mains, heads map[string]coverageRow, want int64) {
 		t.Helper()
 		for name, rows := range map[string]map[string]coverageRow{"main's statement": mains, "Coverage's read": heads} {
@@ -418,6 +418,56 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 			if len(textFilters) > 0 {
 				t.Errorf("%s: the recount's window statement tests windows' text in a filter of embeddings: %s\n%s", stage, strings.Join(textFilters, "; "), plan)
 			}
+		}
+	}
+}
+
+func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedEveryCoverageState(t, database)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
+	for _, profile := range coverageCostProfiles {
+		plan := func() json.RawMessage {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("%s: begin the transaction that drops the window indexes: %v", profile.name, err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			for _, window := range []string{windowEmbeddedIndex, windowUnembeddedIndex} {
+				mustExec(t, tx, `drop index `+window)
+			}
+			return explainPlannedIn(t, tx, profile.settings)
+		}()
+		var windowsSeqScanned bool
+		var otherReads []string
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "embeddings" {
+				continue
+			}
+			switch node.Type {
+			case "Seq Scan":
+				if strings.Contains(node.Filter, "text_snapshot") {
+					windowsSeqScanned = true
+				}
+			case "Bitmap Heap Scan":
+			default:
+				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
+			}
+		}
+		for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
+			otherReads = append(otherReads, scan.Scan.Type+" (Recheck Cond: "+scan.Scan.RecheckCond+")")
+			for _, index := range scan.BitmapIndexScans {
+				otherReads = append(otherReads, index.Type+" on "+index.Index+" (Index Cond: "+index.IndexCond+")")
+			}
+		}
+		if !windowsSeqScanned {
+			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads the window rows by no Seq Scan of embeddings:\n%s", profile.name, plan)
+		}
+		if len(otherReads) > 0 {
+			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads embeddings by %s; that read is a path to the window rows the planner may choose by its estimates:\n%s",
+				profile.name, strings.Join(otherReads, "; "), plan)
 		}
 	}
 }

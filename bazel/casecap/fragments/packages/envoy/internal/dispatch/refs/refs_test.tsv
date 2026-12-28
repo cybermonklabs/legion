@@ -228,12 +228,12 @@
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
 ["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900
-["TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem"]	900
 ["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900
 ["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900
 ["TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange"]	900
 ["TestTheKeptAskCountMarksEveryRelationItReads"]	900
+["TestTheKeptCountsManifestIsTheMigrations"]	900
 ["TestTheKeptCountsOwnTablesChangeOnlyThroughTheWorker"]	900
 ["TestTheKeptCountsPartsServeEachReaderKey"]	900
 ["TestTheKindsThatTakeAuthorAreThisChildsRegisteredKinds"]	900

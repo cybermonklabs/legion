@@ -4,6 +4,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -36,6 +37,10 @@ func dispatchTLSURL(t *testing.T, children map[string]pulumitest.Registration) s
 	}
 	var credentials map[string]string
 	require.NoError(t, json.Unmarshal([]byte(value.StringValue()), &credentials))
+	withoutPassword, err := url.Parse(credentials["database_url"])
+	require.NoError(t, err)
+	withoutPassword.User = url.User(credentials["username"])
+	require.Equal(t, withoutPassword.String(), credentials["database_url_without_password"], "the two URLs differ in the password alone")
 	return credentials["database_url"]
 }
 
@@ -67,6 +72,19 @@ func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 		script := containers[0]["command"].([]any)[0].(string)
 		require.Contains(t, script, command)
 		require.NotContains(t, script, "-----BEGIN CERTIFICATE-----")
+	}
+}
+
+func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.DatabaseTls = "require"
+	args.DatabaseMasterSecretProtection = "none"
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	for _, name := range []string{"dispatch-restore-task", "dispatch-backup-task"} {
+		for _, urn := range children[name].RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns() {
+			require.NotContains(t, urn, "::dispatch-db", name)
+		}
 	}
 }
 

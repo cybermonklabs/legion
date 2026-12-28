@@ -213,7 +213,7 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   cleanups.push(() => logged.mockRestore());
 
   const moving = moveUnloadFallback(storage);
-  await held.running;
+  await held.reached("the refused kept edit");
   held.refuse();
 
   const { recorded: moved, unrecorded } = await moving;

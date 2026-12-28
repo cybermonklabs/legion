@@ -365,6 +365,19 @@ func TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
+func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
+	importer := NewImporter(nil, nil, nil)
+	logged := capturePushLogs(t)
+	importer.Close()
+
+	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main")
+	if left := pendingPushes(importer); left != 0 {
+		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
+	}
+	pushWarning(t, logged, pushRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main"})
+}
+
 func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

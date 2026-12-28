@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const blockRefProbeKindTest = "projected.kind = edge.stated and "
@@ -59,6 +61,38 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	}
 }
 
+func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	}
+	down := readMigrationText(t, probeRestatement+".down.sql")
+	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	migrated := graphEdgesDefinition(t, tx)
+	if _, err := tx.Exec(ctx, down); err != nil {
+		t.Fatalf("run %s.down.sql: %v", probeRestatement, err)
+	}
+	rolledBack := graphEdgesDefinition(t, tx)
+	if _, err := tx.Exec(ctx, before); err != nil {
+		t.Fatalf("restate graph_edges as %s states it: %v", storeClassLastRestatement, err)
+	}
+	restated := graphEdgesDefinition(t, tx)
+	if rolledBack != restated {
+		t.Errorf("%s.down.sql states graph_edges other than %s does\nthe rollback:\n%s\n%s:\n%s",
+			probeRestatement, storeClassLastRestatement, rolledBack, storeClassLastRestatement, restated)
+	}
+	if rolledBack == migrated {
+		t.Errorf("%s.down.sql leaves graph_edges as the database migrated it:\n%s", probeRestatement, migrated)
+	}
+}
+
 func readMigrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := migrationFiles.ReadFile("migrations/" + name)
@@ -66,4 +100,13 @@ func readMigrationText(t *testing.T, name string) string {
 		t.Fatalf("read %s: %v", name, err)
 	}
 	return string(text)
+}
+
+func graphEdgesDefinition(t *testing.T, tx pgx.Tx) string {
+	t.Helper()
+	var definition string
+	if err := tx.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
+		t.Fatalf("read graph_edges' definition: %v", err)
+	}
+	return definition
 }

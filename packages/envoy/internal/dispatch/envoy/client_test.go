@@ -120,6 +120,45 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}
 }
 
+func TestASendsWindowRunsOnTheClientsClock(t *testing.T) {
+	reached, held := make(chan struct{}, 1), make(chan struct{})
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- struct{}{}
+		select {
+		case <-held:
+		case <-r.Context().Done():
+		}
+	}))
+	defer func() {
+		close(held)
+		listener.Close()
+	}()
+	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
+	identity := sendIdentity(t)
+	fake := clocktest.New(start)
+	sent := make(chan error, 1)
+	go func() {
+		_, err := New(listener.URL, WithClock(fake), identity).Send(context.Background(), SendInput{
+			TargetSession: "s1", Message: "held until the window", IdempotencyKey: "held:steer",
+		})
+		sent <- err
+	}()
+	testwait.Receive(t, "the send to reach the listener", reached)
+	window := start.Add(CallWindow)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(window) {
+		t.Fatalf("the clock holds %v while the listener holds the send, want the send's window alone, at %v", armed, window)
+	}
+	select {
+	case err := <-sent:
+		t.Fatalf("the send ended (%v) before its clock reached its window", err)
+	default:
+	}
+	fake.Set(window)
+	if err := testwait.Receive(t, "the send to end once its clock reached its window", sent); !errors.Is(err, ErrReceiptTimeout) {
+		t.Fatalf("a send whose clock reached its window = %v, want ErrReceiptTimeout", err)
+	}
+}
+
 func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.T) {
 	const token = "madeUpEnvoyToken0123"
 	identity := sendIdentity(t)

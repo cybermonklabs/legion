@@ -2,6 +2,7 @@
 ["TestACopiedBodyIsCountedWithoutTheServersReadFrom"]	300
 ["TestAHandlerThatPanicsBeforeWritingIsLoggedAsA500"]	300
 ["TestALineNamesTheReadShapeItWasGiven"]	300
+["TestANamedSessionIsClipped"]	300
 ["TestAPanickingHandlerStillWritesItsLine"]	300
 ["TestARefusedRequestWritesTheLineWithTheConnectionsAddress"]	300
 ["TestARequestItsClientClosedIsLoggedAs499"]	300

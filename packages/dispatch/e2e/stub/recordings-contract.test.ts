@@ -9,16 +9,19 @@ import {
   issueClaimEventPayloadFields,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import {
-  pairField,
-  TREE_HOLDERS,
-  TREE_PAIR_KINDS,
-  TREE_PAIRS,
-} from "../../web/src/__tests__/tree-pairs";
+import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
-import { bodyUnread, type Har, type HarEntry } from "../stub/recording";
+import {
+  bodyUnread,
+  captureReads,
+  type Har,
+  type HarEntry,
+  normalise,
+  recordable,
+} from "../stub/recording";
 import {
   familyOf,
   recordingFamily,
@@ -35,31 +38,52 @@ interface OpenApiOperation {
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
 
-const documentPath = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
-);
-const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
-const documentV2Path = fileURLToPath(
-  new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
-);
-const documentV2 = JSON.parse(readFileSync(documentV2Path, "utf8")) as OpenApiDocument;
+function readDocument(file: string): OpenApiDocument {
+  const path = fileURLToPath(new URL(`../../../contracts/schemas/${file}`, import.meta.url));
+  return JSON.parse(readFileSync(path, "utf8")) as OpenApiDocument;
+}
+
+interface Contract {
+  /** The id each Ajv instance below holds the document under. */
+  readonly id: keyof typeof TREE_PAIRS;
+  /** Every path under this prefix is a route of `document`. */
+  readonly prefix: string;
+  readonly document: OpenApiDocument;
+  readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
+  /** The `$ref` of each schema in `document` that is an event with its display trees. */
+  readonly eventRefs: ReadonlySet<string>;
+}
+
+function contractOf(id: Contract["id"], prefix: string, document: OpenApiDocument): Contract {
+  const routes = Object.keys(document.paths).map((route) => ({
+    route,
+    segments: route.split("/"),
+  }));
+  const eventRefs = new Set(
+    Object.entries(document.components?.schemas ?? {})
+      .filter(([, schema]) => carriesEventTrees(schema))
+      .map(([name]) => `#/components/schemas/${name}`)
+  );
+  return { document, eventRefs, id, prefix, routes };
+}
+
+const v1 = contractOf("dispatch", "/api/v1/", readDocument("dispatch-openapi.json"));
+const v2 = contractOf("dispatch-v2", "/api/v2/", readDocument("dispatch-openapi-v2.json"));
+const contracts: readonly Contract[] = [v1, v2];
+
+function contractFor(path: string): Contract | undefined {
+  return contracts.find(({ prefix }) => path.startsWith(prefix));
+}
 
 const recordings = recordingsDirectory();
 
 const files = recordingsUnder(recordings);
 
-const routeTables = new Map(
-  [document, documentV2].map((held) => [
-    held,
-    Object.keys(held.paths).map((route) => ({ route, segments: route.split("/") })),
-  ])
-);
-
-function routeOf(path: string, held: OpenApiDocument = document): string | undefined {
+function routeOf({ routes }: Contract, path: string): string | undefined {
   const wanted = path.split("/");
   let best: string | undefined;
   let bestLiterals = -1;
-  for (const { route, segments } of routeTables.get(held) ?? []) {
+  for (const { route, segments } of routes) {
     if (segments.length !== wanted.length) continue;
     let literals = 0;
     let matches = true;
@@ -90,20 +114,32 @@ function schemaPointer(root: string, route: string, method: string, code: string
   );
 }
 
-interface TreePair {
-  schema: string;
-  field: string;
+interface TreeChecks {
+  readonly demandsByContract: readonly {
+    readonly contract: Contract;
+    readonly pairs: readonly string[];
+  }[];
+  readonly fieldsByPair: ReadonlyMap<string, string>;
+  readonly storedTextFields: ReadonlySet<string>;
+  readonly withTrees: Ajv2020;
 }
 
 const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
   "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
 };
 
-function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unknown {
+function demandingTrees(
+  node: unknown,
+  name: string,
+  demanded: Map<string, string>,
+  pairs: string[]
+): unknown {
   if (node === null || typeof node !== "object") return node;
-  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded));
+  if (Array.isArray(node)) return node.map((held) => demandingTrees(held, name, demanded, pairs));
   const copied: Record<string, unknown> = {};
-  for (const [key, held] of Object.entries(node)) copied[key] = demandingTrees(held, key, demanded);
+  for (const [key, held] of Object.entries(node)) {
+    copied[key] = demandingTrees(held, key, demanded, pairs);
+  }
   const properties = copied.properties;
   if (properties === null || typeof properties !== "object" || Array.isArray(properties)) {
     return copied;
@@ -116,9 +152,10 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   for (const field of Object.keys(properties)) {
     const one = Object.hasOwn(properties, `${field}_tree`);
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
-    demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
     const pair = `${name}.${field}`;
+    demanded.set(pair, field);
+    pairs.push(pair);
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     const holdsText = {
       properties: {
@@ -151,15 +188,28 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   return { ...copied, allOf: [...held, ...demands] };
 }
 
-const demandedPairs: TreePair[] = [];
+function treeChecksFor(active: readonly Contract[]): TreeChecks {
+  const fieldsByPair = new Map<string, string>();
+  const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
+  const demandsByContract = active.map((contract) => {
+    const pairs: string[] = [];
+    const demanded = demandingTrees(contract.document, "", fieldsByPair, pairs);
+    withTrees.addSchema({ $id: `trees-${contract.id}`, ...(demanded as Record<string, unknown>) });
+    return { contract, pairs };
+  });
+  return {
+    demandsByContract,
+    fieldsByPair,
+    storedTextFields: new Set(fieldsByPair.values()),
+    withTrees,
+  };
+}
 
-const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
-const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-withTrees.addSchema({ $id: "trees", ...demandedDocument });
-
+const treeChecks = treeChecksFor(contracts);
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
-ajv.addSchema({ $id: "dispatch-v2", ...documentV2 });
+for (const contract of contracts) {
+  ajv.addSchema({ $id: contract.id, ...contract.document });
+}
 
 interface ProxyContract {
   prefix: string;
@@ -301,8 +351,6 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
   ).toBe(true);
 }
 
-const storedTextFields = new Set(TREE_PAIRS.map(pairField));
-
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
 const checkStateReasons = new Set<string>(
@@ -333,13 +381,7 @@ function carriesEventTrees(schema: unknown): boolean {
   return Object.hasOwn(properties, "payload") && Object.hasOwn(properties, "trees");
 }
 
-const eventRefs = new Set(
-  Object.entries(document.components?.schemas ?? {})
-    .filter(([, schema]) => carriesEventTrees(schema))
-    .map(([name]) => `#/components/schemas/${name}`)
-);
-
-function isEventList(schema: unknown): boolean {
+function isEventList({ eventRefs }: Contract, schema: unknown): boolean {
   if (schema === null || typeof schema !== "object" || !("items" in schema)) return false;
   const items = schema.items;
   if (items === null || typeof items !== "object" || !("$ref" in items)) return false;
@@ -353,11 +395,17 @@ interface RecordedEvent {
   trees?: Record<string, unknown>;
 }
 
-function eventTextPaths(node: unknown, at: string, holder: string, found: string[]): string[] {
+function eventTextPaths(
+  node: unknown,
+  at: string,
+  holder: string,
+  found: string[],
+  storedTextFields: ReadonlySet<string>
+): string[] {
   if (node === null || typeof node !== "object") return found;
   if (Array.isArray(node)) {
     for (const [index, held] of node.entries()) {
-      eventTextPaths(held, `${at}.${index}`, holder, found);
+      eventTextPaths(held, `${at}.${index}`, holder, found, storedTextFields);
     }
     return found;
   }
@@ -368,7 +416,7 @@ function eventTextPaths(node: unknown, at: string, holder: string, found: string
     if (stored && typeof held === "string" && held !== "") {
       found.push(`${at}.${key}`);
     }
-    eventTextPaths(held, `${at}.${key}`, key, found);
+    eventTextPaths(held, `${at}.${key}`, key, found, storedTextFields);
   }
   return found;
 }
@@ -378,15 +426,48 @@ function holdsContent(tree: unknown): boolean {
   return Array.isArray(tree.content) && tree.content.length > 0;
 }
 
-function checkTrees(file: string): number {
+const treesAsked = { name: "dispatch-trees", value: "1" };
+
+function asksForTrees({ request }: HarEntry): boolean {
+  return request.headers.some(
+    ({ name, value }) => name.toLowerCase() === treesAsked.name && value === treesAsked.value
+  );
+}
+
+function mayAskForNoTrees({ request }: HarEntry): boolean {
+  const { pathname, searchParams } = new URL(request.url);
+  if (request.method !== "GET") return false;
+  const read = /^\/api\/v1\/issues\/[^/]+\/(coverage|results)$/.exec(pathname)?.[1];
+  if (read === "coverage") return true;
+  return (
+    read === "results" &&
+    searchParams.get("results") === "standing" &&
+    searchParams.get("comparisons") === "none"
+  );
+}
+
+function treeFields(node: unknown): string[] {
+  if (node === null || typeof node !== "object") return [];
+  if (Array.isArray(node)) return node.flatMap((held) => treeFields(held));
+  return Object.entries(node).flatMap(([key, held]) => [
+    ...(/(^|_)trees?$/.test(key) ? [key] : []),
+    ...treeFields(held),
+  ]);
+}
+
+function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
+  const { storedTextFields, withTrees } = checks;
   let events = 0;
   const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
   for (const entry of har.log.entries) {
     if (entry.response.status !== 200) continue;
-    const route = routeOf(new URL(entry.request.url).pathname);
+    const path = new URL(entry.request.url).pathname;
+    const contract = contractFor(path);
+    if (contract === undefined) continue;
+    const route = routeOf(contract, path);
     if (route === undefined) continue;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
+    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -398,19 +479,28 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
-    if (validate === undefined) continue;
-    const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
+    const where = `${entry.request.method} ${path} in ${file}`;
     const answered: unknown = JSON.parse(body);
+    if (!asksForTrees(entry) && mayAskForNoTrees(entry)) {
+      expect(
+        treeFields(answered),
+        `${where}: a read that asks for no display trees is answered with some`
+      ).toEqual([]);
+      continue;
+    }
+    const validate = withTrees.getSchema(
+      schemaPointer(`trees-${contract.id}`, route, method, code)
+    );
+    if (validate === undefined) continue;
     expect(
       validate(answered),
       `${where}: a stored text is answered without a display tree that draws it, so the row ` +
         `that reads it reads the browser's own parse - ${withTrees.errorsText(validate.errors)}`
     ).toBe(true);
-    if (!isEventList(schema)) continue;
+    if (!isEventList(contract, schema)) continue;
     for (const event of answered as RecordedEvent[]) {
       events += 1;
-      for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
+      for (const at of eventTextPaths(event.payload, "payload", "payload", [], storedTextFields)) {
         if (isReasonWord(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
@@ -422,6 +512,137 @@ function checkTrees(file: string): number {
   }
   return events;
 }
+
+// The one answer that carries a credential in plaintext: a minted personal token.
+const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
+
+function answersMintedToken(answer: unknown): boolean {
+  return JSON.stringify(answer ?? {}).includes(MINTED_TOKEN);
+}
+
+function mintedTokenRoutes(): string[] {
+  return contracts
+    .flatMap(({ document }) =>
+      Object.entries(document.paths).flatMap(([route, operations]) =>
+        Object.entries(operations ?? {})
+          .filter(([, operation]) => answersMintedToken(operation?.responses))
+          .map(([method]) => `${method.toUpperCase()} ${route}`)
+      )
+    )
+    .sort();
+}
+
+function checkContract(har: Har, file: string): void {
+  for (const entry of har.log.entries) {
+    const url = new URL(entry.request.url);
+    const where = `${entry.request.method} ${url.pathname} in ${file}`;
+    expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
+      recordedOrigin
+    );
+    if (url.pathname.startsWith(githubPrefix)) {
+      checkGithubRead(entry, url, where);
+      continue;
+    }
+    const contract = contractFor(url.pathname);
+    if (contract === undefined) {
+      expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
+      continue;
+    }
+    expect(
+      recordable(entry.request.method, entry.request.url),
+      `${where}: a recording holds the reads alone of /api/v2, which are all the replay answers`
+    ).toBe(true);
+    const route = routeOf(contract, url.pathname);
+    expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
+    if (route === undefined) continue;
+    const method = entry.request.method.toLowerCase();
+    const operation = contract.document.paths[route]?.[method];
+    expect(operation, `${where}: the route declares no such method`).toBeDefined();
+    const status = String(entry.response.status);
+    const declared = operation?.responses ?? {};
+    const code = declared[status] === undefined ? "default" : status;
+    expect(
+      declared[code],
+      `${where}: the operation declares no ${status} and no default`
+    ).toBeDefined();
+    expect(
+      answersMintedToken(declared[code]),
+      `${where}: the answer carries a minted token in plaintext, and a recording is committed to ` +
+        "a public repository"
+    ).toBe(false);
+    if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
+    // The page dropped this request before it was answered (`status` -1), or the browser never
+    // read the body, so the recording holds no answer to check: the layout rows, which read their
+    // answers, refuse the second below.
+    if (entry.response.status <= 0 || bodyUnread(entry)) continue;
+    const body = entry.response.content.text ?? "";
+    const mime = entry.response.content.mimeType ?? "";
+    expect(
+      body.trim(),
+      `${where}: the contract declares a JSON answer and the recording holds an empty body`
+    ).not.toBe("");
+    expect(
+      mime,
+      `${where}: the contract declares a JSON answer and the recording's is ${mime}`
+    ).toContain("json");
+    const pointer = schemaPointer(contract.id, route, method, code);
+    const validate = ajv.getSchema(pointer);
+    expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
+    if (validate === undefined) continue;
+    expect(
+      validate(JSON.parse(body)),
+      `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
+    ).toBe(true);
+  }
+}
+
+function answered(method: string, url: string, status: number, body: unknown): HarEntry {
+  const text = JSON.stringify(body);
+  return {
+    request: { headers: [], method, url },
+    response: {
+      content: { mimeType: "application/json", size: text.length, text },
+      headers: [],
+      status,
+    },
+  };
+}
+
+function recordedAnswer(path: string): Record<string, unknown> {
+  for (const file of files) {
+    const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+    const entry = har.log.entries.find(({ request }) => request.url === `${recordedOrigin}${path}`);
+    if (entry?.response.content.text !== undefined) return JSON.parse(entry.response.content.text);
+  }
+  throw new Error(`no recording holds ${path}`);
+}
+
+function checkTreeAnswer(
+  directory: string,
+  path: string,
+  body: unknown,
+  checks: TreeChecks = treeChecks,
+  headers: HarEntry["request"]["headers"] = []
+): number {
+  const file = join(directory, "answer.har");
+  const entry = answered("GET", `${recordedOrigin}${path}`, 200, body);
+  const har: Har = { log: { entries: [{ ...entry, request: { ...entry.request, headers } }] } };
+  writeFileSync(file, JSON.stringify(har));
+  return checkTrees(relative(recordings, file), checks);
+}
+
+const MINTED = {
+  created_at: "2026-12-24T00:00:00Z",
+  expires_at: null,
+  id: "00000000-0000-4000-8000-000000000001",
+  last_used_at: null,
+  name: "planted",
+  prefix: "dsp_planted",
+  projects: [],
+  revoked_at: null,
+  scopes: ["person"],
+  token: "dsp_planted_0123456789abcdef",
+};
 
 describe("every committed recording answers what the generated contract declares", () => {
   test("there is at least one recording to check", () => {
@@ -558,75 +779,277 @@ describe("every committed recording answers what the generated contract declares
     expect(unread, "answers whose body the recording never read").toEqual([]);
   });
 
+  test("each recorded /api/v1 and /api/v2 read is held to its own version's document", () => {
+    const board = "/api/v2/projects/INFRA/issues";
+    expect(contractFor(board)).toBe(v2);
+    expect(routeOf(v2, board)).toBe("/api/v2/projects/{key}/issues");
+    expect(contractFor("/api/v1/projects/INFRA/issues")).toBe(v1);
+    expect(contractFor("/api/v3/projects/INFRA/issues")).toBeUndefined();
+    expect(contractFor("/auth/whoami")).toBeUndefined();
+    const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
+    const page = ajv.getSchema(pointer);
+    expect(page, pointer).toBeDefined();
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [] })).toBe(false);
+  });
+
+  const boardRow =
+    "stub/hover-preview/hovering-a-board-card-previews-the-issue-and-moving-onto-the-card-keeps-it-open.har";
+  const boardRecording = (): { har: Har; read: HarEntry } => {
+    const har = JSON.parse(readFileSync(join(recordings, boardRow), "utf8")) as Har;
+    const read = har.log.entries.find(
+      ({ request, response }) =>
+        new URL(request.url).pathname === "/api/v2/projects/CORE/issues" && response.status === 200
+    );
+    if (read === undefined) throw new Error(`${boardRow} holds no Board column read`);
+    return { har, read };
+  };
+
+  test("a Board recording as written passes, and each planted fault in it fails", () => {
+    expect(() => checkContract(boardRecording().har, boardRow)).not.toThrow();
+
+    const empty = boardRecording();
+    empty.read.response.content = { ...empty.read.response.content, size: 0, text: "" };
+    expect(() => checkContract(empty.har, boardRow)).toThrow("holds an empty body");
+
+    const write = boardRecording();
+    write.read.request = { ...write.read.request, method: "PATCH" };
+    expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
+
+    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
+    const minted = boardRecording();
+    minted.har.log.entries.push(
+      answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
+    );
+    expect(() => checkContract(minted.har, boardRow)).toThrow("minted token in plaintext");
+  });
+
+  test("the normaliser writes no answer the contract declares to carry a minted token", () => {
+    const routes = mintedTokenRoutes();
+    expect(routes).toEqual(["POST /api/v1/me/agent-tokens", "POST /api/v2/me/agent-tokens"]);
+    const live = "http://127.0.0.1:4319";
+    const write = (path: string) =>
+      normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
+    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
+    // reads alone, so the mint never reaches the refusal.
+    expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
+    expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
+  });
+
+  test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
+    let handle: ((route: Route) => Promise<unknown>) | undefined;
+    const page = {
+      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+        handle = handler;
+      },
+    };
+    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const live = "http://127.0.0.1:4319";
+    const done: string[] = [];
+    for (const [method, path] of [
+      ["GET", "/api/v2/projects/CORE/issues?status=todo"],
+      ["PATCH", "/api/v2/issues/CORE-1"],
+      ["POST", "/api/v2/me/agent-tokens"],
+      ["POST", "/api/v1/me/agent-tokens"],
+      ["GET", "/api/v1/me/agent-tokens"],
+      ["PATCH", "/api/v1/issues/CORE-1"],
+    ] as const) {
+      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
+      const route = {
+        abort: async () => done.push(`abort ${method} ${path}`),
+        continue: async () => done.push(`continue ${method} ${path}`),
+        fetch: async () => ({
+          body: async () => answer,
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        }),
+        fulfill: async () => done.push(`fulfill ${method} ${path}`),
+        request: () => ({
+          headersArray: async () => [],
+          headerValue: async () => "application/json",
+          method: () => method,
+          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+          url: () => `${live}${path}`,
+        }),
+      };
+      await handle?.(route as unknown as Route);
+    }
+    expect(done).toEqual([
+      "fulfill GET /api/v2/projects/CORE/issues?status=todo",
+      "continue PATCH /api/v2/issues/CORE-1",
+      "continue POST /api/v2/me/agent-tokens",
+      "continue POST /api/v1/me/agent-tokens",
+      "fulfill GET /api/v1/me/agent-tokens",
+      "fulfill PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(
+      captured.log.entries.map(
+        ({ request }) => `${request.method} ${request.url.slice(live.length)}`
+      )
+    ).toEqual([
+      "GET /api/v2/projects/CORE/issues?status=todo",
+      "GET /api/v1/me/agent-tokens",
+      "PATCH /api/v1/issues/CORE-1",
+    ]);
+    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+  });
+
+  test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
+    const live = "http://127.0.0.1:4319";
+    const har: Har = {
+      log: {
+        entries: [
+          answered("GET", `${live}/api/v2/projects/CORE/issues?status=todo`, 200, {}),
+          answered("PATCH", `${live}/api/v2/issues/CORE-1`, 200, {}),
+          answered("PATCH", `${live}/api/v1/issues/CORE-1`, 200, {}),
+        ],
+      },
+    };
+    expect(
+      normalise(har, live).log.entries.map(
+        ({ request }) => `${request.method} ${new URL(request.url).pathname}`
+      )
+    ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
+  });
+
   for (const file of files) {
     test(file, () => {
-      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
-      for (const entry of har.log.entries) {
-        const url = new URL(entry.request.url);
-        const where = `${entry.request.method} ${url.pathname} in ${file}`;
-        expect(url.origin, `${where}: a committed recording names the placeholder origin`).toBe(
-          recordedOrigin
-        );
-        if (url.pathname.startsWith(githubPrefix)) {
-          checkGithubRead(entry, url, where);
-          continue;
-        }
-        const v2 = url.pathname.startsWith("/api/v2/");
-        if (!url.pathname.startsWith("/api/v1/") && !v2) {
-          expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
-          continue;
-        }
-        const held = v2 ? documentV2 : document;
-        const route = routeOf(url.pathname, held);
-        expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
-        if (route === undefined) continue;
-        const method = entry.request.method.toLowerCase();
-        const operation = held.paths[route]?.[method];
-        expect(operation, `${where}: the route declares no such method`).toBeDefined();
-        const status = String(entry.response.status);
-        const declared = operation?.responses ?? {};
-        const code = declared[status] === undefined ? "default" : status;
-        expect(
-          declared[code],
-          `${where}: the operation declares no ${status} and no default`
-        ).toBeDefined();
-        const body = entry.response.content.text;
-        const mime = entry.response.content.mimeType ?? "";
-        if (
-          declared[code]?.content?.["application/json"]?.schema === undefined ||
-          body === undefined ||
-          body.trim() === "" ||
-          !mime.includes("json")
-        ) {
-          continue;
-        }
-        const pointer = schemaPointer(v2 ? "dispatch-v2" : "dispatch", route, method, code);
-        const validate = ajv.getSchema(pointer);
-        expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
-        if (validate === undefined) continue;
-        expect(
-          validate(JSON.parse(body)),
-          `${where}: the body fails the schema - ${ajv.errorsText(validate.errors)}`
-        ).toBe(true);
-      }
+      checkContract(JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har, file);
     });
   }
 });
 
-describe("every committed recording answers the display tree of every stored text", () => {
-  test("the contract declares which stored texts carry a tree", () => {
-    expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
-      ...TREE_PAIRS,
-    ]);
+describe("recorded v2 texts keep the display-tree boundary", () => {
+  const directories = temporaryDirectories("v2-tree-recordings");
+  const drawing = {
+    content: [{ content: [{ text: "Stored v2 message", type: "text" }], type: "paragraph" }],
+    type: "doc",
+  };
+  const message = {
+    author: { id: "reader", kind: "person" },
+    body: "Stored v2 message",
+    body_tree: drawing,
+    broadcast_id: null,
+    created_at: "2026-12-24T00:00:00Z",
+    deleted_at: null,
+    deleted_by: null,
+    deliveries: [],
+    edited_at: null,
+    id: "message-1",
+    in_reply_to: null,
+    issue_key: "CORE-1",
+    replies: [],
+    reply_block: null,
+    target: null,
+  };
+  const event = {
+    actor: message.author,
+    artifact_id: null,
+    created_at: message.created_at,
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    project: "CORE",
+    seq: 1,
+    type: "message.created",
+  };
+
+  test("a v2 message read rejects a missing or empty body tree", () => {
+    const path = "/api/v2/messages/message-1";
+    expect(checkTreeAnswer(directories(), path, message)).toBe(0);
+    for (const body_tree of [undefined, { content: [], type: "doc" }]) {
+      expect(() => checkTreeAnswer(directories(), path, { ...message, body_tree })).toThrow(
+        "a stored text is answered without a display tree"
+      );
+    }
   });
 
+  test("only an issue's coverage and its standing results without comparisons may be read without display trees", () => {
+    const standing = "/api/v1/issues/CORE-1/results?results=standing&comparisons=none";
+    const plain = recordedAnswer(standing);
+    for (const path of ["/api/v1/issues/CORE-1/coverage", standing]) {
+      expect(checkTreeAnswer(directories(), path, plain)).toBe(0);
+      const withTree = { ...plain, text_tree: { content: [], type: "doc" } };
+      expect(() => checkTreeAnswer(directories(), path, withTree)).toThrow(
+        "a read that asks for no display trees is answered with some"
+      );
+    }
+    for (const [query, headers] of [
+      ["results=standing&comparisons=none", [treesAsked]],
+      ["results=standing", []],
+      ["comparisons=none", []],
+    ] as const) {
+      const path = `/api/v1/issues/CORE-1/results?${query}`;
+      expect(() => checkTreeAnswer(directories(), path, plain, treeChecks, [...headers])).toThrow(
+        "a stored text is answered without a display tree"
+      );
+    }
+  });
+
+  test("a field declared only by an active v2 schema reaches recorded event validation", () => {
+    const document: OpenApiDocument = {
+      ...v2.document,
+      components: {
+        schemas: {
+          ...v2.document.components?.schemas,
+          RecordingText: {
+            additionalProperties: false,
+            properties: {
+              recording_text: { type: "string" },
+              recording_text_tree: {
+                properties: { type: { type: "string" } },
+                required: ["type"],
+                type: "object",
+              },
+              unpaired_tree: { type: "object" },
+            },
+            required: ["recording_text"],
+            type: "object",
+          },
+        },
+      },
+    };
+    const checks = treeChecksFor([v1, contractOf(v2.id, v2.prefix, document)]);
+    const path = "/api/v1/issues/CORE-1/events";
+    const payload = { recording_text: "Stored v2 message", unpaired: "Not declared as text" };
+    expect(
+      checkTreeAnswer(
+        directories(),
+        path,
+        [{ ...event, payload, trees: { "payload.recording_text": drawing } }],
+        checks
+      )
+    ).toBe(1);
+    for (const trees of [undefined, { "payload.recording_text": { content: [], type: "doc" } }]) {
+      expect(() =>
+        checkTreeAnswer(directories(), path, [{ ...event, payload, trees }], checks)
+      ).toThrow("(message.created) answers payload.recording_text without a display tree");
+    }
+  });
+});
+
+describe("every committed recording answers the display tree of every stored text", () => {
+  for (const { contract, pairs } of treeChecks.demandsByContract) {
+    test(`${contract.prefix} declares which stored texts carry a tree`, () => {
+      expect([...pairs].sort()).toEqual(TREE_PAIRS[contract.id]);
+    });
+  }
+
   test("every condition on a demand names a pair the contract declares", () => {
-    const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
-    expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
+    expect(
+      [...Object.keys(TREED_WHERE), ...Object.keys(TREE_PAIR_KINDS)].filter(
+        (pair) => !treeChecks.fieldsByPair.has(pair)
+      )
+    ).toEqual([]);
   });
 
   test("the contract declares which schema an event is", () => {
-    expect([...eventRefs].sort()).toEqual(["#/components/schemas/Event"]);
+    expect([...v1.eventRefs].sort()).toEqual([
+      "#/components/schemas/Event",
+      "#/components/schemas/ScopedEvent",
+    ]);
   });
 
   for (const file of files) {
@@ -648,8 +1071,6 @@ describe("every committed recording answers the display tree of every stored tex
 describe("recorded event reasons keep the display-tree boundary", () => {
   const directories = temporaryDirectories("attribution-reason-recordings");
   const literalReason = `the body's trailer "Dispatch: CORE-2"`;
-  let recording: Har;
-  let response: HarEntry;
   let attribution: RecordedEvent;
   let payload: Record<string, unknown>;
   let drawing: unknown;
@@ -667,18 +1088,16 @@ describe("recorded event reasons keep the display-tree boundary", () => {
           continue;
         }
         const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
-        yield { har, entry, events };
+        yield events;
       }
     }
   }
 
   beforeAll(() => {
-    for (const { har, entry, events } of issueEventResponses()) {
+    for (const events of issueEventResponses()) {
       const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
       const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
       if (found === undefined || tree === undefined) continue;
-      recording = har;
-      response = entry;
       attribution = { ...found, trees: undefined };
       payload = { ...found.payload, reason: literalReason };
       drawing = tree;
@@ -690,24 +1109,7 @@ describe("recorded event reasons keep the display-tree boundary", () => {
   });
 
   function checkEvents(events: unknown[]): number {
-    const file = join(directories(), "events.har");
-    const har: Har = {
-      ...recording,
-      log: {
-        ...recording.log,
-        entries: [
-          {
-            ...response,
-            response: {
-              ...response.response,
-              content: { ...response.response.content, text: JSON.stringify(events) },
-            },
-          },
-        ],
-      },
-    };
-    writeFileSync(file, JSON.stringify(har));
-    return checkTrees(relative(recordings, file));
+    return checkTreeAnswer(directories(), "/api/v1/issues/CORE-1/events", events);
   }
 
   function expectTreeRequired(event: RecordedEvent, at: string): void {
@@ -720,7 +1122,7 @@ describe("recorded event reasons keep the display-tree boundary", () => {
   }
 
   test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
-    for (const { events } of issueEventResponses()) {
+    for (const events of issueEventResponses()) {
       const state = events.find(
         (event) => event.type === "check.state_changed" && event.payload.reason !== ""
       );

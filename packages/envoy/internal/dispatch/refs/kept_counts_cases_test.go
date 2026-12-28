@@ -928,6 +928,19 @@ func keptFunctionBody(t *testing.T, tx pgx.Tx, signature string) string {
 	return strings.TrimSuffix(strings.TrimSpace(body), ";")
 }
 
+func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	var manifest string
+	if err := database.Pool.QueryRow(t.Context(), keptCountManifestSQL).Scan(&manifest); err != nil {
+		t.Fatal(err)
+	}
+	if manifest != keptCountManifest {
+		t.Fatalf("a database this build migrated holds the kept count's triggers and functions as manifest %q, and keptCountManifest is %q: "+
+			"a migration changed one, so set keptCountManifest to the database's once its marks are reviewed", manifest, keptCountManifest)
+	}
+}
+
 func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}

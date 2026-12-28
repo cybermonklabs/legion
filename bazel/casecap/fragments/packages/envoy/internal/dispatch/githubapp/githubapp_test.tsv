@@ -159,6 +159,8 @@
 ["TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned"]	300
 ["TestReadRejectsAResponseLargerThanTheLimit"]	300
 ["TestRealGitHubAnswerCarriesTheRateHeadersTheCounterReads"]	300
+["TestRealGitHubListsAPageAfterAShortOneByItsLink"]	300
+["TestRealGitHubRefReadsALargeHead"]	300
 ["TestRedeliverRequestsTheAttemptAndReportsARefusal"]	300
 ["TestRefMissingBranchIsErrNoBranch"]	300
 ["TestRefReadsTheHeadOfALargeCommit"]	300

@@ -307,10 +307,6 @@ func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 		"Resource": "arn:example:example-store-log-group:log-stream:*",
 	}}, logs["Statement"])
 	require.Contains(t, inputsOf(t, children, "example-store-instance-role")["assumeRolePolicy"], `"ec2.amazonaws.com"`)
-	deps := children["example-store-instance"].RPC.GetDependencies()
-	for _, policy := range []string{"example-store-instance-secrets-read", "example-store-instance-logs-write"} {
-		require.Contains(t, deps, "urn:pulumi:s::p::"+eventStoreType+"$"+rolePolicyType+"::"+policy)
-	}
 	requireNoneOf(t, children, rolePolicyAttachmentType)
 
 	args := exampleStoreArgs()

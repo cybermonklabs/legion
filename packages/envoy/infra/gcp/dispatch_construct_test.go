@@ -289,6 +289,33 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	}
 }
 
+func TestConstructOrdersTheDatabaseInstanceAfterDatabaseWaitsFor(t *testing.T) {
+	t.Parallel()
+	instance := func(t *testing.T, m *pulumitest.Mocks) pulumitest.Registration {
+		t.Helper()
+		return m.Named(t, "gcp:sql/databaseInstance:DatabaseInstance", "example-dispatch")
+	}
+	t.Run("set", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["databaseWaitsFor"] = property.New("example-tailnet-device-deleted").WithDependencies([]resource.URN{upstream})
+		m, _, err := constructDispatch(t, inputs, false)
+		require.NoError(t, err)
+
+		require.Contains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
+			"the instance's update follows the resource the value came from")
+		for input, deps := range instance(t, m).RPC.GetPropertyDependencies() {
+			require.NotContains(t, deps.GetUrns(), string(upstream), "the value itself reaches no input of the instance: %s", input)
+		}
+	})
+	t.Run("unset", func(t *testing.T) {
+		m, _, err := constructDispatch(t, dispatchConstructBaseInputs(), false)
+		require.NoError(t, err)
+
+		require.NotContains(t, instance(t, m).RPC.GetDependencies(), string(upstream),
+			"with the input unset the instance waits for nothing of the consumer's")
+	})
+}
+
 func TestConstructTakesAnExistingDatabaseInstanceFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()

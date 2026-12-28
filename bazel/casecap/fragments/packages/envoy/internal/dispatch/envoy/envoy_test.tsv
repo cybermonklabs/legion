@@ -11,6 +11,7 @@
 ["TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout"]	300
 ["TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity"]	300
 ["TestASendTheListenerKeptForTheRoleNamesTheKeptCopy"]	300
+["TestASendsWindowRunsOnTheClientsClock"]	300
 ["TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape"]	300
 ["TestASessionLookupsNotFoundCarriesTheListenersHandoff"]	300
 ["TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne"]	300

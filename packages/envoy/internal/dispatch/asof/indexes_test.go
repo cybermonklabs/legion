@@ -3,6 +3,9 @@ package asof_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -478,6 +481,57 @@ var postEditStatistics = []string{`
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
 	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,
 	       'most_common_freqs', '{0.05,0.04,0.03,0.02,0.011,0.01,0.008,0.006,0.0018,0.0004,0.0003}'::real[])`,
+}
+
+func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
+	for _, index := range []struct {
+		name  string
+		types []string
+	}{
+		{"events_issue_claim", asof.IssueClaimTypes()},
+		{"events_issue_state", asof.IssueStateTypes()},
+		{"events_issue_parent", asof.IssueStateTypes()},
+		{"events_issue_blocked_by", asof.IssueStateTypes()},
+		{"events_ask_state", asof.AskStateTypes()},
+		{"events_approval_documents", asof.AskStateTypes()},
+		{"events_issue_activity", asof.IssueStateTypes()},
+		{"events_project_setting", asof.ProjectSettingTypes()},
+		{"events_comment_state", asof.CommentStateTypes()},
+		{"events_message_state", asof.MessageStateTypes()},
+		{"events_ask_follower", asof.AskFollowerTypes()},
+		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
+	} {
+		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
+			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
+		}
+	}
+}
+
+func indexedTypes(t *testing.T, index string) []string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_"+index+".up.sql"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the migrations of %s: %v, %v; want one file", index, files, err)
+	}
+	content, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statement []string
+	for _, line := range strings.Split(string(content), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			statement = append(statement, line)
+		}
+	}
+	predicate := regexp.MustCompile(`(?s)\bwhere\s+type\s+(?:not\s+)?in\s+\(([^)]*)\)`).FindStringSubmatch(strings.Join(statement, "\n"))
+	if predicate == nil {
+		t.Fatalf("%s holds no `where type in (...)`:\n%s", files[0], content)
+	}
+	var types []string
+	for _, literal := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(predicate[1], -1) {
+		types = append(types, literal[1])
+	}
+	return types
 }
 
 func seedIndexedReads(t *testing.T, w world) {

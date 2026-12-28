@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -692,4 +695,161 @@ func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	if counts := versionCounts(t, database); counts[now] != 1 || counts[now+1] != 1 || counts[now+2] != 1 {
 		t.Errorf("the table holds %v, want a row at each of %d, %d and %d", counts, now, now+1, now+2)
 	}
+}
+
+var corpusMix = []struct {
+	texts int
+	size  int
+}{
+	{texts: 600, size: 300},
+	{texts: 250, size: 3 << 10},
+	{texts: 100, size: 30 << 10},
+	{texts: 42, size: 300 << 10},
+	{texts: 8, size: 3 << 20},
+}
+
+const (
+	corpusTexts = 140622
+	corpusBytes = 5.8e9
+	corpusBound = 24 * time.Hour
+)
+
+func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	texts, bytes := seedCorpus(t, database)
+
+	started := time.Now()
+	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), newPacer(clock.Real(), discard))
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("fill the seeded corpus: %v", err)
+	}
+	if !done.finished || done.texts != texts {
+		t.Fatalf("the pass took %d texts in %d batches and finished=%v, want %d and true",
+			done.texts, done.batches, done.finished, texts)
+	}
+
+	counted := time.Now()
+	if _, err := rowsLeft(ctx, fill, cursor{through: time.Now()}); err != nil {
+		t.Fatalf("time the count of the rows left: %v", err)
+	}
+	count := time.Duration(float64(time.Since(counted)) * corpusTexts / float64(texts))
+
+	byText := time.Duration(float64(elapsed) * corpusTexts / float64(texts))
+	byByte := time.Duration(float64(elapsed) * corpusBytes / float64(bytes))
+	projected := max(byText, byByte) + count
+
+	rows, trees, total, relation := tableSize(t, database)
+	if rows != texts {
+		t.Errorf("the table holds %d trees, want one for each of the %d texts", rows, texts)
+	}
+	if total == 0 || relation == 0 {
+		t.Errorf("text_trees holds %d rows on %d bytes in all and %d bytes of table, want a size above 0: its rows live in its partitions", rows, total, relation)
+	}
+	t.Logf("seeded %d texts, %d bytes of markdown; the pass stored them in %s with %d workers in %d batches",
+		texts, bytes, elapsed.Round(time.Millisecond), fillWorkers, done.batches)
+	t.Logf("measured rate: %.1f texts a second, %.2f MB of markdown a second",
+		float64(texts)/elapsed.Seconds(), float64(bytes)/elapsed.Seconds()/(1<<20))
+	t.Logf("text_trees after the pass: %d rows holding %d bytes of tree, %d bytes on disk in all, %d bytes of table",
+		rows, trees, total, relation)
+	t.Logf("extrapolated to %d texts and %.1f GB: %s by text, %s by byte, %s of the count, %s in all",
+		corpusTexts, corpusBytes/1e9, byText.Round(time.Second), byByte.Round(time.Second),
+		count.Round(time.Second), projected.Round(time.Second))
+	if projected >= corpusBound {
+		t.Errorf("the pass projects to %s over the whole corpus, want under %s", projected, corpusBound)
+	}
+}
+
+func seedCorpus(t *testing.T, database *store.Store) (texts, written int) {
+	t.Helper()
+	ctx := context.Background()
+	random := rand.New(rand.NewPCG(1, 2))
+	minute := 0
+	rounds := corpusRounds(t)
+	for round := 0; round < rounds; round++ {
+		for _, bucket := range corpusMix {
+			for taken := 0; taken < bucket.texts; taken += corpusSeedBatch {
+				bodies := make([]string, 0, corpusSeedBatch)
+				ages := make([]int32, 0, corpusSeedBatch)
+				for range min(corpusSeedBatch, bucket.texts-taken) {
+					bodies = append(bodies, markdownOfSize(random, bucket.size))
+					minute++
+					ages = append(ages, int32(minute))
+				}
+				if _, err := database.Pool.Exec(ctx, `
+				insert into broadcasts (author, body, delivery, created_at)
+				select '{"kind":"user","id":"alice"}', body, 'all', now() - make_interval(mins => age)
+				  from unnest($1::text[], $2::int[]) as seeded (body, age)
+			`, bodies, ages); err != nil {
+					t.Fatalf("seed %d texts of %d bytes: %v", len(bodies), bucket.size, err)
+				}
+				for _, body := range bodies {
+					written += len(body)
+				}
+				texts += len(bodies)
+			}
+		}
+	}
+	return texts, written
+}
+
+func corpusRounds(t *testing.T) int {
+	t.Helper()
+	written := os.Getenv("LEGION_FILL_CORPUS_ROUNDS")
+	if written == "" {
+		return 1
+	}
+	rounds, err := strconv.Atoi(written)
+	if err != nil || rounds < 1 {
+		t.Fatalf("LEGION_FILL_CORPUS_ROUNDS=%q, want a positive number of rounds of corpusMix", written)
+	}
+	return rounds
+}
+
+const corpusSeedBatch = 8
+
+func markdownOfSize(random *rand.Rand, size int) string {
+	words := []string{
+		"deploy", "migration", "index", "rolled", "pod", "answer", "release", "commit", "handed",
+		"reviewer", "database", "connection", "cursor", "branch", "version", "document", "lease",
+		"backfill", "compaction", "excerpt", "snapshot", "artifact", "broadcast", "question",
+		"paragraph", "sentence", "statement", "transaction", "checkpoint", "listener", "queue",
+		"schedule", "approval", "retention", "parser", "renderer", "attribute", "heading",
+		"timestamp", "identifier", "fallback", "threshold", "allocation", "measurement",
+	}
+	word := func() string { return words[random.IntN(len(words))] }
+	var text strings.Builder
+	text.Grow(size + 64)
+	for paragraph := 0; text.Len() < size; paragraph++ {
+		switch paragraph % 7 {
+		case 0:
+			fmt.Fprintf(&text, "## %s %s %d\n\n", word(), word(), random.IntN(100000))
+		case 3:
+			for item := range 4 {
+				fmt.Fprintf(&text, "%d. The %s of %d is **%s**.\n", item+1, word(), random.IntN(100000), word())
+			}
+			text.WriteString("\n")
+		default:
+			for sentence := 0; sentence < 6 && text.Len() < size; sentence++ {
+				fmt.Fprintf(&text, "The %s of the %s is `%s-%d`, and [%s](https://example.test/%s/%d) is *%s*. ",
+					word(), word(), word(), random.IntN(100000), word(), word(), random.IntN(100000), word())
+			}
+			text.WriteString("\n\n")
+		}
+	}
+	return text.String()
+}
+
+func tableSize(t *testing.T, database *store.Store) (rows int, trees, total, relation int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::int, coalesce(sum(octet_length(tree)), 0),
+		       (select coalesce(sum(pg_total_relation_size(relid)), 0)::bigint from pg_partition_tree('text_trees')),
+		       (select coalesce(sum(pg_table_size(relid)), 0)::bigint from pg_partition_tree('text_trees'))
+		  from text_trees
+	`).Scan(&rows, &trees, &total, &relation); err != nil {
+		t.Fatalf("read the table's size: %v", err)
+	}
+	return rows, trees, total, relation
 }

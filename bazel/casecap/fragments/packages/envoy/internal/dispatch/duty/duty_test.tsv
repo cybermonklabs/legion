@@ -73,6 +73,7 @@
 ["TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns"]	300
 ["TestStopRefusesLaterWorkAndLetsRunningWorkEnd"]	300
 ["TestStoppedReportsAStopAndCountsNothing"]	300
+["TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses"]	300
 ["TestTheLinesAboutATickNameItsDueAndItsPeriod"]	300
 ["TestWaitContextEndsWithItsContextAndLeavesNoWaiter"]	300
 ["TestWakesDuringAPassMakeOneOwedPassAtItsEnd"]	300
