@@ -212,7 +212,7 @@ async function untar(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();
   try {
-    await extract.run(["tar", mode, archive, "-C", data], data);
+    await extract.run(["tar", mode, archive, "-C", data], process.cwd());
   } finally {
     signal?.removeEventListener("abort", abort);
     await extract.stop(2_000);

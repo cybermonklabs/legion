@@ -49,8 +49,9 @@ export function stallEnvironment(dir: string) {
 }
 
 export async function buildStallLibrary(dir: string): Promise<void> {
+  const staged = `${library}.part`;
   const others = existsSync(dir)
-    ? readdirSync(dir).filter((name) => name !== library && name !== "stalled")
+    ? readdirSync(dir).filter((name) => ![library, staged, "stalled"].includes(name))
     : [];
   if (others.length > 0) {
     throw new Error(
@@ -66,12 +67,12 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   const built = join(dir, library);
   const prebuilt = (process.env[stallLibraryVariable] ?? "").trim();
   if (prebuilt !== "") {
-    const staged = `${built}.part`;
+    const staging = join(dir, staged);
     try {
-      copyFileSync(prebuilt, staged);
-      renameSync(staged, built);
+      copyFileSync(prebuilt, staging);
+      renameSync(staging, built);
     } catch (error) {
-      rmSync(staged, { force: true });
+      rmSync(staging, { force: true });
       throw new Error(
         `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and copying ` +
           `${stallLibraryVariable}=${prebuilt} to ${built} failed: ` +
