@@ -985,6 +985,13 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 			requireVerdicts(t, "before the links", windowVerdicts(t, ctx, pool), row.before)
 
 			linkPull(t, ctx, pool, row.overtaken, qURL)
+			if err := r.Refresh(ctx); err != nil {
+				t.Fatalf("the refresh that applies the overtaken link: %v", err)
+			}
+			if got, want := headIssue(readHead(t, ctx, pool, "acme/widgets", 20)), row.overtaken+", read"; got != want {
+				t.Fatalf("setup: #20 after its first link = %s, want %s", got, want)
+			}
+			markLinks(t, ctx, pool, windowAttributor(), qURL)
 			tracer := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(tracer.release) })
 			t.Cleanup(release)
@@ -1017,8 +1024,8 @@ func TestAStaleRankFromAnOvertakenReadGivesNoNewSuccess(t *testing.T) {
 				t.Fatal("#20 still owes the window a read after a read answered its links")
 			}
 			requireVerdicts(t, "once a read applies #20's links", windowVerdicts(t, ctx, pool), row.before)
-			if got := windowRESTReads(fake)["acme/widgets#20"]; got != 2 {
-				t.Fatalf("the refreshes read #20 over REST %d times, want 2", got)
+			if got := windowRESTReads(fake)["acme/widgets#20"]; got != 3 {
+				t.Fatalf("the refreshes read #20 over REST %d times, want 3", got)
 			}
 		})
 	}

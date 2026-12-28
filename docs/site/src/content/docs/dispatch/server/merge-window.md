@@ -346,7 +346,7 @@ A merged pull request's pending entry ends without reading GitHub.
 A repair pass or a cold start parks an entry for a closed but unmerged or not-yet-seen pull request without spending a request or a batch place, and the next head write that stores it as open or merged makes the entry due again.
 The head write and the pass take the same transaction advisory lock for the pull request before they change its pending read.
 If the head write commits first, the pass sees the open or merged head and does not park the entry.
-A refresh whose attribution a later link change overtook before its write leaves the head row unread again and owes the window one more read (`leaveUnreadIfOvertaken`).
+A refresh whose attribution a later link change overtook keeps the row's issue, leaves the row unread and owes the window one more read: the write of the head judges the links again in its own transaction (`headAttributionCheck`).
 GraphQL's `stack` field supplies stack membership.
 A refused stack field marks the stack unread.
 GraphQL's `mergeable` field supplies GitHub's conflict answer in the same read, under the same write fence.
