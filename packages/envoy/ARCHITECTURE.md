@@ -306,8 +306,10 @@ The three share one module, which pins their dependency versions, and one image;
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment, where `CLIENTS` imports none of their API, acknowledgement, flow-control or key routes.
+- The mark stores `envoy_session_marks` and `envoy_session_ends` sit in `JETSTREAM` at the first hold and `STORE` at containment.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
+  At containment `CLIENTS` imports of `envoy_session_marks` only the three reads that Dispatch and the listener grants hold (`natsgrant.SessionMarkReads`), each under its own name from `STORE`: the leader's stored-message get `$JS.API.STREAM.MSG.GET.KV_envoy_session_marks` and the stream's info `$JS.API.STREAM.INFO.KV_envoy_session_marks`, each with nats-server's one answer, and the direct get of a mark record `$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>`, a singleton.
+  No key write, message delete, purge, consumer call, acknowledgement, flow-control reply or direct get without a key in its subject of `envoy_session_marks` crosses into `CLIENTS`, and no route of `envoy_session_ends` does.
   No layout step creates either store.
 
 - A service on the hub serves only while `bus.HubGate` passes the build of the server each of its connections is on against `natsversion`'s hub rule, which names the nats-server builds that carry the fix of nats-server's `LoadLastSeq` fault and the services it checks ahead of a minimum.

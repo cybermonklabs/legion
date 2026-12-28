@@ -374,7 +374,11 @@ suspended sessions from these reads. When a replica says a listed mark is absent
 listener asks the leader before it leaves the mark out, and with no answer it calls the list
 `partial` rather than complete. None of the three can put a mark, delete a message or purge the
 stream, and no other grant reads the bucket: not `HostPermissions`, `EdgePermissions`, a
-session's or the daemon's.
+session's or the daemon's. Under a layout step these users sit in `CLIENTS`, which holds no stream:
+at the first hold its whole JetStream import from `JETSTREAM` carries the three reads, and at the
+containment cut it imports exactly these three from `STORE`, the account that holds the bucket
+there, each under its own name, and no other call of the bucket and nothing of
+`envoy_session_ends` ([NATS hub](nats-hub.md)).
 
 After the selection-bucket calls come those on `envoy_consumer_repairs`, the bucket of the claims under
 which a listener repairs a session consumer past the stream's end in the fixed naming mode
