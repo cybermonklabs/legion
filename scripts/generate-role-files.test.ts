@@ -2076,6 +2076,141 @@ describe("launch-time activation", () => {
     }
   });
 
+  test("preflight refuses symlink that escapes staged root via .. traversal", {
+    timeout: 15_000,
+  }, async () => {
+    const base = join(work, "act-traversal-preflight");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "architect", "omp");
+    const target = join(base, "disc");
+    mkdirSync(target, { recursive: true });
+    const unmanaged = join(base, "unmanaged-dir");
+    mkdirSync(unmanaged, { recursive: true });
+    const firstName = readdirSync(join(stagedRoot, "architect", "omp", "skills"))[0];
+    symlinkSync(`${stagedRoot}/../unmanaged-dir`, join(target, firstName));
+    const proc = activate([
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
+    expect(await proc.exited).not.toBe(0);
+    const stderr = await new Response(proc.stderr).text();
+    expect(stderr).toContain("outside staged root");
+    expect(lstatSync(join(target, firstName)).isSymbolicLink()).toBe(true);
+  });
+
+  test("stale cleanup preserves symlink that escapes staged root via .. traversal", {
+    timeout: 15_000,
+  }, async () => {
+    const base = join(work, "act-traversal-stale");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "architect", "omp");
+    const target = join(base, "disc");
+    mkdirSync(target, { recursive: true });
+    const unmanaged = join(base, "unmanaged-dir");
+    mkdirSync(unmanaged, { recursive: true });
+    symlinkSync(`${stagedRoot}/../unmanaged-dir`, join(target, "foreign-traversal"));
+    const proc = activate([
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
+    expect(await proc.exited).toBe(0);
+    expect(lstatSync(join(target, "foreign-traversal")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(target, "foreign-traversal"))).toContain("../unmanaged-dir");
+  });
+
+  test("preflight refuses directory symlink inside staged pointing out", {
+    timeout: 15_000,
+  }, async () => {
+    const base = join(work, "act-staged-escape");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "architect", "omp");
+    const target = join(base, "disc");
+    mkdirSync(target, { recursive: true });
+    const escaped = join(base, "escaped-data");
+    mkdirSync(escaped, { recursive: true });
+    const firstName = readdirSync(join(stagedRoot, "architect", "omp", "skills"))[0];
+    const escapedLink = join(stagedRoot, "architect", "omp", "skills", "escape-link");
+    symlinkSync(escaped, escapedLink);
+    symlinkSync(`${stagedRoot}/architect/omp/skills/escape-link`, join(target, firstName));
+    const proc = activate([
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
+    expect(await proc.exited).not.toBe(0);
+    const stderr = await new Response(proc.stderr).text();
+    expect(stderr).toContain("outside staged root");
+    rmSync(escapedLink);
+  });
+
+  test("stale cleanup removes dangling managed link", { timeout: 15_000 }, async () => {
+    const base = join(work, "act-dangling-managed");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "architect", "omp");
+    const target = join(base, "disc");
+    mkdirSync(target, { recursive: true });
+    symlinkSync(
+      join(stagedRoot, "reviewer", "omp", "skills", "gone-skill"),
+      join(target, "gone-skill")
+    );
+    expect(lstatSync(join(target, "gone-skill")).isSymbolicLink()).toBe(true);
+    const proc = activate([
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
+    expect(await proc.exited).toBe(0);
+    expect(existsSync(join(target, "gone-skill"))).toBe(false);
+  });
+
+  test("canonical managed link at required name passes preflight", {
+    timeout: 15_000,
+  }, async () => {
+    const base = join(work, "act-canonical-pass");
+    mkdirSync(base, { recursive: true });
+    const { stagedRoot } = await stageOneRole(base, "architect", "omp");
+    const target = join(base, "disc");
+    mkdirSync(target, { recursive: true });
+    const skillsDir = join(stagedRoot, "architect", "omp", "skills");
+    const firstName = readdirSync(skillsDir)[0];
+    symlinkSync(join(skillsDir, firstName), join(target, firstName));
+    const proc = activate([
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
+    expect(await proc.exited).toBe(0);
+    const stdout = await new Response(proc.stdout).text();
+    expect(stdout).toContain("kept");
+  });
+
   test("launcher entrypoint: pi-legion resources_discover is the ACP", () => {
     const legionTs = join(REPO_ROOT, "packages", "pi-legion", "extensions", "legion.ts");
     expect(existsSync(legionTs)).toBe(true);

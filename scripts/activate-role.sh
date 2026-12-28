@@ -40,6 +40,7 @@ case "$role" in
   *) refuse "unknown role type: $role; the launcher resolves custom roles to a known type before calling activate-role" ;;
 esac
 
+staged_root=$(realpath -m "$staged_root")
 staged_dir="$staged_root/$role/$host/skills"
 [ -d "$staged_dir" ] || refuse "staged skills not found at $staged_dir; was install-role-files run for role=$role host=$host?"
 
@@ -68,8 +69,12 @@ if [ -d "$target" ]; then
     if [ -L "$dest" ]; then
       link_target=$(readlink "$dest")
       case "$link_target" in
+        /*) resolved=$(realpath -m "$link_target") ;;
+        *)  resolved=$(realpath -m "$(dirname "$dest")/$link_target") ;;
+      esac
+      case "$resolved" in
         "$staged_root/"*) ;;
-        *) refuse "conflict: $dest is a symlink to $link_target (outside staged root $staged_root); remove it first" ;;
+        *) refuse "conflict: $dest is a symlink to $link_target (resolves to $resolved, outside staged root $staged_root); remove it first" ;;
       esac
     elif [ -e "$dest" ]; then
       refuse "conflict: $dest exists and is not a managed symlink; remove it first"
@@ -81,7 +86,7 @@ mkdir -p "$target"
 
 declare -A expected_targets
 for name in "${staged_skills[@]}"; do
-  expected_targets["${staged_dir}/${name}"]=1
+  expected_targets["$(realpath -m "${staged_dir}/${name}")"]=1
 done
 
 for entry in "$target"/*; do
@@ -89,8 +94,12 @@ for entry in "$target"/*; do
   [ -L "$entry" ] || continue
   link_target=$(readlink "$entry")
   case "$link_target" in
+    /*) resolved=$(realpath -m "$link_target") ;;
+    *)  resolved=$(realpath -m "$(dirname "$entry")/$link_target") ;;
+  esac
+  case "$resolved" in
     "$staged_root/"*)
-      if [ -z "${expected_targets[$link_target]+x}" ]; then
+      if [ -z "${expected_targets[$resolved]+x}" ]; then
         rm "$entry"
       fi
       ;;
@@ -101,14 +110,22 @@ linked=0
 kept=0
 for name in "${staged_skills[@]}"; do
   source="${staged_dir}/${name}"
+  source_real=$(realpath -m "$source")
   dest="$target/$name"
   if [ -L "$dest" ]; then
     existing=$(readlink "$dest")
-    if [ "$existing" = "$source" ]; then
+    case "$existing" in
+      /*) existing_real=$(realpath -m "$existing") ;;
+      *)  existing_real=$(realpath -m "$(dirname "$dest")/$existing") ;;
+    esac
+    if [ "$existing_real" = "$source_real" ]; then
       kept=$((kept + 1))
       continue
     fi
-    rm "$dest"
+    case "$existing_real" in
+      "$staged_root/"*) rm "$dest" ;;
+      *) refuse "unexpected unmanaged symlink at $dest -> $existing (resolves to $existing_real) during link phase; aborting" ;;
+    esac
   fi
   ln -s "$source" "$dest"
   linked=$((linked + 1))
