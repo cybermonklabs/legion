@@ -1917,9 +1917,16 @@ func TestAFileTheRepositoryGainsTakesTheKeyFromAKeptRun(t *testing.T) {
 	t.Cleanup(func() { auditedC = saved })
 	auditedC = append(slices.Clone(saved), bin.Packages[i].Module)
 	e := &Engine{Store: store.NewMemory(), Analyser: "test"}
-	for name, key := range byName(runOn(t, e, bin)) {
-		if len(key) != 64 {
-			t.Fatalf("%s has no key: %s", name, key)
+	for i := range 2 {
+		res := runOn(t, e, bin)
+		for name, key := range byName(res) {
+			if len(key) != 64 {
+				t.Fatalf("%s has no key: %s", name, key)
+			}
+		}
+		// Who keeps the result has to ask for the repository's files again.
+		if want := bin.Tests[0].Dir; res.Repository != want {
+			t.Errorf("run %d says that it searched the repository of %q, want %q", i, res.Repository, want)
 		}
 	}
 	c.write("lib/one.h", "")

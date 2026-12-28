@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/tools/incremental/gotests/marks"
+	"github.com/sjawhar/legion/tools/testkeys/analysis"
 )
 
 // These tests are about what stands behind an answer and is no file of the test binary's own packages, and
@@ -256,6 +257,20 @@ func TestTheVersionChangesWithWhatMakesARecord(t *testing.T) {
 	}
 	h.args[1] = other
 	add("another rewriter")
+}
+
+// Where an analysis looked through the names of a repository's files, a new file there can change it.
+func TestAnAnalysisThatSearchedTheRepositoryRestsOnItsNames(t *testing.T) {
+	root := project(t)
+	for _, searched := range []string{"", root} {
+		rests, _, err := restsOn(t.Context(), root, &analysis.Binary{Repository: searched})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := slices.Contains(rests, own(kindNames, root)); got != (searched != "") {
+			t.Errorf("it searched %q, and the names of the files are behind it: %t", searched, got)
+		}
+	}
 }
 
 // The answer for the names of a repository's files rests on what git reads them from, so whatever changes
