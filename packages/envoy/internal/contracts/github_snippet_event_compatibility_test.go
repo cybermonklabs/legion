@@ -66,17 +66,17 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 		{
 			file:  "installation_repositories.removed.provider-example.json",
 			event: "installation_repositories",
-			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Account: "octocat", Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.deleted.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Kind: "installation", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Account: "octocat", Kind: "installation", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.suspend.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Kind: "installation"},
+			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Account: "Codertocat", Kind: "installation"},
 		},
 		{
 			file:  "github_app_authorization.revoked.provider-example.json",
