@@ -543,6 +543,7 @@ type Client struct {
 	requestTimeout   time.Duration
 	requestDeadline  clock.Deadline
 	userAgent        string
+	meter            *RepairMeter
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
@@ -668,6 +669,11 @@ func (c *Client) configureREST(options []Option) error {
 	}
 	if c.http == nil {
 		c.http = &http.Client{Transport: ownTransport()}
+	}
+	if c.meter != nil {
+		metered := *c.http
+		metered.Transport = newMeterTransport(c, c.meter)
+		c.http = &metered
 	}
 	if c.userAgent != "" {
 		marked := *c.http
@@ -1238,7 +1244,13 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if as.user != 0 {
 		scopes = []string{graphQL}
 	}
-	if held := c.heldGraphQL(ctx, scopes); held != nil {
+	key := githubreads.PassKey
+	if installationID != 0 {
+		key = installationID
+	}
+	if held, err := c.preflightGraphQL(ctx, scopes, key); err != nil {
+		return nil, 0, nil, times, err
+	} else if held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, held.Scope, "Bearer "+as.token, githubrate.GraphQL)
 		return nil, 0, nil, times, held
@@ -1258,7 +1270,9 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		if err := ctx.Err(); err != nil {
 			return nil, 0, nil, times, err
 		}
-		if held := c.heldGraphQL(ctx, scopes); held != nil {
+		if held, err := c.preflightGraphQL(ctx, scopes, key); err != nil {
+			return nil, 0, nil, times, err
+		} else if held != nil {
 			noteFailure(ctx, held)
 			c.countRefused(ctx, held.Scope, "Bearer "+as.token, githubrate.GraphQL)
 			return nil, 0, nil, times, held
@@ -1275,6 +1289,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 			limited.Incomplete = true
 			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
+			noteLimited(ctx, key, limited)
 			return nil, status, header, times, limited
 		}
 		notes.Keep()
@@ -1284,6 +1299,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
+			noteLimited(ctx, key, limited)
 		}
 		return body, status, header, times, nil
 	}
@@ -1304,6 +1320,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
+	noteLimited(ctx, key, limited)
 	return body, status, header, times, limited
 }
 
@@ -1319,25 +1336,49 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 	return evidence.pacingLimit(status, header, body, c.limitNow())
 }
 
-func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
-	if c.limits == nil {
-		return nil
+// preflightGraphQL is the hold of scopes a query under key reads before it is sent
+// (heldGraphQL), recorded in ctx's register under key where one holds it. With a CI repair meter,
+// a hold that could not be read refuses the query (githubreads.ReasonHeldReadFailed), and is that
+// error.
+func (c *Client) preflightGraphQL(ctx context.Context, scopes []string, key int64) (*RateLimitError, error) {
+	held, failed := c.heldGraphQL(ctx, scopes)
+	if held != nil {
+		noteHeld(ctx, key, held)
+		return held, nil
 	}
+	if failed != nil && c.meter != nil {
+		return nil, c.meter.refuse(ctx, key, githubreads.ReasonHeldReadFailed)
+	}
+	return nil, nil
+}
+
+// heldGraphQL is the first hold of scopes the shared ledger holds, if any, and the error of the
+// first read of a scope that failed, which is logged: a client without a CI repair meter sends the
+// query past it.
+func (c *Client) heldGraphQL(ctx context.Context, scopes []string) (*RateLimitError, error) {
+	if c.limits == nil {
+		return nil, nil
+	}
+	var failed error
 	for _, scope := range slices.Compact(scopes) {
 		wait, recorded, err := c.limitWait(ctx, scope, Limits.Wait)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
+			if failed == nil {
+				failed = err
+			}
 		case wait > 0:
-			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, nil
 		}
 	}
-	return nil
+	return nil, failed
 }
 
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
+	key, _ := c.scopeKey(installation)
 	if secondary && installation != "" {
 		limited.Scope = installation
 		if !user {
@@ -1350,6 +1391,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 		struck, err := c.limits.Strike(record, installation, limited.Wait, githubrate.CauseSecondaryLimit)
 		if err != nil {
 			slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded; other processes may ask GitHub inside it", "scope", installation, "wait", limited.Wait, "error", err)
+			githubreads.NoteHoldRecordFailed(ctx, key)
 			return
 		}
 		c.reportHold(struck, struck.Strikes)
@@ -1361,6 +1403,7 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 	recorded, err := c.limits.Record(record, graphQL, limited.Wait, limitCause(secondary))
 	if err != nil {
 		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", limited.Wait, "error", err)
+		githubreads.NoteHoldRecordFailed(ctx, key)
 		return
 	}
 	c.reportHold(recorded, 0)
@@ -1672,9 +1715,18 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held := c.heldLimit(ctx, scope, Limits.SharedWait); held != nil {
+	key, _ := c.scopeKey(scope)
+	held, err := c.readHeldLimit(ctx, scope, Limits.SharedWait)
+	if err != nil && c.meter != nil {
+		return nil, 0, nil, c.meter.refuse(ctx, key, githubreads.ReasonHeldReadFailed)
+	}
+	if err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
+	}
+	if held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
+		noteHeld(ctx, key, held)
 		return nil, 0, nil, held
 	}
 	if err := githubreads.Spend(ctx); err != nil {
@@ -1683,7 +1735,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
-	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(context.WithValue(bounded, meterScopeKey{}, scope), method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
@@ -1693,7 +1745,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
+	if c.meter == nil {
+		githubreads.NoteSent(ctx)
+	}
 	times.Sent = true
 	began := c.limitClock.Now()
 	response, err := c.http.Do(request)
