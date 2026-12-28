@@ -305,10 +305,10 @@ for result in skip pass duplicate missing; do
       rm "$overlay/seed-1" "$src/_main/fake/pkg/testdata/fuzz/FuzzStub/seed-1"
       ;;
   esac
-  run=$work/replay-$result
+  run=$work/run-replay-$result
   mkdir -p "$run/tmp"
   status=0
-  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" \
+  env -i "PATH=$work/bin:$PATH" "TEST_SRCDIR=$src" "TEST_TMPDIR=$run/tmp" "XML_OUTPUT_FILE=$run/test.xml" \
     "LEANCORES=_main/stub/leancores" "TEST2JSON=_main/stub/test2json" "REPLAY_RESULT=$replay_result" BINARY_STUB=replay \
     LEANCOPY_SEED=1 LEANCOPY_DURATION=1h LEANCOPY_COUNT=12 LEANCOPY_FAILURES=ignore LEANCOMPARE_PLANT=1 \
     bash "$script" entry 2100 "_main/$package/entries/step-stub.json" \
@@ -332,5 +332,8 @@ for result in skip pass duplicate missing; do
       failed=1
       ;;
   esac
+  cases=0
+  [ "$result" != pass ] || cases=1
+  reported "replay-$result" "$cases"
 done
 exit "$failed"

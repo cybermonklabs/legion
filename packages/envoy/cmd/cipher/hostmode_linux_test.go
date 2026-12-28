@@ -103,15 +103,16 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	}
 }
 
-// registerExecRequester runs `register --exec` against the helper socket sock, with an inherited
-// OMP_SERVICE_REQUESTER, and answers the value its command started with and the command's own
-// `<pid>:<start ticks>` (sh's comm holds no space, so field 22 of its stat is its start ticks).
+// registerExecRequester runs binary's `register --exec` against the helper socket sock, with env and
+// an inherited OMP_SERVICE_REQUESTER, and answers the value its command started
+// with and the command's own `<pid>:<start ticks>` (sh's comm holds no space, so field 22 of its
+// stat is its start ticks).
 // It must run in a subprocess: --exec replaces the process image.
-func registerExecRequester(t *testing.T, sock string) (value, self string) {
+func registerExecRequester(t *testing.T, binary, sock string, env ...string) (value, self string) {
 	t.Helper()
 	script := `echo "$$:$(cut -d' ' -f22 /proc/$$/stat)"; tr '\0' '\n' </proc/$$/environ | grep '^OMP_SERVICE_REQUESTER='`
-	cmd := exec.Command(buildAgentSecrets(t), "register", "--exec", "--", "sh", "-c", script)
-	cmd.Env = append(os.Environ(), "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
+	cmd := exec.Command(binary, "register", "--exec", "--", "sh", "-c", script)
+	cmd.Env = append(append(os.Environ(), env...), "AGENT_SECRETS_HELPER_SOCK="+sock, "OMP_SERVICE_REQUESTER=another-boot:1:1")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("register --exec: %v (stdout %q)", err, out)
@@ -143,11 +144,16 @@ func bootID(t *testing.T) string {
 func TestRegisterExecNamesTheReplacedProcessAsServiceRequester(t *testing.T) {
 	t.Parallel()
 	answering, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolling", RuntimeID: "session-exec"})
-	unreachable := filepath.Join(shortTempDir(t), "none.sock")
-	for name, sock := range map[string]string{"a helper naming no other root": answering, "no helper": unreachable} {
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name, binary, sock string
+		env                []string
+	}{
+		{"a helper naming no other root", buildAgentSecrets(t), answering, nil},
+		{"no helper", buildRecordingBackoff(t), filepath.Join(shortTempDir(t), "none.sock"), []string{helperPatienceEnv + "=100ms"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			value, self := registerExecRequester(t, sock)
+			value, self := registerExecRequester(t, row.binary, row.sock, row.env...)
 			if want := bootID(t) + ":" + self; value != want {
 				t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
 			}
@@ -170,7 +176,7 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	sock, _ := fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: os.Getpid()})
-	value, _ := registerExecRequester(t, sock)
+	value, _ := registerExecRequester(t, buildAgentSecrets(t), sock)
 	if want := fmt.Sprintf("%s:%d:%s", bootID(t), os.Getpid(), strings.Fields(string(stat))[21]); value != want {
 		t.Fatalf("the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming the session's root", value, want)
 	}
@@ -182,7 +188,7 @@ func TestRegisterExecJoiningASessionNamesItsRoot(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = stranger.Process.Kill(); _ = stranger.Wait() })
 	sock, _ = fakeHelperWithPids(t, helper.Response{OK: true, State: "enrolled", RuntimeID: "session-a", RootPID: stranger.Process.Pid})
-	value, self := registerExecRequester(t, sock)
+	value, self := registerExecRequester(t, buildAgentSecrets(t), sock)
 	if want := bootID(t) + ":" + self; value != want {
 		t.Fatalf("with a root that is no ancestor, the command started with OMP_SERVICE_REQUESTER=%s; want %s, naming itself", value, want)
 	}

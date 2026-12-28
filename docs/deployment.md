@@ -1104,7 +1104,7 @@ With the shared build cache, Bazel fetches only the outputs that an action or a 
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
 At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
-The setup restores the Bazel repository cache.
+The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
 The `trust` job decides whether the run also uses the shared remote build cache.
 It asks GitHub whether the tested commit is the head of a branch of this repository or is on `main`, runs nothing of the tested commit, and names no secret.
@@ -1123,6 +1123,19 @@ Download the `test-target-<run-id>-<attempt>` artifact from the run.
 It retains the request key, exact labels, both full actual commit SHAs, the Bazel argument array, full console log, JSON Build Event Protocol (BEP), exit code and each attempt's XML and log.
 The evidence collector runs after failures and step timeouts, and artifact upload runs even when collection fails.
 For a valid request, `proof.json` lists the commits, labels, evidence level, report provenance, reported case counts and refusal reasons.
+The collecting step's log has an `attempt` line for each result of each requested label: run, shard, attempt, status, execution strategy, whether the result came from a local or a remote cache, and a case count.
+In `target-exit` mode that count is the number of cases in the test's own XML report, not a certified count of Go cases; `go-cases` mode counts the Go cases that it verified.
+A `missing` line counts the declared runs and shards that have no result; one that Bazel announced and then aborted has an `attempt` line with `status=UNKNOWN` instead.
+Where Bazel's exit code is missing or a signal ended Bazel, its events are not trusted, so each label then has only `missing <label> results=UNKNOWN`.
+Where Bazel itself exited with a nonzero code, such as 8 for an orderly interruption, the lines still show the results that its events hold, and each line says `request=refused`.
+`request=` says whether the collector accepted the whole request; a refused request certifies no case count.
+`UNKNOWN` stands for a value that is absent or outside the known set, and proves nothing: an accepted result can have `strategy=UNKNOWN`, which does not show that its test was confined.
+`strategy=linux-sandbox` alone does not show that a test had no network.
+At least four facts more are needed: neither cache flag is `yes` or `UNKNOWN`, the target has no `requires-network` tag, the options that Bazel used set `--nosandbox_default_allow_network`, and they do not set `--java_debug`.
+Read those options in the tested commit's `.bazelrc` and in what the job's setup writes to `~/.bazelrc`, which Bazel reads after it.
+`--java_debug`, or the `--test_arg=--wrapper_script_flag=--debug` that it stands for, gives every sandboxed test the network, also one tagged `block-network`.
+Otherwise a `block-network` tag overrides both that default and a `requires-network` tag, but it closes nothing unless the line also has `strategy=linux-sandbox` and `no` for both cache flags.
+A test without a network can still connect to a socket file of the host, so the sandbox must block those too, as `.github/actions/setup-bazel/sandbox.bazelrc` does.
 The `trust` job uploads `test-target-trust-<run-id>-<attempt>`, with the raw request in `inputs.json`, also when it refuses the request; its log says why.
 Once the job has decided, `cache.json` there holds the tested commit and whether the run uses the shared cache.
 Every requested label needs a passing summary, every declared run and shard needs its result, and every attempt needs its XML and log.

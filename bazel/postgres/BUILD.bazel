@@ -169,7 +169,6 @@ postgres_server(
 
 postgres_server(
     name = "server_bun",
-    scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 

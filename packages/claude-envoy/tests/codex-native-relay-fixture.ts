@@ -683,15 +683,18 @@ async function checkManagedLifecycle(
     return envoy
   }
 
+  const stillReading = "refused:startup_deferral"
+  const repliesOn = (reply: string, from: number) =>
+    hub.published.slice(from).filter(({ subject }) => subject === reply).map(({ payload }) => payload)
   let repliesFrom = 0
   function sendOrdinary(seq = 1, reply = "_INBOX.managed-ordinary"): void {
-    repliesFrom = hub.published.length
+    const since = (repliesFrom = hub.published.length)
     const words = acceptCrash ? "The relay preview has different words from the accepted body." : queuedOrdinary
     const subject = legacyAgentSubject(threadId)
     const actor = { kind: "user", id: "fixture-person" }
     const at = new Date()
-    hub.deliverRelay(threadId, {
-      subject, seq, reply,
+    const frame = {
+      subject, seq, reply, storedAt: at.toISOString(),
       payload: JSON.stringify({
         event_id: "fixture-managed-ordinary", source: "dispatch", source_event_id: fixtureMessage,
         topic: subject, dedupe_key: `agent.${threadId}.${fixtureMessage}:steer`,
@@ -704,7 +707,16 @@ async function checkManagedLifecycle(
           delivery: { attempt: 1, mode: "steer" },
         }),
       }),
-    })
+    }
+    const deliver = (delivered: number): void => {
+      const from = hub.published.length
+      hub.deliverRelay(threadId, { ...frame, delivered })
+      const answered = () => repliesOn(reply, from).some((payload) => payload === "nak" || payload === "done")
+      void hub.until(answered).then(() => {
+        if (repliesFrom === since && repliesOn(reply, from).includes(stillReading)) deliver(delivered + 1)
+      })
+    }
+    deliver(1)
   }
 
   try {
@@ -1805,10 +1817,9 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
     if (beforeAdd || lostReply || failedAdd || acceptCrash) {
       if (lostReply || failedAdd || acceptCrash) {
         await until("the replayed managed relay to settle after exact consumption", () => {
-          const replies = hub.published.slice(repliesFrom)
-            .filter(({ subject }) => subject === "_INBOX.managed-ordinary").map(({ payload }) => payload)
-          if (replies.includes("nak")) {
-            throw new Error(`Envoy refused the replayed relay, which the stand-in hub sends once (${replies.join(", ")}): ${envoy.stderr()}`)
+          const replies = repliesOn("_INBOX.managed-ordinary", repliesFrom)
+          if (replies.some((reply, at) => reply === "nak" && replies[at - 1] !== stillReading)) {
+            throw new Error(`Envoy refused the replayed relay for more than an unread transcript (${replies.join(", ")}): ${envoy.stderr()}`)
           }
           return replies.includes("done")
         })

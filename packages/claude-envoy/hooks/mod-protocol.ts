@@ -292,7 +292,12 @@ export interface ModCommandInfo {
 }
 
 export type ModUnreadMessage =
-  | { readonly kind: "person"; readonly text: string; readonly messageId: string }
+  | {
+      readonly kind: "person"
+      readonly text: string
+      readonly messageId: string
+      readonly attempt?: number
+    }
   | {
       readonly kind: "card"
       readonly text: string
@@ -310,9 +315,11 @@ function promptFence(unread: readonly ModUnreadMessage[]): string {
 }
 
 function quotedUnread(message: ModUnreadMessage, fence: string): string {
-  return message.kind === "person"
-    ? `[${fence}] Dispatch message ${message.messageId}, the person's own words:\n${message.text}`
-    : `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
+  if (message.kind === "card") {
+    return `[${fence}] An Envoy message delivered to this session, which nobody here typed:\n${message.text}`
+  }
+  const attempt = message.attempt === undefined ? "" : `, attempt ${message.attempt}`
+  return `[${fence}] Dispatch message ${message.messageId}${attempt}, the person's own words:\n${message.text}`
 }
 
 export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {

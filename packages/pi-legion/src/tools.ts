@@ -544,7 +544,7 @@ function toolSchema(pi: PiApi): unknown {
     sequence: zodSchemaApi(z)
       .number({ int: true, min: 1 })
       .describe(
-        "For set_status, copy last_seq after your last write on the issue, including a label, comment or message. Read it immediately before the call with dispatch api --path /api/v1/issues/<KEY>. If that read fails, find the issue's last_seq with dispatch api --path '/api/v1/issues?project=<PROJECT>'."
+        "For set_status, copy last_seq after your last write on the issue, including a label, comment or message. Read it immediately before the call with dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. If that read fails, find the issue's last_seq with dispatch api --path '/api/v1/issues?project=<PROJECT>'."
       )
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),

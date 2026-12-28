@@ -85,18 +85,18 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   because Claude Code holds the prompt until it returns. At each turn's end (`Stop`),
   `dist/session-hook.js stop-open-asks` (20 s `timeout`) checks the session's open Dispatch asks
   and continues the turn once when any is due (below, "Turn-end stale-ask check").
-- The answers hook leaves a message with `targeted: true` out until this session has taken it.
+- The answers hook leaves an item with `targeted: true` out until this session has taken it.
   It filters the structured list after its read, including cached lists and detached refresh
   outcomes; it never edits rendered words.
   It adds no network call or wait for delivery and keeps the print deadline above.
-  Messages without the flag, untargeted issue messages and all other items keep their words,
-  order, window and cut.
+  Items without the flag keep their words, order, window and cut.
   Claude terminal takes are the actual rows in `turns/<encoded-session>.json`, including rows
   written before this release; a prompt delivery that returns no row is not evidence by itself.
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
   On restoration the server also copies retained legacy row ids into markers.
   The pane writes a take after the bridge reports that Claude Code took the step.
-  Message cards count after the mod confirms its row or taken prompt, or the pane confirms its step.
+  The card of each Dispatch delivery, a comment that mentions the session included, counts after
+  the mod confirms its row or taken prompt, or the pane confirms its step.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
   A command counts after its final reply is posted, never at a still-running notice.
   An item's explicit `ran`, `refused` or `not_sent` outcome also counts under either release;
@@ -107,7 +107,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   `PLUGIN_DATA` is unset or blank), which every reader and writer resolves one way.
   Independent hook and server writers cannot overwrite each other's ids or the turns JSON.
   A marker is on disk when its writer's call returns, so nothing answered after a take precedes it.
-  The hook looks up only the markers of listed targeted messages without a final command outcome.
+  The hook looks up only the markers of listed targeted items without a final command outcome.
   A detached refresher from an earlier release kept no structured list: the hook carries its list
   only where this session's local cache re-renders that whole list exactly, its read line's
   failure included, and otherwise reads the cached list with no network call and a reason saying
@@ -115,7 +115,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   The hook reads legacy terminal rows on every invocation; handled attempts and Codex inbox
   renames prove no take.
   Missing files mean no takes; an unset directory or malformed or unreadable state is logged,
-  and only targeted messages without an explicit final command outcome are excluded.
+  and only targeted items without an explicit final command outcome are excluded.
   The stale-session sweep removes takes with the session's turns state only after 30 days
   untouched, using file write/read activity under its turns JSON, marker and queue-attribution
   directories, replay state, role and title records, and Dispatch's per-session state directory.
@@ -163,7 +163,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   data directory, so a resume delivers nothing again (up
   to 20,000 messages in 72 hours); a crash between handing a message over and recording it
   can deliver it twice, never lose it. A message that fails three times is replaced by one notice
-  naming it. A registration the listener can give no consumer is refused by name, and the server
+  naming it. In Codex, a message that arrives while the server still reads the session's
+  transcript is no failure: it comes again until the read has ended.
+  A registration the listener can give no consumer is refused by name, and the server
   says once, on stderr and as a notice to the session, that Envoy inbound is unavailable, and asks
   again at every heartbeat. When a registration is accepted after that, it says once on stderr that
   the session receives again, and tells the session once, as a notice, that Envoy inbound is
