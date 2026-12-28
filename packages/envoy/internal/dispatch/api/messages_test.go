@@ -1559,11 +1559,12 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 	}
 	listenerState.delivered = map[string]struct{}{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
+	clock := clocktest.New(time.Now())
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.took()()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
+			writeSessionRecordAt(t, w, sessions, "s1", clock.Now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(sessions))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
@@ -1596,7 +1597,6 @@ func TestARetryOfAMessageThatLandedIsDeliveredAgain(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	clock := clocktest.New(time.Now())
 	calls.on(clock)
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A send that landed then timed out", "before")
