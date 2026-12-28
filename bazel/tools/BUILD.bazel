@@ -49,6 +49,10 @@ go_sdk_tool(
 
 go_stdlib_cache(
     name = "go_stdlib_cache",
+    packages = [
+        "encoding/json",
+        "testing",
+    ],
     source_program = "//tools/moves/internal/splittest:testdata/split.go",
     visibility = ["//tools/moves:__subpackages__"],
 )
