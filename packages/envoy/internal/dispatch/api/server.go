@@ -1632,6 +1632,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
+	if route.Method+" "+route.Pattern == "GET /api/v1/comments/{id}" {
+		// MUTANT, a scratch control that is never merged: read the comment thread's side tables,
+		// scoped to a reader (hydrateCommentReads), before the sight gate can refuse the caller.
+		gated := handler
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			if comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id")); err == nil {
+				_, _ = s.hydrateCommentReads(r.Context(), s.deps.Store.Pool, model.Actor{}, model.Actor{}, []model.Comment{comment})
+			}
+			gated(w, r)
+		}
+	}
 	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
 	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
 	// records what every layer answered - a keyed replay, a refused login, an early answer the
