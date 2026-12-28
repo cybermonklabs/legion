@@ -2426,7 +2426,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	// with the least so far (the lower part on a tie), so every part makes the same deal from the
 	// same corpus. A state weighs a fixed share for its requests and each issue its answer holds for
 	// the member, four times where priorityCreds also make the priority and advances reads; a stored
-	// state weighs twice, as it runs before and after the private project numbers more issues, both
+	// state weighs twice, as it runs before and after every project's next_number is bumped, both
 	// times in its part. The share and the factors are what the hosted test.xml of runs 52388220566
 	// and 52388252385 gives: about 0.2 s a state, and 0.0025 s an issue, 0.01 s with those reads.
 	// Dealt by their place in the inventory, the heaviest states fell together: Part4 held both
@@ -3253,7 +3253,7 @@ func cutChangedAfterRead(t *testing.T, fake *clocktest.Fake, handler http.Handle
 
 // TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor holds changed_after= on both
 // /api/v2 issue-list routes to the cursor's contract (spec v8 to v11) over AccessTree and the
-// changed_after fixture (changedAfterFixture), one row after another, each with its own cursor:
+// changed_after fixture (changedAfterFixture), each row with its own cursor, on its own copy:
 // the exact set and order, total null and last_event_id on each item, a read from changed_through,
 // an issue changed twice, changed_after=0, pages that fill and reads that examine every issue up to
 // the horizon, the sparse status=retro read over 1,500 changes, 1,500 changes of the private
@@ -3287,11 +3287,12 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	// Each runs on its own copy of the fixture's database, with its own server, beside the others;
 	// one after another, they were most of the case's time. Every subtest after the first ran after
 	// the first's writes, so each reads a copy of the database those writes left (afterFirst).
-	// One after another, the change at each subtest's cursor was the last change of the subtest
-	// before it; on afterFirst it is flat[17]'s, which most subtests change again. Where those
-	// differ, the subtest first changes the issue the subtest before it changed last ("then at the
-	// cursor" below), so a read that also answers or examines the change at the cursor fails it as
-	// it did one after another.
+	// One after another, the change at each subtest's cursor was the last change of the last
+	// subtest before it that writes; on afterFirst it is flat[17]'s, which most subtests change
+	// again. Where those differ, the subtest first makes that change again ("then at the cursor"
+	// below), so a read that also answers or examines the change at the cursor fails it as it did
+	// one after another. The dense page makes all of ref='s writes again, and child.added first
+	// makes the first subtest's read on its own server (see each).
 	source := database.Pool.Config().ConnString()
 	sourceHorizon := fixture.maxEventID()
 	testwait.Returns(t, "every connection of the changed_after fixture's database to come back, so its pool closes before its copies", database.Pool.Close)
@@ -3746,7 +3747,12 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("a dense page of 1,000 readable changes reads at most 51 index entries", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		fixture := c.fixture
-		fixture.change(fixture.referenced) // then at the cursor: ref= alone's last change
+		// then at the cursor: ref= alone's writes, every flat issue and then the referenced issue.
+		// One after another, the last change of P02 before the cursor was flat[1499]'s, which the
+		// writes below do not repeat; on afterFirst it is flat[17]'s, which they do. A P02 read that
+		// also answers the change before the cursor in its project fails here as it did then.
+		fixture.change(fixture.flat...)
+		fixture.change(fixture.referenced)
 		cursor := fixture.maxEventID()
 		ids := fixture.change(fixture.flat[:changedAfterBound]...)
 		for _, row := range []struct{ target, index string }{
@@ -3878,6 +3884,12 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 	runBeside("a child.added on the parent moves the parent", func(t *testing.T) {
 		c := ownCopy(t, afterFirst)
 		database, fixture, handler := c.database, c.fixture, c.handler
+		// One after another, this server had answered the first subtest's read of
+		// /api/v2/issues?limit=250 from a cursor before its writes, and only later the attach
+		// below. A read that keeps a horizon it answered once, for the reader and the query
+		// without changed_after, misses the attach. So this read comes first, as there.
+		earlier := read(t, owner, fromCursor("/api/v2/issues?limit=250", sourceHorizon))
+		requireChangedItems(t, "the first subtest's read before the attach", earlier.Items, changedOracle(loadStoredIssues(t, database), sourceHorizon, fixture.maxEventID(), nil))
 		parent := fixture.flat[5]
 		var before *int64
 		if err := database.Pool.QueryRow(ctx, `select (select l.last_event_id from issue_last_event l where l.key = $1)`, parent).Scan(&before); err != nil {
