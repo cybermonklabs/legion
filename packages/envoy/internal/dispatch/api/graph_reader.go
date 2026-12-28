@@ -135,10 +135,14 @@ func (s *server) postGraphReader(ctx context.Context, caller model.Actor, id str
 		return model.Actor{}, err
 	}
 	_, owner, _, _, err := s.directPostOwner(ctx, id)
-	if err != nil || owner == nil {
-		return reader, err
+	return asPostOwner(reader, owner), err
+}
+
+func asPostOwner(reader model.Actor, owner *string) model.Actor {
+	if owner == nil {
+		return reader
 	}
-	return model.Actor{Kind: "session", ID: *owner, Proven: true, Viewer: reader.Viewer}, nil
+	return model.Actor{Kind: "session", ID: *owner, Proven: true, Viewer: reader.Viewer}
 }
 
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {

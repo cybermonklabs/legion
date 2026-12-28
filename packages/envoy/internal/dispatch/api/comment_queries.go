@@ -370,7 +370,7 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var comment model.Comment
 	var replies []model.Comment
 	var blocks displaymodel.ItemBlocks
-	reader, err := s.postGraphReader(ctx, who, id)
+	reader, err := s.graphReader(ctx, who)
 	if err != nil {
 		return commentRead{}, nil, err
 	}
@@ -379,7 +379,7 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}
-		blocks, err = s.itemBlocks(ctx, tx, reader, refs.ItemComment, id)
+		blocks, err = s.itemBlocks(ctx, tx, asPostOwner(reader, comment.DirectSessionID), refs.ItemComment, id)
 		return err
 	})
 	if err != nil {
