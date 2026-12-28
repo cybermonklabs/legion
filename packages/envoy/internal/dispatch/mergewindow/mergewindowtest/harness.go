@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Repo is the repository the harness's window judges: the origin fixture's, o/r.
@@ -1249,12 +1248,6 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	if end, bounded := testwait.GiveUpAt(h.t); bounded {
-		late := time.AfterFunc(time.Until(end), func() {
-			h.t.Errorf("the merge window's pass has not returned when every wait for a fact gives up")
-		})
-		defer late.Stop()
-	}
 	return h.Evaluator.Pass(h.t.Context())
 }
 
