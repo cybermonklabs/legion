@@ -15,6 +15,7 @@
     "ossv-find-consumers": false,
     "probe": false,
     "proof-frontier": false,
+    "role-service": false,
     "stepdown": false,
     "topology": false,
     "webhook-listener": true
