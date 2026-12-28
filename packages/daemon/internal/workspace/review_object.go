@@ -228,26 +228,33 @@ func (store *reviewObjectStore) startGit(ctx context.Context, objects string, ar
 	return git, nil
 }
 
-func (git *reviewGitProcess) ask(question string, lines int, size int64, timeout time.Duration) ([]byte, error) {
+func (git *reviewGitProcess) ask(kind string, questions []string, bodies []int64, size int64, timeout time.Duration) ([]byte, error) {
 	defer time.AfterFunc(timeout, git.stop).Stop()
-	go func() { _, _ = git.stdin.WriteString(question) }()
-	answer := make([]byte, size)
-	if _, err := io.ReadFull(git.answers, answer); err != nil {
-		return nil, err
-	}
-	for range lines {
+	go func() { _, _ = git.stdin.WriteString(strings.Join(questions, "\n") + "\n") }()
+	answer := bytes.NewBuffer(make([]byte, 0, size))
+	for i, question := range questions {
 		line, err := git.answers.ReadBytes('\n')
 		if err != nil {
 			return nil, err
 		}
-		answer = append(answer, line...)
+		answer.Write(line)
+		if bodies == nil {
+			continue
+		}
+		if string(line) != fmt.Sprintf("%s %s %d\n", question, kind, bodies[i]) {
+			return nil, fmt.Errorf("unexpected object header %q", line)
+		}
+		if _, err := io.CopyN(answer, git.answers, bodies[i]+1); err != nil {
+			return nil, err
+		}
 	}
-	return answer, nil
+	return answer.Bytes(), nil
 }
 
 func (git *reviewGitProcess) end() {
 	_ = git.stdin.Close()
 	_ = git.stdout.Close()
+	defer time.AfterFunc(procgroup.StopGraceNow(), git.stop).Stop()
 	<-git.ended
 	git.stop()
 }
@@ -259,7 +266,7 @@ func (store *reviewObjectStore) endGit() {
 	store.running = nil
 }
 
-func (store *reviewObjectStore) ask(ctx context.Context, objects, question string, lines int, size int64, args ...string) (Result, error) {
+func (store *reviewObjectStore) ask(ctx context.Context, objects, kind string, questions []string, bodies []int64, size int64, args ...string) (Result, error) {
 	if store.running != nil {
 		key := objects + " " + strings.Join(args, " ")
 		git := store.running[key]
@@ -270,18 +277,18 @@ func (store *reviewObjectStore) ask(ctx context.Context, objects, question strin
 			}
 			store.running[key] = git
 		}
-		answer, err := git.ask(question, lines, size, store.run.Timeout())
+		answer, err := git.ask(kind, questions, bodies, size, store.run.Timeout())
 		switch {
 		case err != nil:
 			git.end()
 			delete(store.running, key)
-		case size > 0:
+		case bodies != nil:
 			return Result{stdoutBytes: answer}, nil
 		case !bytes.Contains(answer, []byte(" missing\n")):
 			return Result{Stdout: string(answer)}, nil
 		}
 	}
-	return store.gitOKBounded(ctx, objects, question, size, args...)
+	return store.gitOKBounded(ctx, objects, strings.Join(questions, "\n")+"\n", size, args...)
 }
 
 func (store *reviewObjectStore) read(ctx context.Context, oid, kind string) ([]byte, error) {
@@ -331,7 +338,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 }
 
 func (store *reviewObjectStore) sizes(ctx context.Context, kind string, oids []string) ([]int64, error) {
-	result, err := store.ask(ctx, store.objects, strings.Join(oids, "\n")+"\n", len(oids), 0, "cat-file", "--batch-check")
+	result, err := store.ask(ctx, store.objects, kind, oids, nil, 0, "cat-file", "--batch-check")
 	if err != nil {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, err)
 	}
@@ -390,7 +397,7 @@ func catFileBatchOutputLimit(kind string, oids []string, sizes []int64, bodyByte
 
 func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids []string, sizes []int64, bodyBytes int64) ([][]byte, error) {
 	stdoutLimit := catFileBatchOutputLimit(kind, oids, sizes, bodyBytes)
-	result, err := store.ask(ctx, store.objects, strings.Join(oids, "\n")+"\n", 0, stdoutLimit, "cat-file", "--batch")
+	result, err := store.ask(ctx, store.objects, kind, oids, sizes, stdoutLimit, "cat-file", "--batch")
 	if errors.Is(err, errCommandStdoutTooLarge) {
 		return nil, fmt.Errorf("read review %s objects: %w", kind, reviewTooLarge("the object batch output", stdoutLimit, "bytes"))
 	}
@@ -444,7 +451,7 @@ func (store *reviewObjectStore) verifyChunk(ctx context.Context, kind string, oi
 	if write {
 		args = append(args, "-w")
 	}
-	result, err := store.ask(ctx, store.own(), strings.Join(paths, "\n")+"\n", len(paths), 0, args...)
+	result, err := store.ask(ctx, store.own(), kind, paths, nil, 0, args...)
 	if err != nil {
 		return fmt.Errorf("verify review %s objects: %w", kind, err)
 	}

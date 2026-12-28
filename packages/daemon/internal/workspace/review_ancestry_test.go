@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -720,6 +721,56 @@ func TestReviewPreparationReadsLongBranchesInFewGitCommands(t *testing.T) {
 				t.Errorf("merge base = %q, %v; want %s", got, err, fork)
 			}
 		})
+	}
+}
+
+func TestReviewReadOfACommitRemovedAfterItsSizeWasReadDoesNotWait(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t).at(1)
+	id := f.commit("root", map[string]string{"notes.txt": "root\n"})
+	f.checkout(id)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	store.running = make(map[string]*reviewGitProcess)
+	defer store.endGit()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	sizes, err := store.sizes(ctx, "commit", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.loose(id)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.readChunk(ctx, "commit", []string{id}, sizes, sizes[0])
+	var unreadable *reviewObjectError
+	if !errors.As(err, &unreadable) {
+		t.Errorf("read of a commit removed after its size was read = %v, want the commit named as unreadable", err)
+	}
+}
+
+type reviewEndlessGit struct{ Runner }
+
+func (reviewEndlessGit) Run(ctx context.Context, _ Command) (Result, error) {
+	<-ctx.Done()
+	return Result{}, ctx.Err()
+}
+
+func TestReviewStopsAGitThatDoesNotEndWithItsInput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	store := &reviewObjectStore{run: reviewEndlessGit{}}
+	git, err := store.startGit(ctx, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git.end()
+	if err := ctx.Err(); err != nil {
+		t.Errorf("Git ended only with the search's own context: %v", err)
 	}
 }
 

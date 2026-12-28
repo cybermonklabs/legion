@@ -248,16 +248,16 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	var limited *boundedStdout
+	child.Stderr = &stderr
 	switch {
 	case command.stdout != nil:
-		child.Stdout = command.stdout
+		child.Stdout, child.Stderr = command.stdout, nil
 	case command.stdoutLimit > 0:
 		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
 		child.Stdout = limited
 	default:
 		child.Stdout = &stdout
 	}
-	child.Stderr = &stderr
 	err = procgroup.Run(child, r.start)
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
