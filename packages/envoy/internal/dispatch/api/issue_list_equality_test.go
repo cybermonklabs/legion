@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const mainIssueComponentsLateral = `
@@ -201,9 +202,6 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// closeAsCancelled writes the issue.closed event that a cancelled close writes for the done issue
-// key, so that a listing's cancelled_close_seq has a cancelled close to answer, and returns that
-// event's seq once cancelledCloseOracle reads it.
 func closeAsCancelled(t *testing.T, database *store.Store, key string) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -223,6 +221,84 @@ func closeAsCancelled(t *testing.T, database *store.Store, key string) int64 {
 		t.Fatalf("the cancelled close oracle read %v (%v) for %s, want its close's seq %d", cancelled, err, key, seq)
 	}
 	return seq
+}
+
+func TestACancelledCloseAnswersUntilTheIssueClosesAgain(t *testing.T) {
+	t.Parallel()
+	fixture := newIssueListFixture(t)
+	ctx := context.Background()
+	key := fixture.keys[3]
+	type answered struct {
+		Key               string `json:"key"`
+		Status            string `json:"status"`
+		CancelledCloseSeq int64  `json:"cancelled_close_seq"`
+	}
+	requireAnswers := func(when string, want int64) {
+		t.Helper()
+		row := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/issues/"+key+"?exclude=artifacts", nil, "alice")
+		if row.Code != http.StatusOK {
+			t.Fatalf("%s: read %s: status=%d body=%s", when, key, row.Code, row.Body.String())
+		}
+		if got := decodeBody[answered](t, row); got.CancelledCloseSeq != want {
+			t.Errorf("%s: the issue row of %s (status %s) answered cancelled_close_seq %d, want %d", when, key, got.Status, got.CancelledCloseSeq, want)
+		}
+		parent := fixture.keys[1]
+		listing := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues?parent="+parent, nil, "alice")
+		if listing.Code != http.StatusOK {
+			t.Fatalf("%s: list the children of %s: status=%d body=%s", when, parent, listing.Code, listing.Body.String())
+		}
+		listed := decodeBody[[]answered](t, listing)
+		at := slices.IndexFunc(listed, func(issue answered) bool { return issue.Key == key })
+		if at < 0 {
+			t.Fatalf("%s: the children of %s hold no %s: %+v", when, parent, key, listed)
+		}
+		if got := listed[at].CancelledCloseSeq; got != want {
+			t.Errorf("%s: the listing answered %s's cancelled_close_seq %d, want %d", when, key, got, want)
+		}
+	}
+	stored := func() int64 {
+		t.Helper()
+		var seq int64
+		if err := fixture.database.Pool.QueryRow(ctx, `select coalesce((select seq from issue_cancelled_closes where issue_key = $1), 0)`, key).Scan(&seq); err != nil {
+			t.Fatalf("read %s's row of issue_cancelled_closes: %v", key, err)
+		}
+		return seq
+	}
+	patch := func(body map[string]any) {
+		t.Helper()
+		if response := dispatchRequest(t, fixture.handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("patch %s with %v: status=%d body=%s", key, body, response.Code, response.Body.String())
+		}
+	}
+	requireAnswers("after its ordinary close", 0)
+
+	tracked := poolguard.WithTransactionTracking(ctx)
+	tx, err := fixture.database.Pool.Begin(tracked)
+	if err != nil {
+		t.Fatalf("begin the cancelled close of %s: %v", key, err)
+	}
+	defer tx.Rollback(tracked)
+	closed, err := fixture.server.deps.Events.Append(tracked, tx, issueOwner(key).event("issue.closed", model.Actor{Kind: "user", ID: "alice"},
+		map[string]any{"key": key, "status": "done", "close": map[string]any{"disposition": model.IssueCloseCancelled}}))
+	if err != nil {
+		t.Fatalf("append the cancelled close of %s: %v", key, err)
+	}
+	if err := tx.Commit(tracked); err != nil {
+		t.Fatalf("commit the cancelled close of %s: %v", key, err)
+	}
+	closedSeq := int64(closed.Seq)
+	if got := stored(); got != closedSeq || got == 0 {
+		t.Fatalf("after its cancelled close at seq %d, %s's row of issue_cancelled_closes holds %d, want the close's seq", closedSeq, key, got)
+	}
+	requireAnswers("after its cancelled close", closedSeq)
+
+	patch(map[string]any{"status": "todo"})
+	requireAnswers("after it was reopened", 0)
+	patch(map[string]any{"status": "done"})
+	if got := stored(); got != 0 {
+		t.Errorf("after an ordinary close that followed its cancelled close, issue_cancelled_closes holds %s with seq %d, want no row", key, got)
+	}
+	requireAnswers("after an ordinary close that followed its cancelled close", 0)
 }
 
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
@@ -271,10 +347,6 @@ func isMainListingText(statement string) bool {
 	return false
 }
 
-// scanMainListing runs one of main's texts and scans each row into main's own columns: the live row's
-// targets without the last, cancelled_close_seq, which main's statements do not select. Each listed
-// issue then takes cancelled_close_seq from cancelledCloseOracle, so an answer built from these rows
-// holds every other field to main's text and that one to the issue's close events.
 func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total := 0
@@ -327,8 +399,6 @@ func scanMainListing(ctx context.Context, s *server, statement string, arguments
 	return issues, total, nil
 }
 
-// cancelledCloseOracle reads an issue's cancelled_close_seq from its events: for a done issue, the seq
-// of its newest issue.closed event where that event's close disposition is cancelled, else 0.
 const cancelledCloseOracle = `select i.key, case when i.status = 'done' then coalesce((
 		select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
 		from events e where e.issue_key = i.key and e.type = 'issue.closed'
@@ -734,9 +804,6 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 
 const advancesColumnsAt = 8
 
-// issueRowWithoutAdvances takes from a live listed row the columns main's statement does not
-// select, holding each to what it must answer: the advances and the move columns to the empty
-// relation of this fixture, and the last column, cancelled_close_seq, to cancelledCloseOracle.
 func issueRowWithoutAdvances(t *testing.T, database *store.Store, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]

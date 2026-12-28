@@ -531,11 +531,9 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       i.closed_at, ` + cancelledCloseSequence
 }
 
-const cancelledCloseSequence = `case when i.status = 'done' then coalesce((
-	select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
-	from events e where e.issue_key = i.key and e.type = 'issue.closed' and e.seq <= i.last_seq
-	order by e.seq desc limit 1
-), 0) else 0 end`
+const cancelledCloseSequence = `case when i.status = 'done' and i.key in (select issue_key from issue_cancelled_closes) then (
+	select c.seq from issue_cancelled_closes c where c.issue_key = i.key
+) else 0 end`
 
 const issueMovedColumns = `moved.created_at, moved.actor`
 
