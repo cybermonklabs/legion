@@ -131,6 +131,18 @@ func (f ServerFiles) URL() string {
 // NativePort is the server's native port.
 func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset }
 
+// noTTLMerges stops each server's TTL merges. The stores are migrated at build time, and Bazel
+// keeps the archive for as long as the build's inputs stay the same, so a test may start from rows
+// the migrations stored hours or days before. Three of the migrations' tables drop a part an hour
+// after its snapshot_at (tree_fact_rows, issue_blocker_wait_rows, issue_blocked_by_edge_rows: TTL
+// 1 HOUR with ttl_only_drop_parts), and a server that starts selects such a TTL merge at once
+// (MergeTreeDataMergerMutator sets a partition's next TTL merge time only after one). Rows that
+// migrations store during the test, as at main, are never an hour old; with this, neither are the
+// built stores' rows to the servers, which then drop no part while the test counts and copies rows.
+// StorageReplicatedMergeTree's merge selection allows a TTL merge only while fewer than
+// max_number_of_merges_with_ttl_in_pool run.
+const noTTLMerges = "<merge_tree><max_number_of_merges_with_ttl_in_pool>0</max_number_of_merges_with_ttl_in_pool></merge_tree>"
+
 // Write writes the server's files under dir, whose data directory is dir/data. A server with no
 // backups' endpoint takes no backup file.
 func (f ServerFiles) Write(dir string) error {
@@ -143,7 +155,7 @@ func (f ServerFiles) Write(dir string) error {
 		"config.d/zz-test.xml": expand(fmt.Sprintf("<clickhouse>\n    <listen_host replace=\"replace\">127.0.0.1</listen_host>\n"+
 			"    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"+
 			"    <http_port>%d</http_port>\n    <tcp_port>%d</tcp_port>\n    <interserver_http_port>%d</interserver_http_port>\n"+
-			"    <path>{data}/</path>\n    %s\n</clickhouse>\n",
+			"    <path>{data}/</path>\n    "+noTTLMerges+"\n    %s\n</clickhouse>\n",
 			eventstore.HTTPPort+f.Offset, f.NativePort(), eventstore.InterserverHTTPPort+f.Offset, f.Override)),
 		"users.d/" + eventstore.UsersFile: eventstore.UsersXML(Passwords),
 	}

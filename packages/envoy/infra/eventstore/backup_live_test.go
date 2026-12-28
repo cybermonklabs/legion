@@ -74,7 +74,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	for id := 1; id <= eventstore.KeeperReplicas; id++ {
 		startKeeper(t, binary, filepath.Join(stores, eventstoretest.KeeperDir(id)), id)
 	}
-	source := startServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers))
+	source := launchServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers))
+	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
 	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -82,12 +83,14 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[0], eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[1:]...)
 	out, err := wait.CombinedOutput()
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
-	startReplica := func(i int) *server {
-		r := startServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(i)), eventstoretest.ReplicaFiles(i, backup, backupUsers))
-		r.exec(t, "default", "", eventstoretest.CreateDatabase)
-		return r
+	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
+	// each replica starts after the quorum.
+	launchReplica := func(i int) *server {
+		return launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(i)), eventstoretest.ReplicaFiles(i, backup, backupUsers))
 	}
-	writer := startReplica(1)
+	writer := launchReplica(1)
+	writer.ready(t)
+	writer.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, writer)
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
@@ -104,6 +107,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		t.FailNow()
 	}
 	applied := built.Destination
+	// The second replica starts now and joins the destination while the backups run on the source.
+	restorer := launchReplica(0)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -132,6 +137,11 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
 
+	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
+	joined := time.Now()
+	restorer.ready(t)
+	restorer.exec(t, "default", "", eventstoretest.CreateDatabase)
+
 	last := names[len(names)-1]
 	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
 		afterTheSecondOf(t, last)
@@ -148,18 +158,14 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	bucket.clearLaterPage()
 	source.stop(t)
 
-	started := time.Now()
-
-	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
-	restorer := startReplica(0)
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
-	t.Logf("loading the schema on the second replica took %s", time.Since(started))
+	t.Logf("loading the schema on the second replica took %s, beside the backups' failing runs", time.Since(joined))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
-	started = time.Now()
+	started := time.Now()
 	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
 	t.Logf("restoring the backup took %s", time.Since(started))
 	held := maps.Clone(want)
@@ -282,18 +288,36 @@ type server struct {
 	name, binary, url, log string
 	nativePort             int
 	cmd                    *exec.Cmd
+	exited                 chan struct{}
 	stopped                bool
 }
 
-func startServer(t *testing.T, binary, dir string, files eventstoretest.ServerFiles) *server {
+// launchServer starts a server and returns at once; ready waits until it answers.
+func launchServer(t *testing.T, binary, dir string, files eventstoretest.ServerFiles) *server {
 	t.Helper()
 	require.NoError(t, files.Write(dir))
 	s := &server{name: files.Name, binary: binary, url: files.URL(), nativePort: files.NativePort(), log: filepath.Join(dir, "server.log")}
 	s.cmd = files.Command(binary, dir)
 	s.cmd.Stdout, s.cmd.Stderr = logFile(t, dir, "stdout.log"), logFile(t, dir, "stdout.log")
 	require.NoError(t, s.cmd.Start())
+	s.exited = make(chan struct{})
+	go func() {
+		_ = s.cmd.Wait()
+		close(s.exited)
+	}()
 	t.Cleanup(func() { s.stop(t) })
-	testwait.UntilPolling(t, 200*time.Millisecond, "the server "+files.Name+" answers /ping", func() (struct{}, bool) {
+	return s
+}
+
+func (s *server) ready(t *testing.T) {
+	t.Helper()
+	testwait.UntilPolling(t, 200*time.Millisecond, "the server "+s.name+" answers /ping", func() (struct{}, bool) {
+		select {
+		case <-s.exited:
+			log, _ := os.ReadFile(s.log)
+			require.FailNowf(t, "the server exited before it answered /ping", "%s exited (%s); its log ends:\n%s", s.name, s.cmd.ProcessState, tail(string(log), 4000))
+		default:
+		}
 		response, err := http.Get(s.url + "/ping")
 		if err != nil {
 			return struct{}{}, false
@@ -301,7 +325,6 @@ func startServer(t *testing.T, binary, dir string, files eventstoretest.ServerFi
 		response.Body.Close()
 		return struct{}{}, response.StatusCode == http.StatusOK
 	})
-	return s
 }
 
 func startKeeper(t *testing.T, binary, dir string, id int) {
@@ -344,7 +367,7 @@ func (s *server) stop(t *testing.T) {
 	}
 	s.stopped = true
 	_ = s.cmd.Process.Kill()
-	_ = s.cmd.Wait()
+	<-s.exited
 	if t.Failed() {
 		if log, err := os.ReadFile(s.log); err == nil {
 			t.Logf("the server %s's log ends:\n%s", s.name, tail(string(log), 4000))
