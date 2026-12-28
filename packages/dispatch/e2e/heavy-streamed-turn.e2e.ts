@@ -8,7 +8,7 @@ import { asUser } from "./users";
 
 declare global {
   interface Window {
-    __heavyStreamPartBuilt?: number;
+    __heavyStreamFirstFrame?: { readonly at: number; readonly status: number };
     __heavyStreamSamples?: StreamSample[];
     __heavyStreamTurnEnded?: () => void;
   }
@@ -72,11 +72,14 @@ function turnFrame(seq: number, paragraphs: number, streaming: boolean): Record<
   };
 }
 
-async function recordTheStreamedTurn(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function recordTheStreamedTurn(page: Page, session: string): Promise<void> {
+  const firstFrame = {
+    body: JSON.stringify(turnFrame(2, streamedParagraphs + 1, true)),
+    path: `/api/v1/agents/${session}/stream/_test/publish`,
+  };
+  await page.addInitScript(({ body: frame, path }) => {
     const samples: StreamSample[] = [];
     let streaming = true;
-    window.__heavyStreamPartBuilt = 0;
     window.__heavyStreamSamples = samples;
     window.__heavyStreamTurnEnded = () => {
       streaming = false;
@@ -117,8 +120,12 @@ async function recordTheStreamedTurn(page: Page): Promise<void> {
       }
       const blocks = body.querySelectorAll("p, li").length;
       samples.push({ at, blocks, grew, paintedFrom, raw, streaming });
-      if (grew && streaming) {
-        window.__heavyStreamPartBuilt = (window.__heavyStreamPartBuilt ?? 0) + 1;
+      if (grew && window.__heavyStreamFirstFrame === undefined) {
+        const request = new XMLHttpRequest();
+        request.open("POST", path, false);
+        request.setRequestHeader("Content-Type", "application/json");
+        request.send(frame);
+        window.__heavyStreamFirstFrame = { at: Date.now(), status: request.status };
       }
       held = blocks;
     };
@@ -127,42 +134,13 @@ async function recordTheStreamedTurn(page: Page): Promise<void> {
       childList: true,
       subtree: true,
     });
-  });
+  }, firstFrame);
 }
 
 function sleepUntil(at: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, Math.max(0, at - Date.now()));
   return promise;
-}
-
-async function aPaintOfTheTurnIsPartWayThrough(page: Page): Promise<string> {
-  let reached = "";
-  await expect
-    .poll(
-      async () => {
-        reached = await page.evaluate(() => {
-          if ((window.__heavyStreamPartBuilt ?? 0) > 0) {
-            return "a paint of it was part-way through";
-          }
-          const turns = document.querySelectorAll('[data-testid="agent-message-assistant"]');
-          const body = turns[turns.length - 1]?.querySelector(".dispatch-markdown") ?? null;
-          const painted = body !== null && body.querySelector("p") !== null;
-          if (painted && !body.hasAttribute("data-markdown-pending")) {
-            return "it was painted whole, so no paint of it can be caught part-way";
-          }
-          return "";
-        });
-        return reached;
-      },
-      {
-        intervals: [16],
-        message: "the page never got part-way through a paint of the turn",
-        timeout: 0,
-      }
-    )
-    .not.toBe("");
-  return reached;
 }
 
 // SLOW(>=2s): the stream is the measurement. The row waits for the page to be part-way through
@@ -182,7 +160,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await recordTheStreamedTurn(page);
+    await recordTheStreamedTurn(page, session);
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
     await expect
@@ -194,16 +172,16 @@ test("a reader who opens the live view while a long turn streams is never shown 
       .toBe(1);
     const turn = turns.last();
 
-    const reachedAt = Date.now();
-    const reached = await aPaintOfTheTurnIsPartWayThrough(page);
-    test.info().annotations.push({
-      description: `${reached}, ${Date.now() - reachedAt} ms after the turn was in the page`,
-      type: "before the first frame of the stream",
-    });
-
-    const publishedAt: number[] = [];
-    const firstFrameAt = Date.now();
-    for (let frame = 0; frame < streamedFrames; frame += 1) {
+    await expect
+      .poll(() => page.evaluate(() => window.__heavyStreamFirstFrame?.status), {
+        intervals: [16],
+        message: "the page never got a frame published part-way through a paint of the turn",
+        timeout: 0,
+      })
+      .toBe(200);
+    const firstFrameAt = await page.evaluate(() => window.__heavyStreamFirstFrame?.at ?? 0);
+    const publishedAt = [firstFrameAt];
+    for (let frame = 1; frame < streamedFrames; frame += 1) {
       await sleepUntil(firstFrameAt + frame * streamedFrameGapMs);
       await publishAgentStreamFrame(
         session,
