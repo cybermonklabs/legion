@@ -120,12 +120,21 @@ def go_times(root, log, threshold=LIMIT):
                  if not (case.get("time") is None and case.find("skipped") is not None)]
         if not cases:
             continue
-        top = cases[0].get("name", "").split("/")[0]
+        top, timed = cases[0].get("name", "").split("/")[0], []
+        for case in cases:
+            try:
+                timed.append(seconds(case))
+            except ValueError as error:
+                yield case.get("name", top), None, str(error)  # the other cases are still timed
         try:
-            whole, longest = seconds(suite), max(map(seconds, cases))
+            whole = seconds(suite)
         except ValueError as error:
-            yield top, None, str(error)  # the other tests are still timed
+            yield top, None, str(error)
+            whole = None
+        if not timed and whole is None:
             continue
+        longest = max(timed) if timed else whole
+        whole = longest if whole is None else whole
         how = ""
         if whole > threshold and whole > longest:
             if paused is None:
@@ -228,10 +237,10 @@ def read_bep(path):
             read += 1
             try:
                 last = event.get("lastMessage") is True
-                if "testSummary" in event:
+                if "testSummary" in event.get("id", {}):  # an aborted summary has no status: not failed
                     ids = event["id"]["testSummary"]
                     summaries[ids["label"]][(ids.get("configuration") or {}).get("id", "")] = \
-                        (event["testSummary"] or {}).get("overallStatus", "")
+                        (event.get("testSummary") or {}).get("overallStatus", "")
                 result = event.get("testResult")
                 if result is None:
                     continue
@@ -305,20 +314,24 @@ def judge(dirs, rows, bep=None):
         def failing(index):
             """The failing summary statuses of a result's configuration (every configuration's, for a report
             no result owns); empty unless Bazel failed it."""
-            statuses = {final.get(results[index]["config"], "")} if index is not None else set(final.values()) or {""}
+            status_of = lambda result: final.get(result["config"], final.get("", ""))  # no summary: not failed
+            statuses = {status_of(results[index])} if index is not None else {status_of(result) for result in results} or {""}
             return [] if statuses & (PASSING | {""}) else sorted(statuses)
 
-        owner, loose = {}, []  # the result that wrote each report, where the path says
-        for report in found:
-            key = attempt_of(report, entry["keys"]) if entry else None
+        def owner_of(report):
+            """The index of the one result that wrote the report, where its path says; else None."""
+            if not entry:
+                return None
+            key = attempt_of(report, entry["keys"])
             digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", report)) else None
             if digest and key is None:
                 key = (1, 1, 1)  # ci names a first attempt run in two configurations by its configuration alone
             mine = [index for index, result in enumerate(results) if result["key"] == key and digest in (None, result["hash"])]
-            if len(mine) == 1:
-                owner[report] = mine[0]
-            else:
-                loose.append(report)
+            return mine[0] if len(mine) == 1 else None
+
+        owner = {report: owner_of(report) for report in found}
+        loose = [report for report, index in owner.items() if index is None]
+        owner = {report: index for report, index in owner.items() if index is not None}
         slowest, problems, conflicts = {}, [], []  # problems: (index of the result, or None, reason)
         statuses = defaultdict(set)
         for result in results:
@@ -333,10 +346,12 @@ def judge(dirs, rows, bep=None):
                 problems.append((index, f"attempt {result['key']} ran and left no test.xml"))
             elif index in unclaimed and len(loose) < len(unclaimed):
                 problems.append((index, f"attempt {result['key']} wrote a test.xml that the directories do not hold"))
+            elif index in unclaimed:
+                problems.append((index, f"attempt {result['key']}'s test.xml cannot be told from another's by its path"))
             if result["status"] == "TIMEOUT" and len(statuses[result["key"]]) == 1:
                 problems.append((index, f"attempt {result['key']} timed out, so its report may lack the case that hung"))
         for directory in bare.get(target, ()):
-            problems.append((None, f"{directory} holds test.log and no test.xml"))
+            problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
         for report, copies in sorted(found.items()):
             index = owner.get(report)
             key = results[index]["key"] if index is not None else attempt_of(report, entry["keys"]) if entry else None

@@ -365,6 +365,60 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("a.test.ts > slow took 104.0 s", output)
 
+    def test_a_go_case_beside_a_child_without_a_time_is_still_judged(self):
+        report = ('<testsuites><testsuite name="TestTop" time="104.0" tests="3">'
+                  '<testcase name="TestTop" time="103.0"></testcase><testcase name="TestTop/a"></testcase>'
+                  '<testcase name="TestTop/b"></testcase></testsuite></testsuites>')
+        status, output = self.judge({"logs/pkg/go_test/test.xml": report},
+                                    bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
+        self.assertEqual(status, 1)
+        self.assertIn("TestTop took 103.0 s", output)
+        self.assertIn("TestTop/b", output)
+
+    def test_a_configuration_without_a_failed_summary_keeps_a_loose_report_judged(self):
+        for second_summary in ("aborted", "absent"):
+            with self.subTest(second_summary=second_summary):
+                first = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="31000")
+                second = result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="104000")
+                first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+                failed = summary("//pkg:go_test", "FAILED")
+                failed["id"]["testSummary"]["configuration"] = {"id": "a"}
+                events = [first, second, failed]
+                if second_summary == "aborted":
+                    events.append({"id": {"testSummary": {"label": "//pkg:go_test", "configuration": {"id": "b"}}},
+                                   "aborted": {"reason": "INCOMPLETE"}})
+                files = {f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digit * 64}/test.xml": "<testsuites></testsuites>"
+                         for digit in "ef"}  # two reports no result owns by its path
+                status, output = self.judge(files, bep=events)
+                self.assertEqual(status, 1)
+                self.assertIn("took 104.0 s in one attempt", output)
+
+    def test_a_report_no_result_owns_does_not_spare_a_results_time(self):
+        first = result("//pkg:go_test", testAttemptDurationMillis="3000")
+        second = result("//pkg:go_test", attempt=2, testAttemptDurationMillis="104000")
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": go_report(3, ("TestFast", 3)),
+                 f"logs/pkg/go_test/run-1-shard-1-attempt-2/{'f' * 64}/test.xml": go_report(3, ("TestFast", 3))}
+        status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "FLAKY")])
+        self.assertEqual(status, 1)
+        self.assertIn("cannot be told from another's by its path", output)
+        self.assertIn("took 104.0 s in one attempt", output)
+
+    def test_a_failed_configurations_log_without_a_report_is_named(self):
+        for millis in ("104000", None):
+            with self.subTest(millis=millis):
+                failed = result("//pkg:go_test", status="FAILED", testActionOutput=[],
+                                **({"testAttemptDurationMillis": millis} if millis else {}))
+                passed = result("//pkg:go_test", attempt=2, testAttemptDurationMillis="3000")
+                failed["id"]["testResult"]["configuration"], passed["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+                summaries = [summary("//pkg:go_test", "FAILED"), summary("//pkg:go_test", "PASSED")]
+                summaries[0]["id"]["testSummary"]["configuration"], summaries[1]["id"]["testSummary"]["configuration"] = {"id": "a"}, {"id": "b"}
+                digest = hashlib.sha256(b"a").hexdigest()
+                files = {f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.log": "FAIL\n",
+                         "logs/pkg/go_test/run-1-shard-1-attempt-2/test.xml": go_report(3, ("TestFast", 3))}
+                status, output = self.judge(files, bep=[failed, passed, *summaries])
+                self.assertEqual(status, 0)
+                self.assertIn("holds test.log and no test.xml; Bazel failed it", output)
+
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
                  "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": "<testsuites></testsuites>"}
