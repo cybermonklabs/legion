@@ -300,7 +300,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(PublishBound)
 			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
@@ -444,11 +444,15 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
 	left := time.Until(end)
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
 	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
 }
 

@@ -355,27 +355,17 @@ func rolePushCapturedWarning(t *testing.T, real, name string) string {
 	if len(fields) < 2 {
 		t.Fatalf("jj --version printed %q", version)
 	}
-	releases, err := os.ReadDir("testdata/jj-config-list")
+	release := capturedConfigListRelease(t, fields[1])
+	data, err := os.ReadFile(filepath.Join(capturedConfigLists, release, "builtin.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, release := range releases {
-		if !strings.HasPrefix(fields[1], release.Name()) {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join("testdata/jj-config-list", release.Name(), "builtin.txt"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, stderr, _ := strings.Cut(string(data), "\n--- stderr\n")
-		warning, _, _ := strings.Cut(stderr, "\n")
-		if !strings.Contains(warning, "'log'") {
-			t.Fatalf("%s/builtin.txt's warning %q names no 'log'", release.Name(), warning)
-		}
-		return strings.Replace(warning, "'log'", "'"+name+"'", 1)
+	_, stderr, _ := strings.Cut(string(data), "\n--- stderr\n")
+	warning, _, _ := strings.Cut(stderr, "\n")
+	if !strings.Contains(warning, "'log'") {
+		t.Fatalf("%s/builtin.txt's warning %q names no 'log'", release, warning)
 	}
-	t.Fatalf("testdata/jj-config-list holds no capture of jj %s", fields[1])
-	return ""
+	return strings.Replace(warning, "'log'", "'"+name+"'", 1)
 }
 
 func TestACommandWordJJTakesForBuiltinIsNeverExpanded(t *testing.T) {

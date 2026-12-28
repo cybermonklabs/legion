@@ -1,9 +1,3 @@
-/**
- *
- *
- *
- */
-
 import { committed, settled } from "./indexed-db";
 import { PendingCount } from "./pending-count";
 import {
@@ -184,8 +178,6 @@ export async function openPendingEdits(
     }
     return done;
   };
-  /**
-   */
   const inOrder = <T>(run: () => Promise<T>): Promise<T> => {
     const started = writesOut === 0 || pageHiding ? run() : queuedWrite.then(run, run);
     writesOut += 1;
@@ -427,8 +419,6 @@ export async function readKeptRows(
   return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
 }
 
-/**
- *  browser refuses removes nothing and rejects. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   const named = new Set(keys.map(editText));
@@ -456,8 +446,6 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
   return done;
 }
 
-/**
- */
 export function applyKeptRows(
   keys: readonly PendingKey[],
   { deleteCount, login }: { deleteCount: number | undefined; login: string | undefined }
