@@ -319,6 +319,7 @@ func placeSeededBlocks(t *testing.T, database *store.Store, documents []refstest
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{
 		node(BlockNodeKind, BlockSupertag, document.RefKey+"#"+kept),
 		node(BlockNodeKind, BlockSupertag, list),
+		node(BlockNodeKind, BlockSupertag, document.RefKey+"#"+refstest.SeededItem(16)),
 		node(BlockNodeKind, DecisionSupertag, owing.RefKey+"#"+kept),
 		node(graphstore.KindLens, graphstore.KindLens, textsLens),
 	}, []graphstore.Tuple{
