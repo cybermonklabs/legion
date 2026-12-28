@@ -3,6 +3,10 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -191,6 +195,58 @@ func TestAStreamWithNoIdentityHasNoNoticeRead(t *testing.T) {
 	seeing.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("event %d's expiries are %+v once the reader answers the identity, want its notice recorded and kept again", event.ID, rows)
+	}
+}
+
+type uncreatableDurable struct{ KeptLaneReader }
+
+func (uncreatableDurable) TakeKeptNotices(context.Context, int) ([]bus.CIMessage, error) {
+	return nil, bus.ErrCIPullRefused
+}
+
+func (uncreatableDurable) EnsureKeptNoticesDurable(context.Context) error {
+	return fmt.Errorf("%w: %w", bus.ErrKeptNoticesDurableUncreatable, natsgo.ErrNoResponders)
+}
+
+type lockedLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// TestAMissingDurableDispatchCannotCreateIsReportedOnceNamingTheTopologyJob takes the kept notices
+// three times while Dispatch's durable is missing and its create gets no answer, as under the
+// containment layout, where the stream is in STORE and only the topology Job makes the durable.
+// Each pass fails, and one ERROR line, the first, names the topology Job: the outbox does not
+// retry in silence and does not repeat the report on every pass. It does not run in parallel, since
+// it reads the process's default logger.
+func TestAMissingDurableDispatchCannotCreateIsReportedOnceNamingTheTopologyJob(t *testing.T) {
+	logs := &lockedLog{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	rig := newRoleRig(t)
+	deps := rig.deps()
+	deps.KeptLanes = uncreatableDurable{rig.client}
+	blind := holding(t, deps)
+	for pass := range 3 {
+		if _, failed := blind.takeKeptNotices(context.Background(), unfenced{}); !failed {
+			t.Fatalf("take %d of the kept notices while Dispatch's durable is missing and cannot be created did not report failed", pass+1)
+		}
+	}
+	if reports := strings.Count(logs.String(), "run the topology Job"); reports != 1 {
+		t.Fatalf("three takes while Dispatch's durable is missing and cannot be created logged %d lines naming the topology Job, want one:\n%s", reports, logs.String())
 	}
 }
 

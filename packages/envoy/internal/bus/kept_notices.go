@@ -56,11 +56,18 @@ func (c *Client) TakeKeptNotices(ctx context.Context, max int) ([]CIMessage, err
 	return taken, err
 }
 
+// ErrKeptNoticesDurableUncreatable is the answer of EnsureKeptNoticesDurable when Dispatch's durable
+// is missing and nothing answers its create on this connection: under the containment layout the
+// kept-notices stream is in STORE, which takes no consumer create from CLIENTS, so the topology Job
+// (topology.KeptNoticesDurableConfig) makes the durable there and Dispatch cannot.
+var ErrKeptNoticesDurableUncreatable = errors.New("bus: Dispatch's " + topology.KeptNoticesDurable + " durable is missing on " + topology.KeptNoticesStream + " and this connection cannot create it; the topology Job makes it")
+
 // EnsureKeptNoticesDurable creates Dispatch's durable from its declared row
 // (topology.KeptNoticesDurableConfig) when the kept-notices stream lacks it, as after the topology
 // Job recreated a lost stream without it; the new durable starts at the stream's first message. It
-// changes no durable the stream holds, and answers ErrKeptNoticesUnavailable when the hub holds no
-// stream.
+// changes no durable the stream holds, answers ErrKeptNoticesUnavailable when the hub holds no
+// stream, and ErrKeptNoticesDurableUncreatable when nothing answers the create, as under the
+// containment layout.
 func (c *Client) EnsureKeptNoticesDurable(ctx context.Context) error {
 	state, err := c.CIConsumerInfoOn(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable)
 	switch {
@@ -72,8 +79,11 @@ func (c *Client) EnsureKeptNoticesDurable(ctx context.Context) error {
 		return nil
 	}
 	err = c.createDurableOn(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurableConfig(), ErrKeptNoticesUnavailable)
-	if errors.Is(err, ErrDurableExists) {
+	switch {
+	case errors.Is(err, ErrDurableExists):
 		return nil
+	case errors.Is(err, nats.ErrNoResponders):
+		return fmt.Errorf("%w: %w", ErrKeptNoticesDurableUncreatable, err)
 	}
 	return err
 }
