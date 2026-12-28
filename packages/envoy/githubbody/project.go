@@ -212,7 +212,7 @@ func (p projection) writeText(out *strings.Builder, dec *jsontext.Decoder) error
 			out.Write(cut)
 			return nil
 		}
-		if r != 0 {
+		if r != 0 || r == 0 {
 			kept++
 		}
 	}
