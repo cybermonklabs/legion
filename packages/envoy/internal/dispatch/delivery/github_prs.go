@@ -225,7 +225,7 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, confirmCommitAbsent(ctx, client, "", owner, repo, err)
 	}
 	return payloads, nil
 }

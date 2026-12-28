@@ -208,8 +208,10 @@ func StoredCommitHolds(ctx context.Context, q store.Queryer, repo, commit, merge
 // GitHub again: a 403 or a 404 (the App cannot read the repository, or the repository does not
 // hold one of the commits), a rate limit, a 5xx, a timeout, the token mint's failure, a name
 // GitHub's names do not allow, the GitHub deadline or the caller's end; pairFailure reads from it
-// whether the failure is the pair's. A store that fails answers GitHub's answer with the store's
-// error, and leaves both tables as they were.
+// whether the failure is the pair's. A compare's 404 is read once more as the repository
+// (confirmCommitAbsent), so RefusalOf can tell a commit GitHub does not have from a repository the
+// App cannot see. A store that fails answers GitHub's answer with the store's error, and leaves
+// both tables as they were.
 func ReadCommitHolds(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo, commit, merge string, now time.Time) (HoldAnswer, error) {
 	answer, found, err := StoredCommitHolds(ctx, pool, repo, commit, merge)
 	if err != nil || found {
@@ -227,7 +229,11 @@ func askHolds(ctx context.Context, client *githubapp.Client, repoFull, commit, m
 	if err != nil {
 		return false, err
 	}
-	return askCommitHolds(ctx, client, token, owner, repo, commit, merge)
+	holds, err := askCommitHolds(ctx, client, token, owner, repo, commit, merge)
+	if err != nil {
+		return false, confirmCommitAbsent(ctx, client, token, owner, repo, err)
+	}
+	return holds, nil
 }
 
 func askCommitHolds(ctx context.Context, client *githubapp.Client, token, owner, repo, commit, merge string) (bool, error) {

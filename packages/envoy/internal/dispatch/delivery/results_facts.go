@@ -650,16 +650,52 @@ func (r *FactReads) Resolve(ctx context.Context, fact MissingFact) error {
 	return fmt.Errorf("%w: %s: %w", ErrFactRefused, fact, err)
 }
 
+// commitNotFound reports whether err proves GitHub does not have a commit in a repository the App
+// can read: a compare's 422 "No commit found", or a 404 for a commit (a compare's, or a commit's
+// pull requests') that confirmCommitAbsent showed is the commit's, by a read of the repository
+// GitHub answered. A 404 still tagged ErrRepositoryUnreadable is the repository's refusal.
 func commitNotFound(err error) bool {
-	return pairFailure(err) || errors.Is(err, githubapp.ErrCommitNotFound)
+	return (pairFailure(err) || errors.Is(err, githubapp.ErrCommitNotFound)) && !RepositoryUnreadable(err)
+}
+
+// confirmCommitAbsent settles GitHub's 404 for a commit (a compare's, or a commit's pull
+// requests'), which GitHub answers both for a commit it does not have and for a repository the
+// installation cannot see. It reads the repository once (`GET /repos/{owner}/{repo}`, with token,
+// or a token it mints where token is empty). Where GitHub answers that read, the 404 is the
+// commit's: err comes back without ErrRepositoryUnreadable, so RefusalOf names it commit_not_found
+// and no repository refusal is recorded. Where GitHub refuses that read too, or the read fails, err
+// comes back as it was, the repository's refusal (repository_unreadable), as main names every such
+// 404. Any other err comes back unchanged and sends nothing. The refusal is stored, so the read is
+// made once for each refused fact until its answer can change.
+func confirmCommitAbsent(ctx context.Context, client *githubapp.Client, token, owner, repo string, err error) error {
+	if !RepositoryUnreadable(err) || !pairFailure(err) && !errors.Is(err, githubapp.ErrCommitNotFound) {
+		return err
+	}
+	if token == "" {
+		minted, mintErr := client.RepositoryToken(ctx, owner, repo)
+		if mintErr != nil {
+			return err
+		}
+		token = minted
+	}
+	if _, readErr := askGitHub(ctx, func(call context.Context) (githubapp.RepositoryAnswer, error) {
+		return client.Repository(call, token, owner, repo)
+	}); readErr != nil {
+		return err
+	}
+	absent := githubapp.ErrCommitNotFound
+	if pairFailure(err) {
+		absent = githubapp.ErrCompareNotFound
+	}
+	return fmt.Errorf("%w: %s/%s answers, so GitHub does not have the commit there: %s", absent, owner, repo, causeText(err))
 }
 
 // RefusalOf is what err, the failure of a fact's read, proves where it is GitHub's refusal of the
-// read: its RefusalKind and true, and else "" and false. A 404 GitHub also answers for a repository
-// the App cannot see is RefusedCommitNotFound where the read names a commit (a compare's, or a
-// commit's pull requests'), since it proves no more than that GitHub does not have the commit
-// there. The writers store a refusal by it (FactReads.Resolve, CommitHoldMisses.Answer), and the
-// results read names its own reads' refusals by it.
+// read: its RefusalKind and true, and else "" and false. A 404 for a commit is RefusedCommitNotFound
+// only where a read of the repository showed the App can read it (confirmCommitAbsent), and
+// RefusedRepositoryUnreadable otherwise, since GitHub answers that 404 for a repository the App
+// cannot see too. The writers store a refusal by it (FactReads.Resolve, CommitHoldMisses.Answer),
+// and the results read names its own reads' refusals by it.
 func RefusalOf(err error) (RefusalKind, bool) {
 	switch {
 	case commitNotFound(err):
