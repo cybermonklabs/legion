@@ -12,7 +12,7 @@
   (18, 'claim.suspended.kept_phase_task', '258:178 259:33 301:52 305:31-33', 'phase task kept on 6ca8f1c4, retired by v36', true),
   (19, 'claim.suspended.locator', '301:52', 'locator cleared', false),
   (20, 'claim.suspended.step_suspended', '301:56', 'column dropped', false),
-  (21, 'claim.retired.stop_marked', '303:23 304:93', 'deliberate stop lost: queued, restarts at its step', true),
+  (21, 'claim.retired.stop_marked', '303:23 304:93', 'stop lost only where v36 starts the queued claim with no new start: R1 resume, R2 owed entry, R3 root architect message refuse; S1 out of the workflow, S2 none of them, reported', true),
   (22, 'claim.retired.start_outlived', '303:24', 'start the stop refused becomes runnable', true),
   (23, 'claim.retired.unmarked', '304:92-93 305:31-33', 'ended session: queued, task kept', false),
   (24, 'claim.launch_uncertain', '304:94', 'launching: boot ends the unfinished launch', false),

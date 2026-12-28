@@ -329,6 +329,15 @@ cold_marks="(select m.*, exists (select 1 from pod_releases p where p.issue_rele
 cold_open_pause_claims="select s.claim from project_pause_stops s join project_pauses p on p.id = s.pause_id where p.ended_at is null"
 cold_open_issue="i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'"
 cold_claim_named="coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token"
+# claim.retired.stop_marked gives each row a reason with the candidate's own query, the file its class embeds.
+# R1, R2 and R3 refuse, S1 is reported out of the workflow, and S2 is reported in the workflow (cold_class_kept).
+stop_marked_file=$cand_root/packages/daemon/internal/store/upgrade_precheck_stop_marked.sql
+[ -s "$stop_marked_file" ] || fail "the candidate tree holds no $stop_marked_file, the query claim.retired.stop_marked reads"
+stop_marked_query=$(<"$stop_marked_file")
+declare -A cold_class_kept=(
+  ["claim.retired.stop_marked"]="select q.issue from ($stop_marked_query
+    ) q where q.reason = 'S2'"
+)
 declare -A cold_class_rows=(
   ["claim.suspended.operator"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'operator'"
   ["claim.suspended.controller"]="select c.issue from claims c where c.state = 'suspended' and c.suspended_by = 'controller'"
@@ -345,7 +354,8 @@ declare -A cold_class_rows=(
     where c.state = 'suspended' and d.phase <> '' and c.suspended_by in ('operator', 'controller', 'released', 'project_release')"
   ["claim.suspended.locator"]="select c.issue from claims c where c.state = 'suspended' and c.locator is not null"
   ["claim.suspended.step_suspended"]="select c.issue from claims c where c.step_suspended"
-  ["claim.retired.stop_marked"]="select c.issue from claims c where c.state = 'retired' and c.retired_at_write_mark > 0"
+  ["claim.retired.stop_marked"]="select q.issue from ($stop_marked_query
+    ) q where q.reason <> 'S2'"
   ["claim.retired.start_outlived"]="select o.issue from outbox o
     join claims c on c.issue = o.issue and c.role = o.payload->>'role' and $cold_claim_named
     where o.kind = 'supervise' and o.payload->>'op' = 'start'
@@ -409,15 +419,17 @@ mapfile -t cold_class_names < <(cold_class_values | sed -n "s/^ *([0-9][0-9]*, '
 cold_found_sql() {
   local name joint=''
   for name in "${cold_class_names[@]}"; do
-    printf "%s  select '%s'::text, q.issue from (\n    %s) q\n" "$joint" "$name" "${cold_class_rows[$name]}"
+    printf "%s  select '%s'::text, q.issue, false from (\n    %s) q\n" "$joint" "$name" "${cold_class_rows[$name]}"
     joint='  union all
 '
+    [ -n "${cold_class_kept[$name]:-}" ] || continue
+    printf "%s  select '%s'::text, q.issue, true from (\n    %s) q\n" "$joint" "$name" "${cold_class_kept[$name]}"
   done
 }
 cold_classes_sql() {
   cat <<SQL
 with
-found(name, issue) as (
+found(name, issue, kept) as (
 $(cold_found_sql)
 ),
 classes(ord, name, migration, effect, stops) as (values
@@ -425,19 +437,22 @@ $(cold_class_values)
 ),
 counted as (
   select c.ord, c.name, c.migration, c.stops,
-    count(f.name) as total,
-    count(f.name) filter (where not coalesce(i.status in ('triage', 'icebox', 'backlog', 'done'), false)) as in_workflow,
-    count(f.name) filter (where i.status in ('triage', 'icebox', 'backlog', 'done')) as out_of_workflow,
-    coalesce(array_agg(distinct f.issue) filter (where f.issue <> ''), '{}') as issues,
-    coalesce(array_agg(distinct f.issue) filter (where f.issue <> '' and not coalesce(i.status in ('triage', 'icebox', 'backlog', 'done'), false)), '{}') as issues_in,
-    coalesce(array_agg(distinct f.issue) filter (where f.issue <> '' and i.status in ('triage', 'icebox', 'backlog', 'done')), '{}') as issues_out
+    count(f.name) filter (where not f.kept) as total,
+    count(f.name) filter (where not f.kept and not coalesce(i.status in ('triage', 'icebox', 'backlog', 'done'), false)) as in_workflow,
+    count(f.name) filter (where not f.kept and i.status in ('triage', 'icebox', 'backlog', 'done')) as out_of_workflow,
+    count(f.name) filter (where f.kept) as kept,
+    coalesce(array_agg(distinct f.issue) filter (where not f.kept and f.issue <> ''), '{}') as issues,
+    coalesce(array_agg(distinct f.issue) filter (where not f.kept and f.issue <> '' and not coalesce(i.status in ('triage', 'icebox', 'backlog', 'done'), false)), '{}') as issues_in,
+    coalesce(array_agg(distinct f.issue) filter (where not f.kept and f.issue <> '' and i.status in ('triage', 'icebox', 'backlog', 'done')), '{}') as issues_out,
+    coalesce(array_agg(distinct f.issue) filter (where f.kept and f.issue <> ''), '{}') as issues_kept
   from classes c
   left join found f on f.name = c.name
   left join issues i on i.key = f.issue
   group by c.ord, c.name, c.migration, c.stops
 )
 select json_agg(json_build_object('class', name, 'migration', migration, 'stops', stops, 'rows', total,
-  'in_workflow', in_workflow, 'out_of_workflow', out_of_workflow, 'issues', issues, 'issues_in', issues_in, 'issues_out', issues_out) order by ord)
+  'in_workflow', in_workflow, 'out_of_workflow', out_of_workflow, 'issues', issues, 'issues_in', issues_in, 'issues_out', issues_out,
+  'kept', kept, 'issues_kept', issues_kept) order by ord)
 from counted
 SQL
 }
@@ -597,9 +612,17 @@ expect_contract() {
   expect_step "$step" "error is set exactly when the status is unknown" '(.result.status == "unknown") == (.result.error != null)'
   expect_step "$step" "a clean status has no finding" '.result.status != "clean" or .result.findings == []'
   expect_step "$step" "each finding's issues are sorted and distinct" 'all(.result.findings[]; .issues == (.issues | unique))'
-  expect_step "$step" "each reported entry holds migration, condition, rows, issues and out_of_workflow, its issues sorted and distinct" \
-    'all(.result.reported[]; (keys | sort) == (["migration", "condition", "rows", "issues", "out_of_workflow"] | sort)
-       and (.out_of_workflow | type) == "boolean" and (.rows | type) == "number" and .rows >= 0 and .issues == (.issues | unique))'
+  expect_step "$step" "each reported entry holds migration, condition, rows, issues and out_of_workflow, and claims only with rows, its issues sorted and distinct" \
+    'all(.result.reported[]; ((keys - ["claims"]) | sort) == (["migration", "condition", "rows", "issues", "out_of_workflow"] | sort)
+       and (.out_of_workflow | type) == "boolean" and (.rows | type) == "number" and .rows >= 0 and .issues == (.issues | unique)
+       and ((has("claims") | not) or .rows > 0))'
+  expect_step "$step" "each finding and reported entry that names claims names one claim per row, each with its token, issue, role and reason" \
+    'all((.result.findings + .result.reported)[] | select(has("claims"));
+       (.claims | length) == .rows and all(.claims[]; (keys | sort) == ["issue", "reason", "role", "token"]))'
+  expect_step "$step" "each row of claim.retired.stop_marked carries its reason: R1, R2 or R3 in its finding, S2 in the workflow and S1 out of it in reported" \
+    'all(.result.findings[] | select(.condition == "claim.retired.stop_marked"); has("claims") and all(.claims[]; .reason | IN("R1", "R2", "R3")))
+     and all(.result.reported[] | select(.condition == "claim.retired.stop_marked" and .rows > 0);
+       . as $n | has("claims") and all($n.claims[]; .reason == (if $n.out_of_workflow then "S1" else "S2" end)))'
 }
 server_error_filter='(.session.errors == [])
   or ($older
@@ -666,10 +689,12 @@ expect_cold() {
        | map({condition: .[0].condition, rows: (map(.rows) | add), issues: (map(.issues[]) | unique)}))
       == ([$cold[] | select(.stops and .in_workflow > 0) | {condition: .class, rows: .in_workflow, issues: (.issues_in | unique)}] | sort_by(.condition))' \
     --argjson cold "$cold"
-  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, all at 0 rows too, with those rows and issues summed over the migrations it is read at, and nothing else" '
+  expect_step "$step" "reported holds each class that never refuses twice, its in-workflow then its out-of-workflow rows, and each refusing class once, its out-of-workflow rows, all at 0 rows too, and its in-workflow rows that refuse nothing (kept) where there are any, with those rows and issues summed over the migrations it is read at, and nothing else" '
     ([.result.reported[]] | group_by(.condition, .out_of_workflow)
       | map({condition: .[0].condition, out_of_workflow: .[0].out_of_workflow, rows: (map(.rows) | add), issues: (map(.issues[]) | unique)}))
-      == ([$cold[] | if .stops then {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | unique)}
+      == ([$cold[] | if .stops then
+             (if .kept > 0 then {condition: .class, out_of_workflow: false, rows: .kept, issues: (.issues_kept | unique)} else empty end),
+             {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | unique)}
            else ({condition: .class, out_of_workflow: false, rows: .in_workflow, issues: (.issues_in | unique)},
                  {condition: .class, out_of_workflow: true, rows: .out_of_workflow, issues: (.issues_out | unique)}) end]
           | sort_by(.condition, .out_of_workflow))' \
@@ -1802,7 +1827,7 @@ fixture_expectation() {
       "the candidate's packages/daemon/internal/store/obsolete_holds_precheck.sql: the issues of its nonzero rows")
     fixture_refusing=$(jq -nc --argjson cold "$cold" --argjson obsolete "$obsolete" \
       '[$cold[] | select(.stops and .in_workflow > 0) | .issues_in[]] + $obsolete | unique')
-    fixture_reported=$(jq -n --argjson cold "$cold" '[$cold[] | select(if .stops then .out_of_workflow > 0 else .rows > 0 end)] | length')
+    fixture_reported=$(jq -n --argjson cold "$cold" '[$cold[] | select(if .stops then .out_of_workflow > 0 or .kept > 0 else .rows > 0 end)] | length')
   fi
   obsolete_version=$(find "$migrations" -maxdepth 1 -name '*_obsolete_holds.up.sql' -printf '%f\n' | cut -d_ -f1)
   [[ $obsolete_version =~ ^[0-9]{14}$ ]] || fail "the candidate tree holds no *_obsolete_holds.up.sql migration"
