@@ -570,10 +570,11 @@ A project counts as private from the start of its change to private: while its n
   Each member of a batch read runs its own route's gate.
   An upload into an agent's conversation checks the session in front of the handler: a limited member who may not see it gets `404 NOT_FOUND`, as for a session that does not exist, before the file is read.
 
-- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
+- `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as an agent's live stream.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
   What the route's own reads hold they still hold.
-  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
+  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens, and refuse a restricted member there.
+  A member who becomes restricted while their live socket is open loses its `timeline`, `measures` and `pipeline` subscriptions, which end with `RESTRICTED_MEMBER`, and keeps the others.
   After that, the live socket's heartbeat re-checks the credential;
   the document socket's heartbeat re-checks its credential (`documentSocketStillResolves`) and whether that credential still reads the room's document project (`documentSocketStillReadsRoom`).
   An access-change notification expires the live socket's cached viewer.
@@ -581,7 +582,6 @@ A project counts as private from the start of its change to private: while its n
   a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
   Scoped delivery reads and agent replay retries use the renewed viewer.
   Document admission also renews its viewer if access changes during the room check.
-  Each query of the feed returns only the events that the renewed viewer sees.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.

@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -320,6 +321,10 @@ type Deps struct {
 	// redial, after which a notice sent while it had no connection is read again. Its handlers are
 	// registered before the hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is private or anyone limited. While it
+	// holds open, an open socket keeps its access until a notice of a change (refreshSocketAccess).
+	// Nil is a server that ends every socket's kept access at each refresh.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
@@ -380,6 +385,10 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// SocketAccessClock is what the refresh of every socket's access runs on (startSocketAccessRefresh). Nil is Clock, as
+	// a deployment leaves it; a test that moves Clock sets another, or the refresh's timer counts among those that the
+	// test waits for.
+	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
 	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
@@ -413,7 +422,7 @@ type Deps struct {
 	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
-	CIEvidence cievents.Reader
+	CIEvidence cievents.HeadsReader
 	StagedCI   bool
 	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
 	// settler, the results routes and the merge bot gate before cutover or after rollback.
@@ -538,10 +547,9 @@ const defaultStreamHeartbeat = 15 * time.Second
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
 // which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
-// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
-// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
-// either figure.
+// the revoke when the broker answers at once, and at most about nine seconds after it. A live
+// socket's upgrade that waits on its viewer read is checked so too, since its checks run from its
+// resolution on, beside that read (liveSocketViewer): that wait adds nothing to either figure.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -732,6 +740,9 @@ type DepsInput struct {
 	// caller runs the hub after it builds the server, since a hub takes no registration once it
 	// runs (pglisten.Hub).
 	Notices *pglisten.Hub
+	// PrivacyAnswer is the process's check of whether anything is restricted; see
+	// Deps.PrivacyAnswer.
+	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck replaces how often the document and live sockets resolve their caller again
 	// (Deps.CredentialCheck). Zero keeps one second; only a test process sets another
 	// (cmd/dispatch: DISPATCH_TEST_CREDENTIAL_CHECK, under the test hooks).
@@ -755,7 +766,7 @@ type DepsInput struct {
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
-	CIEvidence cievents.Reader
+	CIEvidence cievents.HeadsReader
 	StagedCI   bool
 	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords                    delivery.CIRecords
@@ -942,6 +953,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SafeDeleteHooks:              input.SafeDeleteHooks,
 		BeforeDeliveryCommit:         input.BeforeDeliveryCommit,
 		Notices:                      input.Notices,
+		PrivacyAnswer:                input.PrivacyAnswer,
 		CredentialCheck:              check,
 		RouteRosterTTL:               input.RouteRosterTTL,
 		ListenerTakeoverWindow:       input.ListenerTakeoverWindow,
@@ -982,7 +994,7 @@ func (d Deps) systemWork() Deps {
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
 // record in deps' database.
-func (d Deps) ciEvidence() cievents.Reader {
+func (d Deps) ciEvidence() cievents.HeadsReader {
 	if d.CIEvidence != nil || d.Store == nil {
 		return d.CIEvidence
 	}
@@ -1508,10 +1520,15 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
-		invalidate := func(string) { s.socketAccess.Invalidate() }
-		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		deps.Notices.Handle(store.AccessChangedChannel, s.hearAccessChange)
+		deps.Notices.Handle(events.SessionAccessChannel, func(string) { s.socketAccess.Invalidate() })
 		deps.Notices.OnConnected(s.socketAccess.Invalidate)
+	}
+	if deps.PrivacyAnswer != nil {
+		deps.PrivacyAnswer.OnRestricted(s.restrictSocketAccess)
+	}
+	if deps.Store != nil {
+		s.startSocketAccessRefresh(lifetime)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1527,6 +1544,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
+	s.uncountedCloseRefusals = registerUncountedCloseRefusals(deps.Metrics)
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
@@ -1870,7 +1888,7 @@ func socketCheckRefusal(ended error) error {
 	return ended
 }
 
-// liveUpgradeResolvedKey carries, on a live socket's request, the channel the sight gate's viewer
+// liveUpgradeResolvedKey carries, on a live socket's request, the channel the upgrade's viewer
 // read closes once the upgrade's own resolution of its caller has returned (liveSocketViewer,
 // liveUpgradeResolved). whileCallerResolves arms the socket's first check only once it has closed.
 type liveUpgradeResolvedKey struct{}
@@ -2196,7 +2214,7 @@ type socketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
+// The live socket's upgrade reads it once its viewer read has failed (liveSocketViewer), and
 // serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
 // upgrades; the document socket's gate reads it once its viewer read has failed
 // (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it

@@ -122,6 +122,10 @@ func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, e
 	return cievents.Head{}, r.err
 }
 
+func (r failingCIReader) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
+	return nil, r.err
+}
+
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
@@ -190,6 +194,7 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
+	deps.Store = cmp.Or(deps.System, deps.Store)
 	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
 }
 

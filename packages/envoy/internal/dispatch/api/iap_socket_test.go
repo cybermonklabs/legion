@@ -258,6 +258,7 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
+	deps.SocketAccessClock = clocktest.Held()
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })

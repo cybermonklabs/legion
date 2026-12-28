@@ -547,6 +547,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		if len(beside.Nodes) > 0 || len(beside.Tuples) > 0 {
 			indexing.stated = graphstore.PlanUncaused(beside.Nodes, nil)
 			indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+			indexing.stated.SourceLocks.Append(beside.SourceLocks)
 		}
 		return indexing, nil
 	}
@@ -579,6 +580,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+	indexing.stated.SourceLocks.Append(beside.SourceLocks)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil
 }
@@ -920,6 +922,16 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
+	var inputs store.GraphSourceLockInputs
+	if err := b.stated.AppendSourceLocks(&inputs, batch.Run()); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(batch, store.OwnerWritesTextReferences, inputs)
 	artifactID, version := b.artifactID, b.version
 	if !b.part {
 		b.queueStand(batch)
@@ -1367,7 +1379,7 @@ type blockState struct {
 // The owner's rows come from dispatch_embedding_window_keys, which reads embeddings_window_owner:
 // a policy keeps a request's own condition on an expression of the id out of that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	statement, args, err := windowsStatement(ownerWindowIDs(ctx), kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
@@ -1383,11 +1395,40 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
+const (
+	windowIDsByFunction = `select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held`
+	windowIDsByTable    = `select held.id from embeddings held
+				where held.kind = $1 and held.kind in ` + WindowKinds + ` and split_part(held.id, '#', 1) = $2`
+)
+
+type windowIDsByTableKey struct{}
+
+// OmitMissingWindowKeys is for a run as the tables' owner that can meet a database from before
+// dispatch_embedding_window_keys: where that function is missing, writeWindows under the ctx it
+// returns finds an owner's rows in the table itself. A server serves only after its migrations.
+func OmitMissingWindowKeys(ctx context.Context, database *store.Store) (context.Context, error) {
+	var installed bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.dispatch_embedding_window_keys(text, text[])') is not null`).Scan(&installed); err != nil {
+		return nil, fmt.Errorf("read whether the database has the window key function: %w", err)
+	}
+	if installed {
+		return ctx, nil
+	}
+	return context.WithValue(ctx, windowIDsByTableKey{}, true), nil
+}
+
+func ownerWindowIDs(ctx context.Context) string {
+	if byTable, _ := ctx.Value(windowIDsByTableKey{}).(bool); byTable {
+		return windowIDsByTable
+	}
+	return windowIDsByFunction
+}
+
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of
 // a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	statement, args, err := windowsStatement(windowIDsByFunction, kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
@@ -1396,8 +1437,8 @@ func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itembloc
 }
 
 // windowsStatement is the one statement writeWindows sends and queueWindows queues, with its
-// arguments.
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
+// arguments. ownerIDs reads the ids of the owner's rows.
+func windowsStatement(ownerIDs, kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
@@ -1426,7 +1467,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		locked as materialized (
 			select e.kind, e.id from embeddings e
 			where e.kind = $1
-			  and e.id = any(array(select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held))
+			  and e.id = any(array(` + ownerIDs + `))
 			order by e.kind, e.id for update of e
 		),
 		dropped as (
@@ -1646,7 +1687,7 @@ func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []st
 	rows, err := q.Query(ctx, `
 		select substr(n.id, length($2) + 2), n.supertag
 		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
+		where n.kind = $1 and n.id = any(array(select $2 || '#' || id from unnest($3::text[]) as deleted (id)))
 	`, BlockNodeKind, refKey, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)
@@ -1708,7 +1749,8 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 // blockPair is one link a block holds: the block's id, the edge's kind and its target, and the
 // block types it points at (nil: any). nodeKind and nodeAddress name the node the link hangs on
 // where it is not the block's own: an ask block's shaped hangs on the ask's node, whose row is
-// marked ('ask', <ask id>) (TypedFacts.pairs).
+// marked ('ask', <ask id>) (TypedFacts.pairs). writer, where it is not nil, states the pair's tuple
+// in place of the version's writer.
 type blockPair struct {
 	blockID     string
 	kind        string
@@ -1716,6 +1758,7 @@ type blockPair struct {
 	toTypes     []string
 	nodeKind    string
 	nodeAddress string
+	writer      *model.Actor
 }
 
 // from is the node the pair's tuple is stated out of: the node it names of its own (an ask's, for
@@ -2062,7 +2105,7 @@ func BlockTargets(
 				left join issues i on i.key = a.issue_key
 				where d.node_id = any($1) and (not (d.node_id = any($2)) or (` +
 			access.DocumentClause("a", "$3") + ` and ` +
-			VisibleKind("issue", "i.key", "$4") + ` and ` +
+			`(a.issue_key is null or ` + VisibleKind("issue", "i.key", "$4") + `) and ` +
 			VisibleKind("artifact", "a.ref_key", "$4") + ` and ` +
 			VisibleKind("block", "d.node_id", "$4") + `
 					and not exists (select from artifact_deletions where artifact_id = a.id and deleted_at is not null)
@@ -2124,8 +2167,8 @@ func blockFirstVersion(alias, artifact, block string) string {
 // whose block index is owed first holds (OwedBlockNode).
 func madeThereSQL(artifact, version string) string {
 	return `(` + version + ` = 1 or exists (
-		select 1 from (select ` + version + ` - 1 as version offset 0) previous
-		join document_indexed_versions i on i.artifact_id = ` + artifact + ` and i.version = previous.version
+		select 1 from (select (` + artifact + `)::uuid as artifact_id, (` + version + `) - 1 as version offset 0) previous
+		join document_indexed_versions i on i.artifact_id = previous.artifact_id and i.version = previous.version
 	))`
 }
 
@@ -2397,8 +2440,9 @@ func writeStatedBlock(alias string) string {
 // version known to hold a block that version deleted, which is the version a removed block's own
 // node belongs to (RemovedBlockNode) and the version a lens on it names it at (pinnedParentSQL).
 func indexedBelowSQL(artifact, version string) string {
-	return `(select max(indexed.version) from document_indexed_versions indexed
-		where indexed.artifact_id = ` + artifact + ` and indexed.version < ` + version + `)`
+	return `(select max(indexed.version)
+		from (select (` + artifact + `)::uuid as artifact_id, (` + version + `)::integer as version offset 0) before_version
+		join document_indexed_versions indexed on indexed.artifact_id = before_version.artifact_id and indexed.version < before_version.version)`
 }
 
 // uniqueBlocks keeps the first block of each id, in order, as the node GET …/blocks addresses by

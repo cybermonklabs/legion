@@ -31,10 +31,15 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
+// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
+// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
 		var terms []string
+		if edge.Lookup != "" {
+			terms = append(terms, edge.Lookup)
+		}
 		for _, hint := range lookupHints {
 			if found := hint.on.FindStringSubmatchIndex(edge.On); found != nil {
 				terms = append(terms, string(hint.on.ExpandString(nil, hint.hint, edge.On, found)))
@@ -251,7 +256,26 @@ func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string
 	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
 }
 
+// holdsOtherKeys is true for a row t of the table whose stored keys differ from the expected ones.
+func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
+	columns := l.KeyColumns(name)
+	stored, given := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		stored[index], given[index] = "t."+pgx.Identifier{column}.Sanitize(), "expected."+pgx.Identifier{"key_" + column}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(given, ", ") + ") from (" + expected + ") expected)"
+}
+
+// readsNoKeys is whether the rows above a row of parent find their sources through its other columns, and take no keys
+// from it.
+func (l RowSecurityList) readsNoKeys(parent string, step propagationStep) bool {
+	return step.above && !slices.ContainsFunc(l[step.table].edges(), func(edge RowSecurityParent) bool { return edge.Table == parent })
+}
+
 func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
+	if l.readsNoKeys(parent, step) {
+		return nil
+	}
 	columns := l.KeyColumns(parent)
 	above, below := l[parent], l[step.table]
 	takes := func(edge RowSecurityParent) bool { return edge.Table == parent && !edge.Copy }
@@ -260,7 +284,7 @@ func (l RowSecurityList) keysRead(parent string, step propagationStep) []string 
 		return columns
 	}
 	return slices.DeleteFunc(columns, func(column string) bool {
-		return slices.Contains([]string{above.TargetColumn(), "target_owner_required", "target_parties"}, column)
+		return slices.Contains([]string{above.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"}, column)
 	})
 }
 
@@ -346,10 +370,17 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 		}
 	}
+	readStarted := "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null" + l.betweenWalks(parent, steps) + ");\n"
 	changed := changedColumns(passed)
 	// The rows below a parent whose keys never change need them at its insert alone.
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
+	if l[parent].ConversationFileLock {
+		inserted.WriteString(conversationFileLockSQL())
+	}
+	if l[parent].LeavesUnfilled {
+		inserted.WriteString("  " + readStarted)
+	}
 	for _, upper := range l.propagationUppers(parent, steps) {
 		if upper.step.inserted != "" {
 			taken, err := l.lockUpper("tg_op = 'INSERT'", upper.step.table, "new", upper.step.inserted, upper.table, upper.on)
@@ -373,8 +404,17 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if step.inserted != "" {
 			onInsert := step
 			onInsert.on = step.inserted
-			if parent == "agent_sessions" {
+			switch {
+			case parent == "agent_sessions":
 				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			case l[parent].StoredAgain:
+				expected, err := l.keysOfRow(step.table, false)
+				if err != nil {
+					return "", err
+				}
+				onInsert.on = "(" + step.inserted + ") and " + l.holdsOtherKeys(step.table, expected)
+			case l[parent].LeavesUnfilled && !step.above:
+				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
 			}
 			write, err := l.propagationWrite(onInsert, "tg_op = 'INSERT'", "new", installed)
 			if err != nil {
@@ -401,7 +441,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	marks := ""
 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
+		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
 	}
 	declarations := ""
 	if sessionTuples {

@@ -15,6 +15,10 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 
 var contentMigrationRegistry RowSecurityList
 
+// contentInstalledRegistry is what every content stage together installs. Another surface changes RowSecurityClasses after
+// it, so a content stage that renders from RowSecurityClasses would differ between two branches.
+var contentInstalledRegistry RowSecurityList
+
 // ownerlessEventTypes are the types of the events that may stand without an issue, a document or a project of their own.
 // Each is about no project, or an edge of the events entry finds what it is about. An event of any other type that stands
 // alone can name a hidden item, so it takes the marker for every project.
@@ -224,13 +228,24 @@ func init() {
 	event.EveryProjectWhen = "t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	contentMigrationRegistry = beforeJoinedStage(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses)
 	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
 		table := RowSecurityClasses[name]
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
+	contentInstalledRegistry = beforeJoinedStage(RowSecurityClasses)
+}
+
+// beforeJoinedStage gives the classes without what the joined stage changes in a table of the content stages. The files of
+// those stages belong to a release of their own, so what they render has to stay as it is.
+func beforeJoinedStage(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
+	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
+	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
+	return classes
 }
 
 func contentSQLTables() []string {
@@ -301,7 +316,7 @@ func contentSQLRegistry() RowSecurityList {
 }
 
 func contentFinalRegistry() RowSecurityList {
-	return contentOnlyRegistry(RowSecurityClasses)
+	return contentOnlyRegistry(contentInstalledRegistry)
 }
 
 func activePropagationTables(classes RowSecurityList) []string {

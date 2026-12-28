@@ -132,6 +132,7 @@ func newDocumentSocketTokenRig(t *testing.T, check time.Duration, fake *clocktes
 	}
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
+	deps.SocketAccessClock = clocktest.Held()
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })

@@ -48,6 +48,11 @@ func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route strin
 	undeclaredRuleObserver = observe
 }
 
+// RequireOwnerRule checks a route's declaration without changing the database role.
+func RequireOwnerRule(ctx context.Context, rule OwnerRule) error {
+	return checkOwnerRule(ctx, rule)
+}
+
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {

@@ -79,18 +79,29 @@ type receiptDebt struct {
 	delivery   string
 }
 
-func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
+const headReceiptGaps = `select asked.place, gap.* from ` + eachAsked + ` cross join lateral (
+		select context, bool_and(kind = 'status') from ci_receipt_uncovered
+		where repo = lower(asked.repo) and head_sha = asked.sha group by context) gap
+	order by asked.place, context`
+
+func readReceiptGaps(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
+	var gaps [][]Gap
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsCIReceiptGaps, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, headReceiptGaps, asked.repos, asked.shas)
+		gaps, err = byHead(rows, err, asked, func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} })
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	for _, gap := range gaps {
-		gap.Reason = GapCICopyNotApplied
-		h.Missing = append(h.Missing, gap)
-		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+	for i := range records {
+		record := &records[i]
+		for _, gap := range gaps[i] {
+			gap.Reason = GapCICopyNotApplied
+			record.Missing = append(record.Missing, gap)
+			if gap.Name != "" {
+				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+			}
 		}
 	}
 	return nil

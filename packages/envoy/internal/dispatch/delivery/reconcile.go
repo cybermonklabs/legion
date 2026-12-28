@@ -61,6 +61,10 @@ type Reconcile struct {
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
+	// readsEveryWord lets a pass ask GitHub for the commits of a pull request whose issue a link or its own title, body or
+	// branch decides, which no attribution reads. Until many pull requests are read in one request, the passes leave it off:
+	// the Apps share one hourly budget.
+	readsEveryWord bool
 }
 
 type reconcileClock interface {
@@ -174,9 +178,11 @@ const deliveryReconcileLease = "delivery-reconcile"
 // one `dispatch delivery: parent pull requests pass` line where it moved or read anything.
 // DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY replaces the hour for an end-to-end test, and a
 // deployment never sets it (ReadParentPullRequestsEvery). Then it calls the optional stale-PR
-// closer (PullRequestCloses.ClosePass) under the same lease. None of the three steps needs
-// delivery settings or the deploy repository permission check. The remaining deployment-timeline
-// work needs both (runOnce).
+// closer (PullRequestCloses.ClosePass) under the same lease, and after the CI repairs it prunes the
+// change log (PruneChanges). Last it resolves at most 25 stored
+// repository names, within 100 REST transport attempts, retaining identity evidence without granting
+// access or selecting a current name. These steps need no delivery settings or deploy repository
+// permission check. The remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -198,6 +204,13 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
+	// An attempt keeps its first failure, so the names of repositories are read after every read that the pass is for.
+	defer func() {
+		if err := r.reconcileRepositoryIdentities(ctx); err != nil {
+			slog.Error("dispatch delivery: resolve stored repository identities", "error", err)
+			githubreads.NoteFailuref(ctx, "resolve stored repository identities: %w", err)
+		}
+	}()
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
@@ -213,6 +226,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
+	if _, err := PruneChanges(ctx, r.pool); err != nil {
+		slog.Error("dispatch delivery: prune the change log", "error", err)
+	}
 	var replayErr error
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
@@ -309,9 +325,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err := RecordReconcileSuccess(ctx, r.pool, now); err != nil {
 		slog.Error("dispatch delivery: record reconcile success", "error", err)
 	}
-	if _, err := PruneChanges(ctx, r.pool); err != nil {
-		slog.Error("dispatch: delivery prune changes failed", "error", err)
-	}
 }
 
 const maxLastErrorLength = 4000
@@ -391,6 +404,14 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
+	// A link's mark leaves its pull request unread only once it is settled, and the read of an unread pull request
+	// serves its head too. Left for a later pass, the mark costs that pass a second read of the pull request.
+	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
+	}
+	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
+		return fmt.Errorf("read observed pull request words: %w", err)
+	}
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err

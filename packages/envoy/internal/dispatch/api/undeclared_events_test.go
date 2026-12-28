@@ -35,7 +35,7 @@ func TestAnUndeclaredEventIsReadWhileNothingIsHidden(t *testing.T) {
 		for login, reads := range readers {
 			viewer := store.Viewer{Person: login, Sees: sees, Open: login != "carol"}
 			if login == brokerTestPerson {
-				viewer.Sees = []string{brokerTestProject, privateTestProject}
+				viewer.Sees, viewer.EveryProject = []string{brokerTestProject, privateTestProject}, true
 			}
 			got := map[string][]int64{}
 			if err := pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {

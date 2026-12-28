@@ -18,20 +18,58 @@ import (
 
 type Store struct {
 	pool   *store.Pool
+	q      store.Queryer
 	broker *events.Broker
+	// sight says which pull requests of a repository the caller of a Reader may read. The server's own Store has none.
+	sight func(ctx context.Context, repo string) (store.PullRequestSight, error)
 }
 
 var _ mergebot.Store = (*Store)(nil)
 var _ mergebot.BotStore = (*Store)(nil)
 var _ mergebot.StagingStore = (*Store)(nil)
 
-func New(pool *store.Pool) *Store { return &Store{pool: pool, broker: events.NewBroker()} }
+func New(pool *store.Pool) *Store { return &Store{pool: pool, q: pool, broker: events.NewBroker()} }
+
+// Reader is the merge bot's read-only record of a repository.
+type Reader interface {
+	DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error)
+	GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error)
+	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error)
+	LastQueueRead(ctx context.Context, repo string, entries any) (time.Time, bool, error)
+	QueueEntryStart(ctx context.Context, repo string, number int, head string, at time.Time) (time.Time, *time.Time, bool, bool, error)
+	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error)
+	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.RunCause, error)
+	TestedBases(ctx context.Context, repo string, heads []string) (map[string]string, error)
+	DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error)
+	DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error)
+	DayStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error)
+	DayEndedStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error)
+	DayEndedStagingLeft(ctx context.Context, repo string, day time.Time) ([]mergebot.StagingLeftTold, error)
+	DayTreeChecks(ctx context.Context, repo string, day time.Time) ([]mergebot.TreeCheck, error)
+}
+
+// NewReader returns a Reader that sends every statement to q, so on a transaction each read is of
+// that transaction's snapshot, under its role and viewer. It reads the viewer's sight of a
+// repository once, so it is for one snapshot.
+func NewReader(q store.Queryer) Reader {
+	sights := map[string]store.PullRequestSight{}
+	return &Store{q: q, sight: func(ctx context.Context, repo string) (store.PullRequestSight, error) {
+		if sight, read := sights[repo]; read {
+			return sight, nil
+		}
+		sight, err := store.ReadPullRequestSight(ctx, q, store.OwnerReadsMergeBatches, repo)
+		if err == nil {
+			sights[repo] = sight
+		}
+		return sight, err
+	}}
+}
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	return &Store{pool: s.pool, q: s.q, broker: broker}
 }
 
 const GroupRecordedEventType = "merge_bot.group_recorded"
@@ -136,6 +174,8 @@ type verdictRow struct {
 	Fact          string `json:"fact,omitempty"`
 	Trunk         string `json:"trunk,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	// An empty list names nobody and null says that nobody knows, so the member is never left out.
+	Named []int `json:"named"`
 }
 
 type queueGroupRow struct {
@@ -164,12 +204,12 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
+		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
 	if latest > g.Judgement {
@@ -180,7 +220,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
-		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_marks set judgement = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}
 	}
@@ -286,19 +326,23 @@ func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, boo
 	return groups[0], true, nil
 }
 
+func (s *Store) readGroups(ctx context.Context, repo, statement string, args ...any) (groups []mergebot.Group, err error) {
+	err = s.readBatches(ctx, repo, statement, groupPullRequests, args, func(rows pgx.Rows) error {
+		groups, err = pgx.CollectRows(rows, scanGroup)
+		return err
+	})
+	return groups, err
+}
+
 func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, after *time.Time, members []int) (mergebot.Group, bool, error) {
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
+	groups, err := s.readGroups(ctx, repo, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1`+admitted+` and pass_at <= $2 and ($3::timestamptz is null or pass_at > $3)
 			and not exists (
 				select 1 from jsonb_array_elements(left_out) as omitted(value)
 				where (omitted.value->>'number')::int = any($4::int[])
 					and omitted.value->>'reason' = $5 and omitted.value->>'fact' = $6)
 		order by judgement desc, pass_at desc, id desc limit 1`, repo, at, after, members,
 		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue)
-	if err != nil {
-		return mergebot.Group{}, false, err
-	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
 	if err != nil || len(groups) == 0 {
 		return mergebot.Group{}, false, err
 	}
@@ -307,12 +351,8 @@ func (s *Store) GroupAtOrBefore(ctx context.Context, repo string, at time.Time, 
 
 func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]mergebot.Group, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
-		where repo = $1 and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
-	if err != nil {
-		return nil, err
-	}
-	groups, err := pgx.CollectRows(rows, scanGroup)
+	groups, err := s.readGroups(ctx, repo, `select `+groupColumns+` from merge_bot_groups
+		where repo = $1`+admitted+` and pass_at >= $2 and pass_at < $3 order by judgement, pass_at, id`, repo, start, end)
 	if err != nil {
 		return nil, err
 	}
@@ -376,15 +416,20 @@ func collectOutcomes(rows pgx.Rows, err error) ([]mergebot.Outcome, error) {
 }
 
 func (s *Store) OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]mergebot.Outcome, error) {
-	return collectOutcomes(s.pool.Query(ctx, outcomeSelect+` where repo = $1 and ended_at >= $2 and ended_at < $3
+	return collectOutcomes(s.q.Query(ctx, outcomeSelect+` where repo = $1 and ended_at >= $2 and ended_at < $3
 		order by ended_at, number, head`, repo, from, to))
 }
 
 func (s *Store) DayQueueReads(ctx context.Context, repo string, day time.Time) ([]mergebot.QueueRead, error) {
 	start, end := dayBounds(day)
-	rows, err := s.pool.Query(ctx, `select read_at, groups from merge_bot_queue_reads
-		where repo = $1 and read_at >= $2 and read_at < $3 order by read_at`, repo, start, end)
-	return collectQueueReads(repo, rows, err)
+	var reads []mergebot.QueueRead
+	err := s.readBatches(ctx, repo, `select read_at, groups from merge_bot_queue_reads
+		where repo = $1`+admitted+` and read_at >= $2 and read_at < $3 order by read_at`, queueReadPullRequests, []any{repo, start, end},
+		func(rows pgx.Rows) (err error) {
+			reads, err = collectQueueReads(repo, rows, nil)
+			return err
+		})
+	return reads, err
 }
 
 func (s *Store) QueueReadsAfter(ctx context.Context, repo string, after time.Time, limit int) ([]mergebot.QueueRead, error) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
@@ -66,4 +67,38 @@ func TestASubscriptionToALegionIssueReadsItsCallersProjectsAgain(t *testing.T) {
 	makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "HIDE", "alice")
 	member.sendText(t, follow)
 	member.refusal(t, "i", "NOT_FOUND")
+}
+
+// TestALegionPageIsAnsweredThoughNoNoticeToldOfAnAccessChange: another project turns private, and the hub is the first to
+// read it, when the page's issue changes. The page is sent the change. Control: let writeDeliveryFrame write no answer
+// before it compares the socket's own reader, which no notice has ended, and the socket throws the answer away.
+func TestALegionPageIsAnsweredThoughNoNoticeToldOfAnAccessChange(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now().UTC())
+	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
+	hub := rig.hubOnClock(fake)
+	seedLegionProjects(t, rig.handler, "SEEN", "HIDE")
+	nameLegionDaemon(t, rig.handler, "SEEN", "http://legion-seen.internal:13370")
+	issue := seedLegionIssue(t, rig.database, "SEEN", 1, "Followed", "a", nil, "")
+	seedLegionObservation(t, rig.database, "SEEN", issue, legion.FieldPhase, `"planning"`, fake.Now().Add(-time.Hour))
+	seedMember(t, rig.database, rig.served.deps, "full@example.com", "full", "")
+	page := rig.dialBuild(t, "dev", asUser("full@example.com"))
+	page.send(t, deliverySubscribe("i", legionIssueSubscription(issue)))
+	page.snapshot(t, "i")
+	hub.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, hub)
+
+	epoch := rig.served.socketAccess.Epoch()
+	makeProjectPrivateTo(t, rig.database, rig.served.deps.Events, "HIDE", "alice")
+	if epochEnded(epoch) {
+		t.Fatal("a notice told that HIDE turned private, so the page does not show what happens without one")
+	}
+	now := fake.Now()
+	seedLegionObservation(t, rig.database, "SEEN", issue, legion.FieldPhase, `"implementing"`, now)
+	notifyChannel(t, rig.database, legion.StateChannel, "SEEN")
+	hub.clock.AwaitArmedAt(t, "the hub's timer for the issue's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
+	hub.clock.Advance(viewQuiet)
+	if answer := page.snapshot(t, "i"); !strings.Contains(string(answer.Body), `"phase":"implementing"`) {
+		t.Errorf("the page is sent %s, want the issue in its new phase", answer.Body)
+	}
 }

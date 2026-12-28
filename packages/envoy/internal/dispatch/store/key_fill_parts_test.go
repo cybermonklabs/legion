@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,10 +86,72 @@ func TestAKeyFillTakesABlockThatDoesNotFitInParts(t *testing.T) {
 	if record := readKeyFill(t, database, "crowded_block"); record.filled != crowdedRows {
 		t.Errorf("the fill's record is %+v, want %d filled rows", record, crowdedRows)
 	}
+	var counted bool
+	if err := database.Pool.QueryRow(t.Context(), `select unsourced is not null from key_fills where table_name = 'crowded_block'`).Scan(&counted); err != nil || counted {
+		t.Errorf("the fill of a table that is no link counts links without their source: %t (%v), want none", counted, err)
+	}
 }
 
 func TestAKeyFillStoppedInABlockTakesThatBlockAgain(t *testing.T) {
 	database, fill := openCrowdedBlock(t)
+	resume := stopAtTheSecondCrowdedSave(t, database, fill)
+	var written, stale int64
+	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from crowded_block where fills = 1), stale
+		from key_fills where table_name = 'crowded_block'`).Scan(&written, &stale); err != nil {
+		t.Fatal(err)
+	}
+	record := readKeyFill(t, database, "crowded_block")
+	if written == 0 || written == crowdedRows || record.next != 0 || stale != written || record.filled != written || record.done {
+		t.Fatalf("the stopped fill left %d filled rows, stale=%d and record=%+v; want the first part counted without advancing block 0", written, stale, record)
+	}
+	resume(discardLog)
+	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
+	if record := readKeyFill(t, database, "crowded_block"); record.filled != crowdedRows {
+		t.Errorf("the resumed fill's record is %+v, want %d filled rows", record, crowdedRows)
+	}
+}
+
+// TestAKeyFillCountsALinkWithoutItsSourceOnce stops a fill inside a block and lets it take that block again.
+func TestAKeyFillCountsALinkWithoutItsSourceOnce(t *testing.T) {
+	for _, walk := range []struct{ name, statement string }{
+		{"a fill that needs a second walk", `select fill_crowded_block($1::tid, $2::tid)`},
+		{"one walk over rows that are filled", `select pass_crowded_block($1::tid, $2::tid)`},
+	} {
+		t.Run(walk.name, func(t *testing.T) {
+			database, fill := openCrowdedBlock(t)
+			changeRow(t, database, `create function pass_crowded_block(first tid, past tid) returns bigint language plpgsql as $$
+				begin
+					if (select count(*) from crowded_block where ctid >= first and ctid < past) > 16 then
+						raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+					end if;
+					return 0;
+				end $$`)
+			fill.statement, fill.unsourced = walk.statement, "t.id % 10 = 0"
+			unsourced := func() (counted string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(unsourced::text, 'none') from key_fills where table_name = 'crowded_block'`).Scan(&counted); err != nil {
+					t.Fatal(err)
+				}
+				return counted
+			}
+			resume := stopAtTheSecondCrowdedSave(t, database, fill)
+			if counted := unsourced(); counted != "0" {
+				t.Fatalf("the fill stopped inside its first block with a count of %s, want 0", counted)
+			}
+			var logged bytes.Buffer
+			resume(slog.New(slog.NewTextHandler(&logged, nil)))
+			if counted := unsourced(); counted != "10" {
+				t.Errorf("the ended fill counts %s links without their source, want 10", counted)
+			}
+			if want := `msg="dispatch: the key fill leaves links without their source" table=crowded_block links=10`; strings.Count(logged.String(), want) != 1 {
+				t.Errorf("the fill does not log %s once:\n%s", want, logged.String())
+			}
+		})
+	}
+}
+
+func stopAtTheSecondCrowdedSave(t *testing.T, database *Store, fill keyFill) (resume func(*slog.Logger)) {
+	t.Helper()
 	changeRow(t, database, `create sequence crowded_save_attempt;
 		create function stop_second_crowded_save() returns trigger language plpgsql as $$
 		begin
@@ -99,22 +164,12 @@ func TestAKeyFillStoppedInABlockTakesThatBlockAgain(t *testing.T) {
 	if err := database.fillTable(testwait.Context(t), discardLog, nil, fill); !ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("the stopped fill answered %v, want the second save refused", err)
 	}
-	var written, stale int64
-	if err := database.Pool.QueryRow(t.Context(), `select (select count(*) from crowded_block where fills = 1), stale
-		from key_fills where table_name = 'crowded_block'`).Scan(&written, &stale); err != nil {
-		t.Fatal(err)
-	}
-	record := readKeyFill(t, database, "crowded_block")
-	if written == 0 || written == crowdedRows || record.next != 0 || stale != written || record.filled != written || record.done {
-		t.Fatalf("the stopped fill left %d filled rows, stale=%d and record=%+v; want the first part counted without advancing block 0", written, stale, record)
-	}
-	changeRow(t, database, `drop trigger stop_second_crowded_save on key_fills`)
-	if err := database.fillTable(testwait.Context(t), discardLog, nil, fill); err != nil {
-		t.Fatalf("resume the fill: %v", err)
-	}
-	requireCrowdedBlockFilledOnce(t, database, crowdedRows)
-	if record := readKeyFill(t, database, "crowded_block"); record.filled != crowdedRows {
-		t.Errorf("the resumed fill's record is %+v, want %d filled rows", record, crowdedRows)
+	return func(log *slog.Logger) {
+		t.Helper()
+		changeRow(t, database, `drop trigger stop_second_crowded_save on key_fills`)
+		if err := database.fillTable(testwait.Context(t), log, nil, fill); err != nil {
+			t.Fatalf("resume the fill: %v", err)
+		}
 	}
 }
 

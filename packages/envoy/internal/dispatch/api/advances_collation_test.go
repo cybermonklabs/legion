@@ -24,10 +24,28 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	if !icu {
 		t.Skip("a PostgreSQL built with ICU must serve this test: ICU is what holds the priority ids under one known collation weighing punctuation last, an order the Go merge of the advances lists does not follow")
 	}
+	// PostgreSQL changes the type of no column that a trigger names, so those triggers are made again after it.
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
-		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
-		`alter table priority_nodes alter column id type text collate punctuation_last`,
+		`do $$
+		declare
+			held text[] := '{}';
+			one record;
+			definition text;
+		begin
+			for one in select format('drop trigger %I on %s', tgname, tgrelid::regclass) as removal, pg_get_triggerdef(oid) as definition
+				from pg_trigger
+				where tgrelid in ('priority_tuples'::regclass, 'priority_nodes'::regclass) and not tgisinternal and tgattr::text <> ''
+			loop
+				held := held || one.definition;
+				execute one.removal;
+			end loop;
+			alter table priority_tuples alter column to_id type text collate punctuation_last;
+			alter table priority_nodes alter column id type text collate punctuation_last;
+			foreach definition in array held loop
+				execute definition;
+			end loop;
+		end $$`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the priority ids under a deployment's own collation (%s): %v", statement, err)

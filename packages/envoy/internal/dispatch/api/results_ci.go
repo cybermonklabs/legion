@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -151,6 +152,9 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for i := range proved {
 			set := sets[proved[i].scope]
 			proved[i].heads, proved[i].unordered = set.heads, !set.ordered
+			if reader.captureItemIdentities {
+				proved[i].itemHidden = maps.Clone(set.itemHidden)
+			}
 		}
 	} else {
 		for {
@@ -163,6 +167,15 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 				}
 				p.reason, p.unordered = compared.reason, compared.unordered
 				p.heads = ciHeadsOf(compared.subjects)
+				if reader.captureItemIdentities {
+					p.itemHidden = make(map[ciHeadKey]bool, len(p.heads))
+					for _, subject := range compared.subjects {
+						key := ciHeadKeyOf(subject.repo, subject.basis.Commit)
+						if _, selected := p.itemHidden[key]; !selected {
+							p.itemHidden[key] = subject.itemHidden
+						}
+					}
+				}
 			}
 			if generation == reader.fills.generation {
 				break
@@ -171,6 +184,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	var heads []delivery.NewestHead
 	headIndex := make(map[ciHeadKey]int)
+	var selectedItems map[ciHeadKey]bool
+	if reader.captureItemIdentities {
+		selectedItems = make(map[ciHeadKey]bool)
+	}
 	names := make(map[string]struct{})
 	ordinaryHeads := make(map[ciHeadKey]bool)
 	var bridgeSubjects map[ciHeadKey]checkStateHead
@@ -192,7 +209,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			for key, subject := range bridgeSubjects {
 				if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					hasCIAbsenceAt(p.check, key.repo, key.commit) {
+					before := len(p.heads)
 					p.heads = withCIHead(p.heads, delivery.NewestHead{Repo: subject.repo, Number: subject.pullRequests[0].number, HeadSHA: key.commit})
+					if reader.captureItemIdentities && len(p.heads) != before {
+						if p.itemHidden == nil {
+							p.itemHidden = make(map[ciHeadKey]bool)
+						}
+						p.itemHidden[key] = reader.itemSubjects[issueKey].hidden[key]
+					}
 				}
 			}
 			sortCIHeads(p.heads)
@@ -203,6 +227,13 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			if _, held := headIndex[key]; !held {
 				headIndex[key] = len(heads)
 				heads = append(heads, head)
+				if reader.captureItemIdentities {
+					hidden, found := p.itemHidden[key]
+					if !found {
+						return nil, errors.New("selected result CI head has no captured item decision")
+					}
+					selectedItems[key] = hidden
+				}
 			}
 			if !hasCIAbsenceAt(p.check, head.Repo, head.HeadSHA) && !cichecks.IsWholeSuiteJob(p.name) {
 				ordinaryHeads[key] = true
@@ -230,6 +261,28 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if reader.captureItemIdentities {
+		if reader.itemCI == nil {
+			reader.itemCI = make(map[string]map[ciHeadKey]bool, len(proved))
+		}
+		for _, p := range proved {
+			for key, hidden := range p.itemHidden {
+				p.itemHidden[key] = hidden || selectedItems[key]
+			}
+			if !event {
+				for _, head := range p.heads {
+					key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+					if hidden := reader.itemSubjects[issueKey].hidden[key]; hidden && hasCIAbsenceAt(p.check, key.repo, key.commit) {
+						if p.itemHidden == nil {
+							p.itemHidden = make(map[ciHeadKey]bool)
+						}
+						p.itemHidden[key] = true
+					}
+				}
+			}
+			reader.itemCI[p.check.BlockID] = p.itemHidden
+		}
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(proved))
 	supersessions := ciSupersessionReads{proved: proved}
@@ -308,7 +361,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					atHead[key] = bridgeUnreadCase(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words, unreadCase).ci
 					continue
 				}
-				answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, at, *p.check, p.name, head, listed, &supersessions, words, unreadCase)
+				answer, err := s.readBridgeCIAt(ctx, reader, bridgeReads, subject, at, *p.check, p.name, head, listed, &supersessions, words, unreadCase)
 				if err != nil {
 					return nil, err
 				}
@@ -371,7 +424,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 type ciAtHead struct {
 	skipped         bool
 	mapErr          error
-	ciMap           cichecks.Map
+	ciMap, ownMap   cichecks.Map
 	absenceVerified bool
 	bucket          *headCIRecords
 	read            ciHeadRead
@@ -386,12 +439,12 @@ func (*ciGate) skips(at string, head delivery.NewestHead) bool {
 	return head.HeadSHA != at
 }
 
-func (s *server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.NewestHead, gate *ciGate) ([]ciAtHead, map[string]cichecks.Map, int, error) {
+func (s *server) ciAtHeadsOf(ctx context.Context, reader *comparisonReader, heads []delivery.NewestHead, gate *ciGate) ([]ciAtHead, int, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	read := 0
 	for index, head := range heads {
-		if gate != nil && gate.skips(at, head) {
+		if gate != nil && gate.skips(reader.at, head) {
 			atHeads[index].skipped = true
 			continue
 		}
@@ -401,9 +454,9 @@ func (s *server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.Ne
 		}
 	}
 	if read == 0 {
-		return atHeads, nil, 0, nil
+		return atHeads, 0, nil
 	}
-	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
+	ciMaps, ownMaps, err := reader.facts.ciMaps(ctx, s.deps.Store.Pool, repos)
 	if err != nil {
 		for index := range atHeads {
 			if !atHeads[index].skipped {
@@ -412,13 +465,14 @@ func (s *server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.Ne
 		}
 	}
 	for index, head := range heads {
-		atHeads[index].ciMap = ciMaps[refs.RepoKey(head.Repo)]
+		key := refs.RepoKey(head.Repo)
+		atHeads[index].ciMap, atHeads[index].ownMap = ciMaps[key], ownMaps[key]
 	}
-	return atHeads, ciMaps, read, err
+	return atHeads, read, err
 }
 
 func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, gate *ciGate) ([]ciAtHead, error) {
-	atHeads, ciMaps, read, err := s.ciAtHeadsOf(ctx, reader.at, heads, gate)
+	atHeads, read, err := s.ciAtHeadsOf(ctx, reader, heads, gate)
 	if read == 0 {
 		return atHeads, nil
 	}
@@ -432,13 +486,20 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 	if err != nil {
 		return nil, err
 	}
-	evidence := s.deps.ciEvidence()
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records := reader.facts.ciRecords(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
+		recorded, hidden, err := records[0].Head, records[0].hidden, records[0].err
+		records = records[1:]
 		switch {
 		case err != nil:
 			at.recordErr = err
@@ -451,8 +512,16 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		default:
 			counts.NotWhole++
 		}
+		current := ciOpenCurrent(head, attributed)
 		at.absenceVerified = eventAbsenceVerified(recorded)
-		at.answers, at.read.byID = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
+		at.answers, at.read.byID = ciSelect(recorded, s.deps.DispatchChecks, at.ciMap, asked, current, head)
+		if !hidden && !reflect.DeepEqual(at.ciMap, at.ownMap) {
+			own, _ := ciSelect(recorded, s.deps.DispatchChecks, at.ownMap, asked, current, head)
+			hidden = !reflect.DeepEqual(own, at.answers)
+		}
+		if hidden {
+			reader.hideCI(head)
+		}
 		if gate != nil {
 			at.undecided = ciCaseRecordUndecided
 			s.logEventRecordCannotDecide(issueKey, head, at.answers)
@@ -487,8 +556,17 @@ func ciOpenCurrent(head delivery.NewestHead, attributed []delivery.AttributedHea
 	})
 }
 
+// hidesPullAt says whether the listener's record at head is also read for a pull request that the caller may not
+// read, whose number the answer's detail can name.
+func (c *comparisonReader) hidesPullAt(head delivery.NewestHead, attributed []delivery.AttributedHead) bool {
+	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	return slices.ContainsFunc(attributed, func(row delivery.AttributedHead) bool {
+		return c.itemHeads[row] && ciHeadKeyOf(row.Repo, row.HeadSHA) == key
+	})
+}
+
 func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, gate *ciGate, bridgeSubjects map[ciHeadKey]checkStateHead) ([]ciAtHead, error) {
-	atHeads, ciMaps, read, err := s.ciAtHeadsOf(ctx, reader.at, heads, gate)
+	atHeads, read, err := s.ciAtHeadsOf(ctx, reader, heads, gate)
 	if read == 0 || err != nil {
 		return atHeads, nil
 	}
@@ -533,7 +611,7 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 				at.answers[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: note}
 			}
 		} else {
-			at.answers, at.read.byID = ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked, len(pulls.open) > 0, head)
+			at.answers, at.read.byID = ciSelectRecorded(recorded, at.ciMap, asked, len(pulls.open) > 0, head)
 		}
 		at.recordPulls = pulls.numbers
 		at.recordGap = ciRecordGap(recorded, s.deps.CIRecords == nil, true)
@@ -579,11 +657,11 @@ func ciRecordedSelectionInput(recorded ciRecordedHead, ciMap cichecks.Map, names
 }
 
 func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, asked []string, ordinaryHeads map[ciHeadKey]bool, bridgeSubjects map[ciHeadKey]checkStateHead) ([]ciAtHead, error) {
-	atHeads, ciMaps, _, err := s.ciAtHeadsOf(ctx, reader.at, heads, nil)
+	atHeads, _, err := s.ciAtHeadsOf(ctx, reader, heads, nil)
 	if err != nil {
 		return atHeads, nil
 	}
-	reads := s.readCIHeads(ctx, heads, asked, ciMaps, ordinaryHeads)
+	reads := s.readCIHeads(ctx, heads, asked, atHeads, ordinaryHeads)
 	attributed, err := reader.attributedHeads(ctx, issueKey)
 	if err != nil {
 		return nil, err
@@ -594,7 +672,8 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
 			continue
 		}
-		atHeads[index].read = read
+		at := &atHeads[index]
+		at.read = read
 		if read.err != nil {
 			continue
 		}
@@ -608,11 +687,18 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 		}
 		extra, extraErr := readCIRecords(ctx, s.deps.CIRecords, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
 		bucket := headCIRecordsOf(append(recordReads, extra...), errors.Join(recordErr, extraErr))
-		atHeads[index].bucket = &bucket
-		answers := cichecks.Select(cichecks.Head{
-			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
-			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
-		}, asked)
+		at.bucket = &bucket
+		selectWith := func(ciMap cichecks.Map) map[string]cichecks.Answer {
+			return cichecks.Select(cichecks.Head{
+				Map: ciMap, Runs: read.runs, Suites: recorded.Suites,
+				OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
+			}, asked)
+		}
+		answers := selectWith(at.ciMap)
+		if reader.hidesPullAt(head, attributed) ||
+			!reflect.DeepEqual(at.ciMap, at.ownMap) && !reflect.DeepEqual(selectWith(at.ownMap), answers) {
+			reader.hideCI(head)
+		}
 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
 			for name, answer := range answers {
 				if answer.Case == cichecks.CaseReadFailed {
@@ -621,7 +707,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 				}
 			}
 		}
-		atHeads[index].answers = answers
+		at.answers = answers
 		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
 			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
 			continue
@@ -754,8 +840,9 @@ func sortCIHeads(heads []delivery.NewestHead) {
 }
 
 type ciHeadSet struct {
-	heads   []delivery.NewestHead
-	ordered bool
+	heads      []delivery.NewestHead
+	ordered    bool
+	itemHidden map[ciHeadKey]bool
 }
 
 func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comparisonReader, proved []provedCI) (map[string]ciHeadSet, error) {
@@ -767,7 +854,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 			if _, read := sets[p.scope]; read {
 				continue
 			}
-			heads, ordered, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
+			set, err := s.issueCIHeads(ctx, issueKey, p.scope, reader)
 			if err != nil {
 				return nil, err
 			}
@@ -775,7 +862,7 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 				moved = true
 			}
 			settled = reader.fills.generation
-			sets[p.scope] = ciHeadSet{heads: heads, ordered: ordered}
+			sets[p.scope] = set
 		}
 		if !moved {
 			return sets, nil
@@ -783,58 +870,80 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 	}
 }
 
-func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
+func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *comparisonReader) (ciHeadSet, error) {
 	for {
 		generation := reader.fills.generation
 		attributed, err := reader.attributedHeads(ctx, issueKey)
 		if err != nil {
-			return nil, false, err
+			return ciHeadSet{}, err
 		}
 		if scope != "" {
 			attributed = repositoryHeads(attributed, scope)
 		}
-		var heads []delivery.NewestHead
+		set := ciHeadSet{ordered: true}
 		for _, head := range attributed {
 			if head.Open {
-				heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+				set = reader.withItemCIHead(set, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}, reader.itemHeads[head])
 			}
 		}
-		if len(heads) > 0 {
-			sortCIHeads(heads)
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+		if len(set.heads) > 0 {
+			sortCIHeads(set.heads)
+			return reader.withNamedCommitHeads(set, attributed), nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
 		if generation != reader.fills.generation {
 			continue
 		}
 		if !ordered {
-			return nil, false, nil
+			return ciHeadSet{}, nil
 		}
 		if scope != "" || reader.gateHeads != nil {
 			if newest := newestMergedHead(attributed); newest >= 0 {
 				head := attributed[newest]
-				heads = append(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+				set = reader.withItemCIHead(set, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}, reader.itemHeads[head])
 			}
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+			return reader.withNamedCommitHeads(set, attributed), nil
 		}
-		head, found, err := delivery.NewestPullRequestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
-		if err != nil {
-			return nil, true, err
+		if reader.captureItemIdentities {
+			newest, captured := reader.itemNewest[issueKey]
+			if !captured {
+				return ciHeadSet{}, errors.New("newest result CI head has no captured item decision")
+			}
+			if newest.found {
+				set = reader.withItemCIHead(set, newest.head, newest.hidden)
+			}
+		} else {
+			newest, err := reader.facts.newestHead(ctx, s.deps.Store.Pool, issueKey, reader.answers)
+			if err != nil {
+				return ciHeadSet{}, err
+			}
+			if newest.found {
+				set.heads = append(set.heads, newest.head)
+			}
 		}
-		if found {
-			heads = append(heads, head)
-		}
-		return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+		return reader.withNamedCommitHeads(set, attributed), nil
 	}
 }
 
-func withNamedCommitHeads(heads []delivery.NewestHead, attributed []delivery.AttributedHead, at string) []delivery.NewestHead {
+func (c *comparisonReader) withNamedCommitHeads(set ciHeadSet, attributed []delivery.AttributedHead) ciHeadSet {
 	for _, head := range attributed {
-		if head.HeadSHA == at {
-			heads = withCIHead(heads, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA})
+		if head.HeadSHA == c.at {
+			set = c.withItemCIHead(set, delivery.NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}, c.itemHeads[head])
 		}
 	}
-	return heads
+	return set
+}
+
+func (c *comparisonReader) withItemCIHead(set ciHeadSet, head delivery.NewestHead, hidden bool) ciHeadSet {
+	before := len(set.heads)
+	set.heads = withCIHead(set.heads, head)
+	if c.captureItemIdentities && len(set.heads) != before {
+		if set.itemHidden == nil {
+			set.itemHidden = make(map[ciHeadKey]bool)
+		}
+		set.itemHidden[ciHeadKeyOf(head.Repo, head.HeadSHA)] = hidden
+	}
+	return set
 }
 
 func withCIHead(heads []delivery.NewestHead, head delivery.NewestHead) []delivery.NewestHead {
@@ -851,7 +960,7 @@ type ciHeadRead struct {
 	err  error
 }
 
-func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
+func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, atHeads []ciAtHead, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
@@ -862,7 +971,7 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, a
 			continue
 		}
 		group.Go(func() error {
-			reads[index] = s.readCIRuns(groupCtx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
+			reads[index] = s.readCIRuns(groupCtx, head, atHeads[index].ciMap.RunNames(asked))
 			return nil
 		})
 	}
@@ -888,13 +997,14 @@ func newerResultFirst(a, b displaymodel.CheckResult) int {
 }
 
 type provedCI struct {
-	check     *displaymodel.CheckBlock
-	name      string
-	repo      string
-	scope     string
-	heads     []delivery.NewestHead
-	reason    string
-	unordered bool
+	check      *displaymodel.CheckBlock
+	name       string
+	repo       string
+	scope      string
+	heads      []delivery.NewestHead
+	reason     string
+	unordered  bool
+	itemHidden map[ciHeadKey]bool
 }
 
 func ciRepoScope(check displaymodel.CheckBlock) string {
