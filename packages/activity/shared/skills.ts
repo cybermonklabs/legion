@@ -33,6 +33,10 @@ const skillReadSchema = z.discriminatedUnion("state", [
   }),
 ]);
 
+/** The receipt entry for transcript evidence of the requested host and session. */
+export const skillTranscriptSource = "skill transcript";
+export const skillSubagentsUnknown = "skill_subagents_unknown";
+
 const sessionSkillReadsSchema = z.strictObject({
   sessionId: z.string().min(1),
   offered: z.array(z.string()).nullable(),
@@ -40,8 +44,19 @@ const sessionSkillReadsSchema = z.strictObject({
   role: z.string().nullable(),
   workerRole: z.string().nullable(),
   depth: z.int().nonnegative().nullable(),
-  callsObserved: z.int().nonnegative().nullable(),
-  appended: z.literal(true).optional(),
+  callsObserved: z
+    .int()
+    .nonnegative()
+    .nullable()
+    .describe(
+      `Null when the selected transcript is unavailable. The "${skillTranscriptSource}" receipt entry gives the reason.`
+    ),
+  appended: z
+    .literal(true)
+    .optional()
+    .describe(
+      "The transcript grew after the selected generation. Unmatched offers remain unknown."
+    ),
   reads: z.array(skillReadSchema),
   earlierReads: z.array(skillReadSchema).nullable(),
 });

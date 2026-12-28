@@ -601,9 +601,11 @@ if (import.meta.main) {
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
-  assert.equal(evidenceRows.length, 1);
+  assert.equal(evidenceRows.find(({ present }) => present === 1)?.sessionId, s);
+  const callRows = evidenceRows.filter(({ candidates }) => candidates.length > 0);
+  assert.equal(callRows.length, 1);
   const evidenceStates = Object.fromEntries(
-    evidenceRows[0].candidates.map(
+    callRows[0].candidates.map(
       ([
         id,
         _at,
@@ -688,7 +690,12 @@ if (import.meta.main) {
     [skillPriorCallsQuery, "before", 1],
     [skillCallsQuery, "left-boundary", 0],
   ] as const) {
-    const result: { candidates: [string, ...unknown[]][]; appended: number }[] = readClickHouse(
+    const result: {
+      sessionId: string;
+      candidates: [string, ...unknown[]][];
+      appended: number;
+      present: number;
+    }[] = readClickHouse(
       tq,
       fixtureQuery(
         query,
@@ -705,8 +712,10 @@ if (import.meta.main) {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    assert.equal(result.length, 1);
-    const [row] = result;
+    assert.equal(result.find(({ present }) => present === 1)?.sessionId, s);
+    const reads = result.filter(({ candidates }) => candidates.length > 0);
+    assert.equal(reads.length, 1);
+    const [row] = reads;
     assert(row);
     assert.deepEqual(
       row.candidates.map(([id]) => id),

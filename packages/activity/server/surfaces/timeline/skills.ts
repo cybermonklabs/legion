@@ -127,6 +127,48 @@ async function* readSkillRows<T>(
 }
 
 const sessionScope = "host = {host:String} AND session_id = {session:String}";
+const visibleSession = latestVisibleSessions(["started_at"], sessionScope, onHost);
+const transcriptPresent = `(SELECT count() FROM (${visibleSession})) > 0`;
+const committedLoads = `SELECT batch FROM transcripts.loads FINAL WHERE ${onHost} AND loaded_at < ${observed}`;
+const transcriptChanges = `
+  SELECT session_id FROM transcripts.resets FINAL
+  WHERE ${sessionScope} AND ifNull(scope, '') != 'usage' AND batch NOT IN (SELECT batch FROM committed)
+  UNION DISTINCT
+  SELECT session_id FROM events.session_invalidations
+  WHERE ${sessionScope} AND at >= ${observed}`;
+const skillTranscriptQuery = `WITH committed AS (${committedLoads})
+SELECT toUInt8(${transcriptPresent}) AS present,
+  toUInt8((SELECT count() FROM (${transcriptChanges})) > 0) AS changed`;
+
+const transcriptChanged = "This transcript was reset or invalidated after the selected generation.";
+const transcriptMissing =
+  "The store has no retained transcript for this session at the selected generation.";
+
+/** Verify the selected session independently of issue links and call or offer records. */
+export async function readSkillTranscript(
+  store: StoreReader,
+  cut: Pick<SkillSelection, "host" | "session" | "observedAt">,
+  signal: AbortSignal
+) {
+  const { host, session, observedAt } = cut;
+  const [row] = await Array.fromAsync(
+    readSkillRows(
+      store,
+      skillTranscriptQuery,
+      { host, session, observedAt },
+      transcriptRow.parse,
+      signal,
+      "session transcript"
+    )
+  );
+  if (!row) throw new Error("Missing session transcript lookup result");
+  return { present: row.present === 1, changed: row.changed === 1 };
+}
+
+export function skillTranscriptIssue({ present, changed }: { present: boolean; changed: boolean }) {
+  return changed ? transcriptChanged : present ? null : transcriptMissing;
+}
+
 type SkillPeriod = "all" | "window" | "before";
 
 function skillEvidenceQuery(period: SkillPeriod) {
@@ -136,10 +178,8 @@ function skillEvidenceQuery(period: SkillPeriod) {
     : `${period === "window" ? `started_at >= ${lower} AND ` : ""}started_at < ${upper}`;
   const callScope = `${sessionScope} AND ${timeScope}`;
   const receiptScope = period === "window" ? `AND (m.ts IS NULL OR m.ts >= ${lower})` : "";
-  // Both periods resolve revisions and result lines with exactly the same rules.
   return `WITH
-  loads AS (SELECT batch, loaded_at FROM transcripts.loads FINAL WHERE host = {host:String}),
-  committed AS (SELECT batch FROM loads WHERE loaded_at < ${observed}),
+  committed AS (${committedLoads}),
   file_resets AS (
     SELECT host, session_id, raw_file, max(batch) AS reset_batch
     FROM transcripts.resets FINAL
@@ -222,14 +262,14 @@ function skillEvidenceQuery(period: SkillPeriod) {
 SELECT if(empty(counts.session_id), reads.session_id, counts.session_id) AS sessionId,
   greatest(counts.callsObserved, length(${period === "all" ? `arrayFilter(c -> c.2 >= {from:Int64}, reads.candidates)` : "reads.candidates"})) AS callsObserved,
   reads.candidates AS candidates, toUInt8(0) AS changed,
-  CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended
+  CAST(NULL AS Nullable(String)) AS payload, counts.appended AS appended, toUInt8(0) AS present
 FROM call_counts AS counts FULL JOIN read_candidates AS reads ON counts.session_id = reads.session_id
 ${
   beforeWindow
     ? ""
     : `
 UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0)
+SELECT session_id, toUInt64(0), [], toUInt8(0), toNullable(payload), toUInt8(0), toUInt8(0)
 FROM transcripts.system_prompts AS p FINAL
 LEFT ANY JOIN file_resets USING (host, session_id, raw_file)
 WHERE p.host = {host:String} AND p.session_id = {session:String} AND p.ts < ${upper}
@@ -239,15 +279,11 @@ GROUP BY session_id, payload
 `
 }
 UNION ALL
-SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0)
-FROM (
-  SELECT session_id FROM transcripts.resets FINAL
-    WHERE host = {host:String} AND session_id = {session:String}
-      AND ifNull(scope, '') != 'usage' AND batch NOT IN (SELECT batch FROM committed)
-  UNION DISTINCT
-  SELECT session_id FROM events.session_invalidations
-    WHERE host = {host:String} AND session_id = {session:String} AND at >= ${observed}
-)`;
+SELECT session_id, toUInt64(0), [], toUInt8(1), NULL, toUInt8(0), toUInt8(0)
+FROM (${transcriptChanges})
+UNION ALL
+SELECT {session:String}, toUInt64(0), [], toUInt8(0), NULL, toUInt8(0), toUInt8(1)
+WHERE ${transcriptPresent}`;
 }
 
 export const skillCallsQuery = skillEvidenceQuery("window");
@@ -264,6 +300,8 @@ const int = z
       .transform(Number),
   ])
   .pipe(z.int());
+const flag = z.union([z.literal(0), z.literal(1)]);
+const transcriptRow = z.object({ present: flag, changed: flag });
 const subagentRow = z.object({ sessionId: z.string().min(1), role: text, total: int });
 const callGroup = z.object({
   sessionId: z.string(),
@@ -285,9 +323,10 @@ const callGroup = z.object({
       z.string().optional(),
     ])
   ),
-  changed: z.union([z.literal(0), z.literal(1)]),
+  changed: flag,
   payload: text,
-  appended: z.union([z.literal(0), z.literal(1)]).optional(),
+  appended: flag.optional(),
+  present: flag,
 });
 
 type SkillSelection = {
@@ -300,7 +339,7 @@ type SkillSelection = {
   selectedRole?: string | null;
 };
 
-type SkillSections = Pick<SessionSkills, "sessions">;
+type SkillSections = Pick<SessionSkills, "sessions"> & { transcriptIssue?: string };
 
 /** Keep each read in the host-qualified session that made it. */
 export async function readSessionSkills(
@@ -318,6 +357,7 @@ export async function readSessionSkills(
   let offered: Set<string> | null = null;
   let changed = false;
   let appended = false;
+  let present = false;
   for await (const group of readSkillRows(
     store,
     period === "all"
@@ -331,6 +371,10 @@ export async function readSessionSkills(
     period === "before" ? "earlier calls" : "calls and offers"
   )) {
     if (group.sessionId !== cut.session) throw new Error("Unexpected session in skill evidence");
+    if (group.present) {
+      present = true;
+      continue;
+    }
     if (group.appended) appended = true;
     if (group.appended && group.callsObserved === 0 && group.candidates.length === 0) continue;
     if (group.changed) {
@@ -397,7 +441,9 @@ export async function readSessionSkills(
       earlierReads: period === "all" ? [...earlier.values()] : null,
     };
   }
+  const transcriptIssue = skillTranscriptIssue({ present, changed });
   return {
+    ...(transcriptIssue ? { transcriptIssue } : {}),
     sessions: [
       {
         sessionId: cut.session,
@@ -409,7 +455,9 @@ export async function readSessionSkills(
           ? { callsObserved: null, reads: [], earlierReads: null, offered: null }
           : {
               ...calls,
-              offered: offered ? [...offered].sort() : null,
+              callsObserved: present ? calls.callsObserved : null,
+              earlierReads: present || calls.earlierReads?.length ? calls.earlierReads : null,
+              offered: present && offered ? [...offered].sort() : null,
               ...(appended ? { appended: true } : {}),
             }),
       },

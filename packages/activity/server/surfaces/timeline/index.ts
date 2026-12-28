@@ -3,6 +3,8 @@ import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/co
 import {
   sessionSkillsSchema,
   skillSubagentsSchema,
+  skillSubagentsUnknown,
+  skillTranscriptSource,
   workflowSkillSessionsSchema,
 } from "../../../shared/skills";
 import {
@@ -22,7 +24,13 @@ import { iso, type SelectionRead, staleGeneration, withSelection } from "../../s
 import { TranscriptObservationError } from "../../sources";
 import type { SurfaceDependencies } from "../../surface-modules";
 import { TimelineRead } from "./read";
-import { readSessionSkills, readSkillSubagents, readWorkflowSkillSessions } from "./skills";
+import {
+  readSessionSkills,
+  readSkillSubagents,
+  readSkillTranscript,
+  readWorkflowSkillSessions,
+  skillTranscriptIssue,
+} from "./skills";
 import { timelineSurface } from "./storage";
 
 export { migrations, refresh } from "./storage";
@@ -107,6 +115,11 @@ function skillsRoute(
     summary: subagents
       ? "List the selected session's subagents."
       : "Read skill evidence for one session.",
+    ...(subagents && {
+      failures: {
+        409: "The generation changed or the transcript-backed subagent list is unknown.",
+      },
+    }),
     parameters: [
       ...sessionParameters,
       { name: "parent", description: "The parent of a subagent opened from a Skills list." },
@@ -187,7 +200,11 @@ function skillsRoute(
           { ...cut, child: "", offset, limit },
           context.signal
         );
+        const transcriptIssue = isIssue
+          ? null
+          : skillTranscriptIssue(await readSkillTranscript(store, cut, context.signal));
         if (model.current()?.id !== receipt.generation) throw staleGeneration();
+        if (transcriptIssue) throw new HttpError(409, skillSubagentsUnknown, transcriptIssue);
         const total = rows[0]?.total ?? offset;
         return {
           receipt,
@@ -196,14 +213,23 @@ function skillsRoute(
           next: offset + rows.length < total ? offset + rows.length : null,
         };
       }
-      const result = await readSessionSkills(
+      const { transcriptIssue, sessions } = await readSessionSkills(
         store,
         { ...cut, selectedRole: child?.role ?? selectedRole ?? visit?.role ?? null },
         context.signal,
         period === "before" ? "before" : period === "window" ? "window" : "all"
       );
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
-      return { receipt, ...result };
+      if (transcriptIssue) {
+        receipt.coverage.push({
+          source: skillTranscriptSource,
+          host: target.host,
+          through: null,
+          state: "unknown",
+          detail: transcriptIssue,
+        });
+      }
+      return { receipt, sessions };
     },
   });
 }

@@ -1,11 +1,23 @@
 # Skill evidence in the Timeline
 
-The Skills tab reads evidence for the selected session and host.
-The subagent list shows direct children by role and session ID, with up to 20 per page.
-Opening a child reads that session's evidence.
-Child links come from the issue session map or, for experiments, the retained transcript metadata.
-An append preserves confirmed reads at the selected generation and leaves unmatched offers unknown. A later reset or invalidation leaves the affected transcript unknown.
-The Timeline's selected session supplies its worker role when available. An absent role stays unknown.
+The Skills tab reads evidence for the selected session and host at the Timeline generation's observation cutoff.
+For `GET /api/timeline/skills`, a retained transcript committed before that cutoff can have `callsObserved: 0` and no skill reads.
+When the store has no retained transcript at the cutoff, including when its replacement batch is still loading, `callsObserved` is `null`.
+The `skill transcript` entry in `receipt.coverage` gives the reason and names the host.
+The Timeline's issue links and host coverage can remain available while the session's own transcript is absent.
+A file reset whose batch has yet to commit at the cutoff makes the transcript unknown and clears its skill evidence.
+A transcript invalidation at or after the cutoff has the same effect.
+An append preserves confirmed reads from committed batches and leaves unmatched offers unknown.
+Committed reads that still survive can remain visible when the session row is unavailable.
+The call count and offer inventory remain unknown in that case.
+The Timeline's selected session supplies its worker role when available.
+An absent role stays unknown.
+
+`GET /api/timeline/skill-subagents` lists direct children by role and session ID, up to 20 per page.
+An issue-backed list uses the issue session map and remains readable when the selected transcript is unavailable.
+An experiment list uses retained transcript metadata.
+If the selected transcript is unavailable for that list, the route returns HTTP 409 with `skill_subagents_unknown` and a reason.
+Opening a child checks that child's own transcript evidence.
 
 The issue inspector's **Workflow skills** tab finds sessions named in the issue's workflow visits.
 It resolves hosts from committed transcripts and shows sessions missing from the issue session map.
@@ -75,7 +87,8 @@ A digest, a prose tag mention, malformed JSON or a missing, nested or malformed 
 The tab lists the union of observed offers in committed captures before the end of the selected window.
 The tab lists earlier reads separately and uses them with the in-window reads to check offers from the start of the session through the end of the window.
 Both checks exclude calls started at or after the end of the window and apply transcript resets and the selected generation's commit cutoff. An earlier attempt whose result arrived at or after the window end stays Unknown.
-The evidence request reads both periods together. If the store cannot complete that read, the tab requests the in-window reads and leaves unmatched offers unknown.
+The evidence request reads both periods together.
+If the store cannot complete that read, the tab requests the in-window reads and leaves unmatched offers unknown.
 The captured inventory shows which guides were listed, including when the list was empty.
 A guide absent from a captured inventory has no recorded offer.
 When a guide has no matching read, missing offer evidence or a missing successful comparison read leaves its read status unknown.
@@ -83,4 +96,4 @@ A failed or unknown read remains visible under its own state.
 If a multi-file shell command fails, the result for each guide stays unknown.
 A bare file name match keeps a qualified offer out of the Not observed list, because the file read may refer to that offer.
 
-Run `bun test server/skill-loads.test.ts server/skill-offers.test.ts web/src/surfaces/timeline/inspector.test.tsx` from `packages/activity` to check both corpora, the negative-evidence rule and the inventory display.
+From `packages/activity`, run `bun test server/surfaces/timeline/skills.test.ts web/src/surfaces/timeline/inspector.test.tsx` to check the routes and tab, and `bun test server/skill-loads.test.ts server/skill-offers.test.ts` to check the grammar.

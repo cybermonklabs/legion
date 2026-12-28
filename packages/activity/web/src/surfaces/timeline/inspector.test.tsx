@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Receipt, Selection } from "../../../../shared/contract";
 import type { SessionSkills, SkillRead } from "../../../../shared/skills";
@@ -50,7 +50,7 @@ const session: SessionRow = {
   sessionId: "session-1",
   title: "Fix the parser",
   startedAt: "2025-01-01T02:00:00.000Z",
-  endedAt: null,
+  endedAt: "2025-01-01T02:01:00.000Z",
   evidence: ["claim"],
   buckets: [0, 1],
   timeByState: null,
@@ -274,4 +274,162 @@ test("the Skills tab shows one session and opens a subagent separately", () => {
   ).toContain("unchecked-offer");
   fireEvent.click(page.getByRole("button", { name: "Back to parent session" }));
   expect(page.getByText("skill://comparison-guide")).toBeDefined();
+});
+
+test.each([
+  {
+    name: "committed and silent",
+    callsObserved: 0,
+    earlierReads: [] as SkillRead[],
+    coverage: [],
+  },
+  {
+    name: "missing",
+    callsObserved: null,
+    earlierReads: null,
+    coverage: [
+      {
+        source: "skill transcript",
+        host: session.host,
+        through: null,
+        state: "unknown" as const,
+        detail: "No retained transcript is available for host-a at the selected generation.",
+      },
+    ],
+  },
+  {
+    name: "invalidated",
+    callsObserved: null,
+    earlierReads: null,
+    coverage: [
+      {
+        source: "skill transcript",
+        host: session.host,
+        through: null,
+        state: "unknown" as const,
+        detail:
+          "An invalidation removed the transcript evidence for host-a after the selected generation.",
+      },
+    ],
+  },
+])(
+  "the Skills tab explains when the transcript is $name",
+  ({ callsObserved, earlierReads, coverage }) => {
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+    const { host, sessionId } = session;
+    const params = { issue: issue.key, host, session: sessionId, generation: receipt.generation };
+    client.setQueryData(["/api/timeline/skills", selection, params], {
+      receipt: { ...receipt, coverage: [...receipt.coverage, ...coverage] },
+      sessions: [
+        {
+          sessionId,
+          parentSession: null,
+          role: null,
+          workerRole: role.role,
+          depth: null,
+          callsObserved,
+          reads: [],
+          offered: callsObserved === 0 ? ["unread-offer"] : null,
+          earlierReads,
+        },
+      ],
+    } satisfies SessionSkills);
+    client.setQueryData(["/api/timeline/skill-subagents", selection, { ...params, offset: "0" }], {
+      receipt,
+      subagents: [],
+      total: 0,
+      next: null,
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <SkillsPanel
+          group={{ kind: "issue", key: issue.key }}
+          selection={selection}
+          receipt={receipt}
+          host={host}
+          session={sessionId}
+          reload={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    const page = within(document.body);
+    const reason = coverage[0]?.detail;
+    const evidence = page.getByText((_, node) => {
+      if (node?.tagName !== "P") return false;
+      const text = node.textContent ?? "";
+      return reason ? text.includes(reason) : /\bno\b.*\btool[ -]calls?\b/i.test(text);
+    });
+    expect(/\bunknown\b/i.test(evidence.textContent ?? "")).toBe(callsObserved === null);
+    expect(page.queryByText(/^Not observed/)).toBeNull();
+  }
+);
+
+test("the Skills tab explains an unavailable transcript-based subagent list", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
+  const { host, sessionId } = session;
+  const params = {
+    experimentId: experiment.key,
+    host,
+    session: sessionId,
+    generation: receipt.generation,
+  };
+  const read = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: RequestInfo | URL) => {
+        if (!String(url).startsWith("/api/timeline/skill-subagents?"))
+          throw new Error("Unexpected request");
+        return Response.json(
+          {
+            error: {
+              code: "skill_subagents_unknown",
+              message: "The selected transcript is unavailable for host-a.",
+            },
+          },
+          { status: 409 }
+        );
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  const trialSelection: Selection = {
+    ...selection,
+    scope: { kind: "experiments", ids: [experiment.key] },
+  };
+  client.setQueryData(["/api/timeline/skills", trialSelection, params], {
+    receipt: { ...receipt, scope: trialSelection.scope },
+    sessions: [
+      {
+        sessionId,
+        parentSession: null,
+        role: null,
+        workerRole: role.role,
+        depth: null,
+        callsObserved: 0,
+        reads: [],
+        offered: null,
+        earlierReads: [],
+      },
+    ],
+  } satisfies SessionSkills);
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <SkillsPanel
+          group={experiment}
+          selection={trialSelection}
+          receipt={receipt}
+          host={host}
+          session={sessionId}
+          reload={() => undefined}
+        />
+      </QueryClientProvider>
+    );
+    const page = within(document.body);
+    expect(
+      await page.findByText(/subagents unknown.*transcript is unavailable for host-a/i)
+    ).toBeDefined();
+    expect(page.queryByRole("heading", { name: /^Subagents \(/ })).toBeNull();
+  } finally {
+    read.mockRestore();
+  }
 });
