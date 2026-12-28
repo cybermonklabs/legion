@@ -1,6 +1,7 @@
 import { MessageType, readField, Y } from "@legion/proof-editor/sync-wire";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 
+const statelessDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const SYNC_MESSAGE = 0;
 export const SYNC_STEP_2 = 1;
 export const SYNC_UPDATE = 2;
@@ -76,7 +77,8 @@ export function documentFrame(
       return { ...frame, document, status: readVarUint(decoder), type };
     }
     if (type === MessageType.Stateless) {
-      return { ...frame, document, stateless: new TextDecoder().decode(readField(decoder)), type };
+      // Preserve the same leading bytes as the server's reserved-prefix check.
+      return { ...frame, document, stateless: statelessDecoder.decode(readField(decoder)), type };
     }
     if (type === MessageType.Auth) {
       const kind = readVarUint(decoder);

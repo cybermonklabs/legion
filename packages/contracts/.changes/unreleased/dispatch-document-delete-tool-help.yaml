@@ -1,0 +1,3 @@
+kind: Changed
+body: |-
+  The Dispatch delete and restore tool descriptions explain how the project flag controls written documents. The command line uses the same descriptions for help.

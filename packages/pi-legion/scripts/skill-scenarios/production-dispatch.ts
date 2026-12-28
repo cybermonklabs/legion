@@ -12,6 +12,12 @@ import type {
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline, type RequestCredential } from "@legion/envoy-client/bearer";
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
+import { resolveProjectDocument } from "@legion/envoy-client/dispatch-execute";
+import {
+  DispatchClient,
+  DispatchServiceError,
+  DispatchUnreachableError,
+} from "@legion/envoy-client/dispatch-http";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 import { messageFor } from "@legion/envoy-client/errors";
 
@@ -138,12 +144,26 @@ export class ProductionDispatch {
     return this.#get(["api", "v1", "artifacts", id, "text"]);
   }
 
-  projectArtifact(project: string, slug: string): Promise<Artifact> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug]);
-  }
-
-  projectArtifactText(project: string, slug: string): Promise<ArtifactText> {
-    return this.#get(["api", "v1", "projects", project, "artifacts", slug, "text"]);
+  async projectDocument(project: string, slug: string): Promise<Artifact> {
+    for (let attempt = 1; ; attempt++) {
+      // A slow read must not leave the next attempt with an expired client deadline.
+      const client = new DispatchClient(this.#base, this.#credential, this.#fetch as typeof fetch, {
+        deadlineMs: this.#timeoutMs,
+        retryNoRoute: false,
+        sleep: this.#sleep,
+      });
+      try {
+        return (await resolveProjectDocument(client, project, slug)).artifact;
+      } catch (error) {
+        const transient =
+          error instanceof DispatchServiceError
+            ? outage(error.status)
+            : error instanceof DispatchUnreachableError ||
+              (error instanceof DOMException && error.name === "TimeoutError");
+        if (!transient || attempt === READ_TRIES) throw error;
+        await this.#sleep(backoffMs(attempt));
+      }
+    }
   }
 
   async #list<T>(segments: readonly string[], query?: Record<string, string>): Promise<T[]> {

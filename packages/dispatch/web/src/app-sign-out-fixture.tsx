@@ -1,20 +1,24 @@
-import { spyOn } from "bun:test";
+import { expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
+import { requestPath } from "./__tests__/request-path";
 import { answerIssuePatches } from "./__tests__/send-answers";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { AuthGate } from "./app";
+import type { DurableDeleteRecord } from "./features/artifacts/document-delete-kind";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { resetWriteStorage } from "./features/writes/write-storage";
+import { type ManagedDeletePress, plainWrite, writesOf } from "./features/writes/write-store";
 
 export function renderApp({
   at = "/",
   confirm = () => true,
-  logout = async () => ({ ok: true as const }),
+  logout,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   whoAmI,
 }: {
@@ -22,8 +26,8 @@ export function renderApp({
   confirm?: () => boolean;
   logout?: () => Promise<{ ok: true }>;
   queryClient?: QueryClient;
-  whoAmI: () => Promise<{ event_head: string; kind: "user"; login: string }>;
-}) {
+  whoAmI?: () => Promise<{ event_head: string; kind: "user"; login: string }>;
+} = {}) {
   const sockets = installFakeLiveSockets();
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
@@ -44,16 +48,19 @@ export function renderApp({
     return confirm();
   };
   const spies = [
-    spyOn(api, "whoAmI").mockImplementation(whoAmI),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
+  const identitySpy =
+    whoAmI === undefined ? undefined : spyOn(api, "whoAmI").mockImplementation(whoAmI);
   answerIssuePatches().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
   );
-  const logoutSpy = spyOn(api, "logout").mockImplementation(logout);
+  const logoutSpy = spyOn(api, "logout");
+  if (logout !== undefined) logoutSpy.mockImplementation(logout);
+  else if (whoAmI !== undefined) logoutSpy.mockResolvedValue({ ok: true });
   const view = render(
     <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
@@ -70,11 +77,196 @@ export function renderApp({
       liveSocketFor(queryClient).close();
       sockets.restore();
       for (const spy of spies) spy.mockRestore();
+      identitySpy?.mockRestore();
       logoutSpy.mockRestore();
       window.matchMedia = originalMatchMedia;
       window.confirm = originalConfirm;
     },
   };
+}
+
+interface RequestAtFetch {
+  method: string;
+  path: string;
+  headers: Headers;
+  cache: RequestCache | undefined;
+  saved: ReadonlyMap<string, string | null>;
+}
+
+export const deletePath = (id: string) => `/api/v1/artifacts/${id}`;
+export const deleteMode = () => Response.json({ document_delete: true, delete_count: 7 });
+export const earlierDeleteUncertain = () =>
+  Response.json(
+    { code: "TRANSACTION_OUTCOME_UNKNOWN", error: "The answer was lost." },
+    { status: 503 }
+  );
+
+export function identityAnswer(login: "alice" | "bob" | null | undefined): Response {
+  if (login === undefined) {
+    return Response.json({ error: "Identity is temporarily unavailable." }, { status: 503 });
+  }
+  if (login === null) {
+    return Response.json({ code: "NO_IDENTITY", error: "Sign in again." }, { status: 401 });
+  }
+  return Response.json({ event_head: "0", kind: "user", login });
+}
+
+export function observeDeleteFetch(
+  answer: (request: RequestAtFetch) => Response | Promise<Response> | undefined
+) {
+  const original = globalThis.fetch;
+  const requests: RequestAtFetch[] = [];
+  const intercept = (input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = input instanceof Request ? input : undefined;
+    const method = init?.method ?? raw?.method ?? "GET";
+    const request: RequestAtFetch = {
+      method,
+      path: requestPath(input, method),
+      headers: new Headers(init?.headers ?? raw?.headers),
+      cache: init?.cache ?? raw?.cache,
+      saved: new Map(
+        keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const)
+      ),
+    };
+    requests.push(request);
+    return Promise.resolve(answer(request) ?? original(input, init));
+  };
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(intercept, { preconnect: original.preconnect })
+  );
+  const deletes = () => requests.filter(({ method }) => method === "DELETE");
+  return {
+    requests,
+    deletes,
+    documentTraffic: () =>
+      requests.filter(({ method, path }) => method === "DELETE" || path.startsWith(deletePath(""))),
+    restore: () => fetch.mockRestore(),
+  };
+}
+
+export const deleteSlot = (key: string) => `dispatch.write:${key}`;
+export const deleteBytes = (key: string) => window.sessionStorage.getItem(deleteSlot(key));
+
+export function assertDeleteWire(request: RequestAtFetch, key: string, id: string, turn: number) {
+  expect(request.method).toBe("DELETE");
+  expect(request.path).toBe(deletePath(id));
+  expect(request.headers.get("Dispatch-Login")).toBe("alice");
+  expect(request.headers.get("Dispatch-Web-Capabilities")?.split(",")).toContain("document-delete");
+  expect(request.headers.has("Idempotency-Key")).toBe(false);
+  expect(JSON.parse(request.saved.get(deleteSlot(key)) ?? "null")).toMatchObject({
+    phase: "S",
+    login: "alice",
+    key,
+    id,
+    turn,
+    approval: { recoverable: true, deleteCount: 7 },
+  });
+}
+
+export function assertSingleDelete(traffic: readonly RequestAtFetch[], key: string, id: string) {
+  expect(traffic.map(({ method, path }) => [method, path])).toEqual([
+    ["GET", `${deletePath(id)}/text`],
+    ["DELETE", deletePath(id)],
+  ]);
+  const [read, attempt] = traffic;
+  expect(read?.cache).toBe("no-store");
+  if (attempt === undefined) throw new Error("No DELETE reached fetch.");
+  assertDeleteWire(attempt, key, id, 1);
+}
+
+export function confirmDelete(queryClient: QueryClient, id: string, label: string) {
+  const writes = writesOf(queryClient);
+  const result: { press?: ManagedDeletePress } = {};
+  act(() => {
+    result.press = writes.confirmDocumentDelete({
+      id,
+      label,
+      approval: { recoverable: true, deleteCount: 7 },
+    });
+  });
+  const press = result.press;
+  const key = writes.rows().find((row) => row.id === press?.id)?.key;
+  if (press === undefined || key === undefined) throw new Error(`No saved Delete for ${id}`);
+  return { ...press, key, raw: () => deleteBytes(key) };
+}
+
+export function pendingDeleteRow(id: number) {
+  return (
+    screen
+      .queryByRole("region", { name: "Pending changes" })
+      ?.querySelector<HTMLElement>(`[data-pending-write="${id}"]`) ?? null
+  );
+}
+
+interface SavedDeleteFixture {
+  key: string;
+  label: string;
+  raw: string;
+}
+
+export function seedRefusedDelete(login: "alice" | "bob"): SavedDeleteFixture {
+  const key = `${login}-saved-delete`;
+  const label = `Delete ${login}'s saved notes`;
+  const raw = JSON.stringify({
+    key,
+    label,
+    login,
+    id: `${login}-saved-notes`,
+    kind: "document-delete",
+    version: 2,
+    approval: { recoverable: false, deleteCount: 4 },
+    phase: "R",
+    revision: 3,
+    turn: 1,
+    wireRevision: 1,
+    attempts: 1,
+    priorPossible: false,
+    owner: undefined,
+    revoked: undefined,
+    replaces: undefined,
+    outcome: {
+      kind: "api",
+      code: "ARTIFACT_NOT_UNTOUCHED",
+      status: 409,
+      message: "Notes are pinned.",
+    },
+    pressedAt: Date.now(),
+  } satisfies DurableDeleteRecord);
+  window.sessionStorage.setItem(deleteSlot(key), raw);
+  return { key, label, raw };
+}
+
+export async function expectSavedDeleteVisible(client: QueryClient, saved: SavedDeleteFixture) {
+  await waitFor(() => {
+    const row = writesOf(client)
+      .rows()
+      .find(({ key }) => key === saved.key);
+    if (row === undefined) throw new Error(`No row for ${saved.key}`);
+    expect(pendingDeleteRow(row.id)).toHaveTextContent(saved.label);
+  });
+  expect(deleteBytes(saved.key)).toBe(saved.raw);
+}
+
+export async function expectBobOnFreshLoad(bob: SavedDeleteFixture) {
+  const kept = keptWrites().flatMap((name) => {
+    const bytes = window.sessionStorage.getItem(name);
+    return bytes === null ? [] : ([[name, bytes]] as const);
+  });
+  expect(kept).toContainEqual([deleteSlot(bob.key), bob.raw]);
+  resetWriteStorage();
+  for (const [name, bytes] of kept) window.sessionStorage.setItem(name, bytes);
+  const app = renderApp();
+  try {
+    await screen.findByRole("link", { name: /^bob$/u });
+    await expectSavedDeleteVisible(app.queryClient, bob);
+    expect(
+      writesOf(app.queryClient)
+        .rows()
+        .map(({ key }) => key)
+    ).toEqual([bob.key]);
+  } finally {
+    app.teardown();
+  }
 }
 
 export function aliceWrite(
