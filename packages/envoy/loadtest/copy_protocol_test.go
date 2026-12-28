@@ -925,7 +925,7 @@ func copyMarkerRows(t *testing.T, ctx context.Context, pool *store.Pool, marker 
 // at multiple 2 each table that stores those texts holds the marker; after it no row of any table
 // holds it, as text or as bytes, and the session's own graph rows and the public mention, which no
 // private project owns, keep their actor byte for byte outside its origin and each member of its
-// origin at its length.
+// origin at its length, the mention's replica naming the replica's session in the source's place.
 //
 //nolint:paralleltest // The broker verifier uses http.DefaultTransport.
 func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
@@ -989,7 +989,7 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 			union all
 			select 'item_person_mentions ' || comment_id, (writer - 'origin')::text,
 				coalesce((select jsonb_object_agg(o.key, octet_length(o.value #>> '{}')) from jsonb_each(writer -> 'origin') o), '{}')::text
-			from item_person_mentions where comment_id is not null and writer ->> 'id' = $1`, actor.ID)
+			from item_person_mentions where comment_id is not null and writer ->> 'id' in ($1, $1 || '-r1')`, actor.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1048,12 +1048,15 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 		}
 	}
 	if len(mentionsAfter) != 2 {
-		t.Errorf("the copy holds %d mentions whose writer is the session, want the source's and its replica's", len(mentionsAfter))
+		t.Errorf("the copy holds %d mentions whose writer is the session or its replica, want the source's and its replica's", len(mentionsAfter))
 	}
-	for _, held := range mentionsAfter {
-		if held != mentionBefore {
-			t.Errorf("a mention of the copy, source or replica, has the writer\n%s\nwant the source's before the copy\n%s", held, mentionBefore)
-		}
+	replicaMention := strings.ReplaceAll(mentionBefore, fmt.Sprintf("%q", actor.ID), fmt.Sprintf("%q", actor.ID+"-r1"))
+	want := []string{mentionBefore, replicaMention}
+	slices.Sort(want)
+	slices.Sort(mentionsAfter)
+	if !slices.Equal(mentionsAfter, want) {
+		t.Errorf("the copy's mentions whose writer is the session or its replica have the writers\n%s\nwant the source's before the copy and that writer naming %s-r1\n%s",
+			strings.Join(mentionsAfter, "\n"), actor.ID, strings.Join(want, "\n"))
 	}
 	var scrub, shift float64
 	if err := database.Pool.QueryRow(ctx, `select

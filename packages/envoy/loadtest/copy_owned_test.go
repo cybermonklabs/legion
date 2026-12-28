@@ -248,7 +248,7 @@ func (s *ownedSchema) keptOwnedTables() []string {
 
 func holdsNoProjectText(rule copyTableRule) map[string]bool {
 	out := map[string]bool{}
-	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+	for _, list := range [][]string{rule.MetaTextCols, rule.KeyCols, rule.IDCols, rule.ActorCols, rule.TopicCols, rule.TargetCols, rule.UUIDCols, rule.RepoCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
 		for _, c := range list {
 			if c != "" {
 				out[c] = true
@@ -263,7 +263,7 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 	for _, table := range s.keptOwnedTables() {
 		rule := copyRules[table]
 		plain := holdsNoProjectText(rule)
-		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, slices.Sorted(maps.Keys(rule.KeptCols)), rule.KeyCols, rule.IDCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
+		for _, list := range [][]string{rule.TextCols, rule.MetaTextCols, slices.Sorted(maps.Keys(rule.KeptCols)), rule.KeyCols, rule.IDCols, rule.ActorCols, rule.TopicCols, rule.TargetCols, rule.UUIDCols, rule.RepoCols, rule.PKCols, {rule.ProjectKeyCol, rule.IssueKeyCol}} {
 			for _, c := range list {
 				if c != "" && s.column(table, c) == nil {
 					t.Errorf("the copy rule of %s names %q, which is no column of it", table, c)
@@ -274,7 +274,7 @@ func censusOfPrivateText(t *testing.T, s *ownedSchema) {
 			if _, kept := rule.KeptCols[c.Name]; kept || !isTextBearingType(c.DataType, c.UDTName) || plain[c.Name] || slices.Contains(rule.TextCols, c.Name) {
 				continue
 			}
-			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or KeptCols, so the copy keeps only a value of its fixed set, or as holding no project prose (MetaTextCols, KeyCols, IDCols, UUIDCols, RepoCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
+			t.Errorf("%s holds a project's rows, and its column %s (%s) can hold a private project's text: name it in the copy rule's TextCols, so the copy replaces it, or KeptCols, so the copy keeps only a value of its fixed set, or as holding no project prose (MetaTextCols, KeyCols, IDCols, ActorCols, TopicCols, TargetCols, UUIDCols, RepoCols, ProjectKeyCol, IssueKeyCol)", table, c.Name, c.UDTName)
 		}
 		if len(rule.TextCols) > 0 {
 			if _, err := scrubWhereClause(rule); err != nil {

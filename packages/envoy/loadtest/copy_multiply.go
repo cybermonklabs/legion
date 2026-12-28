@@ -17,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -427,12 +429,6 @@ create function loadtest_copy.vec(vector, integer) returns vector language sql i
 			from unnest($1::real[]) with ordinality u(x, o))
 		select array_agg((y / (select sqrt(sum(y * y)) from n))::real order by o)::vector from n) end
 $f$;
-create function loadtest_copy.ses(text, integer) returns text language sql immutable as $f$
-	select case when $1 is null or $1 = '' then $1 else $1 || '-r' || $2 end
-$f$;
-create function loadtest_copy.sesa(text[], integer) returns text[] language sql immutable as $f$
-	select case when $1 is null then null else array(select loadtest_copy.ses(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
-$f$;
 create function loadtest_copy.ids(s text, rr integer) returns text language plpgsql stable as $f$
 declare
 	o text := s;
@@ -475,21 +471,6 @@ create function loadtest_copy.idsa(text[], integer) returns text[] language sql 
 $f$;
 create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
 	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
-$f$;
-create function loadtest_copy.sesj(p jsonb, r integer) returns jsonb language plpgsql immutable as $f$
-begin
-	case jsonb_typeof(p)
-	when 'object' then
-		return (select coalesce(jsonb_object_agg(k.key, case
-			when k.key = 'session' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.ses(k.value #>> '{}', r))
-			else loadtest_copy.sesj(k.value, r) end), '{}'::jsonb) from jsonb_each(p) k);
-	when 'array' then
-		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r) order by a.o), '[]'::jsonb)
-			from jsonb_array_elements(p) with ordinality a(value, o));
-	else
-		return p;
-	end case;
-end
 $f$;
 create function loadtest_copy.origin(o jsonb) returns jsonb language sql immutable as $f$
 	select coalesce(jsonb_object_agg(k.key, case when jsonb_typeof(k.value) = 'string'
@@ -537,6 +518,81 @@ end
 $f$;
 create function loadtest_copy.evp(jsonb, integer) returns jsonb language sql stable as $f$
 	select case when $1::text ~ '"(` + strings.Join(copyPayloadEventIDKeys, "|") + `)": ' then loadtest_copy.evp_walk($1, $2, false) else $1 end
+$f$;`
+}
+
+func copySessionFunctionsSQL() string {
+	daemon := store.QuoteLiteral(contracts.LegionDaemonSessionPrefix)
+	agent := store.QuoteLiteral(contracts.AgentTopicPrefix)
+	project := store.QuoteLiteral(contracts.ProjectKeyPattern)
+	rest := "substr($1, length(" + agent + ") + 1)"
+	sessionKind := store.QuoteLiteral(graphstore.KindSession)
+	sessionPage := store.QuoteLiteral(graphstore.SessionPageID(""))
+	return `
+create function loadtest_copy.ses(text, integer) returns text language sql immutable as $f$
+	select case when $1 is null or $1 = '' then $1
+		when starts_with($1, ` + daemon + `) and substr($1, length(` + daemon + `) + 1) ~ ` + project + ` then $1
+		else $1 || '-r' || $2 end
+$f$;
+create function loadtest_copy.sesa(text[], integer) returns text[] language sql immutable as $f$
+	select case when $1 is null then null else array(select loadtest_copy.ses(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
+create function loadtest_copy.sesj(p jsonb, r integer) returns jsonb language plpgsql immutable as $f$
+begin
+	case jsonb_typeof(p)
+	when 'object' then
+		return (select coalesce(jsonb_object_agg(k.key, case
+			when k.key = 'session' and jsonb_typeof(k.value) = 'string' then to_jsonb(loadtest_copy.ses(k.value #>> '{}', r))
+			else loadtest_copy.sesj(k.value, r) end), '{}'::jsonb) from jsonb_each(p) k);
+	when 'array' then
+		return (select coalesce(jsonb_agg(loadtest_copy.sesj(a.value, r) order by a.o), '[]'::jsonb)
+			from jsonb_array_elements(p) with ordinality a(value, o));
+	else
+		return p;
+	end case;
+end
+$f$;
+create function loadtest_copy.actorobj(a jsonb, r integer) returns jsonb language sql immutable as $f$
+	select a
+		|| case when a->>'kind' = 'session' and jsonb_typeof(a->'id') = 'string'
+			then jsonb_build_object('id', loadtest_copy.ses(a->>'id', r)) else '{}'::jsonb end
+		|| case when jsonb_typeof(a->'act'->'session') = 'string'
+			then jsonb_build_object('act', (a->'act') || jsonb_build_object('session', loadtest_copy.ses(a->'act'->>'session', r))) else '{}'::jsonb end
+$f$;
+create function loadtest_copy.actor(a jsonb, r integer) returns jsonb language sql immutable as $f$
+	select case jsonb_typeof(a)
+		when 'object' then loadtest_copy.actorobj(a, r)
+		when 'array' then (select coalesce(jsonb_agg(case when jsonb_typeof(x.value) = 'object' then loadtest_copy.actorobj(x.value, r) else x.value end order by x.o), '[]'::jsonb)
+			from jsonb_array_elements(a) with ordinality x(value, o))
+		else a end
+$f$;
+create function loadtest_copy.topic(text, integer) returns text language sql immutable as $f$
+	select case
+		when not starts_with($1, ` + agent + `) then $1
+		when strpos(` + rest + `, '.') = 0 then ` + agent + ` || loadtest_copy.ses(` + rest + `, $2)
+		when ` + rest + ` ~ '^[^.]+\.[^.*>]+$' and (split_part(` + rest + `, '.', 1) ~ ` + project + ` or split_part(` + rest + `, '.', 1) = ` + store.QuoteLiteral(contracts.NoProject) + `)
+			then ` + agent + ` || split_part(` + rest + `, '.', 1) || '.' || loadtest_copy.ses(split_part(` + rest + `, '.', 2), $2)
+		else $1 end
+$f$;
+create function loadtest_copy.topica(text[], integer) returns text[] language sql immutable as $f$
+	select case when $1 is null then null else array(select loadtest_copy.topic(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
+create function loadtest_copy.topicj(jsonb, integer) returns jsonb language sql immutable as $f$
+	select case when jsonb_typeof($1) = 'object'
+		then (select coalesce(jsonb_object_agg(loadtest_copy.topic(k.key, $2), k.value), '{}'::jsonb) from jsonb_each($1) k)
+		else $1 end
+$f$;
+create function loadtest_copy.target(text, integer) returns text language sql stable as $f$
+	select case when starts_with($1, 'session:') then 'session:' || loadtest_copy.ses(substr($1, 9), $2) else loadtest_copy.ids($1, $2) end
+$f$;
+create function loadtest_copy.targeta(text[], integer) returns text[] language sql stable as $f$
+	select case when $1 is null then null else array(select loadtest_copy.target(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
+create function loadtest_copy.node(text, text, integer) returns text language sql stable as $f$
+	select case when $1 = ` + sessionKind + ` then loadtest_copy.ses($2, $3)
+		when $1 = ` + store.QuoteLiteral(graphstore.KindPage) + ` and starts_with($2, ` + sessionPage + `)
+			then ` + sessionPage + ` || loadtest_copy.ses(substr($2, length(` + sessionPage + `) + 1), $3)
+		else loadtest_copy.ids($2, $3) end
 $f$;`
 }
 
@@ -789,6 +845,9 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 		if _, err := tx.Exec(ctx, copyEventPayloadFunctionsSQL()); err != nil {
 			return fmt.Errorf("copy functions over events' payloads: %w", err)
 		}
+		if _, err := tx.Exec(ctx, copySessionFunctionsSQL()); err != nil {
+			return fmt.Errorf("copy functions over sessions: %w", err)
+		}
 		return nil
 	})
 	return err
@@ -1011,6 +1070,10 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
 			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+	case table == "graph_nodes" && c.Name == "id":
+		return "loadtest_copy.node(t.kind, t.id, $1)", true
+	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
+		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(rule.VectorCols) {
@@ -1051,6 +1114,24 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 			return fmt.Sprintf("loadtest_copy.ids(%s, $1)", col), true
 		case c.UDT == "uuid":
 			return fmt.Sprintf("loadtest_copy.uid(%s, $1)", col), true
+		}
+	case in(rule.ActorCols):
+		return fmt.Sprintf("loadtest_copy.actor(%s, $1)", col), true
+	case in(rule.TopicCols):
+		switch {
+		case c.UDT == "_text":
+			return fmt.Sprintf("loadtest_copy.topica(%s, $1)", col), true
+		case c.UDT == "jsonb":
+			return fmt.Sprintf("loadtest_copy.topicj(%s, $1)", col), true
+		case textual:
+			return fmt.Sprintf("loadtest_copy.topic(%s, $1)", col), true
+		}
+	case in(rule.TargetCols):
+		switch {
+		case c.UDT == "_text":
+			return fmt.Sprintf("loadtest_copy.targeta(%s, $1)", col), true
+		case textual:
+			return fmt.Sprintf("loadtest_copy.target(%s, $1)", col), true
 		}
 	case in(rule.TextCols) && c.UDT == "jsonb":
 		return fmt.Sprintf("loadtest_copy.idsj(%s, $1)", col), true
@@ -1131,7 +1212,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 	var sets []string
 	for _, col := range cols {
 		name := strings.Trim(col, `"`)
-		if !slices.Contains(meta.PK, name) {
+		if !slices.Contains(meta.PK, name) && !slices.Contains(rule.ActorCols, name) && !slices.Contains(rule.TopicCols, name) && !slices.Contains(rule.TargetCols, name) {
 			sets = append(sets, fmt.Sprintf("%s = excluded.%s", col, col))
 		}
 	}
