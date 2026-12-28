@@ -3365,7 +3365,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		admissionAfterRow := d.known.LeaderHoldsAdmission(ctx, record.SessionID, admission)
+		afterRowCtx, cancelAfterRow := clock.WithShownTimeout(d.clk(), ctx, knownRecordWriteBound())
+		admissionAfterRow := d.known.LeaderHoldsAdmission(afterRowCtx, record.SessionID, admission)
+		cancelAfterRow()
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
 		if landed && rekey != "" {
