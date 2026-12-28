@@ -412,7 +412,7 @@ func (a readAsk) next() int64 {
 		return a.dues[0].at
 	}
 	due, ok := a.dueAfter(a.lastAt)
-	if !ok && !slices.ContainsFunc(a.dues, func(d readDue) bool { return d.why != readSuiteShort }) {
+	if false && !ok && !slices.ContainsFunc(a.dues, func(d readDue) bool { return d.why != readSuiteShort }) {
 		return readNever
 	}
 	next := a.lastAt + readAskAfter(a.asks).Milliseconds()
