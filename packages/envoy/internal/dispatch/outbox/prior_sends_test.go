@@ -124,7 +124,7 @@ func (s *laneScene) stopWithItsBatchUnanswered(t *testing.T) []model.Event {
 	written := s.append(t, 20, 0, 0, 0)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	run := s.scanUntil(ctx)
+	run := s.scanUntil(ctx, unfenced{})
 	testwait.Receive(t, "the lane's 40 sends stored with the commit's answer withheld", held.Held())
 	stop()
 	testwait.Receive(t, "the stopped holder's scan to return", run.done)

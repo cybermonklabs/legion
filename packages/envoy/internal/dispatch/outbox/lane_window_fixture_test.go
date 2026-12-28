@@ -265,13 +265,13 @@ type laneScan struct {
 // rest before the test reads the stream.
 func (s *laneScene) scan(t *testing.T) *laneScan {
 	t.Helper()
-	return s.scanUntil(t.Context())
+	return s.scanUntil(t.Context(), unfenced{})
 }
 
-func (s *laneScene) scanUntil(ctx context.Context) *laneScan {
+func (s *laneScene) scanUntil(ctx context.Context, hold fence) *laneScan {
 	run := &laneScan{done: make(chan struct{})}
 	go func() {
-		run.end = s.outbox.scan(ctx, unfenced{})
+		run.end = s.outbox.scan(ctx, hold)
 		close(run.done)
 	}()
 	return run
