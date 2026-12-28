@@ -17,12 +17,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claudelaunch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 const claudeSession = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"

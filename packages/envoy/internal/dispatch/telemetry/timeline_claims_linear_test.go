@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
 const claimsLinearFormer = "20261224013000_issue_lives_starting_state.up.sql"

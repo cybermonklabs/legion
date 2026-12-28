@@ -7,7 +7,7 @@ go_library(
         "close.go",
         "records.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/prclose",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/prclose",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/asof",

@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
 
 var (

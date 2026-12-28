@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/texttrees"
 )
 
 func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {

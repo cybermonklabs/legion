@@ -18,14 +18,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 const (

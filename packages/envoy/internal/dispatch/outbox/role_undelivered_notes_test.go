@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/identity"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 func (r *roleRig) withIssueMessages(t *testing.T, deps Deps) Deps {

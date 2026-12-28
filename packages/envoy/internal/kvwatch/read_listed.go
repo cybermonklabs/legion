@@ -6,7 +6,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // ReadListed reads a key that a listing of kv's bucket named (bus.KeyValue.StoredKeys) from the

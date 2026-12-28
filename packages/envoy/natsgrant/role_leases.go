@@ -3,7 +3,7 @@ package natsgrant
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // RoleLeaseKeys are the three keys of the role service's lease bucket that only the held operator

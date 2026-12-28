@@ -3,8 +3,8 @@ package api_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/apptest"
 )
 
 func composed(t *testing.T, options ...apptest.Option) []api.Route {

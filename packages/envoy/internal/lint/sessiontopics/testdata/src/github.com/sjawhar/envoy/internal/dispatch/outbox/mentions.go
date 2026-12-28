@@ -1,6 +1,6 @@
 package outbox
 
-import wire "github.com/sjawhar/envoy/internal/contracts"
+import wire "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 
 func routeTopic(parsed struct{ ID string }) string {
 	_ = wire.LegacyAgentSubject(parsed.ID)

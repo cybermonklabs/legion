@@ -8,7 +8,7 @@ go_library(
         "select.go",
         "trace.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/quality/internal/run",
+    importpath = "github.com/cybermonklabs/legion/tools/quality/internal/run",
     visibility = ["//tools/quality:__subpackages__"],
     deps = [
         "//tools/quality/internal/census",

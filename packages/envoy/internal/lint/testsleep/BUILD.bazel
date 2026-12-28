@@ -10,7 +10,7 @@ go_library(
         "scope.go",
         "testsleep.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/testsleep",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/testsleep",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

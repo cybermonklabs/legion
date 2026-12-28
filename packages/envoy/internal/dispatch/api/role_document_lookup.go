@@ -1,9 +1,9 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
 )
 
 // roleDocumentFrom follows the columns of a select that finds, at the present, the document that

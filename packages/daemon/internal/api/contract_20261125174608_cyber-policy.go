@@ -1,6 +1,6 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/supervise"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 
 // 20261125174608 cyber-policy: a claim OpenAI refused for cyber policy fails under a word of its
 // own, and the report of a turn that ran no prompt of the daemon's says when the refusal was that

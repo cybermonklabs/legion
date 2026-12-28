@@ -17,8 +17,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/testwait"
-	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
+	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 )
 
 var (

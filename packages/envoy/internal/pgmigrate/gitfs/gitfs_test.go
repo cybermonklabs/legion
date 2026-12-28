@@ -9,7 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/fixtureenv"
+	"github.com/cybermonklabs/legion/packages/envoy/fixtureenv"
 )
 
 const fileCount = 20

@@ -3,8 +3,8 @@ package natsgrant
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var flowControlForms = [...]string{

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubreads"
 )
 
 // AppCheckInterval is how often at most a repair pass compares the repositories projects default

@@ -16,9 +16,9 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/wire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken"
 )
 
 const CallTimeout = 5 * time.Second

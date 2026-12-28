@@ -3,7 +3,7 @@ package daemon
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 )
 
 const consumerNamesLine = "daemon: the durable consumers' naming"

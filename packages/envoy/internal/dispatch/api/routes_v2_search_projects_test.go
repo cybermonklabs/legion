@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
 )
 
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/infra/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/routes"
 )
 
 const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> [--role-lease-keys] [--context <kubeconfig context>] [--kubectl <path>]

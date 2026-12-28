@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser/paneusertest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/tmux"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
 
 //nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).

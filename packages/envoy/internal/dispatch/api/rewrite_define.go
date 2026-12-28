@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modelrun"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/reviewer"
 )
 
 const sideQuestionWait = 60 * time.Second

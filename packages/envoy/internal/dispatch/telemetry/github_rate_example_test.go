@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")

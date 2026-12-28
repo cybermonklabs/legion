@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof/dpopprooftest"
 )
 
 func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httptest.Server, *[]url.Values, *[]string) {

@@ -3,7 +3,7 @@ package id_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/id"
 )
 
 func TestNewIsThirtyTwoLowercaseHexCharacters(t *testing.T) {

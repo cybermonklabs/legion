@@ -20,8 +20,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/genbytealg"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 var countedStdPackages = []string{

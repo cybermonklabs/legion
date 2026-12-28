@@ -1,6 +1,6 @@
 package schemanodes
 
-import "github.com/sjawhar/envoy/internal/pglisten"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 
 // RegisterWake registers the schema channel on the shared listener.
 func RegisterWake(hub *pglisten.Hub) <-chan struct{} {

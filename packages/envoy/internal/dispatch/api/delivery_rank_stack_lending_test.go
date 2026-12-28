@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryrank"
 )
 
 func TestDeliveryRankOrderAnswersTheStackLendingTheCallerReads(t *testing.T) {

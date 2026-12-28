@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rank"
 )
 
 const (

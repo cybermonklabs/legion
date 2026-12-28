@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/lint/testsleep"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/testsleep"
 )
 
 const usage = "usage: sleeplist check -root <dir> [-base <commit>] [-moves <file>] | sleeplist prune -root <dir> | sleeplist census -root <dir>"

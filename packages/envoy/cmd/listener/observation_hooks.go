@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 )
 
 var startObservation = func(lookup func(string) (string, bool), _ *logging.Logger) error {

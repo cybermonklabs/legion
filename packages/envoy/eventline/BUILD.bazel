@@ -10,7 +10,7 @@ go_library(
         "lines.go",
         "stop.go",
     ],
-    importpath = "github.com/sjawhar/envoy/eventline",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/eventline",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",

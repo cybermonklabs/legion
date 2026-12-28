@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 )
 
 type CutProxy struct {

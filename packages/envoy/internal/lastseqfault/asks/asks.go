@@ -4,7 +4,7 @@
 // and what package lastseqfault judges each trial of Envoy's code against.
 package asks
 
-import "github.com/sjawhar/envoy/natsversion"
+import "github.com/cybermonklabs/legion/packages/envoy/natsversion"
 
 // An Ask is the record of the person's answer to a question on a patched server for harm Envoy's
 // code shows: the answer, AnswerDecline or AnswerPatch, and the kinds of harm the question names,

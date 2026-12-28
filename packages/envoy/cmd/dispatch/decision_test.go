@@ -15,17 +15,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/going/agentwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	dispatchapp "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/app"
+	dispatchroles "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/roles"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/peoplestore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 func decisionEnvironment(overrides map[string]string) map[string]string {

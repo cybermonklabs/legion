@@ -4,7 +4,7 @@ go_library(
     name = "unreadablekeysettest",
     srcs = ["unreadablekeysettest.go"],
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/api/unreadablekeysettest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/testcheckout"],
 )

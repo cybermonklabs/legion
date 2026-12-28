@@ -3,7 +3,7 @@ package tested
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/helper"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/helper"
 )
 
 func TestPurge(t *testing.T) { helper.PlantedCommentPurge("c") }

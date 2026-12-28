@@ -10,7 +10,7 @@ go_library(
         "report.go",
         "verify.go",
     ],
-    importpath = "github.com/sjawhar/envoy/loadtest/cmd/ci-webhook-replay",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/loadtest/cmd/ci-webhook-replay",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",

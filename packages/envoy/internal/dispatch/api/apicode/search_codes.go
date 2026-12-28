@@ -3,7 +3,7 @@ package apicode
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 var (

@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 // ErrNobodyListens is the server's answer to a RoleService request on a subject that no client

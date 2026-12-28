@@ -10,7 +10,7 @@ go_library(
         "moveback_sender.go",
         "stored_header_block.go",
     ],
-    importpath = "github.com/sjawhar/envoy/listenerwire",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/listenerwire",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/httpoutage",

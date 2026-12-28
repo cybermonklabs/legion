@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/xidwindowtest"
 )
 
 //nolint:paralleltest // it measures an xid window (xidwindowtest's XidTracer.Measure), which needs the process to itself: Measure sets the whole process's GOMAXPROCS and collector for the operation, and reads a sleep that another test's work beside it causes as the code's.

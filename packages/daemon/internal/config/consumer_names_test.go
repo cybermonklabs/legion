@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 )
 
 func TestTheConsumerNamingModeIsTheFilesConsumerNames(t *testing.T) {

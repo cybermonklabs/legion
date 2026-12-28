@@ -1,9 +1,9 @@
 package main
 
 import (
-	_ "github.com/sjawhar/envoy/internal/contracts"
-	_ "github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/other"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	_ "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/other"
 )
 
 func main() {

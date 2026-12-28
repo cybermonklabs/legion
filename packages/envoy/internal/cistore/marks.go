@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/cievidence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 const recordKeys = "*.*.*.*"

@@ -70,7 +70,7 @@ go_library(
         "version_texts.go",
         "visibility.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

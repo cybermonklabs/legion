@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 )
 
 // Every path that carries an approval records the carry: each writes, through writeCarriedReview,

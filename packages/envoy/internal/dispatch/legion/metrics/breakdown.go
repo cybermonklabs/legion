@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion"
 )
 
 // The per-issue Legion facts (dispatch://INFRA-2915): one issue's work hours shared out by phase,

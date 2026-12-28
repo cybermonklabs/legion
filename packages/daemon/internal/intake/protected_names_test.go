@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {

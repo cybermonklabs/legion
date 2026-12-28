@@ -6,7 +6,7 @@ go_library(
         "crafted.go",
         "spec.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "@com_github_reearth_ygo//crdt",

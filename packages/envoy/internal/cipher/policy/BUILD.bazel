@@ -22,7 +22,7 @@ go_library(
         "revision.go",
         "type.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/cipher/policy",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/cipher/policy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

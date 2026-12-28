@@ -10,7 +10,7 @@ go_library(
         "release.go",
         "source.go",
     ],
-    importpath = "github.com/sjawhar/envoy/infra/barrierread",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/infra/barrierread",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",

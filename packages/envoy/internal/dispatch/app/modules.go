@@ -3,7 +3,7 @@ package app
 import (
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
 )
 
 // Module is one line of the module list: a module of the server, and the function of its handler

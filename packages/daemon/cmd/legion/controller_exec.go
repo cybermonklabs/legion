@@ -17,7 +17,7 @@ import (
 	kubeexec "k8s.io/client-go/util/exec"
 	"k8s.io/streaming/pkg/httpstream"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
 )
 
 func newControllerExecCommand(stderr io.Writer) *cobra.Command {

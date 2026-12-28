@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/consumernames/consumernamestest"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
+	"github.com/cybermonklabs/legion/packages/envoy/consumernames/consumernamestest"
 )
 
 func TestASentinelsFamilyRoundTrips(t *testing.T) {

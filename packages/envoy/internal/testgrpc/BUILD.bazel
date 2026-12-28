@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "testgrpc",
     srcs = ["testgrpc.go"],
-    importpath = "github.com/sjawhar/envoy/internal/testgrpc",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/testgrpc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["@org_golang_google_grpc//:grpc"],
 )

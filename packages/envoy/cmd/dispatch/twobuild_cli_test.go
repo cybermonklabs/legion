@@ -17,9 +17,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/hosttool"
-	"github.com/sjawhar/envoy/internal/testtmp"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/hosttool"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testtmp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 const cliSession = "twobuild-cli"

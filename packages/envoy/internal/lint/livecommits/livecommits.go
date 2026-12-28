@@ -10,8 +10,8 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/astread"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
 )
 
 var Analyzer = &analysis.Analyzer{

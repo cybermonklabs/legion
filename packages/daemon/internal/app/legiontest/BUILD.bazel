@@ -8,7 +8,7 @@ go_library(
         "fixtures.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/app/legiontest",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/app/legiontest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/api",

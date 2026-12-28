@@ -4,7 +4,7 @@ import (
 	"maps"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 func codeQLRun(h head, id uint64, suite string) contracts.CIObservation {

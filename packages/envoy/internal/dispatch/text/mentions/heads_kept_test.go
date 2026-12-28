@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 // TestAKeptHeadIsTheCutOfItsOwnText holds each head HeadRefs keeps to the cut it stands for: a

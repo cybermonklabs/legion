@@ -3,9 +3,9 @@
 package main
 
 import (
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/kv"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/kv"
 )
 
 func main() {

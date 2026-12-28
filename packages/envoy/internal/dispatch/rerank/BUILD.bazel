@@ -6,7 +6,7 @@ go_library(
         "azure.go",
         "rerank.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/rerank",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rerank",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/embed",

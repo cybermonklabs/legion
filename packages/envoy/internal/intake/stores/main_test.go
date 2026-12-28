@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

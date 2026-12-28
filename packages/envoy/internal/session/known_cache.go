@@ -3,8 +3,8 @@ package session
 import (
 	"log/slog"
 
-	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvchunk"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 )
 
 type knownCache struct{ s *KnownSessions }

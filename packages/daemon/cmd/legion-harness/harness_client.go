@@ -23,9 +23,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/envoy/legionacp"
-	"github.com/sjawhar/legion/daemon/internal/cli"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cli"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
+	"github.com/cybermonklabs/legion/packages/envoy/legionacp"
 )
 
 func init() { registerHarnessCommand(newHarnessClientCommand) }

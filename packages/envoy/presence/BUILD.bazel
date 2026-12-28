@@ -11,7 +11,7 @@ go_library(
         "read.go",
         "stop.go",
     ],
-    importpath = "github.com/sjawhar/envoy/presence",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/kvpublish",

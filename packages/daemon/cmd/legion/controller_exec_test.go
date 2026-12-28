@@ -15,7 +15,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 
-	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/clicmd"
 )
 
 const controllerExecPath = "/api/v1/namespaces/legion/pods/issue/exec"

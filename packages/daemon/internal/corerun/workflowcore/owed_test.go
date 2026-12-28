@@ -7,7 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
 )
 
 func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {

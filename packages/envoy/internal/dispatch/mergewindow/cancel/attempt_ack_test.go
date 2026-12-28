@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
 func TestLostAttemptRecordAcknowledgementIsReconciledBeforeRetry(t *testing.T) {

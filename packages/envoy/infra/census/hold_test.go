@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/natsholdwire"
+	"github.com/cybermonklabs/legion/packages/envoy/natsholdwire"
 	"github.com/stretchr/testify/require"
 )
 

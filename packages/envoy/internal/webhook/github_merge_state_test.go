@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
 )
 
 type recordingObserver struct {

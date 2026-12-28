@@ -9,8 +9,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/roleframe"
 )
 
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.

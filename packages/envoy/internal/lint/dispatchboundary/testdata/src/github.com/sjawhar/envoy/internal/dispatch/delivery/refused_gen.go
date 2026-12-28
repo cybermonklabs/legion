@@ -2,7 +2,7 @@
 
 package delivery
 
-import b "github.com/sjawhar/envoy/internal/bus" // want "cannot import github.com/sjawhar/envoy/internal/bus"
+import b "github.com/cybermonklabs/legion/packages/envoy/internal/bus" // want "cannot import github.com/sjawhar/envoy/internal/bus"
 
 type embedded struct{ *b.Client }
 

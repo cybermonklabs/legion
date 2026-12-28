@@ -3,7 +3,7 @@ package displaymodel
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // IssueTreeRead is one page of GET /api/v2/issues/{key}/tree: the nodes of one issue's tree as

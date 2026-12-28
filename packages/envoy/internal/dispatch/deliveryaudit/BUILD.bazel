@@ -7,7 +7,7 @@ go_library(
         "comments.sql",
         "trace.sql",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryaudit",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

@@ -25,7 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/verify"
 )
 
 const lateTolerance = 100 * time.Millisecond

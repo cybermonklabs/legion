@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 func ReadCheckRows(ctx context.Context, q store.Queryer, deployRepo string, from, to time.Time) (RunsWithJobs, error) {

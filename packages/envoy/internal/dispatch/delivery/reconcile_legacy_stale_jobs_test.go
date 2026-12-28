@@ -3,7 +3,7 @@ package delivery
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // A legacy replica's delayed jobs write knows nothing of jobs_final_attempt.

@@ -11,7 +11,7 @@ go_library(
         "resolve.go",
         "summarise.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/program",
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",

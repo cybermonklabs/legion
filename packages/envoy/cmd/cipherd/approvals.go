@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/approvalload"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/approvalload"
 )
 
 const (

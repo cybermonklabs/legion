@@ -44,7 +44,7 @@ go_library(
         "types.go",
         "window_ci_serving.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/mergebot",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/checknames",

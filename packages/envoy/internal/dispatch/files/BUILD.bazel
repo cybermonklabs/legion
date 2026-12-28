@@ -9,7 +9,7 @@ go_library(
         "s3.go",
         "store.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/files",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/files",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/awsbody",

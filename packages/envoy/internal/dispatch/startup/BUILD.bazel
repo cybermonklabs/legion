@@ -9,7 +9,7 @@ go_library(
         "cutover_testhooks.go",
         "started.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/startup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

@@ -7,9 +7,9 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
-	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/routefile"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/report"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/routes"
 )
 
 var Analyzer = &analysis.Analyzer{

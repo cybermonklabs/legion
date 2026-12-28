@@ -7,7 +7,7 @@ go_library(
         "tradebroker.go",
     ],
     data = ["//packages/envoy/internal/ciphertoken:all_files"],  # keep
-    importpath = "github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/ciphertoken/ciphertokentest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",

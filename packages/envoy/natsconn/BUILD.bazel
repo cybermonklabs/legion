@@ -6,7 +6,7 @@ go_library(
         "connect.go",
         "connection.go",
     ],
-    importpath = "github.com/sjawhar/envoy/natsconn",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/natsconn",
     visibility = ["//visibility:public"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )

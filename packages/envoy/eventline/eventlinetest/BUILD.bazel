@@ -6,7 +6,7 @@ go_library(
         "eventlinetest.go",
         "pipe.go",
     ],
-    importpath = "github.com/sjawhar/envoy/eventline/eventlinetest",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/eventline"],
 )

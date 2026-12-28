@@ -5,8 +5,8 @@ package legion
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // An intake whose hold's generation moved while it kept the hold, as an advance that timed out and

@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/evals/independent"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/evals/independent"
 )
 
 func main() {

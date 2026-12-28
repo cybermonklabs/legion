@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "approvalreaders",
     srcs = ["approvalreaders.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/approvalreaders",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/approvalreaders",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

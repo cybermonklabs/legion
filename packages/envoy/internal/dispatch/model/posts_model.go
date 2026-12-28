@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 )
 
 // RoleUndeliveredEventType is the event that Dispatch's outbox appended on an event's own owner in

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/publishfixture"
 )
 
 func publishCaptured(t *testing.T, fixture publishfixture.Fixture, sent []byte) (string, []byte, error) {

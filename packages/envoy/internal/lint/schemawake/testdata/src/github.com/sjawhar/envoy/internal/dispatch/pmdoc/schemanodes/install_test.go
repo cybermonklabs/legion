@@ -3,7 +3,7 @@ package schemanodes
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 func TestAHandlerIsNoWake(t *testing.T) {

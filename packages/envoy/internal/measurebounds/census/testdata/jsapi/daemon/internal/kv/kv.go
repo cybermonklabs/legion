@@ -5,8 +5,8 @@ package kv
 import (
 	"context"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
 )
 
 type Bucket struct {

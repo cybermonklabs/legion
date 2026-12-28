@@ -1,8 +1,8 @@
 package intake
 
 import (
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func LateAttestationReport(stored *record.StoredPlan, task string, position int, row record.PhaseRow, run record.Run, head string) bool {

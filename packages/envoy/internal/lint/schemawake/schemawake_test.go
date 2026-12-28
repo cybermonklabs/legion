@@ -6,7 +6,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/schemawake"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/schemawake"
 )
 
 var packages = []string{

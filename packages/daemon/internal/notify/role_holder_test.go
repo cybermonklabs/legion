@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 )
 
 func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {

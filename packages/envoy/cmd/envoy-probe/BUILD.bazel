@@ -9,7 +9,7 @@ go_library(
         "clock_real.go",
         "main.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/envoy-probe",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/clock",
@@ -26,8 +26,8 @@ go_binary(
 
 _OBSERVATION_DEFS = {
     "observation": [],
-    "observation_heartbeat": [("github.com/sjawhar/envoy/cmd/envoy-probe/probe.heartbeatBuild", "1s")],
-    "observation_max_window": [("github.com/sjawhar/envoy/internal/metrics.maxWindowBuild", "10s")],
+    "observation_heartbeat": [("github.com/cybermonklabs/legion/packages/envoy/cmd/envoy-probe/probe.heartbeatBuild", "1s")],
+    "observation_max_window": [("github.com/cybermonklabs/legion/packages/envoy/internal/metrics.maxWindowBuild", "10s")],
 }
 
 # keep

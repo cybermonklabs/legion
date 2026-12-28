@@ -90,7 +90,7 @@ go_library(
         "window_tail.go",
         "windowed.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/delivery",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/attributiontext",

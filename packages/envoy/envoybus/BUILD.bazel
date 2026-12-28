@@ -8,7 +8,7 @@ go_library(
         "requests.go",
         "rooms.go",
     ],
-    importpath = "github.com/sjawhar/envoy/envoybus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/envoybus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",

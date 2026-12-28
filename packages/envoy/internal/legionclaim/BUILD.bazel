@@ -6,7 +6,7 @@ go_library(
         "legionclaim.go",
         "project_token.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/legionclaim",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/legionclaim",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
