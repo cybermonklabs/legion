@@ -3,18 +3,42 @@ import { type Ask, answers, type Endpoint, UnmodelledQuery } from "../endpoint";
 import {
   type AgentThread,
   type AskThread,
+  type Issue,
   openAsks,
   type PostThread,
   type ThreadReply,
   type World,
 } from "../world";
 
-function tree(text: string) {
+export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
-function actor(who: Actor) {
+export function actor(who: Actor) {
   return who.kind === "user" ? { ...who, proven: true } : who;
+}
+
+/** The approval state of an issue's document: awaiting while an approval of it is open, else a
+ *  draft. */
+export function documentApproval(world: World, issueKey: string) {
+  const open = openAsks(world).find(
+    (thread) => thread.approval !== null && thread.issue.key === issueKey
+  );
+  if (open === undefined) return { carries_version: null, latest_version: 1, state: "draft" };
+  return {
+    ask_id: open.id,
+    carries_version: null,
+    latest_version: 1,
+    requested_by: actor(open.author),
+    state: "awaiting",
+    waiting_on: "human",
+  };
+}
+
+function approvalGate(world: World, issue: Issue) {
+  return issue.document === null
+    ? []
+    : [{ approval: documentApproval(world, issue.key), artifact_id: issue.document.id }];
 }
 
 function answeredAt(thread: AskThread): string {
@@ -215,11 +239,46 @@ function reply(thread: AskThread, given: ThreadReply) {
   };
 }
 
+const APPROVAL_OPTIONS = [
+  ["Approve", "Approve this version of the document."],
+  ["Request changes", "Say what must change before it can be approved."],
+] as const;
+
+function optionsOf(thread: AskThread) {
+  if (thread.approval !== null) {
+    return APPROVAL_OPTIONS.map(([label, description], at) => ({
+      description,
+      description_tree: tree(description),
+      id: `b${at + 2}`,
+      label,
+      label_tree: tree(label),
+    }));
+  }
+  return thread.options.map((label, at) => ({ id: `b${at + 2}`, label, label_tree: tree(label) }));
+}
+
+/** What an approval says of the document it asks the reader to approve. */
+function documentOf(thread: AskThread) {
+  if (thread.approval === null || thread.issue.document === null) return {};
+  const { id } = thread.issue.document;
+  const version = { name: "spec.md", requested_version: 1, version: 1 };
+  return {
+    approval: { artifact_id: id, documents: [{ artifact_id: id, ...version }], ...version },
+    approval_artifact: {
+      name: "spec.md",
+      primary: true,
+      project: thread.issue.project,
+      slug: "spec",
+    },
+  };
+}
+
 function detail(thread: AskThread, world: World) {
   const answer = answerOf(thread, world);
   return {
     answers: answer === null ? [] : [answer],
     ask: {
+      ...documentOf(thread),
       anchor: null,
       answer: answer === null ? null : { ...answer, id: `b${thread.options.length + 2}` },
       artifact_id: null,
@@ -232,20 +291,16 @@ function detail(thread: AskThread, world: World) {
       edited_at: null,
       id: thread.id,
       issue_key: thread.issue.key,
-      kind: "question",
+      kind: thread.approval === null ? "question" : "approval",
       multiple: false,
       opened_event_id: 1,
-      options: thread.options.map((label, at) => ({
-        id: `b${at + 2}`,
-        label,
-        label_tree: tree(label),
-      })),
+      options: optionsOf(thread),
       question: thread.question,
       question_tree: tree(thread.question),
       referenced_by_count: 0,
       revision: answer === null ? 1 : 2,
       state: answer === null ? "open" : "answered",
-      urgency: "med",
+      urgency: thread.approval === null ? "med" : "high",
       waiting_on_person: world.signedInAs.login,
     },
     claimant: null,
@@ -265,7 +320,7 @@ function inboxItem(thread: AskThread, world: World) {
   const last = thread.replies.at(-1);
   return {
     ...ask,
-    approval_gate: [],
+    approval_gate: approvalGate(world, thread.issue),
     issue: { assignee: thread.issue.assignee, key: thread.issue.key, title: thread.issue.title },
     last_reply: last === undefined ? null : { author: actor(last.author), created_at: last.at },
     priority: null,
@@ -325,9 +380,9 @@ function sessionMessage(given: ThreadReply, target: string | null, inReplyTo: st
   };
 }
 
-/** What an ask's reading pane reads beyond the reader's own threads: the ask with its replies, and
- *  the state of each session that wrote in it; and what a session's page reads, each thread the
- *  reader holds with that session. */
+/** What a thread's reading pane reads beyond the reader's own threads: the ask with its replies,
+ *  and the state of each session that wrote in it; and what a session's page reads, each thread
+ *  the reader holds with that session, newest first. */
 export const threadEndpoints: readonly Endpoint[] = [
   {
     answer: (world, ask) => {
@@ -335,11 +390,12 @@ export const threadEndpoints: readonly Endpoint[] = [
       return answers(
         world.agentThreads
           .filter((thread) => thread.session === session)
+          .sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
           .map((thread) => {
             const author: Actor = { id: world.signedInAs.login, kind: "user" };
             const sent = { at: thread.at, author, body: thread.body, id: thread.id };
             return {
-              message: sessionMessage(sent, session, null),
+              message: sessionMessage(sent, `session:${session}`, null),
               replies: thread.replies.map((reply) => sessionMessage(reply, null, thread.id)),
             };
           })
