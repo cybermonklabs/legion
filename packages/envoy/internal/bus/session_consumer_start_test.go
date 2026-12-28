@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,13 @@ func streamReadsUnder(t *testing.T, consumers *SessionConsumers, uri, prefix str
 		}
 		return counted
 	}
+}
+
+func differ[T SessionConsumerStart | SessionConsumerDelete](got, want T) bool {
+	for _, answer := range []*T{&got, &want} {
+		reflect.ValueOf(answer).Elem().FieldByName("Steps").SetZero()
+	}
+	return !reflect.DeepEqual(got, want)
 }
 
 func requirePrior(t *testing.T, start SessionConsumerStart, before *jetstream.ConsumerInfo, delivered, sent uint64) {

@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load(":test_groups.bzl", "GROUPS", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TESTS", "ORDER_TESTS", "RESTART_WALKS", "listener_order_norace_test_parts", "listener_order_test_parts", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
@@ -61,6 +61,7 @@ go_library(
         "confirmed.go",
         "connection_probe.go",
         "consumer_hold.go",
+        "consumer_looks.go",
         "consumer_naming.go",
         "copy_scope.go",
         "delivery.go",
@@ -105,6 +106,7 @@ go_library(
         "registration_refusals.go",
         "relay_ci_copy.go",
         "relay_log.go",
+        "relay_message_state.go",
         "relay_moves.go",
         "relay_per_session_forms.go",
         "relay_receipt.go",
@@ -171,6 +173,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
@@ -586,7 +589,6 @@ _LISTENER_TEST_DATA = glob(
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    "//packages/envoy:docs/architecture.md",
 ]
 
 go_test(
@@ -637,6 +639,8 @@ go_test(
         "confirmed_test.go",
         "consumer_hold_receipt_test.go",
         "consumer_hold_test.go",
+        "consumer_looks_listener_test.go",
+        "consumer_looks_test.go",
         "consumer_naming_test.go",
         "consumer_repair_rewrite_test.go",
         "copy_scope_test.go",
@@ -648,6 +652,9 @@ go_test(
         "daemon_outbox_key_test.go",
         "delegation_rig_test.go",
         "delegation_test.go",
+        "delivery_order_full_test.go",
+        "delivery_order_model_test.go",
+        "delivery_order_test.go",
         "delivery_outcomes_live_test.go",
         "delivery_outcomes_test.go",
         "delivery_role_forward_test.go",
@@ -860,6 +867,8 @@ go_test(
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
         "q1_held_reconnect_test.go",
+        "race_disabled_test.go",
+        "race_enabled_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
         "receipt_route_test.go",
@@ -878,6 +887,7 @@ go_test(
         "reconnect_writes_test.go",
         "refilling_test.go",
         "register_stores_moved_test.go",
+        "registration_answers_test.go",
         "registration_budget_test.go",
         "registration_causes_consumer_plants_test.go",
         "registration_causes_faults_test.go",
@@ -893,17 +903,24 @@ go_test(
         "registration_memory_test.go",
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
+        "relay_client_entry_test.go",
         "relay_detach_wait_test.go",
+        "relay_detached_receipt_test.go",
         "relay_frame_header_test.go",
+        "relay_landed_create_test.go",
         "relay_log_live_test.go",
         "relay_log_test.go",
         "relay_log_volume_gate_test.go",
         "relay_log_volume_live_test.go",
+        "relay_message_state_test.go",
         "relay_move_marks_live_test.go",
         "relay_moves_live_test.go",
         "relay_moves_test.go",
+        "relay_notice_order_test.go",
         "relay_probe_receipt_test.go",
+        "relay_receipt_result_test.go",
         "relay_receipt_test.go",
+        "relay_record_bound_test.go",
         "relay_restart_closed_test.go",
         "relay_scope_header_test.go",
         "relay_scope_subject_test.go",
@@ -920,6 +937,7 @@ go_test(
         "relay_too_large_notice_test.go",
         "relay_too_large_outcomes_test.go",
         "relay_too_large_test.go",
+        "relay_withheld_answer_test.go",
         "release_keeps_subscriptions_test.go",
         "released_handoff_test.go",
         "relock_free_lock_test.go",
@@ -928,7 +946,15 @@ go_test(
         "repeat_answer_test.go",
         "replicated_conflict_test.go",
         "report_subject_test.go",
+        "restart_count_test.go",
         "restart_test.go",
+        "restart_walk_oracle_test.go",
+        "restart_walk_product_test.go",
+        "restart_walk_rows_test.go",
+        "restart_walk_search_test.go",
+        "restart_walk_test.go",
+        "restart_walk_trace_test.go",
+        "restart_walk_world_test.go",
         "retention_binary_test.go",
         "retention_session_test.go",
         "rig_helpers_test.go",
@@ -1131,7 +1157,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1207,6 +1233,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/refusal",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/routing",
@@ -1321,6 +1348,34 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_docs_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_DOC_READERS),
+    ],
+    data = ["//packages/envoy:docs/architecture.md"],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+listener_order_test_parts(
+    name = "listener_order_test",
+    cases = ORDER_TESTS,
+)
+
+# keep
+listener_order_norace_test_parts(
+    name = "listener_order_norace_test",
+    cases = ORDER_NORACE_TESTS + RESTART_WALKS,
 )
 
 # keep
