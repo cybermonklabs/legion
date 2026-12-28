@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Runs a test binary of go_test_by_hand (by_hand.bzl) from its package's directory, as bazel test
-# does: rules_go's test main changes into that directory only where TEST_SRCDIR and TEST_WORKSPACE
-# name the runfiles (go/tools/bzltestutil/chdir), and bazel run sets neither.
 set -euo pipefail
 
 binary=${1:?usage: by-hand.sh <test binary, as a path under the main repository> <argument>...}

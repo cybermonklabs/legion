@@ -889,8 +889,9 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
 
 class GoTest(NamedTuple):
     """A public Go test run: its binary's package, effective arguments, race setting, wrapper
-    tag, build options, sources and servers. opt_in distinguishes by-hand and legacy
-    ci-excluded routes. A tagged wrapper runs only the tests its tag adds."""
+    tag, build options, sources and servers. opt_in marks a by-hand entry point, and a target that
+    an older checkout tags ci-excluded: CI runs neither. A tagged wrapper runs only the tests its
+    tag adds."""
 
     package: str
     args: list
@@ -1017,7 +1018,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes),
-                          tuple(strings(attributes, "srcs")), label in opt_in)
+                          tuple(strings(attributes, "srcs")))
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
             else:
@@ -1062,7 +1063,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if len(args) > 1 and args[0].isdigit() and LABEL_VARIABLE.fullmatch(args[1]):
                 args = args[2:]
             inner = inners[in_env]
-            tests[label] = inner._replace(args=args, opt_in=label in opt_in)
+            tests[label] = inner._replace(args=args)
             continue
         at, inner_label = named[0]
         inner = inners[inner_label]
@@ -1072,7 +1073,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
             tag = before[before.index("--tagged") + 2]
         if "--test" in before and before.index("--test") + 1 < len(before):
             passed = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + passed
-        tests[label] = inner._replace(args=passed, tag=tag, opt_in=label in opt_in)
+        tests[label] = inner._replace(args=passed, tag=tag)
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1117,10 +1118,10 @@ def go_tests(saved=None, *, graph=None) -> dict:
             if "--test" in before and before.index("--test") + 1 < len(before):
                 args = ["-test.run", f"^{before[before.index('--test') + 1]}$"] + args
         servers = frozenset(absolute(item, package) for item in strings(attributes_of(service), "services"))
-        tests[label] = inner._replace(args=args, tag=tag, services=servers, opt_in=label in opt_in)
+        tests[label] = inner._replace(args=args, tag=tag, services=servers)
     if graph is None and Path(TELEMETRY_PACKAGE).is_dir() and not telemetry_parts:
         problems.append(f"//{TELEMETRY_PACKAGE}: no container parts were found in the test graph")
-    return tests
+    return {label: test._replace(opt_in=label in opt_in) for label, test in tests.items()}
 
 
 def alternatives(pattern: str) -> list:

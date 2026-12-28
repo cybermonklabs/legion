@@ -147,13 +147,14 @@ def judge(log, module, tests, whole):
 
     skipped = set()
     rejected = {pkg: set(check["rejected"]) for pkg, check in decisions.items()}
-    status = int(any(check["state"] == "error" for check in decisions.values())
-                 or (not whole and any(row["target"] and "/" not in row["test"] for row in details)))
+    status = int(any(check["state"] == "error" for check in decisions.values()))
     for row in details:
         package, name = row["package"], row["test"]
         skipped.add((package, name))
         if row["target"]:
             row["disposition"] = "opt-in-skip"
+            if not whole and "/" not in name:
+                status = 1
         elif decisions[package]["state"] != "complete":
             row["disposition"] = "unverified"
         else:

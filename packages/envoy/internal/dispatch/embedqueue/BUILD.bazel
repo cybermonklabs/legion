@@ -139,8 +139,6 @@ go_test_part(
     ],
 )
 
-# bazel run //packages/envoy/internal/dispatch/embedqueue:embedqueue_measurements, with
-# DISPATCH_COVERAGE_SCALE_URL set (DISPATCH_COVERAGE_SCALES as the test's doc comment says).
 # keep
 go_test_by_hand(
     name = "embedqueue_measurements",

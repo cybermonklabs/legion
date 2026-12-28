@@ -1515,7 +1515,7 @@ PY
 check "the public entry point keeps the effective run without changing unrelated binaries" "$(is "$status:$out" '0:')"
 extra=
 
-echo "case: a plain, a wrapped and a service target each take opt-in from their own ci-excluded tag"
+echo "case: a plain, a wrapped and a service target each take opt-in from their own ci-excluded tag, and a manual tag alone opts none in"
 defaults
 extra="$(
   rule "$pkg:legacy_plain_test" go_test auto "manual,ci-excluded" "$pkg:all_files" -test.run '^(TestC)$$'
@@ -1529,6 +1529,8 @@ extra="$(
     "$pkg:legacy_service_test_inner" -test.run '^(TestD)$$'
   rule "$pkg:legacy_service_test_run" sh_test - manual "$pkg:legacy_service_test_inner"
   rule "$pkg:legacy_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run '^(TestD)$$'
+  rule "$pkg:manual_only_test" go_test auto manual "$pkg:all_files" -test.run '^(TestC)$$'
+  rule "$pkg:excluded_only_test" go_test auto ci-excluded "$pkg:all_files" -test.run '^(TestC)$$'
 )"$'\n'
 graph "$work/opt_in_routes.jsonl"
 status=0
@@ -1542,12 +1544,13 @@ graph, package = sys.argv[1:]
 targets = go_tests(graph)
 assert not problems, problems
 for name, opt_in in (("legacy_plain_test", True), ("legacy_wrapped_test", True), ("legacy_env_test", True),
-                     ("legacy_service_test", True), ("daemon_norace_test", False), ("daemon_test", False),
-                     ("daemon_tools_test", False), ("daemon_service_test", False)):
+                     ("legacy_service_test", True), ("excluded_only_test", True), ("manual_only_test", False),
+                     ("daemon_norace_test", False), ("daemon_test", False), ("daemon_tools_test", False),
+                     ("daemon_service_test", False)):
     assert targets[f"{package}:{name}"].opt_in is opt_in, (name, targets[f"{package}:{name}"])
 PY
 ) || status=$?
-check "each route's opt-in is its own public target's ci-excluded tag" "$(is "$status:$out" '0:')"
+check "each route's opt-in is its own public target's ci-excluded tag, and a manual tag alone opts none in" "$(is "$status:$out" '0:')"
 extra=
 
 echo "case: a by-hand selector's missing test is reported under its public label"

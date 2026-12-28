@@ -83,12 +83,12 @@ class EnvoySkipPolicyTests(unittest.TestCase):
         with patch.object(envoy.RuleGraph, "load", return_value=inventory):
             return envoy.target_selection(Path(PACKAGE), set(names), set(allowances), whole)
 
-    def judge(self, events, *, selected=None, whole=True, inventory=None):
+    def judge(self, events, *, selected=None, whole=True):
         log = self.root / "events.jsonl"
         log.write_text("".join(json.dumps({"Package": IMPORT, **event}) + "\n" for event in events))
         if selected is None:
             selected = {MEASUREMENT, ORDINARY, LEGACY}
-        with patch.object(envoy.RuleGraph, "load", return_value=inventory if inventory is not None else graph()):
+        with patch.object(envoy.RuleGraph, "load", return_value=graph()):
             return envoy.judge(log, MODULE, set(selected), whole)
 
     def test_target_selection_uses_public_selectors_and_preserves_ci_ownership(self):
@@ -235,6 +235,23 @@ class EnvoySkipPolicyTests(unittest.TestCase):
             [{"Action": "pass", "Test": ORDINARY}],
             selected={ORDINARY, "TestAllowed"}, whole=False,
         )["status"], 1)
+
+    def test_json_rows_of_the_table_allow_a_skip_and_leave_out_an_absent_opt_in_test(self):
+        envoy.CHECKER.write_text(
+            f"EXPECTED_SKIPS='[\"{IMPORT}\", \"{ORDINARY_SKIP}\", \"needs a database\"]\n"
+            f"[\"{IMPORT}\", \"{MEASUREMENT}\", \"needs seeded database\"]'\n"
+        )
+        self.assertEqual(self.judge([
+            {"Action": "run", "Test": ORDINARY},
+            {"Action": "pass", "Test": ORDINARY},
+            {"Action": "run", "Test": ORDINARY_SKIP},
+            {"Action": "output", "Test": ORDINARY_SKIP, "Output": "    fixture_test.go:8: needs a database\n"},
+            {"Action": "skip", "Test": ORDINARY_SKIP},
+            {"Action": "pass"},
+        ], selected={ORDINARY, ORDINARY_SKIP}), {"status": 0, "tests": [{
+            "package": IMPORT, "test": ORDINARY_SKIP, "target": None,
+            "reason": "needs a database", "disposition": "allowed",
+        }]})
 
     def test_measurements_are_not_ordinary_capability_routes(self):
         inventory = graph(extra=[rule(

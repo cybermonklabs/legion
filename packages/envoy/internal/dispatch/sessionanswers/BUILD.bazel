@@ -1,9 +1,6 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: sessionanswers_test skips it, and a person runs it with
-# sessionanswers_measurements.
 # keep
 MEASUREMENTS = ["TestStatementTimings"]
 
@@ -70,8 +67,6 @@ go_test(
     ],
 )
 
-# bazel run //packages/envoy/internal/dispatch/sessionanswers:sessionanswers_measurements, with
-# DISPATCH_BENCH_DATABASE_URL set.
 # keep
 go_test_by_hand(
     name = "sessionanswers_measurements",

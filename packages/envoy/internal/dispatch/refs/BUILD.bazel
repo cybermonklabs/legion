@@ -1,8 +1,6 @@
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
-# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: refs_test skips them, and a person runs them with refs_measurements.
 # keep
 MEASUREMENTS = [
     "TestExcerptStatementPlans",
@@ -184,7 +182,6 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    # Every test but MEASUREMENTS, which refs_measurements runs by hand.
     args = [
         "-test.skip",
         anchored(MEASUREMENTS),
@@ -244,8 +241,6 @@ go_test(
     ],
 )
 
-# bazel run //packages/envoy/internal/dispatch/refs:refs_measurements, with
-# DISPATCH_BENCH_DATABASE_URL (and DISPATCH_EXCERPT_REPAIR_PLANS=1 for the repair plans) set.
 # keep
 go_test_by_hand(
     name = "refs_measurements",
