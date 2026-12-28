@@ -157,6 +157,7 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	}
 	out.WriteByte(byte(kind))
 	comma := false
+	seen := map[string]bool{}
 	for dec.PeekKind() != end {
 		var field projectionField
 		if object {
@@ -166,6 +167,12 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 			}
 			var ok bool
 			field, ok = p.field(key.String())
+			if ok && seen[field.key] {
+				ok = false
+			}
+			if ok {
+				seen[field.key] = true
+			}
 			if !ok {
 				if err := dec.SkipValue(); err != nil {
 					return err
