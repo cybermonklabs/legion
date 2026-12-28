@@ -844,6 +844,7 @@ interface ArmedPress {
   readonly blankInBar: (pressed: Element) => boolean;
   readonly control: Element;
   readonly end: () => void;
+  readonly endedAt: () => number | null;
   readonly follow: (landing: Element) => void;
   readonly followed: Element | null;
   readonly hold: () => () => void;
@@ -859,6 +860,7 @@ interface ArmedPress {
   readonly roots: ReadonlyMap<Element, (() => readonly Element[]) | undefined>;
   sight: Sight | null;
   takenFrom: Element | null;
+  readonly saved: () => void;
   readonly wrote: () => void;
   readonly watchControl: () => void;
   yieldsTo: (() => boolean) | null;
@@ -878,7 +880,17 @@ interface FocusOfWrite {
   readonly drop: () => void;
   readonly element: Element;
   readonly path: string;
+  readonly until: number;
 }
+
+interface FocusOfError {
+  readonly back: () => void;
+  readonly control: HTMLElement;
+  readonly path: string;
+  readonly until: () => number;
+}
+
+let focusOfError: FocusOfError | null = null;
 
 let focusOfWrite: FocusOfWrite | null = null;
 
@@ -907,7 +919,12 @@ function keepFocusOfWrite(element: Element): void {
     options
   );
   removals.observe(document.body, { childList: true, subtree: true });
-  focusOfWrite = { drop, element, path: window.location.pathname };
+  focusOfWrite = {
+    drop,
+    element,
+    path: window.location.pathname,
+    until: Date.now() + ACTION_BOUND_MS,
+  };
 }
 
 function pressedControl(target: Element): Element {
@@ -1069,6 +1086,14 @@ export function actionWriteBegins(press: WritePress): void {
 
 export function pressWriteOut(press: WritePress): () => void {
   return pressOf(press)?.beginWrite() ?? (() => undefined);
+}
+
+/**
+ * Says that Dispatch made the write of `press`, or may have: a live event of it can then read the
+ * page again after the press has ended, and an error of that read may take the focus.
+ */
+export function pressSaved(press: WritePress): void {
+  pressOf(press)?.saved();
 }
 
 export function pressLive(press: WritePress): boolean {
@@ -1446,6 +1471,7 @@ function armPress(
   const end = () => {
     if (over) return;
     over = true;
+    endedAt = Date.now();
     redraw.stop();
     changed = () => undefined;
     watcher.disconnect();
@@ -1461,10 +1487,11 @@ function armPress(
     held.stop();
     if (armed === press) armed = null;
   };
-  let wrote = false;
+  let endedAt: number | null = null;
+  let saved = false;
   const finish = () => {
     const focused = document.activeElement;
-    const ofWrite = wrote && armed === press && focused !== null && causedByReader(focused);
+    const ofWrite = saved && armed === press && focused !== null && causedByReader(focused);
     end();
     if (ofWrite && focused !== document.body) keepFocusOfWrite(focused);
   };
@@ -1474,6 +1501,7 @@ function armPress(
     blankInBar,
     control,
     end,
+    endedAt: () => endedAt,
     follow: (landing) => {
       if (over) return;
       followed = landing;
@@ -1524,8 +1552,10 @@ function armPress(
       held.start();
       changed();
     },
+    saved: () => {
+      saved = true;
+    },
     wrote: () => {
-      wrote = true;
       if (over || pastBound) return;
       window.clearTimeout(bound);
       bound = window.setTimeout(atBound, ACTION_BOUND_MS);
@@ -1618,17 +1648,39 @@ function pressOfLostFocus(): ArmedPress | null {
   return causedByReader(lost) ? armed : null;
 }
 
-export function takeFocusOfReplaced(control: HTMLElement | null): void {
-  if (control === null) return;
+export function takeFocusOfReplaced(
+  control: HTMLElement | null,
+  answered: () => boolean = () => true
+): void {
+  if (control === null) {
+    giveFocusBack(answered);
+    return;
+  }
+  const path = window.location.pathname;
   const press = pressOfLostFocus();
   if (press !== null) {
-    if (landWhole(control)) press.follow(control);
+    if (!landWhole(control)) return;
+    press.follow(control);
+    const until = () => (press.endedAt() ?? Date.now()) + ACTION_BOUND_MS;
+    focusOfError = { back: returnFromPlaceOf(control), control, path, until };
     return;
   }
   const kept = focusOfWrite;
   if (kept === null || kept.element.isConnected || !focusLost()) return;
   kept.drop();
-  if (kept.path === window.location.pathname) landWhole(control);
+  if (kept.path !== path || !landWhole(control)) return;
+  focusOfError = { back: returnFromPlaceOf(control), control, path, until: () => kept.until };
+}
+
+function giveFocusBack(answered: () => boolean): void {
+  const from = focusOfError;
+  focusOfError = null;
+  if (from === null || document.activeElement !== from.control) return;
+  if (Date.now() > from.until() || !answered()) return;
+  queueMicrotask(() => {
+    if (from.control.isConnected || !focusLost()) return;
+    if (from.path === window.location.pathname) from.back();
+  });
 }
 
 export function pressMadeIn(place: Element): boolean {

@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -24,6 +24,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, AskSnooze, Comment, InboxRow, Issue } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { replyRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import { heldLanding, SAVED_BEFORE } from "./held-landing-fixture";
@@ -54,6 +55,13 @@ function focusedTarget(): string | null {
   const row = focused.getAttribute("data-inbox-row");
   if (row !== null) return `${row} row`;
   return focused.getAttribute("data-testid") ?? focused.tagName;
+}
+
+function landed(): string {
+  const { activeElement } = document;
+  return activeElement === null || activeElement === document.body
+    ? "the page body"
+    : "a control of the page";
 }
 
 async function stopped(attempt: {
@@ -571,6 +579,137 @@ test("a Priority pick keeps the focus, and the page, when the read after it gets
     getInbox.mockRestore();
   }
 });
+
+for (const [width, widen] of [
+  ["the narrow page", () => () => undefined],
+  ["the page with its reading pane", widenToReadingPane],
+] as const) {
+  test.each([
+    ["the next read answers", false, "a control of the Inbox"],
+    ["another person then takes the open question away", true, "a control of the Inbox"],
+  ])(
+    `on ${width}, the Inbox's error gives the focus back when %s`,
+    async (_how, removed, expected) => {
+      const user = userEvent.setup();
+      const narrow = widen();
+      const x = inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 1 });
+      const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+      const getAsk = mockAskReads([x, y]);
+      const getIssue = mockIssueReads();
+      const patch = answerIssuePatches().mockResolvedValue({
+        ...narrowIssueOf(x, "alice"),
+        priority: 2,
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=ask-a", { client, main: true });
+      try {
+        const priority = await screen.findByRole("button", {
+          name: pickNamed("Priority of CORE-1"),
+        });
+        act(() => priority.focus());
+        getInbox.mockRejectedValue(refusal());
+        await user.keyboard("{Enter}");
+        await user.keyboard("P2");
+        await user.keyboard("{Enter}");
+        await screen.findByText("Could not load your inbox.");
+        await afterFrameAndTasks();
+        expectReplaced("Could not load your inbox.");
+
+        getInbox.mockResolvedValue(removed ? [y] : [x, y]);
+        await act(async () => client.refetchQueries({ queryKey: inboxQuery().queryKey }));
+        for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+        expect(screen.queryByText("Could not load your inbox.")).toBeNull();
+        const inbox = screen.getByRole("region", { name: "Inbox" });
+        expect(inbox.contains(document.activeElement) ? "a control of the Inbox" : landed()).toBe(
+          expected
+        );
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        narrow();
+        patch.mockRestore();
+        getIssue.mockRestore();
+        getAsk.mockRestore();
+        getInbox.mockRestore();
+      }
+    }
+  );
+
+  test.each([
+    ["the next read answers", false, "a control of the page"],
+    ["another person takes the thread away with it", true, "the page body"],
+  ])(
+    `on ${width}, an open thread's own error leaves the focus on the right place when %s`,
+    async (_how, removed, expected) => {
+      const user = userEvent.setup();
+      const narrow = widen();
+      const rows = [
+        replyRow("c1"),
+        replyRow("c5", { subject: "Middle" }),
+        replyRow("c9", { subject: "Last" }),
+      ];
+      let served = rows;
+      let refused = false;
+      const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+      const getReplies = spyOn(api, "listMyReplies").mockImplementation(async () => ({
+        as_of: "2026-10-12T02:00:00Z",
+        limit: 200,
+        offset: 0,
+        rows: served,
+        total: served.length,
+      }));
+      const getIssue = mockIssueReads();
+      const getComment = spyOn(api, "getComment").mockImplementation(async (id) => {
+        if (refused && id === "c1") throw refusal();
+        return { comment: { ...postedComment("CORE-1", "", `Words of ${id}`), id }, replies: [] };
+      });
+      const sent = answerIssueComments().mockImplementation(async () => {
+        refused = true;
+        return postedComment("CORE-1", "", "On it.");
+      });
+      const stopFixup = emulateChromiumFocusFixup();
+      const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+      const { unmount } = renderInbox("/?item=reply:c1", { client, main: true });
+      const reread = (part: string) =>
+        act(async () => {
+          await client.refetchQueries({
+            predicate: ({ queryKey }) => JSON.stringify(queryKey).includes(part),
+          });
+          for (const _ of [0, 1, 2]) await frameAndTasks();
+        });
+      try {
+        await screen.findByText("Words of c1");
+        const box = screen.getByRole("textbox", { name: /repl/i });
+        act(() => box.focus());
+        await user.keyboard("On it.");
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+        await reread("c1");
+        await screen.findByText("Could not load this thread.");
+        expectReplaced("Could not load this thread.");
+
+        if (removed) {
+          served = rows.slice(1);
+          await reread("repl");
+        } else {
+          refused = false;
+          await reread("c1");
+        }
+        expect(screen.queryByText("Could not load this thread.")).toBeNull();
+        expect(landed()).toBe(expected);
+      } finally {
+        unmount();
+        client.clear();
+        stopFixup();
+        narrow();
+        for (const mock of [sent, getReplies, getComment, getIssue, getInbox]) mock.mockRestore();
+      }
+    }
+  );
+}
 
 test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();

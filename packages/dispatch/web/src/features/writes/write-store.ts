@@ -18,6 +18,7 @@ import {
   holdHandOff,
   pressLive,
   pressOfWrite,
+  pressSaved,
   pressWriteOut,
   type WritePress,
 } from "../../components/focus-place";
@@ -295,7 +296,10 @@ export function pressFollowsWrite(
     const leftOpen = endingLeftOpen(end, mayHaveLanded);
     if (seen !== undefined) {
       seen.out -= 1;
-      if ("answer" in end || leftOpen) seen.mayHaveMade = true;
+      if ("answer" in end || leftOpen) {
+        seen.mayHaveMade = true;
+        pressSaved(press);
+      }
     }
     if (leftOpen) holdHandOff(press);
     out();

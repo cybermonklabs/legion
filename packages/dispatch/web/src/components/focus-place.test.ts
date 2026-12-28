@@ -22,18 +22,19 @@ import { CONTROL } from "./control-names";
 import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
-  FOCUS_ENDS_WITH_PRESS,
   actionWriteBegins,
   armHandOff,
   armHeldControl,
   armOnPress,
   causedByReader,
+  FOCUS_ENDS_WITH_PRESS,
   focusOnHeldControlLanding,
   holdHandOff,
   landNearest,
   pressArmed,
   pressLive,
   pressOfWrite,
+  pressSaved,
   pressWriteOut,
   resolveHeldControlLoss,
   returnFromPlaceOf,
@@ -41,6 +42,7 @@ import {
   takeFocusOfReplaced,
   useFocusLossOwner,
   useFocusPlace,
+  type WritePress,
 } from "./focus-place";
 import { useHeldThroughAnswer } from "./held-press";
 
@@ -1087,6 +1089,12 @@ test.each<[string, string, Refocus]>([
   }
 );
 
+function saveMade(press: WritePress): void {
+  const answered = pressWriteOut(press);
+  pressSaved(press);
+  answered();
+}
+
 const ACTS_AFTER_A_SAVE: Record<string, readonly [string, (main: HTMLElement) => void]> = {
   "does nothing": ["Retry", () => undefined],
   "moves the focus and comes back": [
@@ -1125,8 +1133,7 @@ test.each(Object.keys(ACTS_AFTER_A_SAVE))(
         if (edit === undefined) throw new Error("the page draws a button");
         edit.focus();
         armHandOff(edit);
-        const answered = pressWriteOut(pressOfWrite());
-        answered();
+        saveMade(pressOfWrite());
         await tick(1_000);
         expect(pressArmed()).toBe(false);
         does?.(main);
@@ -1150,7 +1157,7 @@ test("once a press has ended with its write, a control that somebody else takes 
       if (edit === undefined) throw new Error("the page draws a button");
       edit.focus();
       armHandOff(edit);
-      pressWriteOut(pressOfWrite())();
+      saveMade(pressOfWrite());
       await tick(1_000);
       lose(edit, () => edit.remove());
       await tick(1_000);
@@ -1178,7 +1185,7 @@ test("where a site keeps the focus to its own press, an error after the press le
       inbox.append(edit);
       edit.focus();
       armHandOff(edit);
-      pressWriteOut(pressOfWrite())();
+      saveMade(pressOfWrite());
       await tick(1_000);
       lose(edit, () => edit.remove());
       takeFocusOfReplaced(buttonIn(main, "Retry"));
@@ -1190,25 +1197,32 @@ test("where a site keeps the focus to its own press, an error after the press le
   }
 });
 
-test("a press that ends with no write leaves nothing for an error that replaces its page", async () => {
-  jest.useFakeTimers();
-  try {
-    const landed = await inMain(["Edit"], async (main) => {
-      const [edit] = main.querySelectorAll("button");
-      if (edit === undefined) throw new Error("the page draws a button");
-      edit.focus();
-      armHandOff(edit);
-      await tick(1_000);
-      expect(pressArmed()).toBe(false);
-      lose(edit, () => edit.remove());
-      takeFocusOfReplaced(buttonIn(main, "Retry"));
-      return landing();
-    });
-    expect(landed).toBe("the page");
-  } finally {
-    realClock();
+test.each([
+  ["no write", () => undefined],
+  ["a write that Dispatch refused", () => pressWriteOut(pressOfWrite())()],
+])(
+  "a press that ends with %s leaves nothing for an error that replaces its page",
+  async (_how, write) => {
+    jest.useFakeTimers();
+    try {
+      const landed = await inMain(["Edit"], async (main) => {
+        const [edit] = main.querySelectorAll("button");
+        if (edit === undefined) throw new Error("the page draws a button");
+        edit.focus();
+        armHandOff(edit);
+        write();
+        await tick(1_000);
+        expect(pressArmed()).toBe(false);
+        lose(edit, () => edit.remove());
+        takeFocusOfReplaced(buttonIn(main, "Retry"));
+        return landing();
+      });
+      expect(landed).toBe("the page");
+    } finally {
+      realClock();
+    }
   }
-});
+);
 
 const HELD_READ = ["issues"] as const;
 

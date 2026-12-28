@@ -12,6 +12,7 @@ import { usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
+import { ACTION_BOUND_MS } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PageError } from "./PageError";
 import { RefreshFailed } from "./RefreshFailed";
@@ -86,7 +87,9 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
     });
     await tick(300, 100);
   };
-  let pressed = false;
+  let pressed: string | undefined;
+  let saved = false;
+  let given = false;
   try {
     await tick(0);
     await end((first) => first.resolve("Loaded"));
@@ -98,8 +101,9 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
         if (control === null || control.getAttribute("aria-disabled") === "true") continue;
         await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
         act(() => control.focus());
-        pressed = step.startsWith("presses");
-        if (pressed) await user.keyboard("{Enter}");
+        pressed = step.startsWith("presses") ? step : undefined;
+        saved = false;
+        if (pressed !== undefined) await user.keyboard("{Enter}");
         await tick(300, 100);
         taken.push(step);
         if (document.activeElement === control) continue;
@@ -115,12 +119,21 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
       taken.push(step);
       const after = document.activeElement;
       const stays = before?.isConnected === true;
-      const right = stays ? after === before : pressed === (after !== document.body);
-      if (!right) {
-        return `seed ${seed}: ${taken.join(", ")}: ${before?.textContent} ${stays ? "stays" : "goes"}, ${pressed ? "pressed" : "not pressed"}, and the focus is on ${focused()}`;
+      const landed = after !== document.body;
+      const replaced = screen.queryByRole("button", { name: /^Retry/ });
+      const handsOn = pressed !== undefined || (replaced !== null ? saved : given);
+      if (stays ? after !== before : landed !== handsOn) {
+        return `seed ${seed}: ${taken.join(", ")}: ${before?.textContent} ${stays ? "stays" : "goes"}, ${JSON.stringify({ given, pressed, saved })}, and the focus is on ${focused()}`;
+      }
+      if (!stays) {
+        saved = false;
+        given = landed && after === replaced;
       }
       const answered = step === "the read answers" || step === "the read is refused";
-      if (answered && out === undefined) pressed = false;
+      if (answered && out === undefined && pressed !== undefined) {
+        saved = pressed === "presses Save" && landed;
+        pressed = undefined;
+      }
     }
     return undefined;
   } finally {
@@ -129,6 +142,83 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
     client.clear();
   }
 }
+
+async function errorAfterSave() {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Page
+        read={() => {
+          const read = Promise.withResolvers<string>();
+          reads.push(read);
+          return read.promise;
+        }}
+      />
+    </QueryClientProvider>
+  );
+  const user = userOnFakeClock();
+  const end = async (at: number, how: (read: (typeof reads)[number]) => void) => {
+    const read = reads[at];
+    if (read === undefined) throw new Error(`the page made ${reads.length} reads`);
+    await act(async () => how(read));
+    await tick(300, 100);
+  };
+  await tick(0);
+  await end(0, (read) => read.resolve("Loaded"));
+  act(() => screen.getByRole("button", { name: "Save" }).focus());
+  await user.keyboard("{Enter}");
+  await tick(300, 100);
+  await end(1, (read) => read.reject(refusal()));
+  expect(focused()).toBe("Retry");
+  await act(async () => void client.invalidateQueries({ queryKey: KEY }));
+  await tick(300, 100);
+  expect(focused()).toBe("Retrying…");
+  return {
+    end,
+    reads,
+    restore: () => {
+      disarm();
+      view.unmount();
+      client.clear();
+    },
+    user,
+  };
+}
+
+type AfterSave = Awaited<ReturnType<typeof errorAfterSave>>;
+
+const BEFORE_THE_ANSWER: Record<string, readonly [string, (page: AfterSave) => Promise<void>]> = {
+  "does nothing": ["Save", async () => undefined],
+  "presses the Retry that the read holds": ["Save", ({ user }) => user.keyboard("{Enter}")],
+  "tabs away": ["Pin", ({ user }) => user.tab({ shift: true })],
+  "presses beside every control": [
+    "the body",
+    ({ user }) => user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") }),
+  ],
+  "waits longer than the save's press can last": ["the body", () => tick(ACTION_BOUND_MS, 1_000)],
+};
+
+test.each(Object.entries(BEFORE_THE_ANSWER))(
+  "an error that took the focus after a save gives it back once a later read answers, unless the reader left it: one who %s",
+  async (_how, [expected, before]) => {
+    jest.useFakeTimers();
+    const stopFixup = emulateChromiumFocusFixup();
+    const page = await errorAfterSave();
+    try {
+      await before(page);
+      await tick(300, 100);
+      expect(page.reads.length).toBe(3);
+      await page.end(2, (read) => read.resolve("Loaded again"));
+      expect(focused()).toBe(expected);
+    } finally {
+      page.restore();
+      stopFixup();
+      realClock();
+    }
+  }
+);
 
 test("the focus goes to a control that stays where the reader's own press took its control away, and nowhere else, in any order of the reads of a page", async () => {
   jest.useFakeTimers();

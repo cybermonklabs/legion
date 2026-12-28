@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { holdHandOff, pressWriteOut, type WritePress } from "../components/focus-place";
+import { holdHandOff, pressSaved, pressWriteOut, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
 import { notingReads, untilAnswered } from "./query-client";
 
@@ -34,6 +34,7 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefi
  * each query that it reads again has an answer (`notingReads`), and until its own promise settles.
  */
 export function pressThroughReads<T>(client: QueryClient, press: WritePress, read: () => T): T {
+  pressSaved(press);
   const reads: Promise<void>[] = [];
   const own = notingReads(client, reads, read);
   if (own instanceof Promise) reads.push(own.catch(() => undefined));

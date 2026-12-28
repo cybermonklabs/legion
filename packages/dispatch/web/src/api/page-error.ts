@@ -32,7 +32,11 @@ export function useReadState(queryKey: QueryKey | undefined): ReadState {
   return state as ReadState;
 }
 
-export type PageRead = ReadState & Pick<UseQueryResult, "fetchStatus" | "refetch">;
+export type PageRead = ReadState &
+  Pick<UseQueryResult, "fetchStatus" | "refetch"> & {
+    /** `replaced` at the moment of the call, for a control that leaves with its error. */
+    readonly replacedNow: () => boolean;
+  };
 
 export function usePageRead(
   queryKey: QueryKey,
@@ -52,6 +56,7 @@ export function usePageReads(
     ...stateOf(failedRead(client, queryKeys[at] ?? []), data !== undefined),
     fetchStatus,
     refetch,
+    replacedNow: () => readState(client, queryKeys[at] ?? []).replaced,
   }));
 }
 
