@@ -125,98 +125,98 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 
 // TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates: on a store of the release before the
 // migration, the refresh stored TL-31's and TL-36's done as a move on 12-19, so
-// events.issues_finished counted six issues that day, and the tree facts' refresh stored TL-37's and
-// TL-40's in_progress starting states as first starts. The migration marks the issues whose status
-// is a done starting state changed, and one refresh stores them again: four finished on 12-19, and
-// TL-31's stored timeline ends at its close. It stores a tree facts snapshot with the refresh's new
-// query, the same text, so events.first_starts leaves TL-37 and TL-40 out before any refresh.
-// Control: the migration's statements but the mark and the snapshot leave the stored rows as they
-// were after a timeline refresh, and the first starts as the old snapshot gave them, though the live
-// view gives the new done_at.
+// events.issues_finished counted that day's issues too high, and the tree facts' refresh stored
+// TL-37's and TL-40's in_progress starting states as first starts. The migration marks the issues
+// whose status is a done starting state changed, and one refresh stores them again: TL-31's stored
+// timeline ends at its close, and neither counts on 12-19. It stores a tree facts snapshot with the
+// refresh's new query, the same text, so events.first_starts leaves TL-37 and TL-40 out before any
+// refresh.
+// Controls: TL-41, stored as TL-31 is, loses the migration's mark, and the same refresh leaves its
+// stored rows and its finish as they were, though the live view gives its new done_at; and before the
+// snapshot, the first starts are as the old one gave them. No check is about the reader, so the rows
+// go straight into events.bus_in. The server starts the timeline's refresh as it starts, over no
+// rows and for more than a second: the test stops it, and starts it over the rows it stores.
 func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
 	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
 	}
-	store.GrantReaders(t)
-	store.StartReader(t)
-	holdTimelineRefreshes(t, store)
+	exec := func(statement string) {
+		t.Helper()
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec("SYSTEM STOP VIEW events." + timelineRefresh)
+	holdRefreshes(t, store, timelineReconcile, ciRefresh, ciDue)
 	holdTreeFactsRefresh(t, store)
-	startingStates(t).send(store)
+	store.GrantReaders(t)
+
+	f := startingStates(t)
+	f.dispatch("TL-41", "issue.updated", "2026-12-19T01:45:50Z", person, map[string]any{"key": "TL-41", "title": "TL-41 title",
+		"status": "done", "labels": []string{"type:proof"}, "blocked_by": []string{}, "assignee": "ann@example.com",
+		"created_at": "2026-11-02T09:00:00Z", "closed_at": "2026-11-05T10:00:00Z"})
+	insertBusIn(t, store, f.publish...)
 	backdateTimelineChanges(t, store)
-	refreshUntilStored(t, store)
+	exec("SYSTEM START VIEW events." + timelineRefresh)
+	holdRefreshes(t, store, timelineRefresh)
+	if staleIssues(t, store) != 0 {
+		refreshUntilStored(t, store)
+	}
 	refreshTreeFacts(t, store)
-	before := "day\t2026-12-19\t6\nweek\t2026-12-14\t6"
-	if got := timelineRows(t, store, startingFinishedQuery); got != before {
-		t.Fatalf("events.issues_finished on the release before the migration:\n got %s\nwant %s", got, before)
+
+	require := func(when, query, want string) {
+		t.Helper()
+		if got := timelineRows(t, store, query); got != want {
+			t.Fatalf("%s:\n got %s\nwant %s", when, got, want)
+		}
 	}
-	beforeStarts := "TL-37\t12-19 01:45\nTL-38\t12-18 10:00\nTL-39\t12-18 12:00\nTL-40\t12-19 02:30"
-	if got := timelineRows(t, store, startingStartsQuery); got != beforeStarts {
-		t.Fatalf("events.first_starts on the release before the migration:\n got %s\nwant %s", got, beforeStarts)
-	}
-	beforeTimeline := timelineRows(t, store, startingTimelineQuery)
+	require("events.issues_finished on the release before the migration", startingFinishedQuery, "day\t2026-12-19\t7\nweek\t2026-12-14\t7")
+	const beforeStarts = "TL-37\t12-19 01:45\nTL-38\t12-18 10:00\nTL-39\t12-18 12:00\nTL-40\t12-19 02:30"
+	require("events.first_starts on the release before the migration", startingStartsQuery, beforeStarts)
+	unmarkedQuery := strings.Replace(startingTimelineQuery, "'TL-31', 'TL-36'", "'TL-41'", 1)
+	const unmarked = "TL-41\t11-02 09:00\t12-19 01:45\t0"
+	require("TL-41's stored timeline on the release before the migration", unmarkedQuery, unmarked)
 
 	statements, err := telemetry.Statements(statementFile(t, startingStateVersion))
 	if err != nil {
 		t.Fatal(err)
 	}
-	queryAfter := func(marker, cut string) string {
+	queryAfter := func(statement, cut string) string {
 		t.Helper()
-		_, query, ok := strings.Cut(statementOf(t, statements, marker), cut)
+		_, query, ok := strings.Cut(statement, cut)
 		if !ok {
-			t.Fatalf("the statement with %q holds no %q", marker, cut)
+			t.Fatalf("the migration's statement holds no %q: %s", cut, statement)
 		}
 		return query
 	}
-	refreshQuery := queryAfter("ALTER TABLE events.tree_fact_rows_refresh MODIFY QUERY\n", "MODIFY QUERY\n")
-	snapshotQuery := queryAfter("INSERT INTO events.tree_fact_rows (", "start_actor_id)\n")
+	snapshot := statementOf(t, statements, "INSERT INTO events.tree_fact_rows (")
+	refreshQuery := queryAfter(statementOf(t, statements, "ALTER TABLE events.tree_fact_rows_refresh MODIFY QUERY\n"), "MODIFY QUERY\n")
+	snapshotQuery := queryAfter(snapshot, "start_actor_id)\n")
 	if snapshotQuery != refreshQuery {
 		t.Errorf("the migration's snapshot query differs from the refresh's:\nrefresh: %s\nsnapshot: %s", refreshQuery, snapshotQuery)
 	}
 	if strings.Replace(snapshotQuery, "length(path) < 33", "length(path) < 34", 1) == refreshQuery {
 		t.Error("control: a query with one changed character compares equal to the refresh's")
 	}
-	skipped := 0
+
 	for _, statement := range statements {
-		if strings.Contains(statement, "INSERT INTO events.timeline_changes") || strings.Contains(statement, "INSERT INTO events.tree_fact_rows (") {
-			skipped++
-			continue
+		if statement == snapshot {
+			require("control: events.first_starts before the migration's snapshot", startingStartsQuery, beforeStarts)
 		}
 		if err := schema.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("control: %s: %v", statement, err)
+			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	if skipped != 2 {
-		t.Fatalf("control: the migration holds %d statements that mark issues changed or store a snapshot, want 2", skipped)
-	}
-	if got := timelineRows(t, store, startingLivesQuery); got != startingLives {
-		t.Fatalf("control: events.issue_lives after the views:\n got %s\nwant %s", got, startingLives)
-	}
+	require("events.first_starts after the migration, before a tree facts refresh", startingStartsQuery, startingStarts)
+	require("events.issue_lives after the migration", startingLivesQuery, startingLives+"\nTL-41\t['done']\t['12-19 01:45']\t11-05 10:00\t0")
+	stored := store.Query(t, telemetrytest.Admin, "SELECT max(computed_at) FROM events.issue_timeline_rows")
+	exec("DELETE FROM events.timeline_changes WHERE issue_key = 'TL-41' AND changed_at > '" + stored + "'")
 	refreshTimeline(t, store)
-	if got := timelineRows(t, store, startingFinishedQuery); got != before {
-		t.Errorf("control: with no mark, events.issues_finished after a refresh:\n got %s\nwant %s", got, before)
-	}
-	if got := timelineRows(t, store, startingTimelineQuery); got != beforeTimeline {
-		t.Errorf("control: with no mark, the stored timelines after a refresh:\n got %s\nwant %s", got, beforeTimeline)
-	}
-	if got := timelineRows(t, store, startingStartsQuery); got != beforeStarts {
-		t.Errorf("control: with no snapshot, events.first_starts:\n got %s\nwant %s", got, beforeStarts)
-	}
-
-	migrateThrough(t, store, startingStateVersion)
-	refreshTimeline(t, store)
-	if got := timelineRows(t, store, startingFinishedQuery); got != startingFinished {
-		t.Errorf("events.issues_finished after the migration and one refresh:\n got %s\nwant %s", got, startingFinished)
-	}
-	if got := timelineRows(t, store, startingTimelineQuery); got != startingTimeline {
-		t.Errorf("the stored timelines after the migration and one refresh:\n got %s\nwant %s", got, startingTimeline)
-	}
-	if got := timelineRows(t, store, startingStartsQuery); got != startingStarts {
-		t.Errorf("events.first_starts after the migration, before a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
-	}
+	require("the stored timelines after the migration and one refresh", startingTimelineQuery, startingTimeline)
+	require("control: the stored timeline of TL-41, with no mark, after the same refresh", unmarkedQuery, unmarked)
+	require("events.issues_finished after the migration and one refresh, TL-41 still counted", startingFinishedQuery, "day\t2026-12-19\t5\nweek\t2026-12-14\t5")
 	refreshTreeFacts(t, store)
-	if got := timelineRows(t, store, startingStartsQuery); got != startingStarts {
-		t.Errorf("events.first_starts after a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
-	}
+	require("events.first_starts after a tree facts refresh", startingStartsQuery, startingStarts)
 }
