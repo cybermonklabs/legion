@@ -8,7 +8,7 @@ tags:
   - rebuild-workflow
   - jj
 date: 2026-10-28
-status: active
+status: superseded in part by cybermonklabs/legion#2816 — cybermonklabs/legion#2816 (8683e788a7a) removed .github/workflows/claude-envoy-rebuild.yaml (the rebuild workflow that rules 1, 3 and 4 refer to) and the committed dist/ and legion/; the claude_envoy_build job in .github/workflows/release.yaml now builds the published copies from the main commit it releases; that a pull request never commits dist/ or legion/ stands
 module: packages/claude-envoy
 related_issues:
   - "sjawhar/legion#2423"
