@@ -1,32 +1,32 @@
-import { procmgr } from "@oh-my-pi/pi-utils";
 import type { ShellConfig } from "@legion/envoy-client/typed-shell";
 import {
-  runShellCommand as sharedRunShellCommand,
-  type ShellCommandResult,
-  type ShellCommandRecord,
-  SHELL_RECORD_FILE,
-  shellCommandReport,
-  shellCommandWithheldReport,
-  shellCommandMessage,
-  shellCommandBusyReport,
-  shellCommandShutdownReport,
-  shellCommandMovedReport,
-  shellCommandStaleReport,
   SHELL_COMMAND_LATE_REPLY,
+  SHELL_RECORD_FILE,
+  type ShellCommandRecord,
+  type ShellCommandResult,
+  runShellCommand as sharedRunShellCommand,
+  shellCommandBusyReport,
+  shellCommandMessage,
+  shellCommandMovedReport,
+  shellCommandReport,
+  shellCommandShutdownReport,
+  shellCommandStaleReport,
+  shellCommandWithheldReport,
 } from "@legion/envoy-client/typed-shell";
+import { procmgr } from "@oh-my-pi/pi-utils";
 
-export type { ShellCommandResult, ShellCommandRecord, ShellConfig };
+export type { ShellCommandRecord, ShellCommandResult, ShellConfig };
 
 export {
-  SHELL_RECORD_FILE,
-  shellCommandReport,
-  shellCommandWithheldReport,
-  shellCommandMessage,
-  shellCommandBusyReport,
-  shellCommandShutdownReport,
-  shellCommandMovedReport,
-  shellCommandStaleReport,
   SHELL_COMMAND_LATE_REPLY,
+  SHELL_RECORD_FILE,
+  shellCommandBusyReport,
+  shellCommandMessage,
+  shellCommandMovedReport,
+  shellCommandReport,
+  shellCommandShutdownReport,
+  shellCommandStaleReport,
+  shellCommandWithheldReport,
 };
 
 function ompShellConfig(): ShellConfig {
@@ -40,7 +40,7 @@ export async function runShellCommand(
     readonly cwd: string;
     readonly limitMs: number;
     readonly started?: (stop: () => void) => void;
-  },
+  }
 ): Promise<ShellCommandResult> {
   return sharedRunShellCommand(command, {
     ...options,

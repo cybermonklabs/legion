@@ -341,6 +341,14 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
+import {
+  createPiShellAdapter,
+  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
+  executeShellCommand,
+  getRunningCommand,
+  piShellHandlerCallbacks,
+  piShellShutdownCallback,
+} from "../src/pi-shell-adapter";
 import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
@@ -405,18 +413,9 @@ import {
 import { TypedPictures } from "../src/typed-pictures";
 import {
   SHELL_COMMAND_LATE_REPLY,
-  shellCommandMessage,
   shellCommandMovedReport,
   shellCommandShutdownReport,
 } from "../src/typed-shell";
-import {
-  createPiShellAdapter,
-  piShellHandlerCallbacks,
-  executeShellCommand,
-  getRunningCommand,
-  stopSessionCommands as stopSessionShellCommands,
-  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
-} from "../src/pi-shell-adapter";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
@@ -2305,8 +2304,8 @@ function installPersonTurns(
     }
   };
 
-  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
-
+  const SHELL_COMMAND_LIMIT_MS =
+    Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
 
   const postTypedInputReply = async (
     delivery: DispatchDelivery,
@@ -2510,7 +2509,7 @@ function installPersonTurns(
         sendMessage: (message, options) =>
           pi.sendMessage(
             { ...message, details: { ...LOCAL_ENVOY_NOTICE, ...message.details } },
-            options,
+            options
           ),
         recordAgentStream: (sid, report, mid) => {
           if (sid !== "") {
@@ -2552,7 +2551,7 @@ function installPersonTurns(
               });
             }
           },
-        },
+        }
       );
       markCommand(receipt, "shell-launching");
       const outcome = await executeShellCommand(adapter, session, command, receipt.body, {
@@ -2923,7 +2922,7 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    stopRunningShellCommands: () => stopSessionShellCommands(vars.sessionID),
+    stopRunningShellCommands: piShellShutdownCallback(() => vars.sessionID),
     answeringCommands,
     commandAnswerKey,
     answerCommand,
@@ -8290,7 +8289,10 @@ function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }):
 }
 
 function stopShellCommands(
-  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands">
+  scope: Pick<
+    PersonTurnsPart,
+    "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands"
+  >
 ): void {
   const { returnedShells, cancelReturnedShell, stopRunningShellCommands } = scope;
   for (const key of returnedShells.keys()) cancelReturnedShell(key);

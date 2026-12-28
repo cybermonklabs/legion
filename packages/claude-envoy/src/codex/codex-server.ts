@@ -30,15 +30,15 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import {
+  executeShellCommand,
+  type ShellHostAdapter,
+  stopSessionCommands as stopSessionShellCommands,
+} from "@legion/envoy-client/shell-host"
+import {
   createEnvoyClient,
   newClientInstanceID,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
-import {
-  executeShellCommand,
-  stopSessionCommands as stopSessionShellCommands,
-  type ShellHostAdapter,
-} from "@legion/envoy-client/shell-host"
 import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -107,7 +107,6 @@ import {
   readCodexRelayDelivery,
 } from "./codex-cli"
 import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
-import { createCodexShellAdapter, type CodexShellState } from "./codex-shell-adapter"
 import { followRollout } from "./codex-history"
 import {
   type CodexInboxItem,
@@ -151,6 +150,7 @@ import {
   sharedCodexRecordFile,
   watchRecord,
 } from "./codex-session-record"
+import { type CodexShellState, createCodexShellAdapter } from "./codex-shell-adapter"
 import {
   codexStandbyInstallRoot,
   codexStandbyLogFile,
@@ -1923,12 +1923,11 @@ function startCodexThreadRuntime(
       )
       const codexShell = createCodexShellHostAdapter(
         {
-          threadId: () => id.id,
+          threadId: () => bound.session_id,
           isShuttingDown: () => stopping.signal.aborted,
           isThreadOpen: (sid) =>
-            !stopping.signal.aborted && session !== undefined && id.id === sid,
-          isThreadCurrent: (sid) =>
-            !stopping.signal.aborted && record.session_id === sid,
+            !stopping.signal.aborted && session !== undefined && bound.session_id === sid,
+          isThreadCurrent: (sid) => !stopping.signal.aborted && record.session_id === sid,
           workingDirectory: () => bound.cwd,
         },
         notifier,
@@ -2000,7 +1999,7 @@ function startCodexThreadRuntime(
             tell,
             warn,
             shellCommand: (command, line, messageId) =>
-              executeShellCommand(codexShell, id.id, command, line, { messageId }),
+              executeShellCommand(codexShell, bound.session_id, command, line, { messageId }),
           }),
         reopen,
         startSignal: stopping.signal,
@@ -2043,7 +2042,7 @@ function startCodexThreadRuntime(
     })
     .finally(async () => {
       stop()
-      stopSessionShellCommands(podSession ?? bound.session_id)
+      stopSessionShellCommands(bound.session_id)
       stopWatchingRecord()
       follower?.stop()
       stream?.stop()

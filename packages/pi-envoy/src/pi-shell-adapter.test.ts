@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createPiShellAdapter,
-  piShellHandlerCallbacks,
   executeShellCommand,
+  getRunningCommand,
+  type PiShellHandlerDeps,
+  type PiShellState,
+  piShellHandlerCallbacks,
+  piShellShutdownCallback,
   shellCommandMessage,
   stopAllCommands,
-  stopSessionCommands,
-  type PiShellState,
-  type PiShellHandlerDeps,
 } from "./pi-shell-adapter";
 
 function scratch(): string {
@@ -32,7 +33,7 @@ describe("Pi production adapter: createPiShellAdapter", () => {
   function piState(
     sid: string,
     cwd: string,
-    flags?: { shuttingDown?: boolean; open?: boolean; current?: boolean },
+    flags?: { shuttingDown?: boolean; open?: boolean; current?: boolean }
   ): PiShellState {
     const f = { shuttingDown: false, open: true, current: true, ...flags };
     return {
@@ -44,44 +45,42 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     };
   }
 
-  // ---- production handler control ----
-  // These tests exercise the SAME piShellHandlerCallbacks function that
-  // envoy.ts runShellCommandTurn calls. If onContextInject is removed from
-  // piShellHandlerCallbacks, the first test fails. If the sendMessage dep
-  // rejects, injected stays false (async rejection test).
-
   test("production handler: piShellHandlerCallbacks wires context injection via sendMessage", async () => {
     const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
     const streams: Array<{ sid: string; report: string; mid: string }> = [];
     const warnings: string[] = [];
     const deps: PiShellHandlerDeps = {
-      sendMessage: (message, options) => { sent.push({ message, options }); },
-      recordAgentStream: (sid, report, mid) => { streams.push({ sid, report, mid }); },
-      warn: (text) => { warnings.push(text); },
+      sendMessage: (message, options) => {
+        sent.push({ message, options });
+      },
+      recordAgentStream: (sid, report, mid) => {
+        streams.push({ sid, report, mid });
+      },
+      warn: (text) => {
+        warnings.push(text);
+      },
     };
     const cbs = piShellHandlerCallbacks(deps);
     const state = piState("ses_handler", directory);
     const adapter = createPiShellAdapter(state, cbs);
 
     const outcome = await executeShellCommand(
-      adapter, "ses_handler", "printf handler_ok", "!printf handler_ok",
-      { limitMs: 10_000, messageId: "msg_handler_1" },
+      adapter,
+      "ses_handler",
+      "printf handler_ok",
+      "!printf handler_ok",
+      { limitMs: 10_000, messageId: "msg_handler_1" }
     );
 
-    // The command ran
     expect(outcome.result?.output).toBe("handler_ok");
-    // Context was injected
     expect(outcome.injected).toBe(true);
-    // sendMessage was called with the right shape
     expect(sent).toHaveLength(1);
     expect(sent[0].options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
     expect(sent[0].message.customType).toBe("envoy-message");
     expect(sent[0].message.display).toBe(true);
     expect(sent[0].message.details).toEqual({ dispatchMessageId: "msg_handler_1" });
-    // The content is shellCommandMessage(report)
     const expectedText = shellCommandMessage(outcome.report);
     expect(sent[0].message.content).toBe(expectedText);
-    // Agent stream was recorded
     expect(streams).toHaveLength(1);
     expect(streams[0].sid).toBe("ses_handler");
     expect(streams[0].mid).toBe("msg_handler_1");
@@ -99,11 +98,13 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const adapter = createPiShellAdapter(state, cbs);
 
     const outcome = await executeShellCommand(
-      adapter, "ses_reject", "printf rejected", "!printf rejected",
-      { messageId: "msg_reject" },
+      adapter,
+      "ses_reject",
+      "printf rejected",
+      "!printf rejected",
+      { messageId: "msg_reject" }
     );
     expect(outcome.result?.output).toBe("rejected");
-    // sendMessage rejected, so injected must be false
     expect(outcome.injected).toBe(false);
   });
 
@@ -111,8 +112,11 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const state = piState("ses_pi_stale", directory, { current: false });
     const adapter = createPiShellAdapter(state);
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_stale", "printf should_not_run", "!printf should_not_run",
-      { messageId: "msg_pi_stale" },
+      adapter,
+      "ses_pi_stale",
+      "printf should_not_run",
+      "!printf should_not_run",
+      { messageId: "msg_pi_stale" }
     );
     expect(outcome).toBeDefined();
     expect(outcome.refusal).toBe("stale");
@@ -123,8 +127,11 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const state = piState("ses_pi_shut", directory, { shuttingDown: true });
     const adapter = createPiShellAdapter(state);
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_shut", "printf should_not_run", "!printf should_not_run",
-      { messageId: "msg_pi_shut" },
+      adapter,
+      "ses_pi_shut",
+      "printf should_not_run",
+      "!printf should_not_run",
+      { messageId: "msg_pi_shut" }
     );
     expect(outcome).toBeDefined();
     expect(outcome.refusal).toBe("shutdown");
@@ -135,28 +142,31 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const state = piState("ses_pi_busy", directory);
     const adapter = createPiShellAdapter(state, {
-      onCommandStarted: () => { onStarted(); },
+      onCommandStarted: () => {
+        onStarted();
+      },
     });
-    const running = executeShellCommand(
-      adapter, "ses_pi_busy", "sleep 60", "!sleep 60",
-      { limitMs: 10_000, messageId: "msg_pi_busy_1" },
-    );
+    const running = executeShellCommand(adapter, "ses_pi_busy", "sleep 60", "!sleep 60", {
+      limitMs: 10_000,
+      messageId: "msg_pi_busy_1",
+    });
     await started;
     const busy = await executeShellCommand(
-      adapter, "ses_pi_busy", "printf second", "!printf second",
-      { messageId: "msg_pi_busy_2" },
+      adapter,
+      "ses_pi_busy",
+      "printf second",
+      "!printf second",
+      { messageId: "msg_pi_busy_2" }
     );
     expect(busy).toBeDefined();
     expect(busy.refusal).toBe("busy");
-    stopSessionCommands("ses_pi_busy");
+    stopAllCommands();
     await running;
   });
 
   test("command uses OMP shell config (procmgr)", async () => {
     const state = piState("ses_pi_config", directory);
     const adapter = createPiShellAdapter(state);
-    // The adapter should use ompShellConfig(), which calls procmgr.getShellConfig().
-    // We verify the shell config is callable without error:
     const config = adapter.shellConfig();
     expect(config.shell).toBeDefined();
     expect(typeof config.shell).toBe("string");
@@ -166,10 +176,9 @@ describe("Pi production adapter: createPiShellAdapter", () => {
   test("Pi adapter preserves working directory", async () => {
     const state = piState("ses_pi_cwd", directory);
     const adapter = createPiShellAdapter(state);
-    const outcome = await executeShellCommand(
-      adapter, "ses_pi_cwd", "pwd -P", "!pwd -P",
-      { messageId: "msg_pi_cwd" },
-    );
+    const outcome = await executeShellCommand(adapter, "ses_pi_cwd", "pwd -P", "!pwd -P", {
+      messageId: "msg_pi_cwd",
+    });
     expect(outcome).toBeDefined();
     expect(outcome.result?.output?.trim()).toBe(directory);
   });
@@ -179,12 +188,19 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const finished: string[] = [];
     const state = piState("ses_pi_cb", directory);
     const adapter = createPiShellAdapter(state, {
-      onCommandStarted: (_sid, cmd) => { started.push(cmd); },
-      onCommandFinished: (_sid, cmd) => { finished.push(cmd); },
+      onCommandStarted: (_sid, cmd) => {
+        started.push(cmd);
+      },
+      onCommandFinished: (_sid, cmd) => {
+        finished.push(cmd);
+      },
     });
     await executeShellCommand(
-      adapter, "ses_pi_cb", "printf callback_test", "!printf callback_test",
-      { messageId: "msg_pi_cb" },
+      adapter,
+      "ses_pi_cb",
+      "printf callback_test",
+      "!printf callback_test",
+      { messageId: "msg_pi_cb" }
     );
     expect(started).toEqual(["printf callback_test"]);
     expect(finished).toEqual(["printf callback_test"]);
@@ -194,11 +210,70 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     const state = piState("ses_pi_moved", directory, { open: false });
     const adapter = createPiShellAdapter(state);
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_moved", "printf should_not_run", "!printf should_not_run",
-      { messageId: "msg_pi_moved" },
+      adapter,
+      "ses_pi_moved",
+      "printf should_not_run",
+      "!printf should_not_run",
+      { messageId: "msg_pi_moved" }
     );
     expect(outcome).toBeDefined();
     expect(outcome.refusal).toBe("moved");
     expect(outcome.result).toBeUndefined();
+  });
+
+  test("Pi shutDownSession wiring: piShellShutdownCallback stops only the named session", async () => {
+    const startedA = Promise.withResolvers<void>();
+    const startedB = Promise.withResolvers<void>();
+    const finishedIds: string[] = [];
+    const stateA = piState("ses_pi_A", directory);
+    const adapterA = createPiShellAdapter(stateA, {
+      onCommandStarted: () => {
+        startedA.resolve();
+      },
+      onCommandFinished: (sid) => {
+        finishedIds.push(sid);
+      },
+    });
+    const stateB = piState("ses_pi_B", directory);
+    const adapterB = createPiShellAdapter(stateB, {
+      onCommandStarted: () => {
+        startedB.resolve();
+      },
+      onCommandFinished: (sid) => {
+        finishedIds.push(sid);
+      },
+    });
+
+    const promiseA = executeShellCommand(adapterA, "ses_pi_A", "sleep 60", "!sleep 60", {
+      limitMs: 30_000,
+      messageId: "msg_pi_A",
+    });
+    await startedA.promise;
+
+    const promiseB = executeShellCommand(
+      adapterB,
+      "ses_pi_B",
+      "sleep 1 && printf pi_B_output",
+      "!sleep 1 && printf pi_B_output",
+      { limitMs: 10_000, messageId: "msg_pi_B" }
+    );
+    await startedB.promise;
+
+    const stopA = piShellShutdownCallback(() => "ses_pi_A");
+    stopA();
+
+    const outcomeA = await promiseA;
+    expect(outcomeA.result?.status).toContain("stopped");
+    expect(getRunningCommand("ses_pi_A")).toBeUndefined();
+
+    expect(getRunningCommand("ses_pi_B")).toBeDefined();
+
+    const outcomeB = await promiseB;
+    expect(outcomeB.result?.output).toContain("pi_B_output");
+    expect(outcomeB.result?.status).toBeUndefined();
+    expect(outcomeB.refusal).toBeUndefined();
+    expect(getRunningCommand("ses_pi_B")).toBeUndefined();
+    expect(finishedIds).toContain("ses_pi_A");
+    expect(finishedIds).toContain("ses_pi_B");
   });
 });

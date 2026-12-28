@@ -1001,4 +1001,204 @@ describe("under Codex's shared app server", () => {
       release.resolve()
     }
   })
+
+  // If this test fails because it is brittle, delete it.
+  test("ending one thread's runtime stops only that thread's shell command", async () => {
+    const markers = join(makeDirectory(), "shell-markers")
+    mkdirSync(markers)
+    const preload = join(makePreloadDirectory(), "shell-ownership.ts")
+    const adapterPath = resolve(import.meta.dir, "../src/codex/codex-shell-adapter.ts")
+    const shellHostPath = resolve(import.meta.dir, "../../envoy-client/src/shell-host.ts")
+    writeFileSync(
+      preload,
+      `
+      import { spyOn } from "bun:test"
+      import { writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      import * as adapterModule from ${JSON.stringify(adapterPath)}
+      import type { ShellHostAdapter } from ${JSON.stringify(shellHostPath)}
+      import * as shellHost from ${JSON.stringify(shellHostPath)}
+
+      const markers = ${JSON.stringify(markers)}
+      const adapters: Array<{ sessionId: string; adapter: ShellHostAdapter }> = []
+      const originalCreate = adapterModule.createCodexShellAdapter
+
+      spyOn(adapterModule, "createCodexShellAdapter").mockImplementation((...args: Parameters<typeof originalCreate>) => {
+        const adapter = originalCreate(...args)
+        const sessionId = adapter.session.sessionId
+        adapters.push({ sessionId, adapter })
+
+        const startedFile = join(markers, sessionId + "-shell-started")
+        const releaseFile = join(markers, sessionId + "-release")
+        const command = [
+          "printf started > " + startedFile,
+          "while [ ! -f " + releaseFile + " ]; do sleep 0.05; done",
+          "printf unique-output-" + sessionId,
+        ].join(" && ")
+
+        const tryStart = (): void => {
+          if (adapter.session.isSessionOpen(sessionId)) {
+            shellHost.executeShellCommand(
+              adapter, sessionId,
+              command,
+              "!" + command,
+              { limitMs: 300_000 },
+            ).then(
+              (outcome) => {
+                const output = outcome.result?.output ?? ""
+                const status = outcome.result?.status ?? "ok"
+                writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ output, status }))
+              },
+              (err: unknown) => writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ error: String(err) })),
+            )
+          } else {
+            setTimeout(tryStart, 25)
+          }
+        }
+        setTimeout(tryStart, 25)
+        return adapter
+      })
+
+      const originalStopSession = shellHost.stopSessionCommands
+      spyOn(shellHost, "stopSessionCommands").mockImplementation((sessionId: string) => {
+        for (const a of adapters) {
+          if (a.sessionId !== sessionId) {
+            const alive = shellHost.getRunningCommand(a.sessionId) !== undefined
+            writeFileSync(join(markers, a.sessionId + "-surviving-" + sessionId), alive ? "alive" : "dead")
+          }
+        }
+        originalStopSession(sessionId)
+      })
+
+      const originalStopAll = shellHost.stopAllCommands
+      spyOn(shellHost, "stopAllCommands").mockImplementation(() => {
+        writeFileSync(join(markers, "stop-all-called"), "")
+        originalStopAll()
+      })
+      `,
+    )
+    const run = await startSharedAppServer(1, { preload })
+    await run.record(A, "alpha")
+    await run.record(B, "beta")
+    await run.until("both threads registered with relay subjects", () => run.live(A) && run.live(B))
+    await run.until(
+      "both shell child processes started",
+      () =>
+        existsSync(join(markers, `${A}-shell-started`)) &&
+        existsSync(join(markers, `${B}-shell-started`)),
+    )
+
+    await run.end(A)
+    await run.until("thread A deregistered", () =>
+      run.deregistrations.some(({ session }) => session === A),
+    )
+
+    await run.until("thread A's command outcome recorded", () =>
+      existsSync(join(markers, `${A}-outcome`)),
+    )
+    const outcomeA = JSON.parse(readFileSync(join(markers, `${A}-outcome`), "utf8"))
+    expect(outcomeA.status).toContain("stopped")
+
+    expect(existsSync(join(markers, `${B}-outcome`))).toBe(false)
+
+    expect(readFileSync(join(markers, `${B}-surviving-${A}`), "utf8")).toBe("alive")
+
+    expect(existsSync(join(markers, "stop-all-called"))).toBe(false)
+
+    writeFileSync(join(markers, `${B}-release`), "")
+    await run.until("thread B's command outcome recorded", () =>
+      existsSync(join(markers, `${B}-outcome`)),
+    )
+    const outcomeB = JSON.parse(readFileSync(join(markers, `${B}-outcome`), "utf8"))
+    expect(outcomeB.output).toContain(`unique-output-${B}`)
+    expect(outcomeB.status).toBe("ok")
+  })
+
+  // If this test fails because it is brittle, delete it.
+  test("under a pod, each thread's shell adapter uses its own session_id, not the pod session", async () => {
+    const markers = join(makeDirectory(), "pod-shell-keys")
+    mkdirSync(markers)
+    const preload = join(makePreloadDirectory(), "pod-shell-key.ts")
+    const adapterPath = resolve(import.meta.dir, "../src/codex/codex-shell-adapter.ts")
+    const shellHostPath = resolve(import.meta.dir, "../../envoy-client/src/shell-host.ts")
+    writeFileSync(
+      preload,
+      `
+      import { spyOn } from "bun:test"
+      import { writeFileSync } from "node:fs"
+      import { join } from "node:path"
+      import * as adapterModule from ${JSON.stringify(adapterPath)}
+      import type { ShellHostAdapter } from ${JSON.stringify(shellHostPath)}
+      import * as shellHost from ${JSON.stringify(shellHostPath)}
+
+      const markers = ${JSON.stringify(markers)}
+      const originalCreate = adapterModule.createCodexShellAdapter
+      let adapterCount = 0
+
+      spyOn(adapterModule, "createCodexShellAdapter").mockImplementation((...args: Parameters<typeof originalCreate>) => {
+        const adapter = originalCreate(...args)
+        const sessionId = adapter.session.sessionId
+        adapterCount += 1
+        writeFileSync(join(markers, "adapter-" + adapterCount), sessionId)
+
+        const startedFile = join(markers, sessionId + "-shell-started")
+        const releaseFile = join(markers, sessionId + "-release")
+        const command = "printf started > " + startedFile + " && while [ ! -f " + releaseFile + " ]; do sleep 0.05; done && printf pod-output-" + sessionId
+
+        const tryStart = (): void => {
+          if (adapter.session.isSessionOpen(sessionId)) {
+            shellHost.executeShellCommand(
+              adapter, sessionId,
+              command,
+              "!" + command,
+              { limitMs: 300_000 },
+            ).then(
+              (outcome) => {
+                const output = outcome.result?.output ?? ""
+                const status = outcome.result?.status ?? "ok"
+                writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ output, status }))
+              },
+              (err: unknown) => writeFileSync(join(markers, sessionId + "-outcome"), JSON.stringify({ error: String(err) })),
+            )
+          } else {
+            setTimeout(tryStart, 25)
+          }
+        }
+        setTimeout(tryStart, 25)
+        return adapter
+      })
+      `,
+    )
+    const run = await startSharedAppServer(1, { podSession: POD_SESSION, preload })
+    await run.record(A, "alpha")
+    await run.until("the pod registered for thread A", () => run.live(POD_SESSION))
+
+    await run.until("the first adapter recorded", () => existsSync(join(markers, "adapter-1")))
+    expect(readFileSync(join(markers, "adapter-1"), "utf8")).toBe(A)
+
+    await run.until("thread A's shell child started", () =>
+      existsSync(join(markers, `${A}-shell-started`)),
+    )
+    writeFileSync(join(markers, `${A}-release`), "")
+    await run.until("thread A's command outcome", () => existsSync(join(markers, `${A}-outcome`)))
+    const outcomeA = JSON.parse(readFileSync(join(markers, `${A}-outcome`), "utf8"))
+    expect(outcomeA.output).toContain(`pod-output-${A}`)
+    expect(outcomeA.status).toBe("ok")
+
+    await run.end(A)
+    await run.until("thread A deregistered", () => run.deregistrations.length > 0)
+
+    await run.record(B, "beta")
+    await run.until("the second adapter recorded", () => existsSync(join(markers, "adapter-2")))
+    expect(readFileSync(join(markers, "adapter-2"), "utf8")).toBe(B)
+
+    await run.until("thread B's shell child started", () =>
+      existsSync(join(markers, `${B}-shell-started`)),
+    )
+    writeFileSync(join(markers, `${B}-release`), "")
+    await run.until("thread B's command outcome", () => existsSync(join(markers, `${B}-outcome`)))
+    const outcomeB = JSON.parse(readFileSync(join(markers, `${B}-outcome`), "utf8"))
+    expect(outcomeB.output).toContain(`pod-output-${B}`)
+    expect(outcomeB.status).toBe("ok")
+  })
 })
