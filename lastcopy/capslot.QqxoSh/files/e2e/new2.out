@@ -1,0 +1,4 @@
+//local:clock: ["TestCaseCapLiveClock"] took 1.197214095 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp/go-clock.xwjtCTbZ/cap-1.tsv)
+//local:clock: ["TestCaseCapWorkBesideASlotWait"] took 1.19720421 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp/go-clock.xwjtCTbZ/cap-1.tsv)
+//local:clock: ["TestCaseCapWorkAfterASlotWait"] took 1.697048691 s, 0.487027089 s of it waiting for a slot other tests share, 1.2100216019999999 s of its own; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp/go-clock.xwjtCTbZ/cap-1.tsv)
+the cases passed under the 2 s cap, and the slot wait under the 1 s cap

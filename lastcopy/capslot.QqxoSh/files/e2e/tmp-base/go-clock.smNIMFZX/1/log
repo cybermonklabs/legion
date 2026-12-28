@@ -1,0 +1,82 @@
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== RUN   TestCaseCapSlotWait
+=== PAUSE TestCaseCapSlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkAfterASlotWait
+=== PAUSE TestCaseCapWorkAfterASlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkBesideASlotWait
+=== PAUSE TestCaseCapWorkBesideASlotWait
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== CONT  TestCaseCapWorkAfterASlotWait
+--- PASS: TestCaseCapWorkAfterASlotWait (0.00s)
+=== CONT  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/work
+=== PAUSE TestCaseCapWorkBesideASlotWait/work
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/wait
+=== PAUSE TestCaseCapWorkBesideASlotWait/wait
+=== CONT  TestCaseCapSlotWait
+--- PASS: TestCaseCapSlotWait (0.00s)
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapLiveClock/parallel_child
+--- PASS: TestCaseCapLiveClock/parallel_child (0.00s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== CONT  TestCaseCapWorkBesideASlotWait/work
+--- PASS: TestCaseCapWorkBesideASlotWait/work (0.00s)
+=== CONT  TestCaseCapWorkBesideASlotWait/wait
+--- PASS: TestCaseCapWorkBesideASlotWait/wait (0.00s)
+--- PASS: TestCaseCapWorkBesideASlotWait (0.00s)
+PASS
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== RUN   TestCaseCapSlotWait
+=== PAUSE TestCaseCapSlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkAfterASlotWait
+=== PAUSE TestCaseCapWorkAfterASlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkBesideASlotWait
+=== PAUSE TestCaseCapWorkBesideASlotWait
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapWorkAfterASlotWait
+=== CONT  TestCaseCapSlotWait
+=== WAIT  TestCaseCapSlotWait
+=== WAIT  TestCaseCapWorkAfterASlotWait
+=== CONT  TestCaseCapLiveClock/parallel_child
+=== CONT  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/work
+=== PAUSE TestCaseCapWorkBesideASlotWait/work
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/wait
+=== PAUSE TestCaseCapWorkBesideASlotWait/wait
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== CONT  TestCaseCapWorkBesideASlotWait/work
+=== CONT  TestCaseCapWorkBesideASlotWait/wait
+=== WAIT  TestCaseCapWorkBesideASlotWait/wait
+=== WAKE  TestCaseCapWorkAfterASlotWait
+=== WAKE  TestCaseCapSlotWait
+--- PASS: TestCaseCapSlotWait (1.20s)
+=== WAKE  TestCaseCapWorkBesideASlotWait/wait
+--- PASS: TestCaseCapWorkBesideASlotWait/work (1.20s)
+--- PASS: TestCaseCapLiveClock/parallel_child (1.20s)
+--- PASS: TestCaseCapWorkBesideASlotWait/wait (1.20s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+--- PASS: TestCaseCapWorkBesideASlotWait (0.00s)
+--- PASS: TestCaseCapWorkAfterASlotWait (1.70s)
+PASS
+//local:clock: ["TestCaseCapSlotWait"] took 1.197792909 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp-base/go-clock.smNIMFZX/cap-1.tsv)
+//local:clock: ["TestCaseCapLiveClock"] took 1.198164804 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp-base/go-clock.smNIMFZX/cap-1.tsv)
+//local:clock: ["TestCaseCapWorkBesideASlotWait"] took 1.198163827 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp-base/go-clock.smNIMFZX/cap-1.tsv)
+//local:clock: ["TestCaseCapWorkAfterASlotWait"] took 1.699313497 s; cap 1 s (/work/.tmp/capslot.QqxoSh/e2e/tmp-base/go-clock.smNIMFZX/cap-1.tsv)

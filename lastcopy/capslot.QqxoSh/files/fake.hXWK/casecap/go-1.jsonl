@@ -1,0 +1,3 @@
+{"case":"TestA","status":"pass","seconds":103,"wait":100}
+{"case":"TestB","status":"pass","seconds":70}
+{"complete":true}

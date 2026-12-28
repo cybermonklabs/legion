@@ -1,0 +1,298 @@
+1:  f200c730fab ! 1:  090671f78aa fix(test): the case cap counts a case's own work, not its wait for a process slot (INFRA-9347)
+    @@ bazel/casecap/check_test.go: func TestGoCaseCap(t *testing.T) {
+      		{"incomplete", `{"case":"TestA","status":"pass","seconds":1}` + "\n", "", "missing completion footer", 2},
+      		{"malformed", `{"case":"TestA","status":"pass","seconds":null}`, "", "malformed Go record", 2},
+     
+    + ## bazel/go/testdata/wrapped/BUILD.bazel ##
+    +@@ bazel/go/testdata/wrapped/BUILD.bazel: go_test(
+    +     ],
+    +     args = ["-test.v=false"],
+    +     check = ":case_cap_check",
+    +-    deps = ["//packages/envoy/testwait"],
+    ++    deps = [
+    ++        "//packages/envoy/testwait",
+    ++        "//packages/envoy/testwait/slotwait",
+    ++    ],
+    + )
+    + 
+    + sh_binary(
+    +
+      ## bazel/go/testdata/wrapped/case-cap-clock.test.sh ##
+     @@ bazel/go/testdata/wrapped/case-cap-clock.test.sh: run() {
+        # The checker resolves the fixture fragment under the action's private root.
+    @@ bazel/go/testdata/wrapped/case-cap-clock.test.sh: high=$!
+     +printf 'the cases passed under the 2 s cap, and the slot wait under the 1 s cap\n'
+     
+      ## bazel/go/testdata/wrapped/case_cap_clock_test.go ##
+    +@@ bazel/go/testdata/wrapped/case_cap_clock_test.go: import (
+    + 	"time"
+    + 
+    + 	"github.com/sjawhar/envoy/testwait"
+    ++	"github.com/sjawhar/envoy/testwait/slotwait"
+    + )
+    + 
+    + var clockRun int
+     @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *testing.T) {
+      		}
+      	})
+    @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *t
+     +func TestCaseCapSlotWait(t *testing.T) {
+     +	t.Parallel()
+     +	if clockRun == 2 {
+    -+		testwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+    ++		slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+     +	}
+     +}
+     +
+     +func TestCaseCapWorkAfterASlotWait(t *testing.T) {
+     +	t.Parallel()
+     +	if clockRun == 2 {
+    -+		testwait.ForSlot(t, func() { time.Sleep(500 * time.Millisecond) })
+    ++		slotwait.ForSlot(t, func() { time.Sleep(500 * time.Millisecond) })
+     +		time.Sleep(1200 * time.Millisecond)
+     +	}
+     +}
+    @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *t
+     +	t.Run("wait", func(t *testing.T) {
+     +		t.Parallel()
+     +		if clockRun == 2 {
+    -+			testwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+    ++			slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+     +		}
+     +	})
+     +}
+    @@ docs/testing/running-tests-with-bazel.md: Each Bazel Go and Bun test case has a
+      The check names the public target, case, measured seconds, cap and its source. A missing or incomplete runner report fails instead of appearing as a fast test. If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception. Existing exceptions can only tighten. For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+      
+     -A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+    -+A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Go case is judged by its time less the time in which every running test of it waited in `testwait.ForSlot` for a slot the binary's tests share, such as a Dispatch test process slot; the check names that wait and the seconds left. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+    ++A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. Only a wait for a Dispatch test process slot is taken off a case's time: the time in which every running test of the case waited in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), which the check names with the seconds left. A test counts as waiting beside such a wait only once a parallel subtest of it has started, that is, once its own function has returned. Work in goroutines or processes that the test started still runs during such a wait, and the check does not count it. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+      
+      The check does not prevent Go tests from writing forged runner frames to standard output. Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies. A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
+      
+     
+    + ## packages/envoy/cmd/dispatch/BUILD.bazel ##
+    +@@ packages/envoy/cmd/dispatch/BUILD.bazel: go_test(
+    +         "//packages/envoy/testnatscallout",
+    +         "//packages/envoy/testnatsstream",
+    +         "//packages/envoy/testpool",
+    ++        "//packages/envoy/testwait/slotwait",
+    +         "//packages/envoy/topology",
+    +         "@com_github_google_go_github_v93//github",
+    +         "@com_github_google_uuid//:uuid",
+    +
+      ## packages/envoy/cmd/dispatch/process_slots_test.go ##
+     @@ packages/envoy/cmd/dispatch/process_slots_test.go: import (
+      	"testing"
+      
+      	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+    -+	"github.com/sjawhar/envoy/testwait"
+    ++	"github.com/sjawhar/envoy/testwait/slotwait"
+      )
+      
+      var dispatchSlots *processSlots
+    @@ packages/envoy/cmd/dispatch/process_slots_test.go: func (p *slotPool) take(n int
+      	p.queue = append(p.queue, taker)
+      	p.mu.Unlock()
+     -	<-taker.ready
+    -+	testwait.ForSlot(t, func() { <-taker.ready })
+    ++	slotwait.ForSlot(t, func() { <-taker.ready })
+      	return nil
+      }
+      
+     
+    - ## packages/envoy/testwait/BUILD.bazel ##
+    -@@ packages/envoy/testwait/BUILD.bazel: go_library(
+    -         "doc.go",
+    -         "reading.go",
+    -         "run.go",
+    -+        "slot.go",
+    -         "stacks.go",
+    -         "watch.go",
+    -     ],
+    + ## packages/envoy/testwait/slotwait/BUILD.bazel (new) ##
+    +@@
+    ++load("//bazel/go:defs.bzl", "go_library")
+    ++
+    ++go_library(
+    ++    name = "slotwait",
+    ++    srcs = ["slot.go"],
+    ++    importpath = "github.com/sjawhar/envoy/testwait/slotwait",
+    ++    visibility = [
+    ++        "//bazel/go/testdata/wrapped:__pkg__",
+    ++        "//packages/envoy/cmd/dispatch:__pkg__",
+    ++    ],
+    ++)
+     
+    - ## packages/envoy/testwait/slot.go (new) ##
+    + ## packages/envoy/testwait/slotwait/slot.go (new) ##
+     @@
+    -+package testwait
+    ++package slotwait
+     +
+     +import (
+     +	"flag"
+    @@ patches/rules_go-case-cap.patch: index 0000000..49f9872
+      diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
+      new file mode 100644
+     -index 0000000..bc3bc13
+    -+index 0000000..23fb8fc
+    ++index 0000000..a5d62dd
+      --- /dev/null
+      +++ b/go/tools/bzltestutil/casecap.go
+     -@@ -0,0 +1,182 @@
+    -+@@ -0,0 +1,288 @@
+    ++@@ -0,0 +1,321 @@
+      +package bzltestutil
+      +
+      +import (
+    @@ -0,0 +1,288 @@
+      +	"flag"
+      +	"fmt"
+     @@ patches/rules_go-case-cap.patch: index 0000000..bc3bc13
+    - +	since   time.Time
+    - +	elapsed time.Duration
+    - +	paused  bool
+    -++	running map[string]int
+    -++	blocked bool
+    -++	mark    time.Time
+    -++	wait    time.Duration
+    + +)
+    + +
+    + +type caseClock struct {
+    +-+	since   time.Time
+    +-+	elapsed time.Duration
+    +-+	paused  bool
+    +++	since    time.Time
+    +++	elapsed  time.Duration
+    +++	paused   bool
+    +++	running  map[string]int
+    +++	parent   map[string]string
+    +++	released map[string]bool
+    +++	blocked  bool
+    +++	mark     time.Time
+    +++	wait     time.Duration
+     ++}
+     ++
+     ++func (clock *caseClock) advance(now time.Time) {
+    @@ patches/rules_go-case-cap.patch: index 0000000..bc3bc13
+     ++	for name, open := range clock.running {
+     ++		if open > 0 {
+     ++			waiting = true
+    +++		} else if !clock.idleAbove(name) {
+    +++			return false
+    +++		}
+    +++	}
+    +++	return waiting
+    +++}
+    +++
+    +++func (clock *caseClock) idleAbove(name string) bool {
+    +++	for test, open := range clock.running {
+    +++		if open == 0 {
+     ++			continue
+     ++		}
+    -++		descendantWaits := false
+    -++		for other, otherOpen := range clock.running {
+    -++			if otherOpen > 0 && strings.HasPrefix(other, name+"/") {
+    -++				descendantWaits = true
+    +++		for child := test; ; {
+    +++			parent, ok := clock.parent[child]
+    +++			if !ok {
+     ++				break
+     ++			}
+    +++			if parent == name {
+    +++				if clock.released[child] {
+    +++					return true
+    +++				}
+    +++				break
+    +++			}
+    +++			child = parent
+     ++		}
+    -++		if !descendantWaits {
+    -++			return false
+    +++	}
+    +++	return false
+    +++}
+    +++
+    +++func (clock *caseClock) runningParent(top, name string) string {
+    +++	for at := strings.LastIndex(name, "/"); at > len(top); at = strings.LastIndex(name[:at], "/") {
+    +++		if _, ok := clock.running[name[:at]]; ok {
+    +++			return name[:at]
+     ++		}
+     ++	}
+    -++	return waiting
+    +++	return top
+      +}
+      +
+      +type caseCap struct {
+    @@ patches/rules_go-case-cap.patch: index 0000000..bc3bc13
+     ++	if descendant {
+     ++		if clock == nil || clock.paused {
+     ++			return
+    - +		}
+    +++		}
+     ++		if clock.running[name] > 0 {
+     ++			c.fault("framed %s for %s while it waits for a slot", action, name)
+    -++		}
+    + +		}
+     ++		clock.advance(c.now())
+    -++		if action == "run" || action == "cont" {
+    +++		switch action {
+    +++		case "run":
+     ++			clock.running[name] = 0
+    -++		} else {
+    +++			clock.parent[name] = clock.runningParent(top, name)
+    +++		case "cont":
+    +++			clock.running[name] = 0
+    +++			clock.released[name] = true
+    +++		case "pause":
+    +++			delete(clock.running, name)
+    +++		default:
+     ++			delete(clock.running, name)
+    +++			delete(clock.parent, name)
+    +++			delete(clock.released, name)
+     ++		}
+     ++		clock.blocked = clock.allWaiting()
+     ++		return
+    @@ patches/rules_go-case-cap.patch: index 0000000..bc3bc13
+      +	c.ended = false
+      +	now := c.now()
+     ++	if action == "run" {
+    -++		clock = &caseClock{running: make(map[string]int)}
+    +++		clock = &caseClock{running: make(map[string]int), parent: make(map[string]string), released: make(map[string]bool)}
+     ++		c.active[name] = clock
+     ++	}
+     ++	clock.advance(now)
+    @@ patches/rules_go-case-cap.patch: index 0000000..bc3bc13
+      diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
+      new file mode 100644
+     -index 0000000..1552de2
+    -+index 0000000..bf8b2a6
+    ++index 0000000..03ec64b
+      --- /dev/null
+      +++ b/go/tools/bzltestutil/casecap_test.go
+     -@@ -0,0 +1,82 @@
+    -+@@ -0,0 +1,159 @@
+    ++@@ -0,0 +1,171 @@
+      +package bzltestutil
+      +
+      +import (
+    @@ patches/rules_go-case-cap.patch: index 0000000..1552de2
+     ++		{"two waits of one test", []step{{0, "=== RUN   TestOne"}, {0, "=== WAIT  TestOne"}, {0, "=== WAIT  TestOne"}, {1000, "=== WAKE  TestOne"}, {2000, "=== WAKE  TestOne"}, {2000, "--- PASS: TestOne (2.00s)"}},
+     ++			`{"case":"TestOne","status":"pass","seconds":2,"wait":2}`, ""},
+     ++		{"sequential subtest", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== WAIT  TestOne/a"}, {2000, "=== WAKE  TestOne/a"}, {2500, "--- PASS: TestOne/a (2.50s)"}, {3000, "--- PASS: TestOne (3.00s)"}},
+    +++			`{"case":"TestOne","status":"pass","seconds":3}`, ""},
+    +++		{"subtest run from a goroutine beside the parent's work", []step{{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/w"}, {0, "=== WAIT  TestOne/w"}, {50000, "=== WAKE  TestOne/w"}, {50000, "--- PASS: TestOne/w (50.00s)"}, {61000, "--- PASS: TestOne (61.00s)"}},
+    +++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
+    +++		{"sibling named a/b", []step{
+    +++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
+    +++			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/a/b"}, {0, "=== WAIT  TestOne/a/b"}, {50000, "=== WAKE  TestOne/a/b"}, {50000, "--- PASS: TestOne/a/b (50.00s)"},
+    +++			{61000, "--- PASS: TestOne/a (61.00s)"}, {61000, "--- PASS: TestOne (61.00s)"}},
+    +++			`{"case":"TestOne","status":"pass","seconds":61}`, ""},
+    +++		{"nested parallel subtest", []step{
+    +++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"}, {0, "=== RUN   TestOne/a/b"}, {0, "=== PAUSE TestOne/a/b"},
+    +++			{0, "=== CONT  TestOne/a/b"}, {0, "=== WAIT  TestOne/a/b"}, {2000, "=== WAKE  TestOne/a/b"}, {2500, "--- PASS: TestOne/a/b (2.50s)"},
+    +++			{2500, "--- PASS: TestOne/a (2.50s)"}, {3000, "--- PASS: TestOne (3.00s)"}},
+     ++			`{"case":"TestOne","status":"pass","seconds":3,"wait":2}`, ""},
+     ++		{"sibling works", []step{
+     ++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},

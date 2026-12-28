@@ -1,0 +1,78 @@
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== RUN   TestCaseCapSlotWait
+=== PAUSE TestCaseCapSlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkAfterASlotWait
+=== PAUSE TestCaseCapWorkAfterASlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkBesideASlotWait
+=== PAUSE TestCaseCapWorkBesideASlotWait
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapLiveClock/parallel_child
+--- PASS: TestCaseCapLiveClock/parallel_child (0.00s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+=== CONT  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/work
+=== PAUSE TestCaseCapWorkBesideASlotWait/work
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/wait
+=== PAUSE TestCaseCapWorkBesideASlotWait/wait
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== CONT  TestCaseCapWorkBesideASlotWait/work
+--- PASS: TestCaseCapWorkBesideASlotWait/work (0.00s)
+=== CONT  TestCaseCapWorkAfterASlotWait
+--- PASS: TestCaseCapWorkAfterASlotWait (0.00s)
+=== CONT  TestCaseCapSlotWait
+--- PASS: TestCaseCapSlotWait (0.00s)
+=== CONT  TestCaseCapWorkBesideASlotWait/wait
+--- PASS: TestCaseCapWorkBesideASlotWait/wait (0.00s)
+--- PASS: TestCaseCapWorkBesideASlotWait (0.00s)
+PASS
+=== RUN   TestCaseCapLiveClock
+=== PAUSE TestCaseCapLiveClock
+=== NAME  
+=== RUN   TestCaseCapSlotWait
+=== PAUSE TestCaseCapSlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkAfterASlotWait
+=== PAUSE TestCaseCapWorkAfterASlotWait
+=== NAME  
+=== RUN   TestCaseCapWorkBesideASlotWait
+=== PAUSE TestCaseCapWorkBesideASlotWait
+=== NAME  
+=== CONT  TestCaseCapLiveClock
+=== RUN   TestCaseCapLiveClock/parallel_child
+=== PAUSE TestCaseCapLiveClock/parallel_child
+=== NAME  TestCaseCapLiveClock
+=== CONT  TestCaseCapLiveClock/parallel_child
+=== CONT  TestCaseCapWorkAfterASlotWait
+=== WAIT  TestCaseCapWorkAfterASlotWait
+=== CONT  TestCaseCapSlotWait
+=== WAIT  TestCaseCapSlotWait
+=== CONT  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/work
+=== PAUSE TestCaseCapWorkBesideASlotWait/work
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== RUN   TestCaseCapWorkBesideASlotWait/wait
+=== PAUSE TestCaseCapWorkBesideASlotWait/wait
+=== NAME  TestCaseCapWorkBesideASlotWait
+=== CONT  TestCaseCapWorkBesideASlotWait/work
+=== CONT  TestCaseCapWorkBesideASlotWait/wait
+=== WAIT  TestCaseCapWorkBesideASlotWait/wait
+=== WAKE  TestCaseCapWorkAfterASlotWait
+--- PASS: TestCaseCapWorkBesideASlotWait/work (1.20s)
+--- PASS: TestCaseCapLiveClock/parallel_child (1.20s)
+=== WAKE  TestCaseCapWorkBesideASlotWait/wait
+--- PASS: TestCaseCapWorkBesideASlotWait/wait (1.20s)
+=== WAKE  TestCaseCapSlotWait
+--- PASS: TestCaseCapSlotWait (1.20s)
+--- PASS: TestCaseCapLiveClock (0.00s)
+--- PASS: TestCaseCapWorkBesideASlotWait (0.00s)
+--- PASS: TestCaseCapWorkAfterASlotWait (1.70s)
+PASS

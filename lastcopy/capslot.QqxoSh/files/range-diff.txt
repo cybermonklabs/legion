@@ -1,0 +1,134 @@
+1:  f200c730fab ! 1:  7c071cdccce fix(test): the case cap counts a case's own work, not its wait for a process slot (INFRA-9347)
+    @@ bazel/casecap/check_test.go: func TestGoCaseCap(t *testing.T) {
+      		{"incomplete", `{"case":"TestA","status":"pass","seconds":1}` + "\n", "", "missing completion footer", 2},
+      		{"malformed", `{"case":"TestA","status":"pass","seconds":null}`, "", "malformed Go record", 2},
+     
+    + ## bazel/go/testdata/wrapped/BUILD.bazel ##
+    +@@ bazel/go/testdata/wrapped/BUILD.bazel: go_test(
+    +     ],
+    +     args = ["-test.v=false"],
+    +     check = ":case_cap_check",
+    +-    deps = ["//packages/envoy/testwait"],
+    ++    deps = [
+    ++        "//packages/envoy/testwait",
+    ++        "//packages/envoy/testwait/slotwait",
+    ++    ],
+    + )
+    + 
+    + sh_binary(
+    +
+      ## bazel/go/testdata/wrapped/case-cap-clock.test.sh ##
+     @@ bazel/go/testdata/wrapped/case-cap-clock.test.sh: run() {
+        # The checker resolves the fixture fragment under the action's private root.
+    @@ bazel/go/testdata/wrapped/case-cap-clock.test.sh: high=$!
+     +printf 'the cases passed under the 2 s cap, and the slot wait under the 1 s cap\n'
+     
+      ## bazel/go/testdata/wrapped/case_cap_clock_test.go ##
+    +@@ bazel/go/testdata/wrapped/case_cap_clock_test.go: import (
+    + 	"time"
+    + 
+    + 	"github.com/sjawhar/envoy/testwait"
+    ++	"github.com/sjawhar/envoy/testwait/slotwait"
+    + )
+    + 
+    + var clockRun int
+     @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *testing.T) {
+      		}
+      	})
+    @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *t
+     +func TestCaseCapSlotWait(t *testing.T) {
+     +	t.Parallel()
+     +	if clockRun == 2 {
+    -+		testwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+    ++		slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+     +	}
+     +}
+     +
+     +func TestCaseCapWorkAfterASlotWait(t *testing.T) {
+     +	t.Parallel()
+     +	if clockRun == 2 {
+    -+		testwait.ForSlot(t, func() { time.Sleep(500 * time.Millisecond) })
+    ++		slotwait.ForSlot(t, func() { time.Sleep(500 * time.Millisecond) })
+     +		time.Sleep(1200 * time.Millisecond)
+     +	}
+     +}
+    @@ bazel/go/testdata/wrapped/case_cap_clock_test.go: func TestCaseCapLiveClock(t *t
+     +	t.Run("wait", func(t *testing.T) {
+     +		t.Parallel()
+     +		if clockRun == 2 {
+    -+			testwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+    ++			slotwait.ForSlot(t, func() { time.Sleep(1200 * time.Millisecond) })
+     +		}
+     +	})
+     +}
+    @@ docs/testing/running-tests-with-bazel.md: Each Bazel Go and Bun test case has a
+      The check names the public target, case, measured seconds, cap and its source. A missing or incomplete runner report fails instead of appearing as a fast test. If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception. Existing exceptions can only tighten. For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+      
+     -A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+    -+A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Go case is judged by its time less the time in which every running test of it waited in `testwait.ForSlot` for a slot the binary's tests share, such as a Dispatch test process slot; the check names that wait and the seconds left. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+    ++A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. Only a wait for a Dispatch test process slot is taken off a case's time: the time in which every running test of the case waited in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), which the check names with the seconds left. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+      
+      The check does not prevent Go tests from writing forged runner frames to standard output. Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies. A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
+      
+     
+    + ## packages/envoy/cmd/dispatch/BUILD.bazel ##
+    +@@ packages/envoy/cmd/dispatch/BUILD.bazel: go_test(
+    +         "//packages/envoy/testnatscallout",
+    +         "//packages/envoy/testnatsstream",
+    +         "//packages/envoy/testpool",
+    ++        "//packages/envoy/testwait/slotwait",
+    +         "//packages/envoy/topology",
+    +         "@com_github_google_go_github_v93//github",
+    +         "@com_github_google_uuid//:uuid",
+    +
+      ## packages/envoy/cmd/dispatch/process_slots_test.go ##
+     @@ packages/envoy/cmd/dispatch/process_slots_test.go: import (
+      	"testing"
+      
+      	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+    -+	"github.com/sjawhar/envoy/testwait"
+    ++	"github.com/sjawhar/envoy/testwait/slotwait"
+      )
+      
+      var dispatchSlots *processSlots
+    @@ packages/envoy/cmd/dispatch/process_slots_test.go: func (p *slotPool) take(n int
+      	p.queue = append(p.queue, taker)
+      	p.mu.Unlock()
+     -	<-taker.ready
+    -+	testwait.ForSlot(t, func() { <-taker.ready })
+    ++	slotwait.ForSlot(t, func() { <-taker.ready })
+      	return nil
+      }
+      
+     
+    - ## packages/envoy/testwait/BUILD.bazel ##
+    -@@ packages/envoy/testwait/BUILD.bazel: go_library(
+    -         "doc.go",
+    -         "reading.go",
+    -         "run.go",
+    -+        "slot.go",
+    -         "stacks.go",
+    -         "watch.go",
+    -     ],
+    + ## packages/envoy/testwait/slotwait/BUILD.bazel (new) ##
+    +@@
+    ++load("//bazel/go:defs.bzl", "go_library")
+    ++
+    ++go_library(
+    ++    name = "slotwait",
+    ++    srcs = ["slot.go"],
+    ++    importpath = "github.com/sjawhar/envoy/testwait/slotwait",
+    ++    visibility = [
+    ++        "//bazel/go/testdata/wrapped:__pkg__",
+    ++        "//packages/envoy/cmd/dispatch:__pkg__",
+    ++    ],
+    ++)
+     
+    - ## packages/envoy/testwait/slot.go (new) ##
+    + ## packages/envoy/testwait/slotwait/slot.go (new) ##
+     @@
+    -+package testwait
+    ++package slotwait
+     +
+     +import (
+     +	"flag"
