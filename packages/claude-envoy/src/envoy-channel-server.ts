@@ -131,7 +131,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { parseDisposition } from "@legion/pi-shared/person-turn-event"
+import { bypassesSubscriber, parseDisposition } from "@legion/pi-shared/person-turn-event"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -4040,13 +4040,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
 
           const messageId = rendered.delivery.id
 
-          // Commands (body starts with "/") and btw turns bypass the
-          // subscriber entirely. Commands are routed through the
-          // existing prepare() path which calls acceptUserTurn, runs
-          // the command via runTyped, and settles via startCommand.
-          // btw turns are answered by runBtw in prepare(). Neither
-          // path needs the subscriber's acceptance gate.
-          if (rendered.delivery.body.startsWith("/") || rendered.delivery.mode === "btw") {
+          // Commands and btw bypass the subscriber. Commands route
+          // through prepare() → acceptUserTurn → runTyped. btw routes
+          // through prepare() → runBtw. The shared bypassesSubscriber
+          // function is the single source of truth for this check.
+          if (bypassesSubscriber(rendered.delivery)) {
             return "fallthrough"
           }
 

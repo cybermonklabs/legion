@@ -203,3 +203,16 @@ export function parseDisposition(result: unknown): PersonTurnDisposition | undef
   }
   return undefined;
 }
+
+/**
+ * Returns true when a delivery should bypass the dispatch subscriber
+ * and fall through to the normal routing path. Commands (body starts
+ * with "/") are routed through prepare() → runTyped/startCommand.
+ * btw turns are routed through prepare() → runBtw.
+ *
+ * Used by the envoy gate (envoy-channel-server.ts) and by integration
+ * tests that verify the gate routing decision.
+ */
+export function bypassesSubscriber(delivery: { readonly body: string; readonly mode: string }): boolean {
+  return delivery.body.startsWith("/") || delivery.mode === "btw";
+}

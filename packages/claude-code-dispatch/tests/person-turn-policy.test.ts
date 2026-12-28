@@ -1,20 +1,16 @@
 /**
  * Person-turn policy integration tests.
  *
- * Tests exercise the ACTUAL subscriber code paths — the same acceptance
- * flow as dispatch-server.ts — with:
+ * Tests exercise the PRODUCTION subscriber code — the same
+ * createSubscriberHandler factory used by dispatch-server.ts — with:
  *   - Real host-abi server and client (Unix socket IPC)
- *   - Real durable UserTurnState (file-backed, restored on restart)
+ *   - Real disk-backed UserTurnState (production serialization, restored on restart)
  *   - Fake Dispatch HTTP client (returns controlled responses)
  *   - Real acceptUserTurn policy (from pi-shared/accept-user-turn)
- *   - File-backed retained acceptance (from dispatch-server)
+ *   - Production fileBackedRetained (from dispatch-subscriber)
+ *   - Production bypassesSubscriber for gate routing
  *
- * Tests prove behaviour by observing the DISPOSITION returned through
- * host-abi, the files written to the state directory, and the calls
- * made to the fake Dispatch client. They do not infer success from
- * component calls alone.
- *
- * No live providers. No pushed branches. No heavy builds.
+ * No replicated subscriber handler. No live providers.
  */
 import { afterEach, describe, expect, test } from "bun:test"
 import { mkdtemp, rm, readFile, writeFile, mkdir } from "node:fs/promises"
@@ -23,37 +19,33 @@ import { join } from "node:path"
 import {
   startHostAbiServer,
   HostAbiClient,
-  HostAbiDeliveryError,
 } from "@legion/host-abi"
 import type {
   HostAbiServer,
-  HostAbiEvent,
   HostAbiDisposition,
-  HostAbiLifecycleEvent,
 } from "@legion/host-abi"
-import {
-  acceptUserTurn,
-  type UserTurnAcceptance,
-  type RetainedUserTurnRequest,
-  type UserTurnRefusal,
-} from "@legion/pi-shared/accept-user-turn"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import {
-  renderFromEvent,
   parseDisposition,
-  HOST_ABI_METHODS,
-  type PersonTurnEvent,
+  bypassesSubscriber,
   type PersonTurnAccepted,
 } from "@legion/pi-shared/person-turn-event"
+// Test-only relative import of the production disk-backed state.
+// Not a production cross-package dependency — the test reads the
+// source directly so it can prove restart from the same state file.
 import {
   userTurnState,
   readUserTurnState,
-  userTurnStateFile,
   type UserTurnState,
   type UserTurnStateFile,
-} from "@legion/claude-envoy/user-turn-state"
+} from "../../claude-envoy/src/user-turn-state"
+import {
+  createSubscriberHandler,
+  fileBackedRetained,
+  type SubscriberState,
+} from "../src/dispatch-subscriber"
 
 // ---- Cleanup infrastructure ----
 
@@ -79,11 +71,16 @@ interface FakeDispatchResponse {
   session_id: string
   id: string
   attempt: number
+  accepted_at: string
+  accepted_as: "user_turn"
 }
 
 class FakeDispatchClient {
   readonly calls: Array<{ method: string; args: unknown[] }> = []
   private nextResponse: FakeDispatchResponse | Error | undefined
+  /** If set, called during acceptMessageDelivery BEFORE returning.
+   *  Allows mutating generation/conversation while the subscriber is blocked. */
+  onAccept: (() => void) | undefined
 
   respondWith(response: FakeDispatchResponse): void {
     this.nextResponse = response
@@ -103,6 +100,12 @@ class FakeDispatchClient {
   ): Promise<FakeDispatchResponse> {
     this.calls.push({ method: "acceptMessageDelivery", args: [messageId, attempt, take] })
     checkRecipient()
+    // Fire the mutation hook before returning the response.
+    // This simulates a concurrent lifecycle event during the HTTP call.
+    if (this.onAccept !== undefined) {
+      this.onAccept()
+      this.onAccept = undefined
+    }
     const response = this.nextResponse
     if (response instanceof Error) {
       this.nextResponse = undefined
@@ -128,60 +131,34 @@ class FakeDispatchClient {
 }
 
 // ---- ACCEPT_WITHDRAWN 409 error ----
-// Use the real DispatchServiceError so instanceof checks in acceptUserTurn pass.
 
 function withdrawnError(): DispatchServiceError {
   return new DispatchServiceError("ACCEPT_WITHDRAWN", 409, "ACCEPT_WITHDRAWN")
 }
 
-// ---- File-backed retained acceptance (same as production) ----
-
-function fileBackedRetained(stateDir: string): UserTurnAcceptance {
-  const retainedDir = join(stateDir, "retained-acceptance")
-
-  function filePath(delivery: DispatchDelivery): string {
-    return join(retainedDir, `${delivery.id}_${delivery.attempt}.json`)
-  }
-
+function fakeResponse(
+  messageId: string,
+  body: string,
+  delivery: "aside" | "steer" = "aside",
+  attempt = 1,
+): FakeDispatchResponse {
   return {
-    async request(
-      delivery: DispatchDelivery,
-      create?: () => RetainedUserTurnRequest,
-    ): Promise<RetainedUserTurnRequest | undefined> {
-      const path = filePath(delivery)
-      try {
-        const data = await readFile(path, "utf8")
-        const parsed = JSON.parse(data) as RetainedUserTurnRequest
-        if (typeof parsed.key === "string") return parsed
-      } catch {
-        // No existing file.
-      }
-      if (create === undefined) return undefined
-      const request = create()
-      try {
-        await mkdir(retainedDir, { recursive: true })
-        await writeFile(path, JSON.stringify(request), "utf8")
-      } catch {
-        // Best-effort persistence.
-      }
-      return request
-    },
-    async forget(delivery: DispatchDelivery): Promise<void> {
-      try {
-        const { unlink } = await import("node:fs/promises")
-        await unlink(filePath(delivery))
-      } catch {
-        // Best-effort cleanup.
-      }
-    },
+    message_id: messageId,
+    body,
+    delivery,
+    session_id: "test-session",
+    id: messageId,
+    attempt,
+    accepted_at: "2026-12-28T00:00:01Z",
+    accepted_as: "user_turn",
   }
 }
 
 // ---- Subscriber harness ----
 //
-// Replicates the dispatch-server.ts subscriber pattern with injected
-// dependencies: a real host-abi socket, a real durable UserTurnState
-// on the server side, and a fake Dispatch HTTP client.
+// Uses the production createSubscriberHandler factory from
+// dispatch-subscriber.ts with injected dependencies: a real host-abi
+// socket, real disk-backed UserTurnState, and a fake Dispatch client.
 
 interface SubscriberHarness {
   readonly server: HostAbiServer
@@ -189,15 +166,12 @@ interface SubscriberHarness {
   readonly fakeDispatch: FakeDispatchClient
   readonly durableState: UserTurnState
   readonly stateDir: string
-  readonly retained: UserTurnAcceptance
+  readonly stateFile: string
+  readonly state: SubscriberState
   deliver(
     messageId: string,
     overrides?: Record<string, unknown>,
   ): Promise<HostAbiDisposition>
-  /** Mutate the subscriber's view of the current generation. */
-  setGeneration(gen: number | null): void
-  /** Mutate the subscriber's view of the live conversation. */
-  setConversation(conv: string | undefined): void
 }
 
 function makeDelivery(overrides: Partial<DispatchDelivery> = {}): DispatchDelivery {
@@ -232,11 +206,20 @@ function makeEventData(
   }
 }
 
-async function createHarness(): Promise<SubscriberHarness> {
-  const stateDir = await createStateDir()
-  const stateFile = join(stateDir, "turns.json")
+interface HarnessOptions {
+  /** If true, disables retained (passes undefined for retained dep). */
+  disableRetained?: boolean
+  /** Provide an existing stateDir to reuse (for restart tests). */
+  stateDir?: string
+  /** Provide an existing stateFile to reuse (for restart tests). */
+  stateFile?: string
+}
 
-  // Create durable state (empty on first run).
+async function createHarness(opts: HarnessOptions = {}): Promise<SubscriberHarness> {
+  const stateDir = opts.stateDir ?? await createStateDir()
+  const stateFile = opts.stateFile ?? join(stateDir, "turns.json")
+
+  // Create disk-backed durable state from the real production serialization.
   const restored = await readUserTurnState(stateFile).catch(
     (): UserTurnStateFile => ({ handled: [], commands: [], rows: [] }),
   )
@@ -246,7 +229,7 @@ async function createHarness(): Promise<SubscriberHarness> {
   const server = await startHostAbiServer({ hostPid: process.pid })
   cleanups.push(() => server.stop())
 
-  // Wire the turn-state method on the server (same as envoy-channel-server.ts:4323).
+  // Wire the turn-state method (same as envoy-channel-server.ts).
   server.onMethod("turn-state", async (_session, params) => {
     const p = params as { action?: string; key?: string } | undefined
     if (typeof p?.key !== "string") return { error: "missing key" }
@@ -259,10 +242,9 @@ async function createHarness(): Promise<SubscriberHarness> {
   })
 
   // Wire conversation method.
-  let currentConversation: string | undefined = "conv-001"
   server.onMethod("conversation", async () => ({
     state: "open",
-    conversation: currentConversation,
+    conversation: "conv-001",
   }))
 
   // Register the session.
@@ -278,205 +260,33 @@ async function createHarness(): Promise<SubscriberHarness> {
   // Create fake Dispatch.
   const fakeDispatch = new FakeDispatchClient()
 
-  // Create retained acceptance.
-  const retained = fileBackedRetained(stateDir)
+  // Production retained acceptance (or disabled for control test).
+  const retained = opts.disableRetained
+    ? undefined
+    : fileBackedRetained(stateDir)
 
-  // Subscriber state (mirrors dispatch-server.ts).
-  let watchGeneration: number | null = gen
-  let liveConversation: string | undefined = "conv-001"
-  const handledKeys = new Set<string>()
-
-  class RecipientChangedError extends Error {
-    constructor(reason: string) {
-      super(`recipient changed: ${reason}`)
-      this.name = "RecipientChangedError"
-    }
+  // Production subscriber state.
+  const subscriberState: SubscriberState = {
+    generation: gen,
+    conversation: "conv-001",
+    acceptedCount: 0,
+    lastAccepted: undefined,
+    lastRefused: undefined,
   }
 
-  // Connect and subscribe (same as dispatch-server.ts).
+  // Production subscriber handler via factory.
+  const handlePersonTurn = createSubscriberHandler({
+    session: "test-session",
+    hostAbi: client,
+    dispatch: async () => fakeDispatch as unknown as DispatchClient,
+    retained,
+    state: subscriberState,
+  })
+
+  // Connect and subscribe using the production handler.
   const conn = await client.connect("test-session")
   cleanups.push(async () => conn.close())
-
-  conn.onEvent(async (event: HostAbiEvent): Promise<HostAbiDisposition> => {
-    const data = event.data
-    if (data.type !== "person-turn") {
-      return {
-        id: event.id,
-        accepted: false,
-        result: { kind: "refused", messageId: event.id, reason: "not a person-turn" },
-      }
-    }
-    const personEvent = data as unknown as PersonTurnEvent
-    if (typeof personEvent.generation !== "number") {
-      return {
-        id: event.id,
-        accepted: false,
-        result: { kind: "refused", messageId: personEvent.delivery.id, reason: "missing generation" },
-      }
-    }
-    if (watchGeneration === null) {
-      return {
-        id: event.id,
-        accepted: false,
-        result: { kind: "refused", messageId: personEvent.delivery.id, reason: "unregistered" },
-      }
-    }
-
-    const eventGeneration = personEvent.generation
-    const eventConversation = personEvent.conversation
-
-    if (eventGeneration !== watchGeneration) {
-      return {
-        id: event.id,
-        accepted: false,
-        result: {
-          kind: "refused",
-          messageId: personEvent.delivery.id,
-          reason: `stale generation: event ${eventGeneration} != live ${watchGeneration}`,
-        },
-      }
-    }
-
-    function checkRecipient(): void {
-      if (watchGeneration === null) {
-        throw new RecipientChangedError("session unregistered during acceptance")
-      }
-      if (eventGeneration !== watchGeneration) {
-        throw new RecipientChangedError(
-          `generation ${eventGeneration} != live ${watchGeneration}`,
-        )
-      }
-      if (
-        liveConversation !== undefined &&
-        eventConversation !== undefined &&
-        eventConversation !== liveConversation
-      ) {
-        throw new RecipientChangedError(
-          `conversation changed: event ${eventConversation} != live ${liveConversation}`,
-        )
-      }
-    }
-
-    const rendered = renderFromEvent(personEvent) as RenderInboundResult
-
-    const frame = personEvent.storedAt !== undefined
-      ? {
-          storedAt: personEvent.storedAt,
-          receivedAtMonotonicMs: performance.now(),
-          claimFirstHandling: personEvent.firstHandling !== undefined
-            ? () => ({
-                key: personEvent.firstHandling!.key,
-                token: personEvent.firstHandling!.token,
-              })
-            : undefined,
-        }
-      : undefined
-
-    // Pre-fetch handled state from durable store (same as dispatch-server.ts).
-    const attemptKey = handledAttemptKey(
-      personEvent.delivery.id,
-      personEvent.delivery.attempt,
-    )
-    try {
-      const result = (await client.call("turn-state", "test-session", {
-        action: "handled",
-        key: attemptKey,
-      })) as { handled?: boolean } | undefined
-      if (result?.handled === true) {
-        handledKeys.add(attemptKey)
-      }
-    } catch {
-      // Best-effort pre-fetch.
-    }
-
-    try {
-      checkRecipient()
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return {
-          id: event.id,
-          accepted: false,
-          result: { kind: "refused", messageId: personEvent.delivery.id, reason: error.message },
-        }
-      }
-      throw error
-    }
-
-    const warned: UserTurnRefusal[] = []
-    let result: Awaited<ReturnType<typeof acceptUserTurn>>
-    try {
-      result = await acceptUserTurn({
-        rendered,
-        frame,
-        handled: (key) => handledKeys.has(key),
-        handle: async (key, _delivery) => {
-          try {
-            await client.call("turn-state", "test-session", {
-              action: "handle",
-              key,
-            })
-            handledKeys.add(key)
-          } catch {
-            // Best-effort delegation.
-          }
-        },
-        dispatch: async () => fakeDispatch as unknown as DispatchClient,
-        actorId: "test-session",
-        checkRecipient,
-        retained,
-        warn: (refusal: UserTurnRefusal) => warned.push(refusal),
-      })
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return {
-          id: event.id,
-          accepted: false,
-          result: { kind: "refused", messageId: personEvent.delivery.id, reason: error.message },
-        }
-      }
-      throw error
-    }
-
-    try {
-      checkRecipient()
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return {
-          id: event.id,
-          accepted: false,
-          result: { kind: "refused", messageId: personEvent.delivery.id, reason: error.message },
-        }
-      }
-      throw error
-    }
-
-    if (result === "withdrawn") {
-      return {
-        id: event.id,
-        accepted: false,
-        result: { kind: "withdrawn", messageId: personEvent.delivery.id },
-      }
-    }
-
-    if (result === undefined) {
-      const reason =
-        warned.length > 0 ? warned[0]!.reason : "not accepted"
-      return {
-        id: event.id,
-        accepted: false,
-        result: { kind: "refused", messageId: personEvent.delivery.id, reason },
-      }
-    }
-
-    const accepted: PersonTurnAccepted = {
-      kind: "accepted",
-      messageId: result.turn.messageId,
-      body: result.turn.body,
-      mode: result.turn.mode,
-      conversation: eventConversation ?? liveConversation ?? "test-session",
-    }
-    return { id: event.id, accepted: true, result: accepted }
-  })
+  conn.onEvent(handlePersonTurn)
   await conn.subscribe()
 
   return {
@@ -485,13 +295,12 @@ async function createHarness(): Promise<SubscriberHarness> {
     fakeDispatch,
     durableState,
     stateDir,
-    retained,
+    stateFile,
+    state: subscriberState,
     async deliver(
       messageId: string,
       overrides: Record<string, unknown> = {},
     ): Promise<HostAbiDisposition> {
-      // Extract delivery overrides if present; the delivery field may be
-      // a full DispatchDelivery object from makeDelivery().
       const deliveryOverrides =
         typeof overrides.delivery === "object" && overrides.delivery !== null
           ? (overrides.delivery as Partial<DispatchDelivery>)
@@ -503,29 +312,15 @@ async function createHarness(): Promise<SubscriberHarness> {
       )
       return server.deliver("test-session", messageId, data)
     },
-    setGeneration(gen: number | null): void {
-      watchGeneration = gen
-    },
-    setConversation(conv: string | undefined): void {
-      liveConversation = conv
-      currentConversation = conv
-    },
   }
 }
 
 // ---- 1. Fresh delivery: acceptance reaches terminal with durable state ----
 
 describe("fresh delivery: aside turn accepted and recorded durably", () => {
-  test("accepted turn returns accepted disposition and persists handled key", async () => {
+  test("accepted turn returns accepted disposition and persists handled key on disk", async () => {
     const h = await createHarness()
-    h.fakeDispatch.respondWith({
-      message_id: "msg-001",
-      body: "Hello from Dispatch",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-001",
-      attempt: 1,
-    })
+    h.fakeDispatch.respondWith(fakeResponse("msg-001", "Hello from Dispatch"))
     const disp = await h.deliver("msg-001")
     expect(disp.accepted).toBe(true)
     const result = parseDisposition(disp.result)
@@ -540,26 +335,145 @@ describe("fresh delivery: aside turn accepted and recorded durably", () => {
     const key = handledAttemptKey("msg-001", 1)
     expect(h.durableState.handled(key)).toBe(true)
 
+    // Verify the state file was written to disk.
+    const diskContent = await readFile(h.stateFile, "utf8")
+    const parsed = JSON.parse(diskContent) as UserTurnStateFile
+    expect(parsed.handled).toContain(key)
+
     // Verify Dispatch was called exactly once.
     expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
+
+    // Verify subscriber state was updated.
+    expect(h.state.acceptedCount).toBe(1)
+    expect(h.state.lastAccepted?.messageId).toBe("msg-001")
   })
 })
 
-// ---- 2. Repeat: already-handled attempt uses retained to retry ----
+// ---- 2. Process restart: destroy handler, recreate from same disk path ----
+
+describe("process restart: disk-backed state survives handler destruction", () => {
+  test("destroy old handler/client, recreate from same state file, retry with retained", async () => {
+    const stateDir = await createStateDir()
+    const stateFile = join(stateDir, "turns.json")
+
+    // Phase 1: First handler accepts a delivery.
+    const h1 = await createHarness({ stateDir, stateFile })
+    h1.fakeDispatch.respondWith(fakeResponse("msg-R01", "First run"))
+    const d1 = await h1.deliver("msg-R01", {
+      delivery: makeDelivery({ id: "msg-R01", body: "First run" }),
+      content: "First run",
+    })
+    expect(d1.accepted).toBe(true)
+
+    // Key persisted on disk.
+    const key = handledAttemptKey("msg-R01", 1)
+    expect(h1.durableState.handled(key)).toBe(true)
+    const diskContent1 = await readFile(stateFile, "utf8")
+    expect(JSON.parse(diskContent1).handled).toContain(key)
+
+    // Retained file exists on disk.
+    const retainedPath = join(stateDir, "retained-acceptance", "msg-R01_1.json")
+    const retainedContent = await readFile(retainedPath, "utf8")
+    expect(JSON.parse(retainedContent).key).toBeTruthy()
+
+    // Phase 2: Destroy old server. Simulate process crash.
+    // Server.stop() closes all connections and invalidates the subscriber.
+    await h1.server.stop()
+
+    // Phase 3: Recreate from same state file — proves restart.
+    const h2 = await createHarness({ stateDir, stateFile })
+
+    // The new handler reads the same durable state file on disk.
+    expect(h2.durableState.handled(key)).toBe(true)
+
+    // Re-deliver the same message. The subscriber pre-fetches handled=true
+    // from the durable store, finds the retained file, and retries.
+    h2.fakeDispatch.respondWith(fakeResponse("msg-R01", "First run"))
+    const d2 = await h2.deliver("msg-R01", {
+      delivery: makeDelivery({ id: "msg-R01", body: "First run" }),
+      content: "First run",
+    })
+    expect(d2.accepted).toBe(true)
+    expect(h2.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
+  })
+
+  test("CONTROL: restart WITHOUT retained file — handled but no proof, turn lost", async () => {
+    const stateDir = await createStateDir()
+    const stateFile = join(stateDir, "turns.json")
+
+    // Phase 1: Handle a key via the durable state directly.
+    const restored1 = await readUserTurnState(stateFile).catch(
+      (): UserTurnStateFile => ({ handled: [], commands: [], rows: [] }),
+    )
+    const state1 = userTurnState(stateFile, restored1)
+    const key = handledAttemptKey("msg-R02", 1)
+    await state1.handle(key)
+
+    // State file on disk has the key.
+    const diskContent = await readFile(stateFile, "utf8")
+    expect(JSON.parse(diskContent).handled).toContain(key)
+
+    // No retained file written — simulates crash before retained.request().
+
+    // Phase 2: Create handler from same state file.
+    const h2 = await createHarness({ stateDir, stateFile })
+
+    // Durable state has the key.
+    expect(h2.durableState.handled(key)).toBe(true)
+
+    // Deliver: pre-fetch finds handled=true, no retained file →
+    // acceptUserTurn warns "handled", returns undefined → refused.
+    const disp = await h2.deliver("msg-R02", {
+      delivery: makeDelivery({ id: "msg-R02", body: "No retained" }),
+      content: "No retained",
+    })
+    expect(disp.accepted).toBe(false)
+    const result = parseDisposition(disp.result)
+    expect(result!.kind).toBe("refused")
+    expect(h2.fakeDispatch.calls).toHaveLength(0)
+  })
+
+  test("CONTROL: restart WITHOUT persistence (disableRetained) — replay fails", async () => {
+    const stateDir = await createStateDir()
+    const stateFile = join(stateDir, "turns.json")
+
+    // Phase 1: First handler (with retained disabled) accepts.
+    const h1 = await createHarness({ stateDir, stateFile, disableRetained: true })
+    h1.fakeDispatch.respondWith(fakeResponse("msg-R03", "First run"))
+    const d1 = await h1.deliver("msg-R03", {
+      delivery: makeDelivery({ id: "msg-R03", body: "First run" }),
+      content: "First run",
+    })
+    expect(d1.accepted).toBe(true)
+
+    const key = handledAttemptKey("msg-R03", 1)
+    expect(h1.durableState.handled(key)).toBe(true)
+
+    // Destroy and recreate.
+    await h1.server.stop()
+
+    const h2 = await createHarness({ stateDir, stateFile, disableRetained: true })
+    expect(h2.durableState.handled(key)).toBe(true)
+
+    // Re-deliver: handled=true, no retained → turn lost.
+    h2.fakeDispatch.respondWith(fakeResponse("msg-R03", "First run"))
+    const d2 = await h2.deliver("msg-R03", {
+      delivery: makeDelivery({ id: "msg-R03", body: "First run" }),
+      content: "First run",
+    })
+    expect(d2.accepted).toBe(false)
+    const result = parseDisposition(d2.result)
+    expect(result!.kind).toBe("refused")
+  })
+})
+
+// ---- 3. Repeat: same-process re-delivery uses retained to retry ----
 
 describe("repeat: handled key with retained request retries acceptance", () => {
   test("re-delivery after handle+crash uses retained file to retry HTTP accept", async () => {
     const h = await createHarness()
 
-    // First attempt: acceptance succeeds.
-    h.fakeDispatch.respondWith({
-      message_id: "msg-002",
-      body: "First attempt",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-002",
-      attempt: 1,
-    })
+    h.fakeDispatch.respondWith(fakeResponse("msg-002", "First attempt"))
     const d1 = await h.deliver("msg-002", {
       delivery: makeDelivery({ id: "msg-002", body: "First attempt" }),
       content: "First attempt",
@@ -567,98 +481,26 @@ describe("repeat: handled key with retained request retries acceptance", () => {
     expect(d1.accepted).toBe(true)
     expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
 
-    // The key is now handled in durable state.
     const key = handledAttemptKey("msg-002", 1)
     expect(h.durableState.handled(key)).toBe(true)
 
-    // Simulate re-delivery (same message, same attempt). The durable state
-    // says "handled", and the retained file (written during the first attempt)
-    // has the proof. acceptUserTurn should re-use the retained request.
-    h.fakeDispatch.respondWith({
-      message_id: "msg-002",
-      body: "First attempt",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-002",
-      attempt: 1,
-    })
+    // Re-delivery: handled=true, retained file exists → retry.
+    h.fakeDispatch.respondWith(fakeResponse("msg-002", "First attempt"))
     const d2 = await h.deliver("msg-002", {
       delivery: makeDelivery({ id: "msg-002", body: "First attempt" }),
       content: "First attempt",
     })
     expect(d2.accepted).toBe(true)
-    // Dispatch was called a second time (retained request retried).
     expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(2)
   })
 })
 
-// ---- 3. Process restart: durable state survives via turn-state method ----
+// ---- 4. Generation guard: mutation during blocked I/O ----
 
-describe("process restart: handled state from durable store", () => {
-  test("pre-fetched handled key from durable store is available to acceptUserTurn", async () => {
+describe("generation guard: mutation during blocked I/O", () => {
+  test("generation change BEFORE event returns refused", async () => {
     const h = await createHarness()
-
-    // Handle a key in the durable state directly (simulating prior process run).
-    const key = handledAttemptKey("msg-003", 1)
-    await h.durableState.handle(key)
-    expect(h.durableState.handled(key)).toBe(true)
-
-    // Write a retained acceptance file so the retry works.
-    const retainedDir = join(h.stateDir, "retained-acceptance")
-    await mkdir(retainedDir, { recursive: true })
-    const retainedFile = join(retainedDir, "msg-003_1.json")
-    await writeFile(retainedFile, JSON.stringify({ key: "proof-key" }), "utf8")
-
-    // Deliver the event. The subscriber pre-fetches the handled state from
-    // the durable store (via turn-state method), finds it handled, reads
-    // the retained file, and retries the HTTP acceptance.
-    h.fakeDispatch.respondWith({
-      message_id: "msg-003",
-      body: "Retry after restart",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-003",
-      attempt: 1,
-    })
-    const disp = await h.deliver("msg-003", {
-      delivery: makeDelivery({ id: "msg-003", body: "Retry after restart" }),
-      content: "Retry after restart",
-    })
-    expect(disp.accepted).toBe(true)
-    // Verify Dispatch was called (the retry succeeded).
-    expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
-  })
-
-  test("CONTROL: handled key WITHOUT retained file refuses with 'handled'", async () => {
-    const h = await createHarness()
-
-    // Handle a key but do NOT write a retained file.
-    const key = handledAttemptKey("msg-004", 1)
-    await h.durableState.handle(key)
-
-    // Deliver: pre-fetch finds handled=true, no retained file, acceptUserTurn
-    // warns "handled" and returns undefined → subscriber returns refused.
-    const disp = await h.deliver("msg-004", {
-      delivery: makeDelivery({ id: "msg-004", body: "No retained" }),
-      content: "No retained",
-    })
-    expect(disp.accepted).toBe(false)
-    const result = parseDisposition(disp.result)
-    expect(result!.kind).toBe("refused")
-    // Dispatch was NOT called (turn was refused before HTTP acceptance).
-    expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(0)
-  })
-})
-
-// ---- 4. Generation guard: switch during prefetch ----
-
-describe("generation guard: mutation during prefetch proves refusal", () => {
-  test("generation change between prefetch and acceptUserTurn returns refused", async () => {
-    const h = await createHarness()
-
-    // Mutate generation after the subscriber starts but before the event.
-    // The event carries generation=1, but we set watchGeneration=2.
-    h.setGeneration(2)
+    h.state.generation = 2
 
     const disp = await h.deliver("msg-005", {
       delivery: makeDelivery({ id: "msg-005" }),
@@ -666,13 +508,12 @@ describe("generation guard: mutation during prefetch proves refusal", () => {
     expect(disp.accepted).toBe(false)
     const result = parseDisposition(disp.result)
     expect(result!.kind).toBe("refused")
-    // Dispatch was NOT called.
     expect(h.fakeDispatch.calls).toHaveLength(0)
   })
 
   test("null generation (unregistered) returns refused", async () => {
     const h = await createHarness()
-    h.setGeneration(null)
+    h.state.generation = null
 
     const disp = await h.deliver("msg-006", {
       delivery: makeDelivery({ id: "msg-006" }),
@@ -681,27 +522,65 @@ describe("generation guard: mutation during prefetch proves refusal", () => {
     const result = parseDisposition(disp.result)
     expect(result!.kind).toBe("refused")
   })
-})
 
-// ---- 5. Conversation guard: mutation during prefetch ----
-
-describe("conversation guard: mutation during prefetch proves refusal", () => {
-  test("conversation change between event and delivery returns refused", async () => {
+  test("generation mutation DURING Dispatch HTTP call → post-await refused", async () => {
     const h = await createHarness()
 
-    // Event carries conversation "conv-001", but we change live to "conv-002".
-    h.setConversation("conv-002")
+    // Configure the fake Dispatch to mutate the subscriber's generation
+    // during the acceptMessageDelivery call. This simulates a lifecycle
+    // event arriving while the HTTP call is in flight.
+    h.fakeDispatch.respondWith(fakeResponse("msg-GEN", "During I/O"))
+    h.fakeDispatch.onAccept = () => {
+      h.state.generation = 999
+    }
 
-    // The event will have conversation="conv-001" (default) but checkRecipient
-    // will see liveConversation="conv-002" and refuse.
+    const disp = await h.deliver("msg-GEN", {
+      delivery: makeDelivery({ id: "msg-GEN", body: "During I/O" }),
+      content: "During I/O",
+    })
+    // The post-await checkRecipient detects generation mismatch and refuses.
+    expect(disp.accepted).toBe(false)
+    const result = parseDisposition(disp.result)
+    expect(result!.kind).toBe("refused")
+    // Dispatch WAS called — the mutation happened DURING the call.
+    expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
+  })
+})
+
+// ---- 5. Conversation guard: mutation during blocked I/O ----
+
+describe("conversation guard: mutation during blocked I/O", () => {
+  test("conversation change BEFORE event returns refused", async () => {
+    const h = await createHarness()
+    h.state.conversation = "conv-002"
+
     const disp = await h.deliver("msg-007", {
       delivery: makeDelivery({ id: "msg-007" }),
       conversation: "conv-001",
     })
-    // The checkRecipient detects the mismatch and returns refused.
     expect(disp.accepted).toBe(false)
     const result = parseDisposition(disp.result)
     expect(result!.kind).toBe("refused")
+  })
+
+  test("conversation mutation DURING Dispatch HTTP call → post-await refused", async () => {
+    const h = await createHarness()
+
+    h.fakeDispatch.respondWith(fakeResponse("msg-CONV", "During I/O"))
+    h.fakeDispatch.onAccept = () => {
+      h.state.conversation = "conv-switched"
+    }
+
+    const disp = await h.deliver("msg-CONV", {
+      delivery: makeDelivery({ id: "msg-CONV", body: "During I/O" }),
+      content: "During I/O",
+      conversation: "conv-001",
+    })
+    expect(disp.accepted).toBe(false)
+    const result = parseDisposition(disp.result)
+    expect(result!.kind).toBe("refused")
+    // Dispatch WAS called — mutation happened during the call.
+    expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
   })
 })
 
@@ -711,7 +590,6 @@ describe("withdrawal: Dispatch 409 returns withdrawn disposition", () => {
   test("withdrawn 409 returns withdrawn disposition", async () => {
     const h = await createHarness()
 
-    // Configure fake Dispatch to throw 409 ACCEPT_WITHDRAWN.
     h.fakeDispatch.failWith(withdrawnError())
 
     const disp = await h.deliver("msg-008", {
@@ -721,10 +599,8 @@ describe("withdrawal: Dispatch 409 returns withdrawn disposition", () => {
     const result = parseDisposition(disp.result)
     expect(result!.kind).toBe("withdrawn")
 
-    // Verify Dispatch was called exactly once (the 409 is the response).
     expect(h.fakeDispatch.calls.filter((c) => c.method === "acceptMessageDelivery")).toHaveLength(1)
 
-    // The key was persisted as handled (handle() runs before the HTTP call).
     const key = handledAttemptKey("msg-008", 1)
     expect(h.durableState.handled(key)).toBe(true)
   })
@@ -735,14 +611,7 @@ describe("withdrawal: Dispatch 409 returns withdrawn disposition", () => {
 describe("steer mode: accepted like aside", () => {
   test("steer mode turn is accepted and returns steer in disposition", async () => {
     const h = await createHarness()
-    h.fakeDispatch.respondWith({
-      message_id: "msg-009",
-      body: "Steer message",
-      delivery: "steer",
-      session_id: "test-session",
-      id: "msg-009",
-      attempt: 1,
-    })
+    h.fakeDispatch.respondWith(fakeResponse("msg-009", "Steer message", "steer"))
     const disp = await h.deliver("msg-009", {
       delivery: makeDelivery({ id: "msg-009", mode: "steer", body: "Steer message" }),
       content: "Steer message",
@@ -754,65 +623,50 @@ describe("steer mode: accepted like aside", () => {
   })
 })
 
-// ---- 8. btw mode: rejected by isUserTurnCandidate ----
+// ---- 8. Gate routing: bypassesSubscriber for commands and btw ----
 
-describe("btw mode: rejected by subscriber (isUserTurnCandidate)", () => {
-  test("btw mode returns refused because isUserTurnCandidate rejects it", async () => {
-    const h = await createHarness()
-    const disp = await h.deliver("msg-010", {
-      delivery: makeDelivery({ id: "msg-010", mode: "btw", body: "btw message" }),
-      content: "btw message",
-    })
-    expect(disp.accepted).toBe(false)
-    // Dispatch was NOT called — isUserTurnCandidate refused before HTTP.
-    expect(h.fakeDispatch.calls).toHaveLength(0)
+describe("gate routing: bypassesSubscriber", () => {
+  test("command body (starts with /) bypasses subscriber", () => {
+    expect(bypassesSubscriber({ body: "/model gpt-4", mode: "aside" })).toBe(true)
+    expect(bypassesSubscriber({ body: "/help", mode: "aside" })).toBe(true)
+    expect(bypassesSubscriber({ body: "/", mode: "steer" })).toBe(true)
   })
-})
 
-// ---- 9. Command routing: body starts with "/" ----
+  test("btw mode bypasses subscriber", () => {
+    expect(bypassesSubscriber({ body: "hello", mode: "btw" })).toBe(true)
+    expect(bypassesSubscriber({ body: "/cmd", mode: "btw" })).toBe(true)
+  })
 
-describe("command: body starting with / and durable command state", () => {
-  test("command body is a valid user turn candidate (subscriber would accept)", async () => {
+  test("plain aside goes through subscriber (not bypassed)", () => {
+    expect(bypassesSubscriber({ body: "hello", mode: "aside" })).toBe(false)
+    expect(bypassesSubscriber({ body: "hello", mode: "steer" })).toBe(false)
+  })
+
+  test("command through subscriber is accepted (subscriber does not block commands)", async () => {
     const h = await createHarness()
-    h.fakeDispatch.respondWith({
-      message_id: "msg-011",
-      body: "/model gpt-4",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-011",
-      attempt: 1,
-    })
+    h.fakeDispatch.respondWith(fakeResponse("msg-011", "/model gpt-4"))
     const disp = await h.deliver("msg-011", {
       delivery: makeDelivery({ id: "msg-011", body: "/model gpt-4" }),
       content: "/model gpt-4",
     })
-    // The subscriber accepts commands (isUserTurnCandidate passes for
-    // mode=aside with any body). The gate is responsible for detecting
-    // "/" body and routing through the command path.
     expect(disp.accepted).toBe(true)
     const result = parseDisposition(disp.result)
     expect(result!.kind).toBe("accepted")
     expect((result as PersonTurnAccepted).body).toBe("/model gpt-4")
   })
 
-  test("gate detects command body and routes to fallthrough", async () => {
-    // Prove that the gate's command detection is based on body prefix "/".
-    const delivery = makeDelivery({ id: "msg-012", body: "/model gpt-4" })
-    expect(delivery.body.startsWith("/")).toBe(true)
-
-    // And that the durable state tracks command lifecycle.
-    const stateDir = await createStateDir()
-    const stateFile = join(stateDir, "commands.json")
-    const state = userTurnState(stateFile, { handled: [], commands: [], rows: [] })
-
-    const key = handledAttemptKey("msg-012", 1)
-    expect(state.command(key)).toBeUndefined()
-    await state.queueCommand(key)
-    expect(state.command(key)).toBe("queued")
+  test("btw through subscriber is refused (isUserTurnCandidate rejects btw)", async () => {
+    const h = await createHarness()
+    const disp = await h.deliver("msg-010", {
+      delivery: makeDelivery({ id: "msg-010", mode: "btw", body: "btw message" }),
+      content: "btw message",
+    })
+    expect(disp.accepted).toBe(false)
+    expect(h.fakeDispatch.calls).toHaveLength(0)
   })
 })
 
-// ---- 10. parseDisposition: validates all required fields ----
+// ---- 9. parseDisposition: validates all required fields ----
 
 describe("parseDisposition validates fields", () => {
   test("accepted requires body, mode and conversation", () => {
@@ -825,15 +679,12 @@ describe("parseDisposition validates fields", () => {
         conversation: "c",
       }),
     ).not.toBeUndefined()
-    // CONTROL: missing body
     expect(
       parseDisposition({ kind: "accepted", messageId: "m", mode: "aside", conversation: "c" }),
     ).toBeUndefined()
-    // CONTROL: missing mode
     expect(
       parseDisposition({ kind: "accepted", messageId: "m", body: "b", conversation: "c" }),
     ).toBeUndefined()
-    // CONTROL: missing conversation
     expect(
       parseDisposition({ kind: "accepted", messageId: "m", body: "b", mode: "aside" }),
     ).toBeUndefined()
@@ -854,7 +705,7 @@ describe("parseDisposition validates fields", () => {
   })
 })
 
-// ---- 11. Non-person guard: missing envelope source or actor ----
+// ---- 10. Non-person guard: missing envelope source or actor ----
 
 describe("non-person guard: missing source or actor", () => {
   test("missing envelope source returns refused", async () => {
@@ -863,7 +714,6 @@ describe("non-person guard: missing source or actor", () => {
       envelopeSource: undefined,
       delivery: makeDelivery({ id: "msg-013" }),
     })
-    // isUserTurnCandidate requires envelope.source === "dispatch"
     expect(disp.accepted).toBe(false)
     expect(h.fakeDispatch.calls).toHaveLength(0)
   })
@@ -879,21 +729,13 @@ describe("non-person guard: missing source or actor", () => {
   })
 })
 
-// ---- 12. Stop: generation replacement prevents delivery ----
+// ---- 11. Stop: generation replacement prevents delivery ----
 
 describe("stop: generation replacement prevents delivery", () => {
   test("re-registration raises generation and old subscriber refuses", async () => {
     const h = await createHarness()
 
-    // Deliver once at current generation — works.
-    h.fakeDispatch.respondWith({
-      message_id: "msg-015",
-      body: "Before stop",
-      delivery: "aside",
-      session_id: "test-session",
-      id: "msg-015",
-      attempt: 1,
-    })
+    h.fakeDispatch.respondWith(fakeResponse("msg-015", "Before stop"))
     const d1 = await h.deliver("msg-015", {
       delivery: makeDelivery({ id: "msg-015", body: "Before stop" }),
       content: "Before stop",
@@ -908,13 +750,24 @@ describe("stop: generation replacement prevents delivery", () => {
     })
     expect(newGen).toBeGreaterThan(1)
 
-    // Subscriber still sees old generation=1.
-    // Event with generation=1 is now stale — subscriber refuses.
-    h.setGeneration(newGen)
+    h.state.generation = newGen
+
+    // Re-subscribe on a fresh connection.
+    const conn2 = await h.client.connect("test-session")
+    cleanups.push(async () => conn2.close())
+    conn2.onEvent(createSubscriberHandler({
+      session: "test-session",
+      hostAbi: h.client,
+      dispatch: async () => h.fakeDispatch as unknown as DispatchClient,
+      state: h.state,
+    }))
+    await conn2.subscribe()
+
+    // Event with generation=1 is now stale.
     const d2 = await h.deliver("msg-016", {
       delivery: makeDelivery({ id: "msg-016", body: "After stop" }),
       content: "After stop",
-      generation: 1, // Event says gen=1, but subscriber is at newGen.
+      generation: 1,
     })
     expect(d2.accepted).toBe(false)
     const result = parseDisposition(d2.result)
@@ -922,7 +775,7 @@ describe("stop: generation replacement prevents delivery", () => {
   })
 })
 
-// ---- 13. Retained acceptance file lifecycle ----
+// ---- 12. Retained acceptance file lifecycle ----
 
 describe("retained acceptance file lifecycle", () => {
   test("file is created on first accept and removed after forget", async () => {
@@ -930,25 +783,20 @@ describe("retained acceptance file lifecycle", () => {
     const retained = fileBackedRetained(stateDir)
     const delivery = makeDelivery({ id: "msg-017", attempt: 1 })
 
-    // No file exists initially.
     const r1 = await retained.request(delivery)
     expect(r1).toBeUndefined()
 
-    // Create a retained request.
     const r2 = await retained.request(delivery, () => ({ key: "proof-001" }))
     expect(r2).not.toBeUndefined()
     expect(r2!.key).toBe("proof-001")
 
-    // File exists on disk.
     const filePath = join(stateDir, "retained-acceptance", "msg-017_1.json")
     const content = await readFile(filePath, "utf8")
     expect(JSON.parse(content).key).toBe("proof-001")
 
-    // Re-read returns the same request.
     const r3 = await retained.request(delivery)
     expect(r3!.key).toBe("proof-001")
 
-    // Forget removes the file.
     await retained.forget(delivery)
     const r4 = await retained.request(delivery)
     expect(r4).toBeUndefined()

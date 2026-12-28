@@ -32,13 +32,11 @@
  *
  *   Lifecycle reconnection:
  *   On registered or generation_replaced events, the subscriber closes
- *   its current subscription, refreshes liveConversation, and re-subscribes
+ *   its current subscription, refreshes the conversation, and re-subscribes
  *   with the new generation. On connection loss, the subscriber retries
  *   after a delay. The stale callback guard captures the generation at
  *   subscribe time and rejects events from prior generations.
  */
-import { readFile, writeFile, mkdir } from "node:fs/promises"
-import { join } from "node:path"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -51,38 +49,28 @@ import {
   HostAbiError,
   discoverSocketPath,
 } from "@legion/host-abi"
-import type {
-  HostAbiEvent,
-  HostAbiDisposition,
-  HostAbiLifecycleEvent,
-} from "@legion/host-abi"
+import type { HostAbiLifecycleEvent } from "@legion/host-abi"
 import { version as packageVersion } from "../package.json" with {
   type: "json",
 }
-import {
-  acceptUserTurn,
-  type UserTurnAcceptance,
-  type RetainedUserTurnRequest,
-  type UserTurnRefusal,
-} from "@legion/pi-shared/accept-user-turn"
-import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
 import { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "@legion/envoy-client/session-settings"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import {
-  type PersonTurnEvent,
   type PersonTurnAccepted,
-  type PersonTurnDisposition,
   type SubscriberPhase,
   type DispatchLiveView,
   HOST_ABI_METHODS,
-  renderFromEvent,
 } from "@legion/pi-shared/person-turn-event"
 import { configuredValue, pluginStateDirectory } from "./claude-session"
+import {
+  createSubscriberHandler,
+  fileBackedRetained,
+  type SubscriberState,
+} from "./dispatch-subscriber"
 
 const DISPATCH_INSTRUCTIONS =
   "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
@@ -98,13 +86,6 @@ const HOST_ABI_SOCKET_VARIABLE = "ENVOY_HOST_ABI_SOCKET"
 
 const RECONNECT_DELAY_MS = 2_000
 
-/** Thrown by checkRecipient when the session, generation or conversation changed. */
-class RecipientChangedError extends Error {
-  constructor(reason: string) {
-    super(`recipient changed: ${reason}`)
-    this.name = "RecipientChangedError"
-  }
-}
 
 async function resolveHostAbiClient(
   env: Readonly<Record<string, string | undefined>>,
@@ -154,67 +135,6 @@ async function createDispatchClient(
   })
 }
 
-/**
- * File-backed UserTurnAcceptance for the dispatch plugin.
- *
- * When acceptUserTurn handles a new delivery, it calls request(delivery, create).
- * The create callback builds a RetainedUserTurnRequest with the first-handling
- * proof and timing. This implementation stores that request in a JSON file so it
- * survives process restart.
- *
- * On restart, if handled(key) returns true (from durable envoy state) but the
- * HTTP acceptance was interrupted, request(delivery) returns the stored request
- * so acceptUserTurn can retry with the same proof/timing.
- *
- * After successful acceptance or withdrawal, forget(delivery) removes the file.
- */
-function fileBackedRetained(stateDir: string): UserTurnAcceptance {
-  const retainedDir = join(stateDir, "retained-acceptance")
-
-  function filePath(delivery: DispatchDelivery): string {
-    return join(retainedDir, `${delivery.id}_${delivery.attempt}.json`)
-  }
-
-  return {
-    async request(
-      delivery: DispatchDelivery,
-      create?: () => RetainedUserTurnRequest,
-    ): Promise<RetainedUserTurnRequest | undefined> {
-      const path = filePath(delivery)
-      // Try to read an existing retained request (from a prior interrupted attempt).
-      try {
-        const data = await readFile(path, "utf8")
-        const parsed = JSON.parse(data) as RetainedUserTurnRequest
-        if (typeof parsed.key === "string") return parsed
-      } catch {
-        // File does not exist or is corrupt — fall through.
-      }
-      // No existing request. If no create callback, return undefined.
-      if (create === undefined) return undefined
-      // Create a new request and persist it.
-      const request = create()
-      try {
-        await mkdir(retainedDir, { recursive: true })
-        await writeFile(path, JSON.stringify(request), "utf8")
-      } catch {
-        // Best-effort persistence. If the write fails, the request is
-        // still returned (the current attempt proceeds), but a restart
-        // will not find it. Dispatch's HTTP 409 guards against double
-        // acceptance.
-      }
-      return request
-    },
-    async forget(delivery: DispatchDelivery): Promise<void> {
-      const path = filePath(delivery)
-      try {
-        const { unlink } = await import("node:fs/promises")
-        await unlink(path)
-      } catch {
-        // Best-effort cleanup.
-      }
-    },
-  }
-}
 
 export async function runDispatchServer(): Promise<void> {
   const hostAbi = await resolveHostAbiClient(process.env)
@@ -229,107 +149,38 @@ export async function runDispatchServer(): Promise<void> {
     instructions: DISPATCH_INSTRUCTIONS,
   })
 
-  // ---- Durable handled cache ----
-  //
-  // acceptUserTurn:69 requires handled(key): boolean (synchronous).
-  // The canonical UserTurnState lives on the envoy side, backed by a
-  // durable state file restored on startup. This local Set caches the
-  // result of each pre-fetch query so handled() is synchronous.
-  //
-  // On each event, BEFORE calling acceptUserTurn, the subscriber queries
-  // the envoy's turn-state method for the specific key. If the envoy
-  // says it's handled, the key is added to the local Set. After acceptance,
-  // handle() delegates to the envoy and adds to the cache only after
-  // the delegation succeeds.
-  //
-  // On restart, the envoy's durable state file still has all prior keys.
-  // The first query reads from that file, so the cache is correct from
-  // the first event.
-  const handledKeys = new Set<string>()
-
-  /**
-   * Pre-fetch the handled state for a key from the envoy's durable
-   * UserTurnState. Populates the local cache so the synchronous
-   * handled() check returns the correct value.
-   *
-   * On error, does NOT add the key -- treats it as not handled. This is
-   * safe: Dispatch's HTTP 409 is the ultimate duplicate guard.
-   */
-  async function prefetchHandled(key: string): Promise<void> {
-    try {
-      const result = await hostAbi!.call(HOST_ABI_METHODS.turnState, session, {
-        action: "handled",
-        key,
-      }) as { handled?: boolean } | undefined
-      if (result?.handled === true) {
-        handledKeys.add(key)
-      }
-    } catch {
-      // Best-effort: treat as not handled. Dispatch 409 guards.
-    }
-  }
-
-  /**
-   * Synchronous handled check. Called by acceptUserTurn at line 171.
-   * Returns the value from the pre-fetched cache.
-   */
-  function handled(key: string): boolean {
-    return handledKeys.has(key)
-  }
-
-  /**
-   * Mark a key as handled. Delegates to the envoy's durable UserTurnState
-   * FIRST, then caches locally only on success. If delegation fails, the
-   * key is NOT cached (safe: Dispatch 409 guards).
-   */
-  async function handle(key: string, _delivery?: DispatchDelivery): Promise<void> {
-    try {
-      await hostAbi!.call(HOST_ABI_METHODS.turnState, session, {
-        action: "handle",
-        key,
-      })
-      handledKeys.add(key)
-    } catch {
-      // If the envoy is unreachable, do NOT cache the key locally.
-      // The next attempt will query the envoy again. Dispatch's HTTP
-      // 409 prevents double acceptance.
-    }
-  }
-
   // ---- Retained acceptance (file-backed) ----
-  // On process restart after an interrupted HTTP acceptance, the retained
-  // request file lets acceptUserTurn retry with the same first-handling
-  // proof and timing. Without this, handled(key) returns true (from
-  // durable envoy state), request is undefined, and the turn is lost.
-  let retained: UserTurnAcceptance | undefined
+  let retained = undefined as ReturnType<typeof fileBackedRetained> | undefined
   try {
     const stateDir = pluginStateDirectory()
     retained = fileBackedRetained(stateDir)
   } catch {
-    // CLAUDE_PLUGIN_DATA not set — no retained acceptance. Dispatch 409
-    // is the fallback duplicate guard.
     process.stderr.write("dispatch: CLAUDE_PLUGIN_DATA unset; retained acceptance disabled\n")
   }
 
-  // ---- Subscriber state ----
+  // ---- Subscriber state and handler ----
+  // The subscriber factory (dispatch-subscriber.ts) owns the event
+  // handler, pre-fetch cache, and checkRecipient logic. Production
+  // and tests use the same factory.
+  const subscriberState: SubscriberState = {
+    generation: null,
+    conversation: undefined,
+    acceptedCount: 0,
+    lastAccepted: undefined,
+    lastRefused: undefined,
+  }
   let subscriberPhase: SubscriberPhase = "not-started"
-  let acceptedCount = 0
-  let lastAccepted: PersonTurnAccepted | undefined
-  let lastRefused: { messageId: string; reason: string; at: number } | undefined
   let subscriberConn: HostAbiConnection | undefined
   let watchConn: HostAbiConnection | undefined
 
-  // Lifecycle state from watchSession.
-  // null = not registered or unregistered. number = current generation.
-  let watchGeneration: number | null = null
+  const handlePersonTurn = createSubscriberHandler({
+    session,
+    hostAbi: hostAbi!,
+    dispatch: (ms) => createDispatchClient(session, ms),
+    retained,
+    state: subscriberState,
+  })
 
-  // The live conversation from the host. Queried on initial connect
-  // and refreshed on every reconnect. undefined means unknown.
-  let liveConversation: string | undefined
-
-  /**
-   * Query the live conversation from the host. Returns undefined on error.
-   */
   async function refreshConversation(): Promise<string | undefined> {
     try {
       const result = await hostAbi!.call(HOST_ABI_METHODS.conversation, session)
@@ -338,203 +189,6 @@ export async function runDispatchServer(): Promise<void> {
     } catch {
       return undefined
     }
-  }
-
-  /**
-   * Person-turn event handler. Uses per-event state for checkRecipient
-   * so a concurrent turn cannot overwrite generation/conversation.
-   */
-  async function handlePersonTurn(event: HostAbiEvent): Promise<HostAbiDisposition> {
-    const data = event.data
-    if (data.type !== "person-turn") {
-      return { id: event.id, accepted: false, result: { kind: "refused", messageId: event.id, reason: "not a person-turn" } }
-    }
-    if (data.session !== session) {
-      return { id: event.id, accepted: false, result: { kind: "refused", messageId: event.id, reason: "wrong session" } }
-    }
-    if (data.delivery === undefined) {
-      return { id: event.id, accepted: false, result: { kind: "refused", messageId: event.id, reason: "missing delivery" } }
-    }
-
-    const personEvent = data as unknown as PersonTurnEvent
-
-    // Validate authoritative fields.
-    if (personEvent.envelopeSource === undefined) {
-      return { id: event.id, accepted: false, result: { kind: "refused", messageId: personEvent.delivery.id, reason: "missing envelope source" } }
-    }
-    if (personEvent.actor === undefined) {
-      return { id: event.id, accepted: false, result: { kind: "refused", messageId: personEvent.delivery.id, reason: "missing actor" } }
-    }
-
-    // Generation is required.
-    if (typeof personEvent.generation !== "number") {
-      return { id: event.id, accepted: false, result: {
-        kind: "refused",
-        messageId: personEvent.delivery.id,
-        reason: "missing generation",
-      } }
-    }
-
-    // Per-event state for checkRecipient. Captured once from the event
-    // and closed over so a concurrent event cannot overwrite them.
-    const eventGeneration = personEvent.generation
-    const eventConversation = personEvent.conversation
-
-    // Reject if watchGeneration is null (unregistered or not yet registered).
-    if (watchGeneration === null) {
-      return { id: event.id, accepted: false, result: {
-        kind: "refused",
-        messageId: personEvent.delivery.id,
-        reason: "session not registered (watchGeneration is null)",
-      } }
-    }
-
-    // Reject if the event's generation does not match the live generation.
-    if (eventGeneration !== watchGeneration) {
-      return { id: event.id, accepted: false, result: {
-        kind: "refused",
-        messageId: personEvent.delivery.id,
-        reason: `stale generation: event ${eventGeneration} != live ${watchGeneration}`,
-      } }
-    }
-
-    /**
-     * Per-event checkRecipient: validates that the session is still live,
-     * the generation has not changed, and the conversation is the same
-     * after each awaited I/O call inside acceptUserTurn.
-     */
-    function checkRecipient(): void {
-      if (watchGeneration === null) {
-        throw new RecipientChangedError("session unregistered during acceptance")
-      }
-      if (eventGeneration !== watchGeneration) {
-        throw new RecipientChangedError(
-          `generation ${eventGeneration} != live ${watchGeneration}`,
-        )
-      }
-      if (liveConversation !== undefined && eventConversation !== undefined &&
-          eventConversation !== liveConversation) {
-        throw new RecipientChangedError(
-          `conversation changed: event ${eventConversation} != live ${liveConversation}`,
-        )
-      }
-    }
-
-    // Reconstruct the RenderInboundResult from the event data.
-    const rendered = renderFromEvent(personEvent) as RenderInboundResult
-
-    // Build the frame for acceptUserTurn.
-    const frame = personEvent.storedAt !== undefined
-      ? {
-          storedAt: personEvent.storedAt,
-          receivedAtMonotonicMs: performance.now(),
-          claimFirstHandling: personEvent.firstHandling !== undefined
-            ? () => ({ key: personEvent.firstHandling!.key, token: personEvent.firstHandling!.token })
-            : undefined,
-        }
-      : undefined
-
-    // Pre-fetch the handled state from the envoy's durable UserTurnState
-    // BEFORE calling acceptUserTurn. This turns the synchronous handled()
-    // from "empty on restart" to "durable lookup, cached synchronously".
-    const attemptKey = handledAttemptKey(personEvent.delivery.id, personEvent.delivery.attempt)
-    await prefetchHandled(attemptKey)
-
-    // Post-I/O revalidation: the pre-fetch was an async call, so the
-    // generation or conversation could have changed.
-    try {
-      checkRecipient()
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return { id: event.id, accepted: false, result: {
-          kind: "refused",
-          messageId: personEvent.delivery.id,
-          reason: error.message,
-        } }
-      }
-      throw error
-    }
-
-    // Run the full acceptance policy with synchronous handled() (pre-fetched),
-    // async handle() that delegates to envoy's durable UserTurnState, and
-    // file-backed retained acceptance for interrupted HTTP accept retry.
-    let result: Awaited<ReturnType<typeof acceptUserTurn>>
-    try {
-      result = await acceptUserTurn({
-        rendered,
-        frame,
-        handled,
-        handle,
-        dispatch: (ms) => createDispatchClient(session, ms),
-        actorId: session,
-        checkRecipient,
-        retained,
-        warn: (refusal: UserTurnRefusal) => {
-          const { delivery, reason } = refusal
-          process.stderr.write(
-            `dispatch: person-turn refused for ${delivery.id}#${delivery.attempt}: ${reason}\n`,
-          )
-          lastRefused = {
-            messageId: delivery.id,
-            reason,
-            at: Date.now(),
-          }
-        },
-      })
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return { id: event.id, accepted: false, result: {
-          kind: "refused",
-          messageId: personEvent.delivery.id,
-          reason: error.message,
-        } }
-      }
-      throw error
-    }
-
-    // Post-await revalidation: the acceptance was an async call, so the
-    // generation or conversation could have changed during it.
-    try {
-      checkRecipient()
-    } catch (error) {
-      if (error instanceof RecipientChangedError) {
-        return { id: event.id, accepted: false, result: {
-          kind: "refused",
-          messageId: personEvent.delivery.id,
-          reason: error.message,
-        } }
-      }
-      throw error
-    }
-
-    if (result === "withdrawn") {
-      return { id: event.id, accepted: false, result: {
-        kind: "withdrawn",
-        messageId: personEvent.delivery.id,
-      } }
-    }
-
-    if (result === undefined) {
-      return { id: event.id, accepted: false, result: {
-        kind: "refused",
-        messageId: personEvent.delivery.id,
-        reason: lastRefused?.messageId === personEvent.delivery.id
-          ? lastRefused.reason
-          : "not accepted",
-      } }
-    }
-
-    // Accepted: Dispatch's HTTP API confirmed the take.
-    acceptedCount++
-    const accepted: PersonTurnAccepted = {
-      kind: "accepted",
-      messageId: result.turn.messageId,
-      body: result.turn.body,
-      mode: result.turn.mode,
-      conversation: eventConversation ?? liveConversation ?? session,
-    }
-    lastAccepted = accepted
-    return { id: event.id, accepted: true, result: accepted }
   }
 
   const shutdownAbort = new AbortController()
@@ -547,13 +201,13 @@ export async function runDispatchServer(): Promise<void> {
     try {
       const conn = await client.connect(session)
       // Capture the generation at subscribe time to guard stale callbacks.
-      const subscribedGeneration = watchGeneration
+      const subscribedGeneration = subscriberState.generation
       conn.onEvent(async (event: HostAbiEvent) => {
-        if (subscribedGeneration !== watchGeneration) {
+        if (subscribedGeneration !== subscriberState.generation) {
           return { id: event.id, accepted: false, result: {
             kind: "refused",
             messageId: event.id,
-            reason: `stale subscriber: subscribed at generation ${subscribedGeneration}, now ${watchGeneration}`,
+            reason: `stale subscriber: subscribed at generation ${subscribedGeneration}, now ${subscriberState.generation}`,
           } }
         }
         return handlePersonTurn(event)
@@ -597,7 +251,7 @@ export async function runDispatchServer(): Promise<void> {
       subscriberConn = undefined
     }
 
-    if (watchGeneration === null) {
+    if (subscriberState.generation === null) {
       subscriberPhase = "disconnected"
       return
     }
@@ -606,7 +260,7 @@ export async function runDispatchServer(): Promise<void> {
 
     const conv = await refreshConversation()
     if (conv !== undefined) {
-      liveConversation = conv
+      subscriberState.conversation = conv
     }
 
     const conn = await subscribeForEvents(client)
@@ -628,10 +282,10 @@ export async function runDispatchServer(): Promise<void> {
             `dispatch: lifecycle ${event.type} generation=${event.generation}\n`,
           )
           if (event.type === "unregistered") {
-            watchGeneration = null
+            subscriberState.generation = null
             subscriberPhase = "disconnected"
           } else {
-            watchGeneration = event.generation
+            subscriberState.generation = event.generation
             reconnectSubscriber(client).catch((err) => {
               process.stderr.write(
                 `dispatch: reconnect failed after ${event.type}: ` +
@@ -644,12 +298,12 @@ export async function runDispatchServer(): Promise<void> {
       )
       watchConn = watchResult.connection
 
-      watchGeneration = watchResult.generation
+      subscriberState.generation = watchResult.generation
 
-      if (watchGeneration !== null) {
+      if (subscriberState.generation !== null) {
         const conv = await refreshConversation()
         if (conv !== undefined) {
-          liveConversation = conv
+          subscriberState.conversation = conv
         } else {
           process.stderr.write(
             "dispatch: could not query initial conversation\n",
@@ -711,16 +365,16 @@ export async function runDispatchServer(): Promise<void> {
         const conversation = await hostAbi.call(HOST_ABI_METHODS.conversation, session)
         const view: DispatchLiveView = {
           session,
-          generation: watchGeneration ?? undefined,
+          generation: subscriberState.generation ?? undefined,
           conversation,
           subscriber: subscriberPhase,
           turns: {
-            accepted: acceptedCount,
-            last: lastAccepted !== undefined
-              ? { messageId: lastAccepted.messageId, mode: lastAccepted.mode, at: Date.now() }
+            accepted: subscriberState.acceptedCount,
+            last: subscriberState.lastAccepted !== undefined
+              ? { messageId: subscriberState.lastAccepted.messageId, mode: subscriberState.lastAccepted.mode, at: Date.now() }
               : undefined,
           },
-          lastRefused,
+          lastRefused: subscriberState.lastRefused,
         }
         return {
           content: [
