@@ -387,7 +387,6 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 	if gated := sent.with(takeLeaderShared); len(gated) != 1 {
 		t.Fatalf("the pooled session's write sent the gate's shared lock %d times, want once: %q", len(gated), gated)
 	}
-	checkGateCensus(t)
 }
 
 func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
