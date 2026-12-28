@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
@@ -94,14 +95,23 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if _, err := client.PublishGithubRate(t.Context(), item); err != nil {
 		t.Fatalf("publish the github_rate message: %v", err)
 	}
-	for durable, want := range map[string]uint64{ClickHouseDurable: 1, without: 0} {
+	pending := func(durable string) uint64 {
+		t.Helper()
 		info, err := client.JS().ConsumerInfo(Stream, durable)
 		if err != nil {
 			t.Fatalf("read %s: %v", durable, err)
 		}
-		if info.NumPending != want {
-			t.Errorf("%s holds %d pending messages, want %d", durable, info.NumPending, want)
-		}
+		return info.NumPending
+	}
+	held := testwait.Until(t, "ClickHouse's durable to count the message", func() (uint64, bool) {
+		held := pending(ClickHouseDurable)
+		return held, held >= 1
+	})
+	if held != 1 {
+		t.Errorf("%s holds %d pending messages, want 1", ClickHouseDurable, held)
+	}
+	if held := pending(without); held != 0 {
+		t.Errorf("%s holds %d pending messages once ClickHouse's durable counted the message, want 0", without, held)
 	}
 	subscription, err := client.JS().PullSubscribe("", ClickHouseDurable, nats.Bind(Stream, ClickHouseDurable))
 	if err != nil {
