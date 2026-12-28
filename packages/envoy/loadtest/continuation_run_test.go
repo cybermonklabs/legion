@@ -769,6 +769,7 @@ func TestContinuationRunnerGivesNoPassToATestBinaryThatExitsNonzero(t *testing.T
 			t.Parallel()
 			out, err, _ := runContinuationShell(t, "", "", `
 upload() { :; }
+tar() { :; }
 start_test_pg() { :; }
 stop_test_pg() { :; }
 last=`+c.last+` test_db=unused test_timeout=1m verdicts=$out/verdicts.tsv src=$work/src
