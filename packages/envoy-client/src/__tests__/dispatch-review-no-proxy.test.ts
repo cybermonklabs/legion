@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { startStubProxy } from "../../test/stub-proxy";
 import type { ApproveRoute, RequestCredential } from "../bearer";
@@ -40,16 +41,13 @@ async function withProxyVariables<T>(
   set: Readonly<Record<string, string>>,
   run: () => Promise<T>
 ): Promise<T> {
-  const saved = PROXY_VARIABLES.map((name) => [name, process.env[name]] as const);
+  const restore = captureEnvironment(PROXY_VARIABLES);
   for (const name of PROXY_VARIABLES) delete process.env[name];
   Object.assign(process.env, set);
   try {
     return await run();
   } finally {
-    for (const [name, value] of saved) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
+    restore();
   }
 }
 
