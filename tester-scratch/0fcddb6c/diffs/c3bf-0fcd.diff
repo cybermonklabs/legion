@@ -1,0 +1,168 @@
+diff --git a/packages/envoy/.changes/unreleased/INFRA-9586-Changed-20261223-191228.yaml b/packages/envoy/.changes/unreleased/INFRA-9586-Changed-20261223-191228.yaml
+index 379d208da0..b0a6d27694 100644
+--- a/packages/envoy/.changes/unreleased/INFRA-9586-Changed-20261223-191228.yaml
++++ b/packages/envoy/.changes/unreleased/INFRA-9586-Changed-20261223-191228.yaml
+@@ -83,7 +83,7 @@ body: |-
+   answers to its sends. The image and the `gcp:Dispatch` or `aws:Dispatch` version that takes
+   `ownReplyInbox` can arrive in either order. Compose passes
+   `ENVOY_MACHINE_ID` from a line of its own, `DISPATCH_MACHINE_ID`, which may be missing or empty. Before a rollback of the image on a stream that
+-  allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment and wait until no
++  allows fast batches, set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running deployment that runs the `worker` role and wait until no
+   process with another value is left, so no fast batch goes while the two builds take turns at the
+   outbox.
+ 
+diff --git a/packages/envoy/infra/docs/gcp-dispatch-inputs.md b/packages/envoy/infra/docs/gcp-dispatch-inputs.md
+index f7a7c66e2e..188e85f7f2 100644
+--- a/packages/envoy/infra/docs/gcp-dispatch-inputs.md
++++ b/packages/envoy/infra/docs/gcp-dispatch-inputs.md
+@@ -179,8 +179,8 @@ that reads the variable then takes the replies to its outbox's sends under Dispa
+ prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
+ let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
+ hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
+-Without the grant, the hub refuses the subscription, and no new Dispatch pod that runs `worker`, as
+-each does without `roles`, becomes ready or sends anything. False leaves the variable unset: such an image starts, takes those replies
++Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
++does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+ under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
+ Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
+ runs no Dispatch.
+diff --git a/packages/envoy/infra/docs/gcp-dispatch-operations.md b/packages/envoy/infra/docs/gcp-dispatch-operations.md
+index 3042e46e3e..557b74dc56 100644
+--- a/packages/envoy/infra/docs/gcp-dispatch-operations.md
++++ b/packages/envoy/infra/docs/gcp-dispatch-operations.md
+@@ -41,9 +41,9 @@ old listener refuses fails its attempt, which the delivery records. The listener
+ ([NATS workload identity](gcp-dispatch-inputs.md#nats-workload-identity)). Without it, an image that reads
+ the variable sends one publish at a time, and `/healthz` reports `outbox_one_at_a_time` true.
+ 
+-With more than one replica, one step comes before a rollback of the image, on a stream that allows fast batches
+-(`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on the running deployment, and wait until no pod
+-with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
++With more than one pod that runs `worker`, one step comes before a rollback of the image, on a stream that
++allows fast batches (`allow_batched`): set `DISPATCH_OUTBOX_LANE_WINDOW=1` on each running Deployment that
++runs `worker`, and wait until no pod with another value is left: `/healthz` then reports `outbox_one_at_a_time` true on each pod that runs `worker`, and
+ null on a pod of `roles` without it, which runs no outbox. Dispatch then sends one publish at a time while the two builds take turns
+ at the outbox.
+ 
+@@ -185,9 +185,11 @@ while a new pod is refused, and the apply fails at its wait.
+ At one replica, or with `replaceUnderHold: true`, the app is `Recreate`: the earlier pod is gone
+ before the new one starts, so no probe can hold such a release back, and the hub must serve
+ Dispatch's grant with that row before a release that takes it rolls out; until it does, the new
+-pod is not ready, which leaves the app's Service with no endpoint where the app runs without `roles`.
++pod is not ready. Where that pod also runs `api`, as it does without `roles`, the app's Service then
++has no endpoint.
+ A pod of `roles` without `worker` opens no connection for the outbox, so a refused inbox does not
+-hold it back.
++make it unready. The Deployment of the entry that runs `api` still waits for each other entry's, so
++without `replaceUnderHold` a refused `worker` pod fails the apply before the `api` entry rolls.
+ Liveness stays on `/livez`, so a refused inbox restarts no pod.
+ A NATS outage does not make the app unready in either mode.
+ `envoy-listener` is ready while `curl -fsS` of its `/healthz` succeeds every 5 seconds, two
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_window_fixture_test.go b/packages/envoy/internal/dispatch/outbox/lane_window_fixture_test.go
+index 56e6d0f1f0..d284f82ff9 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_window_fixture_test.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_window_fixture_test.go
+@@ -285,6 +285,29 @@ func (r *laneScan) await(t *testing.T) {
+ 	}
+ }
+ 
++func (s *laneScene) scanHandingOff(t *testing.T, count int, withheld ...*testnats.Withheld) *laneScan {
++	t.Helper()
++	first := s.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
++	defer first.Drop()
++	rest := s.proxy.Withhold("", "lane-event-")
++	defer rest.Drop()
++	run := s.scan(t)
++	testwait.Receive(t, "the first message, whose answer a batch's sender waits for", first.Held())
++	pings := s.proxy.Withhold("", "")
++	defer pings.Drop()
++	first.Release()
++	testwait.Until(t, fmt.Sprintf("%d messages of the first batch handed off", count), func() (int, bool) {
++		handed := 1 + rest.Count()
++		for _, w := range withheld {
++			handed += w.Count()
++		}
++		return handed, handed >= count
++	})
++	rest.Release()
++	pings.Release()
++	return run
++}
++
+ func (s *laneScene) firstBatch(t *testing.T, run *laneScan) laneBatchCall {
+ 	t.Helper()
+ 	return testwait.Until(t, "the first fast batch's outcome", func() (laneBatchCall, bool) {
+diff --git a/packages/envoy/internal/dispatch/outbox/lane_window_test.go b/packages/envoy/internal/dispatch/outbox/lane_window_test.go
+index e2b2e259e2..1f57fa2146 100644
+--- a/packages/envoy/internal/dispatch/outbox/lane_window_test.go
++++ b/packages/envoy/internal/dispatch/outbox/lane_window_test.go
+@@ -188,10 +188,9 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
+ 	t.Run("refused", func(t *testing.T) {
+ 		t.Parallel()
+ 		scene := newLaneScene(t)
+-		scene.proxy.SetLatency(10 * time.Millisecond)
+ 		written := scene.append(t, 20, 0, 5, 0)
+ 		bustest.SetStreamMaxMsgSize(t, scene.conn, 4096)
+-		run := scene.scan(t)
++		run := scene.scanHandingOff(t, 40)
+ 		if call := scene.firstBatch(t, run); !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent < 16 {
+ 			t.Fatalf("the batch the stream refused part-way = %+v, want stopped with the 8th event handed off", call.outcome)
+ 		}
+@@ -259,12 +258,11 @@ func TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches(t *testing.T) {
+ 			t.Parallel()
+ 			scene := newLaneScene(t)
+ 			scene.outbox.deps.LaneWindow = row.window
+-			scene.proxy.SetLatency(10 * time.Millisecond)
+ 			scene.publisher.firstGate = make(chan struct{})
+ 			written := scene.append(t, 20, 0, 0, 0)
+ 			held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
+ 			defer held.Drop()
+-			run := scene.scan(t)
++			run := scene.scanHandingOff(t, min(row.window, 40), held)
+ 			testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
+ 			call := scene.firstBatch(t, run)
+ 			scene.assertStored(t, written[:4], "")
+diff --git a/packages/envoy/internal/dispatch/outbox/window_test.go b/packages/envoy/internal/dispatch/outbox/window_test.go
+index 21d16a9b76..73daa1eba0 100644
+--- a/packages/envoy/internal/dispatch/outbox/window_test.go
++++ b/packages/envoy/internal/dispatch/outbox/window_test.go
+@@ -680,9 +680,12 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
+ 
+ 			var publisher Publisher = &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
+ 			lanes := &laneRecordingPublisher{Publisher: client}
++			var firsts []*testnats.Withheld
+ 			if row.batches {
+ 				publisher = lanes
+-				proxy.SetLatency(100 * time.Millisecond)
++				for number := 1; number <= issues; number++ {
++					firsts = append(firsts, proxy.Withhold(contracts.LegacyDispatchIssueSubject(fmt.Sprintf("TT-%d", number), "message.created"), ""))
++				}
+ 			}
+ 			box := wiredOutbox(t, database, client, publisher, broker)
+ 			atRest := restReading(t, box)
+@@ -692,11 +695,17 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
+ 			seeded := seedThroughputBacklog(t, database, broker, issues, count)
+ 			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
+ 			if row.batches {
++				for _, first := range firsts {
++					testwait.Receive(t, "each lane's fast batch's first message handed off", first.Held())
++				}
++				proxy.FreezeServerReplies()
++				for _, first := range firsts {
++					first.Release()
++				}
+ 				testwait.UntilPolling(t, time.Millisecond, "a lane's fast batch's first message stored", func() (struct{}, bool) {
+ 					_, err := js.GetLastMsg(bus.Stream, firstSubject)
+ 					return struct{}{}, err == nil
+ 				})
+-				proxy.FreezeServerReplies()
+ 			} else {
+ 				waitFor(t, "the first batch reaching the stream", func() bool {
+ 					info, err := js.StreamInfo(bus.Stream)
+@@ -708,7 +717,6 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
+ 				t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
+ 			}
+ 			waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
+-			proxy.SetLatency(0)
+ 			proxy.Restore()
+ 
+ 			waitFor(t, "the backlog published after the cut", func() bool {

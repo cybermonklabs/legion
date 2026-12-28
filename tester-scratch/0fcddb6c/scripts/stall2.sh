@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# stall2.sh: st3 stalls the sender 30 ms before message 18; st4 adds 60 ms between the end of a hold and the return of its messages; st5 is that alone; st6 is st4 with the messages returned first.
+N=$(cat /legion/scratch/tmp/infra9586-tester-current); cd $N/clone2/packages/envoy; git rev-parse --short=8 HEAD; export GOWORK=off GOMEMLIMIT=3GiB DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN"
+t() { echo "== $1: $2"; GOFLAGS="-p=2 -overlay=$N/mut-stall/$1.json" go test -count=5 -v -timeout 400s -run "$2" ./internal/dispatch/outbox/ > $N/repro/stall-$1.log 2>&1; grep -E '^ *--- (PASS|FAIL)' $N/repro/stall-$1.log | sed -E 's/ \([0-9.]+s\)//' | sort | uniq -c; grep -E '_test\.go:[0-9]+: ' $N/repro/stall-$1.log | grep -vE 'cloned from|storetest' | sed -E 's/0x[0-9a-f]+/X/g' | cut -c1-260 | sort | uniq -c | sort -rn | head -4; }
+for s in st3 st4 st5 st6; do t $s "^(TestALaneWindowKeepsItsOrderThroughAFailedSend|TestAStoppedLaneRunReplaysItsSuffixBeforeTheNextRunBatches)$/^(refused|the_lane_in_one_run|the_lane_in_two_runs)$"; done; git status --short | head -3; echo STALL DONE
