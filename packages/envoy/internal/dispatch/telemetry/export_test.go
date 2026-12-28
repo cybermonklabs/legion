@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -44,11 +45,18 @@ func DropViewerFilter(t testing.TB) {
 	t.Cleanup(func() { viewerClause = kept })
 }
 
+// slowStoreProofBudget is the time that a test's refresh gives the capture and the proofs of public
+// records, so that a store that writes slowly finishes both in the one refresh that the test reads.
+const slowStoreProofBudget = time.Minute
+
 // NewSnapshotForTest supplies a previously completed observation for source-order and grant tests.
 func NewSnapshotForTest(client *Client, current []Visibility) *Snapshot {
 	rows := make(map[string]Visibility, len(current))
 	for _, project := range current {
 		rows[project.Project] = project
 	}
-	return &Snapshot{client: client, rows: rows}
+	return &Snapshot{client: client, rows: rows, proofBudget: slowStoreProofBudget}
 }
+
+// AllowSlowStore gives the refreshes of a snapshot that Run returned the time of NewSnapshotForTest.
+func (s *Snapshot) AllowSlowStore() { s.proofBudget = slowStoreProofBudget }

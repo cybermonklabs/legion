@@ -82,7 +82,7 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 		if err == nil {
 			slog.Info(currentLine, "applied", applied)
 			failed = SnapshotFailedLine
-			stored := &Snapshot{client: client, rows: make(map[string]Visibility)}
+			stored := &Snapshot{client: client, rows: make(map[string]Visibility), proofBudget: recordProofBudget}
 			if _, err = stored.Refresh(ctx, snapshot); err == nil {
 				slog.Info(SnapshotLine, "projects", len(stored.rows))
 				return stored
@@ -99,8 +99,9 @@ func Run(ctx context.Context, cfg Config, lock Lock, snapshot func(context.Conte
 }
 
 type Snapshot struct {
-	client *Client
-	rows   map[string]Visibility
+	client      *Client
+	rows        map[string]Visibility
+	proofBudget time.Duration
 }
 
 // Refresh captures private records before read starts its fresh source transaction, then stores
@@ -157,7 +158,7 @@ func (s *Snapshot) captureRecords(ctx context.Context) ([]recordPublication, err
 		return nil, nil
 	}
 	slices.Sort(projects)
-	captureCtx, cancel := context.WithTimeout(ctx, recordProofBudget)
+	captureCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
 	defer cancel()
 	answer, err := s.client.Query(captureCtx, fmt.Sprintf(`SELECT DISTINCT project, project_key, issue_key, event_id, type, subject
 FROM events.dispatch_records
@@ -211,7 +212,7 @@ func (s *Snapshot) publishRecords(ctx context.Context, captured []recordPublicat
 	if rows.Len() == 0 {
 		return nil
 	}
-	proofCtx, cancel := context.WithTimeout(ctx, recordProofBudget)
+	proofCtx, cancel := context.WithTimeout(ctx, s.proofBudget)
 	defer cancel()
 	if err := s.client.Exec(proofCtx, "INSERT INTO events.dispatch_record_publications (project, project_key, issue_key, event_id, type, subject) FORMAT JSONEachRow\n"+rows.String()); err != nil {
 		return fmt.Errorf("store exact public record proofs: %w", err)

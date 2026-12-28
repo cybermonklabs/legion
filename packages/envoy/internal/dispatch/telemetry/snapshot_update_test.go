@@ -110,6 +110,7 @@ func TestASnapshotStoresEachProjectWhoseVisibilityOrRepositoriesChanged(t *testi
 		t.Cleanup(server.Close)
 		t.Cleanup(func() { close(releaseCapture) })
 		snapshot := NewSnapshotForTest(NewClient(server.URL, Login{}), []Visibility{{Project: "AA", Visibility: "public", EventID: 2}})
+		snapshot.proofBudget = recordProofBudget
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		changed, err := snapshot.Refresh(ctx, func(ctx context.Context) ([]Visibility, error) {

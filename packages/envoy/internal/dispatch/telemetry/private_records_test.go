@@ -214,6 +214,7 @@ func TestPrivateRecordsReachTheUpgradedEventStore(t *testing.T) {
 	if snapshot == nil {
 		t.Fatal("boot returned no visibility snapshot")
 	}
+	snapshot.AllowSlowStore()
 	assertIDs(telemetrytest.Reader, "dispatch_records_public", "project = 'BB'", "[1004]")
 	delayedPlan := privateRecordMessage(t, "plan-recorded.json", "BB", 3101, true)
 	delayedStep := privateRecordMessage(t, "step-recorded.json", "BB", 3102, true)
