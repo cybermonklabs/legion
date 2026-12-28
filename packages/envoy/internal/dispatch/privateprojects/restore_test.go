@@ -33,8 +33,8 @@ const (
 	secondAdmin = "bea@example.com"
 	member      = "mia@example.com"
 
-	restoredLine = "restored a private project in the database"
-	unownedLine  = "a private project is missing from the database"
+	restoredLine = "dispatch: restored a private project in the database"
+	unownedLine  = "dispatch: a private project is missing from the database, and no administrator who has signed in can own it"
 )
 
 func newPublicRig(t *testing.T) *rig {
@@ -155,16 +155,10 @@ func alertsIn(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	alerts := []string{}
 	for _, line := range logtest.JSONLines(t, logs.String()) {
-		message, _ := line["msg"].(string)
 		if line["level"] == slog.LevelInfo.String() {
 			continue
 		}
-		for _, alert := range []string{restoredLine, unownedLine} {
-			if strings.Contains(message, alert) {
-				message = alert
-			}
-		}
-		alerts = append(alerts, fmt.Sprint(message, ": ", line["project"]))
+		alerts = append(alerts, fmt.Sprint(line["msg"], ": ", line["project"]))
 	}
 	return alerts
 }
@@ -491,7 +485,7 @@ func TestARepairWaitsForNoWriteThatNATSDoesNotTake(t *testing.T) {
 	writer := r.restarted(t)
 	began := time.Now()
 	writer.pass(t.Context())
-	require.Less(t, time.Since(began), 10*time.Second, "the repair of ONE waited for the refused key of PUB")
+	require.Less(t, time.Since(began), 5*time.Second, "the repair of ONE waited for the refused key of PUB")
 	require.Equal(t, refused, writer.state, "control: the grant lets the pass read the list and refuses the key of PUB")
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 }
