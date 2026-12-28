@@ -1099,8 +1099,8 @@ func TestKnownScopedDeliveryDoesNotMakeUnscopedStandingUnknown(t *testing.T) {
 
 	read, asked := rig.read(t, discoveryWriter, "both heads already known even though the repository is unreadable")
 	check := checkOf(t, read, "k1")
-	if len(check.ComparedWith) != 2 || len(check.PassStands.Subjects) != 1 {
-		t.Fatalf("want two visible bases and one applicable subject: %+v", check)
+	if len(check.ComparedWith) != 1 || check.ComparedWith[0].Commit != secondUnheadedCommit || len(check.PassStands.Subjects) != 1 {
+		t.Fatalf("the default response should show only the applicable basis and subject: %+v", check)
 	}
 	subject := check.PassStands.Subjects[0]
 	if check.PassStands.Answer != model.PassStandsNo || subject.Basis.Commit != secondUnheadedCommit ||

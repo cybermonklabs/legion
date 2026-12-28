@@ -52,7 +52,7 @@ type checkBlockRef struct {
 type indexedCheck struct {
 	Version                 int
 	SHA256                  string
-	approvalCandidate       int // Tracks approval changes even when the block came from the live index.
+	approvalCandidate       int
 	approvedDocumentVersion int
 }
 
@@ -273,7 +273,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return refused(err)
+	}
 	var waitedForIndex bool
 	check, err := withResultIndexRetry(r.Context(), s, &waitedForIndex, func() (resolvedCheck, error) {
 		return s.resolveCheck(r.Context(), pool, issueKey, callerProject, input.Check)
@@ -587,8 +590,22 @@ type issueCheckResults struct {
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
 }
 
+const checkApplicabilityHeader = "Dispatch-Check-Applicability"
+
+const checkApplicabilityDescription = "Dispatch-Check-Applicability: 1 includes excluded pull requests in the comparison inventory of an unnamed before_merge check. " +
+	"Without that header, the comparison list omits excluded heads and non-subject bases whose commit an excluded head shares. " +
+	"Both representations vary on Dispatch-Check-Applicability and use the same subjects and standing. "
+
+func checkApplicabilityRequested(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", checkApplicabilityHeader)
+	values := r.Header.Values(checkApplicabilityHeader)
+	return len(values) == 1 && values[0] == "1"
+}
+
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	showExcluded := checkApplicabilityRequested(w, r)
+	credential, ok := s.admittedCredential(w, r)
+	if !ok {
 		return
 	}
 	if refuseResultsCommitAtCut(w, r) {
@@ -615,6 +632,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		standing:      len(standing) == 1,
 		noComparisons: len(comparisons) == 1,
 		check:         query.Get("check"),
+		showExcluded:  showExcluded,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -636,7 +654,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, nil, trees, view)
+	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -666,8 +684,8 @@ func resultsAtRepository(w http.ResponseWriter, r *http.Request, at, value strin
 	return repo, true
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
-	return s.readIssueChecksView(ctx, issueKey, at, gate, trees, resultsView{})
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
+	return s.readIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, resultsView{})
 }
 
 type resultsView struct {
@@ -675,10 +693,11 @@ type resultsView struct {
 	check         string
 	noComparisons bool
 	atRepo        string
+	showExcluded  bool
 }
 
-func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
-	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, gate, trees, view)
+func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
 		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
@@ -690,7 +709,7 @@ func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, g
 	return body, reader, nil
 }
 
-func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
+func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
@@ -748,8 +767,9 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
+		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
 		reader.atRepo = view.atRepo
+		reader.showExcluded = view.showExcluded
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}
@@ -1012,8 +1032,6 @@ func lockedCheckBasis(ctx context.Context, q queryer, check checkBlockRef, prior
 		return live, nil
 	}
 	if prior.approvedDocumentVersion != 0 {
-		// This immutable version already supplied the block's words. If its
-		// index is still absent, the stamp made from the stored text still stands.
 		indexed := prior
 		var blockID string
 		err := q.QueryRow(ctx, approvedCheckIndexSQL, check.ArtifactID, prior.approvedDocumentVersion, []string{check.BlockID}).

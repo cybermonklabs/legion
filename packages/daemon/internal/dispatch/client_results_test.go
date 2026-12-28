@@ -120,6 +120,9 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		var asked []string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			assertBearer(t, r)
+			if got := r.Header.Values("Dispatch-Check-Applicability"); !slices.Equal(got, []string{"1"}) {
+				t.Errorf("applicability request header = %v, want one value of 1", got)
+			}
 			asked = append(asked, r.Method+" "+r.URL.RequestURI())
 			_, _ = w.Write(body)
 		}))

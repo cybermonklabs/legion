@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
@@ -39,7 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no attributed or linked merge into a default branch), " +
 			"or no_pull_request_on_branches (there are no applicable heads). With that reason, pass_stands answers no. A check can have that reason in pass_stands while its inventory is not empty. " +
-			"Without at, a before_merge check without branches lists all attributed pull request heads in its repository scope. Only heads on branches no check names can determine its standing. A check with branches lists and applies only to matching heads. A branch name in branches matches in every repository " +
+			checkApplicabilityDescription +
+			"Without at, only heads on branches no check names can determine the standing of a before_merge check without branches. A check with branches lists and applies only to matching heads. A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +

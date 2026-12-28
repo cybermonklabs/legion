@@ -249,7 +249,7 @@ func TestACloseRequiresAWholeIssuePassAtTheLatestApplicableMerge(t *testing.T) {
 	closeCheckStatus(t, database, issue, "triage", false)
 	closeCheckResult(t, handler, issue, "part", "pass", laterHead)
 
-	read := readResults(t, handler, issue)
+	read := readResultsWithApplicability(t, handler, issue)
 	linkedHead := []string{laterHead}
 	requireBranchCheck(t, "the scoped check passes on the linked merge", checkOf(t, read, "part"), linkedHead, linkedHead, "yes", "")
 	requireBranchCheck(t, "the later scoped merge does not replace the whole-issue subject", checkOf(t, read, "whole"),

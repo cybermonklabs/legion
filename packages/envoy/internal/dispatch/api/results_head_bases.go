@@ -78,34 +78,39 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 			return c.noHeadBases(ctx, issueKey, unread)
 		}
 	}
-	allHeads := heads
-	showInventory := c.gateHeads == nil && len(check.Branches) == 0
-	if scope == "" || showInventory {
-		heads = slices.Clone(heads)
+	eligible := make([]delivery.AttributedHead, 0, len(heads))
+	var applicability []bool
+	if c.gateHeads == nil && len(check.Branches) == 0 {
+		applicability = make([]bool, len(heads))
 	}
-	applies := func(head delivery.AttributedHead) bool {
-		return slices.Contains(c.checksApplyingToHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+	for index, head := range heads {
+		applies := slices.Contains(c.checksApplyingToHead(issueKey, head.Repo, head.ApplicabilityBranch()), check.BlockID)
+		if applies {
+			eligible = append(eligible, head)
+		}
+		if applicability != nil {
+			applicability[index] = applies
+		}
 	}
-	heads = slices.DeleteFunc(heads, func(head delivery.AttributedHead) bool { return !applies(head) })
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	var compared comparison
 	switch {
-	case len(heads) > 0:
-		open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
-		ordered := open || c.mergedInOrder(ctx, heads)
-		bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
+	case len(eligible) > 0:
+		open := slices.ContainsFunc(eligible, func(head delivery.AttributedHead) bool { return head.Open })
+		ordered := open || c.mergedInOrder(ctx, eligible)
+		bases, subjects := pullRequestBases(eligible, issueRepo, open, ordered)
 		compared = comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
-	case unread == "" && (len(check.Branches) != 0 || len(allHeads) != 0):
+	case unread == "" && (len(check.Branches) != 0 || len(heads) != 0):
 		compared = noBases(model.ReasonNoPullRequestOnBranches)
 	default:
 		compared = c.noHeadBases(ctx, issueKey, unread)
 	}
-	if showInventory && len(allHeads) > len(heads) {
-		compared.visibleHeads = make([]model.CheckBasis, 0, len(allHeads))
-		for _, head := range allHeads {
+	if applicability != nil && len(heads) > len(eligible) {
+		compared.visibleHeads = make([]model.CheckBasis, 0, len(heads))
+		for index, head := range heads {
 			basis := headBasis(head, issueRepo)
 			basis.Applicability = model.CheckBasisExcluded
-			if applies(head) {
+			if applicability[index] {
 				basis.Applicability = model.CheckBasisApplicable
 			}
 			compared.visibleHeads = append(compared.visibleHeads, basis)

@@ -1,5 +1,5 @@
 kind: Fixed
-body: Dispatch keeps scoped deliveries visible without making them count toward unscoped checks. Both versions of the results read accept an optional repository with a commit and refuse malformed repository selectors.
+body: Scoped deliveries no longer count toward unscoped checks on earlier daemons. Both versions of the results read can show excluded heads on request and accept an optional repository with a commit.
 time: 2026-12-25T21:34:09.798793171Z
 custom:
     Issue: INFRA-3570

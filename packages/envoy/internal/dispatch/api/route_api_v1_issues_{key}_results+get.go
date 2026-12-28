@@ -17,7 +17,7 @@ var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObserved
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
@@ -41,7 +41,8 @@ var _ = declareRoute(routeDecl{
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
 		"If branch filtering leaves no applicable heads, pass_stands.reason is no_pull_request_on_branches. compared_nothing gives the reason only if the list is empty. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
-		"Without ?at=, a before_merge check without branches lists all attributed pull request heads in its repository scope in compared_with. Only heads on branches no check names can determine its standing. A check that names ci_repo lists heads only from that repository. An invalid nonempty ci_repo has no comparison bases and produces no pass; the check gate still requires it rather than dropping it. " +
+		checkApplicabilityDescription +
+		"Without ?at=, only heads on branches no check names can determine the standing of a before_merge check without branches. A check that names ci_repo lists heads only from that repository. An invalid nonempty ci_repo has no comparison bases and produces no pass; the check gate still requires it rather than dropping it. " +
 		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
 		"A default_branch check compares with the default branch alone. " +
 		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +

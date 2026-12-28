@@ -25,7 +25,7 @@ func TestWholeIssueResultKeepsItsHeadAfterAnotherCheckNamesTheBranch(t *testing.
 	if w := uploadVerification(t, rig.handler, rig.issue, whole+"\n"+ciCheckBlock("part", `branches="`+partRef+`"`)); w.Code != http.StatusCreated {
 		t.Fatalf("scope part in verification.md: status %d: %s", w.Code, w.Body)
 	}
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "after adding the selector", checkOf(t, read, "whole"), both, []string{ciJobHead}, "yes", "")
 	partHead := []string{ciJobCommit}
 	requireBranchCheck(t, "the explicit selector", checkOf(t, read, "part"), partHead, partHead, "no", "")
@@ -33,7 +33,7 @@ func TestWholeIssueResultKeepsItsHeadAfterAnotherCheckNamesTheBranch(t *testing.
 	if w := uploadVerification(t, rig.handler, rig.issue, whole+"\n"+ciCheckBlock("part", `branches="`+wholeIssueRef+`"`)); w.Code != http.StatusCreated {
 		t.Fatalf("move the explicit selector: status %d: %s", w.Code, w.Body)
 	}
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "newly applicable branch needs its own result", checkOf(t, read, "whole"), both, partHead, "no", "")
 	requireBranchCheck(t, "moved explicit selector", checkOf(t, read, "part"), []string{ciJobHead}, []string{ciJobHead}, "no", "")
 }
@@ -54,7 +54,7 @@ func TestWholeIssueResultIncludesTheBranchOfItsOwnCIChecks(t *testing.T) {
 	github.deliver(t, ciJobRepository, ciJobCommit,
 		completedRun(51, ciCheckRun, "success"), completedRun(52, "lint", "success"))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsWithApplicability(t, handler, issue.Key)
 	head := []string{ciJobCommit}
 	requireBranchCheck(t, "CI-scoped delivery", checkOf(t, read, "build"), head, head, "yes", "")
 	requireBranchCheck(t, "CI-scoped delivery", checkOf(t, read, "lint"), head, head, "yes", "")

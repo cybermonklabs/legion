@@ -495,10 +495,10 @@ func TestTheGateRequiresAtEachPullRequestTheChecksThatApplyToItsBranch(t *testin
 	r.head(t, 72, "legion/GATE-1-other", ciEachHeadH3, nil)
 	r.pass(t, "w1", newHeadCommit)
 	r.pass(t, "w1", ciEachHeadH3)
-	read := readResults(t, r.handler, r.issue)
+	read := readResultsWithApplicability(t, r.handler, r.issue)
 	bothKinds := []string{headCommit, newHeadCommit, ciEachHeadH3}
 	slices.Sort(bothKinds)
-	gateRead, _, err := r.served.readIssueChecks(t.Context(), r.issue, noCommitNamed, newCIGate(r.repo, 70), nil)
+	gateRead, _, err := r.served.readIssueChecks(t.Context(), r.issue, noCommitNamed, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read unpinned comparisons in gate mode: %v", err)
 	}
@@ -556,7 +556,7 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, newCIGate(r.repo, 70), nil)
+	body, _, err := r.served.readIssueChecks(t.Context(), r.issue, headCommit, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}

@@ -72,11 +72,12 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 		return Merge{}, false
 	}
 	var newest Merge
-	if f.Renames.Same(scope, f.Merge.Repo) {
+	if f.Renames.Same(scope, f.checkMergeRepository(check, f.Merge)) {
 		newest = f.Merge
 	}
 	for _, merge := range f.Merges {
-		if !f.Renames.Same(scope, merge.Repo) || merge.Number == newest.Number && f.Renames.Same(merge.Repo, newest.Repo) {
+		if !f.Renames.Same(scope, f.checkMergeRepository(check, merge)) ||
+			merge.Number == newest.Number && f.Renames.Same(merge.Repo, newest.Repo) {
 			continue
 		}
 		if newest.Merged() && (newest.MergedAt.IsZero() || merge.MergedAt.IsZero()) {
@@ -87,6 +88,18 @@ func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
 		}
 	}
 	return newest, newest.Merged()
+}
+
+func (f CloseFacts) checkMergeRepository(check dispatch.CheckBlock, merge Merge) string {
+	if check.When == dispatch.CheckBeforeMerge {
+		if basis, _ := f.mergeHeadBasis(check, merge); basis.PullRequest != nil {
+			return f.headRepository(basis)
+		}
+		if subject, ok := f.subjectAtHead(check, merge); ok {
+			return f.headRepository(subject.Basis)
+		}
+	}
+	return merge.Repo
 }
 
 func (f CloseFacts) basisRepository(basis dispatch.CheckBasis) string {
@@ -504,15 +517,16 @@ func (f CloseFacts) ReadAtMergeHead(check dispatch.CheckBlock) string {
 		len(check.Branches) > 0 || len(check.PassStands.Subjects) == 0 {
 		return ""
 	}
-	if scope := strings.TrimSpace(check.CIRepo); scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), f.Merge.Repo) {
-		return ""
-	}
 	_, atHead := f.subjectAtHead(check, f.Merge)
 	basis, _ := f.mergeHeadBasis(check, f.Merge)
 	if atHead || basis.Applicability != dispatch.CheckBasisApplicable {
 		return ""
 	}
-	return f.headRepository(basis)
+	repo := f.headRepository(basis)
+	if scope := strings.TrimSpace(check.CIRepo); scope != "" && !f.Renames.Same(ghconfig.RepositoryName(scope), repo) {
+		return ""
+	}
+	return repo
 }
 
 func (f CloseFacts) mergeHeadBasis(check dispatch.CheckBlock, merge Merge) (dispatch.CheckBasis, bool) {

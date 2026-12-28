@@ -262,7 +262,7 @@ func TestAScopedCheckRequestsTheSupplementForItsRecordedMerge(t *testing.T) {
 	const fork = "contributor/widgets"
 	facts := CloseFacts{Repo: cwRepo, Merge: cwMerge()}
 	check := cwBeforeMerge("scoped", cwSubject(cwOtherHead, 8, false, dispatch.PassStandsYes, "", "open-pass"))
-	check.CIRepo = cwRepo
+	check.CIRepo = fork
 	check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{
 		Kind: dispatch.CheckBasisPullRequest, PullRequest: new(7), HeadRepo: fork, Commit: cwMergeHead,
 		Merged: true, Applicability: dispatch.CheckBasisApplicable,
@@ -276,9 +276,12 @@ func TestAScopedCheckRequestsTheSupplementForItsRecordedMerge(t *testing.T) {
 	if !fresh || got.State != CheckStateFail {
 		t.Fatalf("fork supplement at the recorded merge gave %+v, fresh %t; want a fresh failure", got, fresh)
 	}
-	check.CIRepo = cwLinkedRepo
+	check.CIRepo = cwRepo
 	if got := facts.ReadAtMergeHead(check); got != "" {
 		t.Fatalf("a check of a different repository requested the current merge's results in %q", got)
+	}
+	if got, fresh := facts.checkAtMergeHead(check, supplement); fresh {
+		t.Fatalf("a parent-scoped check took standing from the fork: %+v", got)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
@@ -57,6 +58,16 @@ func requireBranchCheck(t *testing.T, phase string, check displaymodel.CheckBloc
 	}
 }
 
+func readResultsWithApplicability(t *testing.T, handler http.Handler, issue string) issueResults {
+	t.Helper()
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	request.Header.Set("Dispatch-Check-Applicability", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	requireTaken(t, "read check applicability", response, http.StatusOK)
+	return decodeBody[issueResults](t, response)
+}
+
 func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	t.Parallel()
 	text := ciCheckBlock("part", `branches="`+partRef+`"`) + "\n" + ciCheckBlock("whole", "")
@@ -71,7 +82,7 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	partCommits := []string{ciJobCommit}
 	wholeHead := []string{ciJobHead}
 	both := []string{ciJobCommit, ciJobHead}
-	read := readResults(t, rig.handler, rig.issue)
+	read := readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "both pull requests open", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	requireBranchCheck(t, "both pull requests open", checkOf(t, read, "whole"), both, wholeHead, "yes", "")
 	for _, want := range []struct{ check, head, otherHead string }{
@@ -98,13 +109,13 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 
 	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	writeBranchCheckHead(t, heads, 1, partRef, ciJobCommit, &partMerged)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "part merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 	requireBranchCheck(t, "part merged", checkOf(t, read, "whole"), both, wholeHead, "yes", "")
 
 	wholeMerged := partMerged.Add(time.Hour)
 	writeBranchCheckHead(t, heads, 2, wholeIssueRef, finalHead, &wholeMerged)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	mergedHeads := []string{ciJobCommit, finalHead}
 	// The settlement rig cannot place an older pass through GitHub comparison.
 	// The new head still has a definite no_result subject while the overall answer is unknown.
@@ -138,7 +149,7 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 
 	t.Run("a fresh pass at the whole pull request's final head", func(t *testing.T) {
 		recordStored(t, rig.handler, rig.issue, "whole", finalHead)
-		read := readResults(t, rig.handler, rig.issue)
+		read := readResultsWithApplicability(t, rig.handler, rig.issue)
 		requireBranchCheck(t, "both pull requests merged", checkOf(t, read, "part"), partCommits, partCommits, "yes", "")
 		whole := checkOf(t, read, "whole")
 		requireBranchCheck(t, "both pull requests merged", whole, mergedHeads, []string{finalHead}, "yes", "")
@@ -151,11 +162,11 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	writeBranchCheckHead(t, heads, 3, partRef, eachHeadH3, &lastMerged)
 	all := []string{ciJobCommit, finalHead, eachHeadH3}
 	final := []string{finalHead}
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	whole := checkOf(t, read, "whole")
 	requireBranchCheck(t, "a newer scoped merge preserves the last applicable whole-issue pass", whole, all, final, "yes", "")
 	recordStored(t, rig.handler, rig.issue, "whole", eachHeadH3)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "a whole-issue result on the scoped merge does not change standing", checkOf(t, read, "whole"), all, final, "yes", "")
 
 	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
@@ -179,10 +190,80 @@ func TestResultsKeepAKnownForkOffTheTargetsBranches(t *testing.T) {
 	recordStored(t, rig.handler, rig.issue, "p1", ciJobCommit)
 	recordStored(t, rig.handler, rig.issue, "w1", ciJobHead)
 
-	read := readResults(t, rig.handler, rig.issue)
+	read := readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "in-repo", checkOf(t, read, "p1"), []string{ciJobCommit}, []string{ciJobCommit}, "yes", "")
 	both := []string{ciJobCommit, ciJobHead}
 	requireBranchCheck(t, "the whole-issue check applies only to the fork", checkOf(t, read, "w1"), both, []string{ciJobHead}, "yes", "")
+}
+
+func TestExcludedHeadsRequireAnApplicabilityRequest(t *testing.T) {
+	t.Parallel()
+	rig := newHeadRuleRig(t)
+	whole := ciCheckBlock("whole", "")
+	part := ciCheckBlock("part", `branches="`+partRef+`"`)
+	requireTaken(t, "write checks", uploadVerification(t, rig.handler, rig.issue, whole+"\n"+part), http.StatusCreated)
+	older := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	included := older.Add(time.Hour)
+	excluded := included.Add(time.Hour)
+	writeBranchCheckHead(t, rig, 9, "legion/ACME-1-other", ciJobCommit, &older)
+	writeBranchCheckHead(t, rig, 8, wholeIssueRef, ciJobHead, &included)
+	writeBranchCheckHead(t, rig, 7, partRef, ciJobCommit, &excluded)
+	recordStored(t, rig.handler, rig.issue, "whole", ciJobCommit)
+	recordStored(t, rig.handler, rig.issue, "part", ciJobCommit)
+	eachHeadResult(t, rig.handler, rig.issue, "whole", "tester", "fail", ciJobHead)
+
+	const header = "Dispatch-Check-Applicability"
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			endpoint := "/api/" + version + "/issues/" + rig.issue + "/"
+			read := func(t *testing.T, values ...string) displaymodel.CheckBlock {
+				t.Helper()
+				path := endpoint + "results"
+				if version == "v2" {
+					path = endpoint + "checks"
+				}
+				request := httptest.NewRequest(http.MethodGet, path, nil)
+				request.Header.Set("X-Dispatch-User", "alice")
+				for _, value := range values {
+					request.Header.Add(header, value)
+				}
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				requireTaken(t, "read the checks", response, http.StatusOK)
+				if !slices.Contains(response.Header().Values("Vary"), header) {
+					t.Errorf("Vary = %q, want %s on every representation", response.Header().Values("Vary"), header)
+				}
+				if version == "v1" {
+					return checkOf(t, decodeBody[issueResults](t, response), "whole")
+				}
+				for _, check := range decodeBody[issueChecksV2](t, response).Items {
+					if check.BlockID == "whole" {
+						return check.CheckBlock
+					}
+				}
+				t.Fatal("v2 returned no whole check")
+				return displaymodel.CheckBlock{}
+			}
+			for _, values := range [][]string{nil, {"0"}, {"1", "0"}} {
+				defaultRead := read(t, values...)
+				requireBranchCheck(t, "an earlier client cannot select a shared excluded commit", defaultRead,
+					[]string{ciJobHead}, []string{ciJobHead}, model.PassStandsNo, "")
+			}
+			full := read(t, "1")
+			requireBranchCheck(t, "the opted-in client can distinguish the pulls that share a commit", full,
+				[]string{ciJobCommit, ciJobCommit, ciJobHead}, []string{ciJobHead}, model.PassStandsNo, "")
+			for _, basis := range full.ComparedWith {
+				if basis.PullRequest == nil || (basis.Applicability == model.CheckBasisExcluded) != (*basis.PullRequest == 7) {
+					t.Errorf("unexpected applicability for this comparison: %+v", basis)
+				}
+			}
+			if len(full.PassStands.Subjects) != 1 || full.PassStands.Subjects[0].Answer != model.PassStandsNo ||
+				full.PassStands.Subjects[0].Reason != model.PassStandsReasonFail {
+				t.Errorf("the included failure must still decide standing: %+v", full.PassStands)
+			}
+		})
+	}
+	closeCheckRefusal(t, closeCheckPatch(t, rig.handler, rig.issue, "done"), http.StatusConflict, closeCheckNotPassing, "whole (no, fail)")
 }
 
 func TestAWholeIssueCheckKeepsMergedHeadsInItsComparison(t *testing.T) {
@@ -201,17 +282,17 @@ func TestAWholeIssueCheckKeepsMergedHeadsInItsComparison(t *testing.T) {
 	unnamed := []string{eachHeadH3, ciJobHead}
 	slices.Sort(unnamed)
 	all := []string{ciJobCommit, eachHeadH3, ciJobHead}
-	read := readResults(t, rig.handler, rig.issue)
+	read := readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "all open, with no whole-issue pass on the part", checkOf(t, read, "whole"), all, unnamed, "yes", "")
 
 	partMerged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, &partMerged)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "named branch merged", checkOf(t, read, "whole"), all, unnamed, "yes", "")
 
 	wholeMerged := partMerged.Add(time.Hour)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, &wholeMerged)
-	read = readResults(t, rig.handler, rig.issue)
+	read = readResultsWithApplicability(t, rig.handler, rig.issue)
 	requireBranchCheck(t, "one unnamed branch merged", checkOf(t, read, "whole"), all, []string{eachHeadH3}, "yes", "")
 }
 
@@ -223,7 +304,7 @@ func TestAWholeIssueCheckReadsItsOnlyHeadWhenAnotherCheckNamesTheBranch(t *testi
 		t.Fatalf("write verification.md: status %d: %s", w.Code, w.Body)
 	}
 	writeBranchCheckHead(t, withHead, 1, partRef, ciJobCommit, nil)
-	read := readResults(t, withHead.handler, withHead.issue)
+	read := readResultsWithApplicability(t, withHead.handler, withHead.issue)
 	part := []string{ciJobCommit}
 	requireBranchCheck(t, "only a named branch", checkOf(t, read, "whole"), part, nil, "no", model.ReasonNoPullRequestOnBranches)
 
@@ -377,7 +458,7 @@ func TestAnOrdinaryCheckIntersectsItsRepositoryAndBranches(t *testing.T) {
 			t.Error("a known inventory-only head was sent through commit discovery")
 		}
 	}
-	read = readResults(t, handler, issue.Key)
+	read = readResultsWithApplicability(t, handler, issue.Key)
 	whole := checkOf(t, read, "whole")
 	want := []string{eachHeadH1, eachHeadH1, eachHeadH1, eachHeadH2, eachHeadH3}
 	requireBranchCheck(t, "a foreign fail at the same SHA does not cancel the applicable pass",
@@ -470,7 +551,7 @@ func TestWholeIssueResultsKeepTheirHeadsAcrossBranchAndRepositoryScopes(t *testi
 
 			writeBranchCheckHead(t, rig, 3, partRef, eachHeadH3, nil)
 			recordStored(t, handler, issue.Key, "all", eachHeadH3)
-			read = readResults(t, handler, issue.Key)
+			read = readResultsWithApplicability(t, handler, issue.Key)
 			requireBranchCheck(t, "the other repository still has no applicable part", checkOf(t, read, "foreign-whole"),
 				[]string{eachHeadH2}, []string{eachHeadH2}, "yes", "")
 			all := []string{eachHeadH1, eachHeadH2, eachHeadH3}
@@ -532,7 +613,7 @@ func TestAWholeIssueCheckComparesWithAllDeliveriesInItsCIRepository(t *testing.T
 	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	store(partInTwo, &merged)
 	store(delivery.PullRequestHead{Repo: one, Number: 2, HeadRef: part, HeadSHA: eachHeadH3}, nil)
-	read = readResults(t, handler, issue.Key)
+	read = readResultsWithApplicability(t, handler, issue.Key)
 	r = checkOf(t, read, "r")
 	headsOfOne := []string{eachHeadH1, eachHeadH3}
 	requireBranchCheck(t, "the scoped part remains visible without contributing CI", r, headsOfOne, headOfOne, "yes", "")
@@ -576,7 +657,7 @@ func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 	recordStored(t, handler, issue.Key, "c", eachHeadH1)
 	recordStored(t, handler, issue.Key, "whole", eachHeadH1)
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsWithApplicability(t, handler, issue.Key)
 	qHead, cHead := []string{eachHeadH2}, []string{eachHeadH3}
 	requireBranchCheck(t, "all pull requests open", checkOf(t, read, "q"), qHead, qHead, "yes", "")
 	consumer := checkOf(t, read, "c")
@@ -591,7 +672,7 @@ func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
 	for _, head := range heads[1:] {
 		writeHead(head, &merged)
 	}
-	read = readResults(t, handler, issue.Key)
+	read = readResultsWithApplicability(t, handler, issue.Key)
 	requireBranchCheck(t, "only the same-named branch in acme/one is open", checkOf(t, read, "q"), qHead, qHead, "yes", "")
 	requireBranchCheck(t, "only the same-named branch in acme/one is open", checkOf(t, read, "whole"),
 		all, []string{eachHeadH1}, "yes", "")
@@ -668,7 +749,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	github.deliver(t, ciJobRepository, ciJobCommit, completedRun(51, ciCheckRun, "success"))
 	github.deliver(t, ciJobRepository, ciJobHead, completedRun(52, ciCheckRun, "success"))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsWithApplicability(t, handler, issue.Key)
 	part, whole := checkOf(t, read, "part"), checkOf(t, read, "whole")
 	if part.CI == nil || part.CI.Commit != ciJobCommit || len(part.Results) != 1 || part.PassStands.Answer != "yes" {
 		t.Errorf("part's CI = %+v, %d results, pass_stands %q; want one result and a pass at %s", part.CI, len(part.Results), part.PassStands.Answer, ciJobCommit)
@@ -731,13 +812,13 @@ func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
-		name     string
-		fails    bool
-		attempts int
-		pass     string
+		name          string
+		fails         bool
+		attempts      int
+		nothing, pass string
 	}{
-		{"unnamed check with answered discovery", false, 1, model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")"},
-		{"unnamed check with failed discovery", true, pageAttempts, notKnownPass},
+		{"unnamed check with answered discovery", false, 1, model.ReasonNoPullRequestOnBranches, model.PassStandsNo + " (" + model.ReasonNoPullRequestOnBranches + ")"},
+		{"unnamed check with failed discovery", true, pageAttempts, model.ReasonReadFailed, notKnownPass},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, caller := range discoveryCallers {
@@ -751,11 +832,10 @@ func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 					}
 					read, asked := rig.read(t, caller, row.name)
 					wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), row.attempts)
-					if nothing := checkOf(t, read, "whole").ComparedNothing; nothing != "" {
-						t.Errorf("whole reports no comparison (%q), want the stored head", nothing)
+					if nothing := checkOf(t, read, "whole").ComparedNothing; nothing != row.nothing {
+						t.Errorf("whole compares with nothing for %q, want %q", nothing, row.nothing)
 					}
-					head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
-					wantComparedWith(t, read, "whole", head)
+					wantComparedWith(t, read, "whole")
 					wantPass(t, read, "whole", row.pass)
 				})
 			}

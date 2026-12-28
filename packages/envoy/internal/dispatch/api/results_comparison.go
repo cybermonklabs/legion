@@ -33,6 +33,7 @@ type comparisonReader struct {
 	readOnly          bool
 	at                string
 	atRepo            string
+	showExcluded      bool
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
 	bases             map[comparisonKey]comparison
@@ -95,14 +96,33 @@ type comparison struct {
 	deployReason string
 }
 
-func (c comparison) served() []model.CheckBasis {
-	if c.visibleHeads != nil {
+func (c comparison) served(includeExcluded bool) []model.CheckBasis {
+	if c.visibleHeads == nil {
+		if len(c.linked) == 0 {
+			return c.bases
+		}
+		return slices.Concat(c.bases, c.linked)
+	}
+	if includeExcluded {
 		return c.visibleHeads
 	}
-	if len(c.linked) == 0 {
-		return c.bases
+	excluded := make(map[string]bool)
+	for _, head := range c.visibleHeads {
+		if head.Applicability == model.CheckBasisExcluded {
+			excluded[head.Commit] = true
+		}
 	}
-	return slices.Concat(c.bases, c.linked)
+	eligible := make([]model.CheckBasis, 0, len(c.bases))
+	for _, basis := range c.bases {
+		if !excluded[basis.Commit] || slices.ContainsFunc(c.subjects, func(subject headSubject) bool {
+			return subject.basis.PullRequest != nil && basis.PullRequest != nil &&
+				*subject.basis.PullRequest == *basis.PullRequest && subject.basis.Repo == basis.Repo &&
+				subject.basis.Commit == basis.Commit
+		}) {
+			eligible = append(eligible, basis)
+		}
+	}
+	return eligible
 }
 
 func (c comparison) namedCommit() (model.CheckBasis, bool) {
@@ -136,11 +156,9 @@ type comparedBranchCommit struct {
 	stored delivery.StoredBranchObservation
 }
 
-type readOnlyCheckDiscoveryKey struct{}
-
-func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
+func newComparisonReader(s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: ctx.Value(readOnlyCheckDiscoveryKey{}) == true || readOnlyCredential(ctx) != nil,
+		server: s, readOnly: readOnly,
 		at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
@@ -175,7 +193,7 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
-	check.ComparedWith = compared.served()
+	check.ComparedWith = compared.served(c.showExcluded)
 	check.ComparedNothing = ""
 	if len(check.ComparedWith) == 0 {
 		check.ComparedNothing = compared.reason
