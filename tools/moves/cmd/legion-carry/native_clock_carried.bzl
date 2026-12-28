@@ -16,6 +16,11 @@ _CARRIED_SHA256 = "ce13f2b069e61200aeeffc5ae1dec698666beb7fff8fc481b1408eb12c293
 
 NATIVE_CLOCK_BUILD = "native_clock_build"
 
+# The carried tree sees the Go modules that MODULE.bazel names. It imports these too, which main imports no longer, so
+# each file gets their canonical names. The prefix is the one of a module that MODULE.bazel does name.
+_NOT_NAMED_BY_MAIN = {"packages/envoy/internal/testnats/BUILD.bazel": ["com_github_docker_go_connections"]}
+_GO_DEPS = Label("@com_github_docker_docker//api/types/container").repo_name.removesuffix("com_github_docker_docker")
+
 def _git_env():
     return {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
 
@@ -42,6 +47,15 @@ def _native_clock_carried_tree_impl(rctx):
     rctx.file(".native-clock-pin/files.txt", listing, executable = False)
     rctx.file(".native-clock-pin/pin.txt", "commit %s\nbase_tree %s\nhead_tree %s\n" % (_CARRIED_COMMIT, _CARRIED_BASE_TREE, _CARRIED_TREE), executable = False)
     rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
+
+    for path, repos in _NOT_NAMED_BY_MAIN.items():
+        content = rctx.read(path)
+        for repo in repos:
+            named = '"@%s//' % repo
+            if named not in content:
+                fail("%s: %s no longer names @%s" % (what, path, repo))
+            content = content.replace(named, '"@@%s%s//' % (_GO_DEPS, repo))
+        rctx.file(path, content, executable = False)
 
     by_package = {}
     for label in NATIVE_CLOCK_TARGETS:
