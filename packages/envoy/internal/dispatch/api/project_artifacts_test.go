@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func createProjectDocument(t *testing.T, handler http.Handler, project, name, content string) model.Artifact {
@@ -42,6 +43,7 @@ func TestAnItemOfADocumentWithoutKeysNamesItsProject(t *testing.T) {
 		"body": "Does this still hold?", "mentions": []map[string]string{{"target": "session:" + session}},
 	}, "alice"))
 	settledCommentDeliveries(t, database, mention.ID)
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, item := range []struct {
 		name, kind string
 		write      func() *httptest.ResponseRecorder

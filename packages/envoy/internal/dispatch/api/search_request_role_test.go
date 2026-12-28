@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -300,6 +301,8 @@ func createSearchCopiedTargetMessage(t *testing.T, f accessFixture, issue, sourc
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// The summary is posted as an earlier build posted it, without the marks that name its events.
+	keylesstest.DropConstraints(t, f.database.Pool)
 	served := directServer(f.deps)
 	_, err = served.postSystemMessage(ctx, model.Actor{Kind: "system", ID: "dispatch-outbox"},
 		model.SystemMessage{ID: message, IssueKey: issue, Body: body})

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,6 +55,7 @@ func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 func TestLiveFillDoesNotInventMarkerlessSummaryIdentity(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	seedLiveNote(t, database)
 	const summary = "90909090-9090-4090-8090-909090909090"
@@ -138,6 +140,7 @@ func TestLiveFillDoesNotInventMarkerlessSummaryIdentity(t *testing.T) {
 func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	const source = "70707070-7070-4070-8070-707070707070"
 	const reply = "80808080-8080-4080-8080-808080808080"
@@ -159,6 +162,7 @@ func TestRefreshCopiedRowSecurityKeepsUnknownSourcePending(t *testing.T) {
 func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	event := seedLiveNote(t, database)

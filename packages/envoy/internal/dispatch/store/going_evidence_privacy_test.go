@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
@@ -83,6 +85,7 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 		values ('{"kind":"user","id":"carol"}', '', 'unknown inputs', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
 		t.Fatal(err)
 	}
+	keylesstest.DropConstraints(t, database.Pool)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values
 		($1, 'unknown', 'retained-unknown'), ($1, 'document', 'malformed-uuid'), ($1, 'issue', 'MISSING-1')`, run)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values
@@ -130,6 +133,7 @@ func TestGoingEvidenceUnknownIdentityStaysIncompleteAfterFillAndOldWriterUpdate(
 func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	plant(t, database, "projects", map[string]any{"key": "LIVE"})
 	plant(t, database, "issues", map[string]any{"key": "LIVE-1", "project_key": "LIVE"})
 	ctx := t.Context()

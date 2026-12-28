@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -82,6 +83,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 func withoutEmbeddingsStamp(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
+	keylesstest.DropConstraints(t, database.Pool)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			`alter table public.embeddings disable trigger zz_row_security_stamp`,
@@ -137,6 +139,7 @@ func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
+	storetest.ReopenKeyFills(t, database)
 	unlabelEmbeddings(t, database, "")
 
 	labelled, err := database.FillEmbeddingProjectKeys(ctx)
@@ -195,6 +198,7 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	if stored == 0 {
 		t.Fatal("the fixture stored no embeddings row of a searched kind, so this test proves nothing")
 	}
+	storetest.ReopenKeyFills(t, database)
 	unlabelEmbeddings(t, database, "")
 	fake := clocktest.New(fillClockStart)
 

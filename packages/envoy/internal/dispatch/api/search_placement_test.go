@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 // RE9 (dispatch://INFRA-5540/spec#b-re9-placement): a search ranks each issue directly above the
@@ -295,6 +296,7 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		if created.Code != http.StatusCreated {
 			t.Fatalf("create the passage's project: status=%d body=%s", created.Code, created.Body.String())
 		}
+		keylesstest.DropConstraints(t, database.Pool)
 		seedExec(t, database, "give the plan a different canonical project from its issue",
 			`update artifacts set project_key = 'PASSAGE' where id = $1::uuid`, planAdded.ID)
 		var documentProject, issueProject string

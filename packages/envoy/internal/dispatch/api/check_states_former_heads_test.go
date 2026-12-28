@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -963,6 +964,7 @@ func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 				rig.exec(t, `alter table issues disable trigger issues_key_has_project_prefix`)
 			},
 			after: func(t *testing.T, rig *checkStatesRig) {
+				keylesstest.DropConstraints(t, rig.database.Pool)
 				rig.exec(t, `update issues set project_key = 'WIDG' where key = $1`, rig.issue)
 			},
 		},

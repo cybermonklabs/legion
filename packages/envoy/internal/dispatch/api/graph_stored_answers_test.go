@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 type graphStoredEndpoint struct {
@@ -378,6 +379,7 @@ func TestGraphStoredAnswersKeepCanonicalSourceProtection(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility) values ('KEYHIDDEN', 'Hidden source project', 'bob', 'private') on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}
+	keylesstest.DropConstraints(t, rig.database.Pool)
 	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = 'KEYHIDDEN' where id = $1`, rig.otherIssueDocumentID); err != nil {
 		t.Fatal(err)
 	}

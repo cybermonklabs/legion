@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 type textSearchTable struct {
@@ -119,6 +121,7 @@ func readAsTextSearcher(t *testing.T, database *Store, viewer Viewer, read func(
 func openTextSearchStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	for _, table := range textSearchTables {
 		for _, protection := range textSearchProtections {

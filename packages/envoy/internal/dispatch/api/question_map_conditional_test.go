@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -705,6 +706,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		tagMsgA, _ := requireFreshTag(t, srv, "alice", "message", msgStayA, "msgStayA before non-primary move")
 		tagMsgB, _ := requireFreshTag(t, srv, "alice", "message", msgStayB, "msgStayB before non-primary move")
 		tagMoved, _ := requireFreshTag(t, srv, "alice", "artifact", movedDoc, "movedDoc before non-primary move")
+		keylesstest.DropConstraints(t, db.Pool)
 		seedExec(t, db, "move non-primary doc A->B", `update artifacts set issue_key = $1 where id = $2::uuid`, issueStayB.Key, movedDoc)
 		require304(t, srv, "alice", "artifact", unrelDocA, tagUnrelA, "unrelDocA after non-primary move")
 		require304(t, srv, "alice", "artifact", unrelDocB, tagUnrelB, "unrelDocB after non-primary move")

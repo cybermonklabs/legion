@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
@@ -533,6 +535,7 @@ func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 
 func oldWriterUpdatesUnfilledMessage(t *testing.T) {
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 var everyProjectViewer = *model.ServerViewer
@@ -67,6 +68,7 @@ func seedConversationFileComment(t *testing.T, database *store.Store) string {
 		t.Fatalf("store a conversation's file: %v", err)
 	}
 	const fileComment = "00000000-0000-4000-8000-000000000542"
+	keylesstest.DropConstraints(t, database.Pool)
 	seedExec(t, database, "a comment on the conversation's file", `
 		insert into comments (id, artifact_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'Zebraquill wording here.')
 	`, fileComment, file)

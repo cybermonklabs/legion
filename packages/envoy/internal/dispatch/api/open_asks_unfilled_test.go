@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 // TestOpenAsksListAQuestionWhoseKeysAreEmpty: a question has no project_key until the key fill reaches it, and the list
@@ -44,6 +46,7 @@ func TestOpenAsksListAQuestionWhoseKeysAreEmpty(t *testing.T) {
 		}
 	}
 	requireBoth("with its keys")
+	keylesstest.DropConstraints(t, database.Pool)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err

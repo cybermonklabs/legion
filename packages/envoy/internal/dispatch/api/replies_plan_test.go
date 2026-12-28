@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -16,6 +17,7 @@ import (
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

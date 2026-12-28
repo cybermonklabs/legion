@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func seedPointerAttribute(t *testing.T, database *store.Store, typeName, attrName string, targets []string) {
@@ -491,6 +492,7 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 				t.Fatalf("seed %s: %v", step.what, err)
 			}
 		}
+		keylesstest.DropConstraints(t, database.Pool)
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 				return err

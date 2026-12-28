@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -307,6 +308,7 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 			returning id::text`, conversationSession).Scan(&file); err != nil {
 			t.Fatal(err)
 		}
+		keylesstest.DropConstraints(t, f.database.Pool)
 		pushSQL(t, f.database, `insert into asks (id, artifact_id, author, question, asked_of)
 			values ($1, $3, '{"kind":"user","id":"bob"}', 'Can I review my notes?', 'bob'),
 			       ($2, $3, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob')`, own, addressed, file)

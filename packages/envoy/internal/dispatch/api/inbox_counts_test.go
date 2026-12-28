@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -378,6 +379,7 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 		map[string]any{"project": countsPrivateProject, "title": "Private rollout", "assignee": "bob"}, "bob")).Key
 	privateAsk := openAskAs(t, handler, issue, session, "Which release is ready?")
 	makeInboxFixtureProjectPrivate(t, database, deps)
+	keylesstest.DropConstraints(t, database.Pool)
 
 	var askID string
 	if err := database.Pool.QueryRow(t.Context(), `

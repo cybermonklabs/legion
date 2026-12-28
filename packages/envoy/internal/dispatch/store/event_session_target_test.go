@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func openEventSessionTargetStore(t *testing.T) *Store {
@@ -181,6 +183,7 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "unfilled", "unfilled before fill":
+				keylesstest.DropConstraints(t, database.Pool)
 				plant(t, database, "agent_sessions", map[string]any{"id": session, "person": "carol"})
 			}
 			id := insertSessionTargetEvent(t, database, session, "user_agent_state.updated")

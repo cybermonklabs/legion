@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func rankRevisionReaderFixture(t *testing.T) (*Store, *Pool) {
@@ -184,6 +185,8 @@ func TestRankRevisionReaderPreservesHistoricalShadowAndPresentProtection(t *test
 	if err := request.QueryRow(asof.WithCut(viewer, beforeCreation), query, "PUB-1").Scan(&absent); err != nil || absent != 0 {
 		t.Fatalf("before creation revision=%d: %v", absent, err)
 	}
+	keylesstest.DropConstraints(t, database.Pool)
+	execFixture(t, t.Context(), database, "turn the key-prefix guard off, since the issue moves project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 	execFixture(t, t.Context(), database, "move historical subject out of the viewer", `update issues set project_key = 'PRIV', number = 99 where key = 'PUB-1'`)
 	if err := request.QueryRow(asof.WithCut(viewer, cut), query, "PUB-1").Scan(&absent); err != nil || absent != 0 {
 		t.Fatalf("past cut restored revoked subject revision=%d: %v", absent, err)

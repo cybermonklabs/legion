@@ -10,10 +10,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 func TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck(t *testing.T) {
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := t.Context()
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, []string{"events", "request_keys", "request_key_steps", "search_items"})

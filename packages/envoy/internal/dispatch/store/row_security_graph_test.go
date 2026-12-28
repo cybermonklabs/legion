@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 var graphRowSecurityDevelopmentCases = []string{"visible-project", "hidden-source", "hidden-target", "unset-viewer", "unfilled-limited"}
@@ -307,6 +309,7 @@ func TestGraphRowSecurityHidesRowsOfEitherHiddenEndpoint(t *testing.T) {
 		return table.View || table.Class == RowSecurityServer
 	})
 	relationshipSeed(t, database, keyed)
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, name := range keyed {
 		table := RowSecurityClasses[name]
 		t.Run(name, func(t *testing.T) {

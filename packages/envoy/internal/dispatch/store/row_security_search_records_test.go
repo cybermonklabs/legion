@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -82,6 +83,7 @@ func TestASearchRecordKeepsTheProjectItsSessionHadWhenItWasWritten(t *testing.T)
 func TestAnUnfilledSearchRecordTakesItsSessionsProjectOfNow(t *testing.T) {
 	t.Parallel()
 	database := openSearchingSessionStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	changeRow(t, database, insertSessionSearch, searchBeforePlace)
 	changeRow(t, database, insertOpenedHit, searchBeforePlace)
 	stripRowSecurityProtection(t, database, []string{"search_records", "search_opened_hits"})

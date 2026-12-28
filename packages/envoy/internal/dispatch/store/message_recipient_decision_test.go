@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 var messageRecipientControls = map[string]functionEdit{
@@ -229,6 +231,7 @@ func TestBroadcastRecipientDecisionKeepsItsWriterRead(t *testing.T) {
 func TestMessageRecipientDecisionSurvivesKeyFillAndDetectsWrongKeys(t *testing.T) {
 	t.Parallel()
 	database, request := openMessageRecipientStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	id := sendMessage(t, request, Viewer{Person: "carol"}, `{"kind":"user","id":"carol"}`, "session:recipient-hidden", nil)
 	metadata := rowSecurityMetadataOf(t, "messages")
 	wantWrong := func(after string, want int) {

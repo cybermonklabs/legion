@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -50,6 +51,7 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`, message); err != nil {
 		t.Fatalf("write an attempt of the message: %v", err)
 	}
+	keylesstest.DropConstraints(t, database.Pool)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
 		with artifact as (

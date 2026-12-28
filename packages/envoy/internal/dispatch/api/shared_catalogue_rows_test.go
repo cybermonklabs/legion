@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -55,6 +56,7 @@ var sharedCatalogueRowMisses = []struct{ name, stored string }{
 
 func (f *sharedCatalogueFixture) seedExcluded(t *testing.T) {
 	t.Helper()
+	keylesstest.DropConstraints(t, f.tour.database.Pool)
 	exclude := func(kind, id, reason string) {
 		f.denied = append(f.denied, sharedCatalogueNode{kind: kind, id: id, reason: reason})
 	}

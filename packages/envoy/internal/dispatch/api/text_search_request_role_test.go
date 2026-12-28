@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -392,6 +393,7 @@ func TestARelatedCheckFindsRowsWithNoKeysYetAndNoHiddenRow(t *testing.T) {
 	require("every row has its keys")
 	awaitTermStatsRefresh(t, served, "HOME")
 	seedExec(t, database, "no kept counts, so that the pick looks each word up", `delete from search_term_stats where project_key = 'HOME'; delete from search_term_totals where project_key = 'HOME'`)
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, table := range []struct{ name, others string }{
 		{"asks", ""},
 		{"comments", ""},

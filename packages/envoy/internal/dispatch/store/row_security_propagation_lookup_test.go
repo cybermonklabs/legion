@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -280,6 +281,7 @@ func TestEveryPropagationLookupSearchesAnIndexWithTheChangedRow(t *testing.T) {
 		t.Run(registry.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			keylesstest.DropConstraints(t, database.Pool)
 			installPropagation(t, database, registry.classes, registry.tables...)
 			// On a table with few rows, an index on the kind alone costs the planner no more than the index on the owner or the role.
 			if registry.name == "graph" {
@@ -459,6 +461,7 @@ func TestAPropagationTakesAnUpperRowOnlyWhereOneOfItsEdgesCanReachIt(t *testing.
 func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 	t.Parallel()
 	database, classes := openTestStore(t), graphPropagationClasses()
+	keylesstest.DropConstraints(t, database.Pool)
 	changeRow(t, database, graphLookupIndexes)
 	plantTuples(t, database)
 	planner := newPropagationPlanner(t, database)
@@ -513,6 +516,7 @@ func TestTheLookupCheckRefusesAPlanThatDoesNotSearchForTheChangedRow(t *testing.
 		commentRow  = blocks + ` and t.to_id like 'comment/%' and p.id::text = split_part(split_part(t.to_id, '#', 1), '/', 2)`
 	)
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	changeRow(t, database, `drop index if exists public.graph_tuples_block_owner`)
 	changeRow(t, database, `drop index public.user_ask_snooze_ask`)
 	plantTuples(t, database)

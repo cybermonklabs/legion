@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -106,6 +107,7 @@ func TestGoingReplayMountedSurfacesKeepCompleteEvidenceAndCredentialRestrictions
 		})
 	}
 	createTestProject(t, handler, "VAULT")
+	keylesstest.DropConstraints(t, database.Pool)
 	for _, one := range []struct{ kind, id string }{
 		{"unknown", issue.Key}, {"document", "bad-uuid"}, {"issue", "EVID-404"},
 	} {

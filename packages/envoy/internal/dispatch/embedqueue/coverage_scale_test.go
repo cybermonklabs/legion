@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -666,6 +667,7 @@ func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, p
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	mustExec(t, conn, `set statement_timeout = 0`)
+	keylesstest.DropConstraints(t, conn)
 	mustExec(t, conn, `create temp table coverage_corpus_prose (n bigint not null, line text not null)`)
 	if copied, err := conn.CopyFrom(ctx, pgx.Identifier{"coverage_corpus_prose"}, []string{"n", "line"}, pgx.CopyFromRows(prose)); err != nil || copied != int64(len(prose)) {
 		t.Fatalf("copy the prose: %d of %d lines, %v", copied, len(prose), err)

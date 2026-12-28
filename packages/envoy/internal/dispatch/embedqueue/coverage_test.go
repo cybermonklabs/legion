@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -80,6 +81,7 @@ const syncVersionCountsSQL = `
 func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()
+	keylesstest.DropConstraints(t, database.Pool)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection: %v", err)
@@ -108,6 +110,7 @@ func withTriggersOff(t *testing.T, database *store.Store, fn func(q querier)) {
 func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn func(q querier)) {
 	t.Helper()
 	ctx := context.Background()
+	keylesstest.DropConstraints(t, database.Pool)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that turns %s's triggers off: %v", table, err)

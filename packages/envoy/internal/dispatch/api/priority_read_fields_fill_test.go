@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -119,6 +120,7 @@ func TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFi
 	}
 	setMembershipDone(true)
 
+	keylesstest.DropConstraints(t, corpus.database.Pool)
 	if _, err := corpus.database.Pool.Exec(ctx, `
 		insert into priority_members (priority_id, issue_key, own, inherited)
 		select m.priority_id, 'GONE-1', true, false

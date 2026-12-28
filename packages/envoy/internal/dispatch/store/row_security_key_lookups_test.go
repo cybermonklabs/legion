@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -320,6 +321,7 @@ func (lookup keyLookupCase) reads(t *testing.T, database *Store, asRequest bool,
 func TestAKeyLookupKeepsTheIndexThatThePolicyTakesFromTheDirectCondition(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	seedContentProjects(t, database)
 	const others = 2000
 	for _, lookup := range keyLookupCases {

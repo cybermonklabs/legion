@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -364,6 +365,8 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 		}
 		return count
 	}
+	// The index gets a version that the document has no row of, so its texts find no keys to copy.
+	keylesstest.DropConstraints(t, database.Pool)
 	index(900, both, block(both, "kept", keptText), block(both, "dropped", droppedText))
 	before := countNodes()
 	kept := "# Kept\n\n" + keptText + "\n"

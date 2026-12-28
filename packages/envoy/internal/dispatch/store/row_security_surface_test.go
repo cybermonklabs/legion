@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 )
 
 type rowSecurityKeyCase struct {
@@ -331,6 +333,7 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 
 func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) {
 	t.Helper()
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx := context.Background()
 	stripped := map[string][]string{}
 	wantIncomplete := map[string]int{}

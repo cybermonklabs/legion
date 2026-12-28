@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,6 +129,7 @@ func TestSessionTuplesProof14EachStepReadsOnlyItsOwnIndexRange(t *testing.T) {
 
 func TestSessionTuplesFillSkipsOnlyExistingUnfilledSessionBeforeTupleFill(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	sessionTupleSeed(t, database, "unfilled", 201, 0, 0)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {

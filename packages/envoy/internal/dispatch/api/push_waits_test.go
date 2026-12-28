@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/keylesstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -272,6 +273,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
+	keylesstest.DropConstraints(t, database.Pool)
 	ctx, now := testwait.Context(t), time.Now()
 
 	var askID string
@@ -402,6 +404,7 @@ func TestPushWaitsInheritTheAskProtectionUnderTheRequestRole(t *testing.T) {
 	file := uuid.NewString()
 	pushSQL(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
 		values ($1, 'push-protection-session', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, file)
+	keylesstest.DropConstraints(t, database.Pool)
 	pushSQL(t, database, `insert into asks (id, artifact_id, author, question)
 		values ($1, $2, '{"kind":"user","id":"alice"}', 'Personal?')`, projectlessAsk, file)
 	pushSQL(t, database, `insert into push_waits (ask_id, login, found_at)
