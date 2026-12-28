@@ -2678,8 +2678,13 @@ test("a row's Start next stays held until the list read again takes it away, and
 
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table(
     [
@@ -2733,8 +2738,13 @@ test("a row's Start next refused after an unanswered attempt, whose list read ag
 test("a row's Start next refused after an unanswered attempt stays held while the list read again is out, and is free once it answers", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send")
-    .mockRejectedValueOnce(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")))
-    .mockRejectedValueOnce(new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }));
+    .mockImplementationOnce((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.reject(new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed")));
+    })
+    .mockRejectedValueOnce(
+      new ApiError(403, { error: "Rank refused", code: "FORBIDDEN" }, undefined, undefined, true)
+    );
   restores.push(() => send.mockRestore());
   const { listing } = table([
     issue("CORE-1", { labels: ["legion"], rank: "B" }),

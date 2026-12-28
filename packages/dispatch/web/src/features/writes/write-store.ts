@@ -1169,7 +1169,7 @@ export class Writes {
     entry.attempt = (bounds) => api.send(request, bounds);
     entry.request = request;
     const key = newSendKey();
-    const unseen = entry.write.unseen === undefined ? undefined : "elsewhere";
+    const unseen = endedWithoutVerdict(refusal) ? "elsewhere" : undefined;
     this.#update(entry, { ...entry.write, detail, key, retried: false, sent: false, unseen });
     return true;
   }
