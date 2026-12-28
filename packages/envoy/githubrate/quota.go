@@ -158,7 +158,7 @@ func quotaLog(log *slog.Logger) *slog.Logger {
 }
 
 func credentialAttrs(attrs []slog.Attr, source QuotaSource) []slog.Attr {
-	attrs = append(attrs, slog.String("installation", cmp.Or(source.Installation, UnknownInstallation)))
+	attrs = append(attrs, slog.String("installation", cmp.Or(source.Installation, "")))
 	if source.App != "" {
 		attrs = append(attrs, slog.String("app", source.App))
 	}
