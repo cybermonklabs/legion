@@ -1162,6 +1162,19 @@ done
   fail "the instance's password is in a file the run keeps: $(grep_first -rlF -- "$(jq -r '.cloudsql.password' "$config")" "$(run_dir)")"
 pass "both collectors read the step database over a file of mode 600 under the run's directory on this pod, which the step removes when it ends"
 
+rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
+: >"$fake/loadgen.log"
+while IFS=$'\t' read -r revision want; do
+  FAKE_DISPATCH_COMMIT=$revision run_vm seed --config "$config"
+  ((RC != 0)) || fail "seed took an image whose revision label is '$revision'"
+  grep -qF -- "$want" "$tmp/out" || fail "seed's refusal of an image whose revision label is '$revision' does not say '$want': $(tail -3 "$tmp/out")"
+  [ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
+done <<'EOF'
+unknown	has no full revision label
+cccccccccccccccccccccccccccccccccccccccc	cannot read Dispatch cccccccccccccccccccccccccccccccccccccccc's migrations
+EOF
+pass "seed refuses an image with no revision, or of a commit that this checkout does not hold, before it writes"
+
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"
 ((RC == 0)) || fail "down failed after the credential case: see the output above"

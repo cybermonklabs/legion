@@ -1419,6 +1419,7 @@ cmd_seed() {
     seed_adopt "$template" "$work" "$t0"
     return 0
   fi
+  vm_build_migration_versions >/dev/null
   : >"$RUN_DIR/seed.phases.jsonl"
   endpoints
   local pg_file token_file
@@ -1545,8 +1546,8 @@ vm_build_migration_versions() {
   local image commit
   image=$(container_image dispatch)
   commit=$(docker_on "$DISPATCH_VM" image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") ||
-    die "cannot read Dispatch image $image's revision, which names the build a seed is reused with. If the $DISPATCH_VM VM has not pulled that image yet, run vm.sh up first"
-  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label, which names the build a seed is reused with"
+    die "cannot read Dispatch image $image's revision, which names the build a seed is made or reused with. If the $DISPATCH_VM VM has not pulled that image yet, run vm.sh up first"
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] || die "Dispatch image $image has no full revision label, which names the build a seed is made or reused with"
   commit_migration_versions "$REPO_DIR" "$commit"
 }
 

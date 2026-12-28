@@ -1526,6 +1526,7 @@ A build runs none of them when `git merge-base --is-ancestor fd07553d <commit>` 
 An older build needs a seed of its own: name it in `LOADTEST_DISPATCH_COMMIT` or `LOADTEST_DISPATCH_SRC`, run `stack.sh setup` and `stack.sh seed --force`, then its steps.
 On a newer build's seed it would run its fills, and send its older SQL until they end, while a step measures it.
 `run-step.sh` refuses that pair only where the older build lacks a migration that the seed holds.
+Nothing checks that an older build's fills ended on its own seed: before its steps, run the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed`, without the tables that its schema lacks, and go on once it answers `0`.
 
 ```bash
 packages/envoy/loadtest/stack.sh setup         # build this checkout's Dispatch, listener and loadgen
@@ -1564,6 +1565,7 @@ Before reusing the template, `seed` reads its own `schema_migrations` ledger.
 The shared guard refuses a seed missing any retired fill's creating migration that this build holds, even when the ledger's maximum is higher.
 `stack.sh reset`, cluster resets and redeploys, and VM resets and seed adoption apply the same guard before stopping services or dropping a database.
 `stack.sh start-dispatch` and `restart-dispatch` apply it to the database they start the stack's own Dispatch build on, which an older build may have left there.
+`cluster.sh seed` and `vm.sh seed` refuse, before they write anything, a build whose commit or migrations they cannot read, since every later reset would refuse its seed.
 A matching old build and old seed still work: creators absent from both do not count.
 
 `prepare_stack` also compares `seed.meta.json` with `bin/envoy-dispatch.json`'s `migrations`, or the Dispatch checkout's migration files when there is no build record.
@@ -1572,7 +1574,9 @@ For other migrations the build holds and the seed lacks, it prints a note: Dispa
 The general comparison falls back to maximum versions for older metadata, but the retired-creator guard still reads the actual template ledger.
 An older build record without `migrations` uses its recorded commit's migration files from this checkout's git store for that guard.
 A build record with `dispatch_binary_sha256` must match the executable beside it; a mismatch refuses a kept seed and a new one, and asks for `stack.sh setup` to write both again.
-To measure one build alone, seed with it (`stack.sh seed --force`, with a checkout whose `loadgen` has `seed-refs`; for an older build, name its Dispatch alone, with `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`).
+To measure one build alone, seed with it (`stack.sh seed --force`); for a build of another checkout or commit, name its Dispatch alone, with `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT`, and leave `LOADTEST_SRC` on this checkout.
+The seed ends in the `seed-finish` of the `loadgen` from `LOADTEST_SRC`, which can fail there after everything else is written:
+one whose `seed-finish -h` lists `-boot-fills` refuses to run without that flag, which this `stack.sh` does not give, and one from before `fd07553d` waits up to 15 minutes for a retired fill and then fails, unless the Dispatch it seeds runs that fill.
 `meta.json` records the build commit and whether the tree had uncommitted changes.
 
 Committed rate at 1x varies from run to run. Across the runs of 2026-10-27 it was 0.34 to 2.14

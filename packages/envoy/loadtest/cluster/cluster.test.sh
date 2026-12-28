@@ -2004,9 +2004,7 @@ part_units() {
   accepts 'a replay of a matching old build and seed' "$replay_actions" replay_step old
   seed_ledger=error
   refuses 'an old build on a replay template with an unreadable ledger' 'invalid schema_migrations ledger' cached_prepare
-  run_guarded replay_step old-unreadable
-  ((ISOLATED_RC != 0)) || fail 'a replay of an old build took a template with an unreadable ledger'
-  [ "$(<"$local_trace")" = $'daemons\nloadgen' ] || fail "a replay reset the copy from a template with an unreadable ledger: $(<"$local_trace")"
+  refuses 'a replay of an old build on a template with an unreadable ledger' 'invalid schema_migrations ledger' replay_step old-unreadable
   seed_ledger='[1,114]'
   databases=dispatch
   accepts 'a matching old build on its restored replay seed' "$restore_actions"$'\nchecked' restored_prepare
@@ -2014,8 +2012,16 @@ part_units() {
   replay_prepared
   rm -- "$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build whose migrations cannot be read' "$deployed" cached_prepare
+  refuses 'a replay of a build whose migrations cannot be read' "$deployed" replay_step unread
+  existence_answers=('0|0')
+  refuses 'a seed by a build whose migrations cannot be read' "$deployed" seed_run
+  existence_answers=()
   echo packages/envoy/go.mod >"$fake/git-trees/$deployed"
   refuses 'a replay-prepare for a build with no migrations' 'migration set' cached_prepare
+  refuses 'a replay of a build with no migrations' 'migration set' replay_step no-migrations
+  for name in old-unreadable unread no-migrations; do
+    [ ! -e "$RUN_DIR/steps/$name" ] || fail "the refused replay $name left a step directory"
+  done
   [ ! -s "$RUN_DIR/unexpected-sql" ] || fail "a guard read something else: $(<"$RUN_DIR/unexpected-sql")"
 
   : >"$local_trace"

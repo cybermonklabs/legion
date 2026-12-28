@@ -674,7 +674,7 @@ build_migration_versions() {
 commit_migration_versions() {
   local repo=$1 commit=$2 files file
   files=$(git -C "$repo" ls-tree --name-only "$commit:packages/envoy/internal/dispatch/store/migrations") ||
-    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before reusing a seed"
+    die "cannot read Dispatch $commit's migrations in $repo; make that commit available before making or reusing a seed"
   while IFS= read -r file; do
     [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
