@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -121,4 +122,36 @@ func TestEachPartOfAConnectHasTheWholeTimeoutAndAConnectedClientNoDeadline(t *te
 	require.NoError(t, first.Close())
 	testwait.Receive(t, "the client to reconnect", reconnected)
 	requireWhole("the reconnect", testwait.Receive(t, "the reconnect's dial", dials))
+}
+
+// The connect timeout is longer than the test, so only the caller's end can end the connection.
+func TestAConnectEndsItsConnectionWhenItsCallerGoes(t *testing.T) {
+	t.Parallel()
+	for _, scheme := range []string{"nats", "wss"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = listener.Close() })
+			caller, leave := context.WithCancel(t.Context())
+			defer leave()
+			answered := make(chan error, 1)
+			go func() {
+				_, err := connectTrying(caller, 1, 0, clock.Real(), newCallbackLines(slog.Default(), "caller-gone"), "caller-gone",
+					[]string{scheme + "://" + listener.Addr().String()}, nats.Timeout(time.Hour), nil, connectCallbacks{}, nil)
+				answered <- err
+			}()
+			conn, err := listener.Accept()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+			ended := make(chan struct{})
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				close(ended)
+			}()
+			leave()
+			require.ErrorIs(t, testwait.Receive(t, "the connect to end with its caller", answered), context.Canceled)
+			testwait.Receive(t, "the connection to end with its caller", ended)
+		})
+	}
 }
