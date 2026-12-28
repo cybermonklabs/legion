@@ -1,0 +1,5 @@
+kind: Changed
+body: The snippet route reads and stores GitHub files, and the evidence of who may read them, under owner rules that it declares. So it keeps working when a request's own statements can no longer read those tables. Its answers do not change.
+time: 2026-12-28T19:30:00Z
+custom:
+  Issue: INFRA-10022
