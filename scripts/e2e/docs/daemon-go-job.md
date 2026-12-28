@@ -7,7 +7,7 @@ CI's Bazel targets with `services = ["postgres"]`, which hold these packages' te
 Both PostgreSQL sidecars run the production worker image that `daemon-go-job.yaml` pins by digest.
 That image holds PostgreSQL 18.7 with pgvector 0.8.7 and pg_textsearch 1.5.1, the versions `//bazel/postgres:server` runs, and its `postgresql.conf.sample` preloads pg_textsearch with `pg_textsearch.compress_segments` off.
 Its entrypoint is `legion`, so each sidecar's command runs `initdb` on an empty data directory and starts `postgres` with settings from `.github/scripts/postgres-service-settings.sh --command`, listening on every address and with no Unix socket.
-It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier for the default login, and a 1 GiB `/dev/shm`.
+It uses the `en_US.utf8` locale, PostgreSQL's supported SCRAM password-hashing defaults for the default login, and a 1 GiB `/dev/shm`.
 Both sidecars require password authentication over TCP, including connections from the test container over the pod's shared loopback interface.
 Two differences remain:
 
@@ -135,7 +135,7 @@ The Job does not run a test if all its selected Bazel targets require Docker, an
 It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
 The Job provides `postgres` and `postgres_pg_stat` and supplies the `postgres_bun` login on its primary server.
 It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_before_starting_state`, `clickhouse_claims`, `clickhouse_migrated`, `clickhouse_migrated_in_memory`, `clickhouse_replicas`, or `clickhouse_volume`.
+It provides no other service that `bazel/go/services.bzl` declares, such as `seaweedfs`, `nats_event_store`, `postgres17` or a ClickHouse service.
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes tests that do not use SeaweedFS themselves if their only target requires it.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
@@ -268,7 +268,7 @@ The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packag
 For a script step whose evidence archive is missing, it also prints `NO-EVIDENCE script:<path>: no <out>/artifacts/step-<n>/evidence.tgz; see <out>/step-<n>.log and <out>/step-<n>.stderr.log`.
 `run.json` records nonzero subtest skip counts by step and test.
 For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
-The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result or holds each test as a bare word where this tree holds JSON.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
@@ -338,7 +338,6 @@ The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid 
 `--step 'script:scripts/e2e/<name>.sh'` runs an e2e script of the tested tree (`--ref` with any `--patch`) as one step: `bash scripts/e2e/<name>.sh` from the tree's root.
 Script steps and Go steps mix, and the Job runs them in the order given.
 The guards of Dispatch's results reads run this way: `script:scripts/e2e/verification-results.sh` and `script:scripts/e2e/results-many-heads.sh`.
-`lib/daemon-go-job-script-client-guards.test.sh` checks that the client reads the tools and the cases of each script this doc names in that form.
 The client refuses a path that is not `scripts/e2e/<name>.sh`, a script the tested tree lacks, and a script whose doc, `scripts/e2e/docs/<name>.md` in the tested tree, is missing or has no `Tools:` or no `Cases:` field.
 Each field is one line, outside a code block, that starts with its name and lists backticked names of letters, digits, `_`, `.`, `+` and `-`, separated by commas.
 `Tools:` names the commands the script needs, such as `` Tools: `go`, `bun`, `psql`. ``, and `Cases:` names every case the script reports, such as `` Cases: `c1`, `c2`. ``

@@ -16,7 +16,7 @@ by Bazel with the records and hub rule it compiles in, which reads the declared 
 files and cut records."""
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 4000}
+    return {"cpu": 1, "memory": 3300}
 
 def _hooked_test_binaries_impl(ctx):
     sources = {}
@@ -37,14 +37,17 @@ def _hooked_test_binaries_impl(ctx):
             ctx.file._jq.path,
             ctx.executable._plan.path,
             listing.path,
+            ctx.executable._seedcache.path,
+            ctx.file.seed.path,
             ctx.attr.module,
             ctx.attr.build,
             output.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [listing, ctx.file._proxy, ctx.file._jq, ctx.executable._plan, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            [listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.executable._plan, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
+        tools = [ctx.executable._seedcache],
         outputs = [output],
         env = {
             "GOARCH": toolchain.default_goarch,
@@ -77,6 +80,7 @@ hooked_test_binaries = rule(
             mandatory = True,
             doc = "The packages to build test binaries of, as forced-order.sh takes them (./internal/lastseqfault/).",
         ),
+        "seed": attr.label(allow_single_file = True, mandatory = True, doc = "The go_module_seed of these builds."),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
@@ -95,6 +99,7 @@ hooked_test_binaries = rule(
             cfg = "exec",
         ),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
+        "_seedcache": attr.label(default = "//bazel/go/internal/seedcache", executable = True, cfg = "exec"),
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "A directory of each package's test binary, built with -tags odatrace -trimpath and without -race on the hooked nats-server, with the manifest, the nats-server version, the plan, build values and source digest of the two-build window and test2json that forced-order.sh -binaries reads. Its output group listing is the file that lists the files the build read, one path from the root a line, which a target of build (2) holds to its runfiles (window/cmd/secondbuild).",

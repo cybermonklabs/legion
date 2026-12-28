@@ -125,7 +125,7 @@ checkout() {
     printf 'module github.com/sjawhar/envoy\n\ngo %s\n\nrequire %s %s\n' "$go_version" "$nats" "$require"
     [ -z "$commit" ] || printf '\nreplace %s => %s %s\n' "$nats" "$fork" "$(pseudo "$commit")"
   } >"$envoy/go.mod"
-  cp "$here/forced-order.sh" "$envoy/scripts/"
+  cp "$here"/{forced-order.sh,go-test-report.sh} "$envoy/scripts/"
   cp "$fixtures/probe/probe_test.go" "$envoy/probe/"
   cp -R "$work/hooked" "$envoy/internal/testnats/testdata/"
   [ -z "$commit" ] || printf 'member: %s\nbase: %s\n' "$4" "$5" >"$envoy/internal/testnats/testdata/hooked/cuts/${commit:0:7}"
@@ -168,7 +168,7 @@ build() {
 }
 
 probe() {
-  if out=$(bash "$1/packages/envoy/scripts/forced-order.sh" -C "$1/packages/envoy" -binaries "$2" ./probe/ 2>&1); then
+  if out=$(env -u XML_OUTPUT_FILE bash "$1/packages/envoy/scripts/forced-order.sh" -C "$1/packages/envoy" -binaries "$2" ./probe/ 2>&1); then
     status=0
   else
     status=$?

@@ -88,8 +88,8 @@ type Deps struct {
 	Publisher Publisher
 	// Broker wakes the outbox for every event this process commits.
 	Broker *events.Broker
-	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
-	// store.Pool.Listener.
+	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
+	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
@@ -150,8 +150,8 @@ type Deps struct {
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event or of a held fallback copy
 	// (Outbox.nextRetry), the one the intent pass beside it arms to the moment it is next due -
-	// the earliest back-off of a delivery intent it can take, or the claim's lapse of an attempt
-	// an older build left (Outbox.nextIntentPass) - the NATS-loss grace (natsLossGrace), the
+	// the earliest back-off of a delivery intent it can take, or its next adoption
+	// (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace), the
 	// standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -281,6 +281,12 @@ func failedAnswer(err error) <-chan error {
 	return answer
 }
 
+func probeInBackground(sender bus.Sender) <-chan error {
+	answer := make(chan error, 1)
+	go func() { answer <- sender.Probe(probeTimeout) }()
+	return answer
+}
+
 // lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
 // met it: this process stopping, or a window that ran out of time. It is the one test the batch
 // makes of a send that came back with nothing of NATS in it (sendChains), that an event's
@@ -289,6 +295,21 @@ func failedAnswer(err error) <-chan error {
 // since what the stop cut short is the batch's to say and not each of theirs.
 func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
+}
+
+func probeFails(ctx context.Context, unanswered <-chan error) bool {
+	if unanswered == nil {
+		return false
+	}
+	select {
+	case err := <-unanswered:
+		if err != nil {
+			slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+		}
+		return err != nil
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
@@ -380,9 +401,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	for index := range pending {
 		// What the event sends nothing to again: each subject it reached, and each NATS refused
 		// for good, so a retry of an event that also has a failed destination sends neither.
-		delivered := publishedDestinationSet(pending[index].destinations)
+		delivered := recordedSetOf(pending[index].destinations)
 		for subject := range pending[index].refused {
-			delivered[subject] = struct{}{}
+			delivered.add(subject)
 		}
 		events[index] = &batchEvent{pendingEvent: pending[index], delivered: delivered}
 		if pending[index].due {
@@ -585,7 +606,19 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
-			if err := window.Probe(probeTimeout); err != nil {
+			var err error
+			answer := probeInBackground(window)
+			select {
+			case <-ctx.Done():
+				select {
+				case err = <-answer:
+				default:
+					result.unansweredProbe = answer
+				}
+				releaseUnacknowledged = true
+			case err = <-answer:
+			}
+			if err != nil {
 				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
 				result.natsLost = true
 				releaseUnacknowledged = true
@@ -606,11 +639,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// whose intents no chain of a batch sends, and one whose chains left its intents pending),
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
-	// neither costs it the pass's two reads and no more: the intents due now, through
-	// delivery_intents_pending, and the two moments it is next due for, each over the pending
-	// rows of a delivery table (loadDuePassIntents, nextIntentPass). The adoption is no part of
-	// that cost: it runs in the pass of the hold's first turn and in the pass its own timer
-	// starts, never in a pass a batch woke (intentPasses).
+	// neither costs it the pass's two reads: the intents due now and the moment it is next due
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -664,6 +695,7 @@ type batchResult struct {
 	blocked, fenced           bool
 	natsLost                  bool
 	excluded                  bool
+	unansweredProbe           <-chan error
 }
 
 // settlement is what one settle-and-record (publishBatch's settleAndRecord) came to: how many of
@@ -742,10 +774,11 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
-// batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
-// outbox never sends it again, and planChains lets the owner's later events go past it. A role
-// route is the exception: it is recorded as its role topic, not as
+// model.OwedTopicFamily and a session's copy on Dispatch's form spelled as the session's agent
+// subject, the key both roads ask by. A destination NATS refused for good is not owed either: one
+// an earlier batch recorded refused is in batchEvent.delivered, and one this batch refused is in
+// refused. The outbox never sends it again, and planChains lets the owner's later events go past
+// it. A role route is the exception: it is recorded as its role topic, not as
 // the key of the holder it resolved to, because the holder can change before the event's next
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
@@ -769,7 +802,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		owed = append(owed, model.OwedAnySession)
 	}
 	for _, dest := range event.destinationsOf {
-		if _, ok := event.delivered[dest.subject]; ok || slices.Contains(reached, dest.subject) {
+		if event.delivered.has(dest.subject) || slices.Contains(reached, dest.subject) {
 			continue
 		}
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
@@ -1286,7 +1319,7 @@ type destinations struct {
 	list           []destination
 	seen           map[string]struct{}
 	actions        []mentionAction
-	delivered      map[string]struct{}
+	delivered      recordedSet
 	mentions       mentionDeliveries
 	mentionPending bool
 	directRefusals map[string]struct{}
@@ -1323,7 +1356,7 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.seen[dest.subject]; ok {
 		return
 	}
-	if _, ok := d.mentions.held[dest.subject]; ok {
+	if d.mentions.held.has(dest.subject) {
 		return
 	}
 	d.seen[dest.subject] = struct{}{}
@@ -1481,7 +1514,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 					failures, failed = append(failures, holdErr), append(failed, action)
 					continue
 				}
-				selected.mentions.held[action.destination] = struct{}{}
+				selected.mentions.held.add(action.destination)
 			}
 		}
 		if !performed {
@@ -1569,6 +1602,9 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		for index := credited; index < len(d.list); index++ {
 			d.list[index].followsThread = d.followers[d.list[index].id]
 		}
+	}
+	if sessionID := payloadString(event.Payload, "session_id"); item.asksUnfollow && sessionID != "" {
+		d.addSession(sessionID, "publish unsubscribe request to", sessionID)
 	}
 	if err := addFollowerRoutes(event, look, d); err != nil {
 		return d, err
@@ -2137,14 +2173,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-func publishedDestinationSet(subjects []string) map[string]struct{} {
-	delivered := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		delivered[subject] = struct{}{}
-	}
-	return delivered
-}
-
 // Envelope is the envelope the outbox publishes event under and each subject it publishes it on
 // for whoever follows its owner (ownerSubjects), slug naming the document of a document's event.
 // A reader of the bus that must be handed what the outbox sends, the event store's tests
@@ -2153,7 +2181,10 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 // payload names and that issue's project, which its row leaves null and readBatchSQL joins, so
 // Envelope takes them off as the row holds them. A record that names no issue has no envelope, as
 // a row whose issue the join cannot find has none.
+// An unsubscribe request, a subscription.remove_requested without pending: true, goes out as
+// subscription.removed, the form in which a session's program takes it.
 func Envelope(event model.Event, slug string) (contracts.Envelope, []string, error) {
+	event, _ = asPublished(event)
 	var record *recordIssue
 	if slices.Contains(model.RecordEventTypes, event.Type) {
 		if event.IssueKey == nil {
@@ -2167,6 +2198,14 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 		return contracts.Envelope{}, nil, err
 	}
 	return item, ownerSubjects(event, item), nil
+}
+
+func asPublished(event model.Event) (published model.Event, asksUnfollow bool) {
+	if event.Type != "subscription.remove_requested" || payloadBool(event.Payload, "pending") {
+		return event, false
+	}
+	event.Type = "subscription.removed"
+	return event, true
 }
 
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows

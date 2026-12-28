@@ -49,7 +49,10 @@ def _fault_test(name, binaries, package, data, tests, env):
             tests,
             package,
         ],
-        data = [binaries] + data,
+        data = [
+            ":go-test-report.sh",
+            binaries,
+        ] + data,
         env = env,
         tags = ["block-network"],
         test = ":forced-order.sh",
@@ -72,14 +75,18 @@ def _without_fix_test(name, binaries, listing, package, data, tests, trials, env
             "-tests",
             tests,
         ] + trials,
-        data = [binaries, listing] + data,
+        data = [
+            ":go-test-report.sh",
+            binaries,
+            listing,
+        ] + data,
         env = env,
         tags = ["block-network"],
         test = _SECOND_BUILD,
         tools = ["jq"],
     )
 
-def _package_tests(name, package, srcs, data, cases, second_build):
+def _package_tests(name, package, srcs, data, cases, second_build, seed):
     binaries = ":" + name + "_binaries"
     hooked_test_binaries(
         name = name + "_binaries",
@@ -87,6 +94,7 @@ def _package_tests(name, package, srcs, data, cases, second_build):
         srcs = srcs,
         module = "packages/envoy",
         packages = [package],
+        seed = seed,
     )
     server_srcs = name + "_nats_server_srcs"
     go_srcs(
@@ -134,6 +142,7 @@ def _package_tests(name, package, srcs, data, cases, second_build):
         build = "without-fix",
         module = "packages/envoy",
         packages = [package],
+        seed = seed,
     )
     listing = name + "_without_fix_listing"
     native.filegroup(
@@ -176,7 +185,7 @@ def _package_tests(name, package, srcs, data, cases, second_build):
             server_env | {"LASTSEQFAULT_REQUIRE": "1"},
         )
 
-def lastseqfault_tests(name, packages):
+def lastseqfault_tests(name, packages, seed):
     """One target per trial of each listed package on each of its builds, and each build's census.
 
     A trial target of build (1) runs `forced-order.sh -tests <case>/<trial>`. It is named for the
@@ -211,6 +220,7 @@ def lastseqfault_tests(name, packages):
         read beside the binaries and this package's files; and cases, each TestLastSeqFault test of
         the package mapped to its trials, each the path of a fault, placement where it has one, and
         variant (leader-copy/before-reads/envoy).
+      seed: the go_module_seed of the hooked_test_binaries of every package, on both builds.
     """
     for package in FAULT_CASE_PACKAGES:
         if package not in packages or not packages[package]["cases"]:
@@ -228,4 +238,4 @@ def lastseqfault_tests(name, packages):
     for package in FAULT_CASE_PACKAGES:
         config = dict(packages[package])
         suffix = config.pop("suffix")
-        _package_tests(name + suffix, package, second_build = package in SECOND_BUILD_PACKAGES, **config)
+        _package_tests(name + suffix, package, second_build = package in SECOND_BUILD_PACKAGES, seed = seed, **config)

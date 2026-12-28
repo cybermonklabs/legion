@@ -6,7 +6,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
-import { StatusDetails, StatusGlyph } from "../../components/list/status";
+import { StatusDetails } from "../../components/list/status";
 import { pageAvatar, pageFailedText, pageHeaderControl, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
@@ -57,7 +57,7 @@ import {
   PropertySection,
   Row,
   SMALL_GLYPH,
-  STATUS_ROW_SHAPE,
+  STATUS_ROW_GLYPH,
   useListPages,
 } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
@@ -292,12 +292,10 @@ export function IssueMarginPanel({
   );
   const referencesValue = useRef<HTMLDivElement>(null);
   const referencesControl = useRef<HTMLButtonElement>(null);
-  const referencesHeading = useRef<HTMLButtonElement>(null);
   const referencesRetry = useRetryHandOff(() =>
     firstUsable(
       referencesValue.current?.querySelector<HTMLElement>("a[href]"),
-      referencesControl.current,
-      referencesHeading.current
+      referencesControl.current
     )
   );
   const approvalWaits = useWaitingRequests(issue.key).length > 0;
@@ -329,7 +327,7 @@ export function IssueMarginPanel({
         name="development"
         sections={sections}
       >
-        <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
+        <Row glyph={STATUS_ROW_GLYPH} label={PROPERTY_LABELS.status}>
           <StatusDetails status={status} words={PAGE_WORDS} />
         </Row>
         {}
@@ -630,12 +628,7 @@ export function IssueMarginPanel({
         </Row>
         <DetailsPeople issue={issue} state={state} />
       </PropertySection>
-      <PropertySection
-        drawerBox={drawerBox}
-        headingRef={referencesHeading}
-        name="references"
-        sections={sections}
-      >
+      <PropertySection drawerBox={drawerBox} name="references" sections={sections}>
         {}
         <Row glyph={LINED_SQUARE} label={PROPERTY_LABELS.approval}>
           <div className="contents" data-node-words="">
@@ -652,24 +645,17 @@ export function IssueMarginPanel({
         </Row>
         <Row valueRef={referencesValue} wide>
           {}
-          {issue.referenced_by_count === 0 ? (
-            <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
-            >
-              {referencedByControlName(0)}
-            </span>
-          ) : (
-            <button
-              aria-controls={referencesPanelId}
-              aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
-              onClick={() => setReferencesOpen((open) => !open)}
-              ref={referencesControl}
-              type="button"
-            >
-              {referencedByControlName(referencesListed)}
-            </button>
-          )}
+          {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
+          <button
+            aria-controls={referencesPanelId}
+            aria-expanded={referencesOpen}
+            className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+            onClick={() => setReferencesOpen((open) => !open)}
+            ref={referencesControl}
+            type="button"
+          >
+            {referencedByControlName(referencesListed)}
+          </button>
           {}
           {referencesOpen && readingReferences ? (
             <ReferencedBy

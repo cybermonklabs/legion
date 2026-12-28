@@ -173,6 +173,26 @@ go_import_skeleton = rule(
     doc = "The srcs' Go files, each cut after its imports, as one directory.",
 )
 
+_PROXY_SRCS = {
+    "workspace": [
+        "@@//:go_work",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
+    ],
+    "served": [
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
+        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
+    ],
+    "go_licenses": [
+        "@@//tools:pinned_go_licenses",
+    ],
+    "graph": [
+        "@@//:go_work",
+    ],
+}
+
 def _go_module_proxy_repository_impl(rctx):
     # These inputs belong to the generated action, not repository setup. Bazel Diff treats a
     # repository attribute naming a main-workspace target as an input of repositories that can
@@ -188,26 +208,27 @@ go_module_proxy(
     visibility = ["//visibility:public"],
 )
 """.format(
-        srcs = json.encode(rctx.attr.srcs),
-        graph = rctx.attr.graph,
+        srcs = json.encode(_PROXY_SRCS[rctx.attr.kind]),
+        graph = rctx.attr.kind == "graph",
     ))
 
 go_module_proxy_repository = repository_rule(
     implementation = _go_module_proxy_repository_impl,
     attrs = {
-        "srcs": attr.string_list(mandatory = True, doc = "The labels of the main repository whose modules the tree holds, written canonical: @@//:go_work."),
-        "graph": attr.bool(doc = "go_module_proxy's graph."),
+        "kind": attr.string(mandatory = True, values = _PROXY_SRCS.keys(), doc = "Which source set the generated :proxy action reads; graph also gives it go_module_proxy's graph, skeleton and worker_drops."),
     },
-    doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
+    doc = "A repository whose target :proxy is the go_module_proxy of the named source set.",
 )
 
 def _extract_go_module_proxy_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
+    tar_root = ctx.attr._tar_files.label.workspace_root
+    tar_files = {f.path: f for f in ctx.files._tar_files}
     ctx.actions.run(
         arguments = ["-xf", ctx.file.archive.path, "-C", out.dirname, "--one-top-level=" + out.basename],
-        executable = ctx.attr._tar[DefaultInfo].files_to_run,
+        executable = tar_files[tar_root + "/root/usr/bin/tar"],
         execution_requirements = {"block-network": "1"},
-        inputs = [ctx.file.archive],
+        inputs = [ctx.file.archive, tar_files[tar_root + "/host-runtime.json"]],
         mnemonic = "ExtractGoModuleProxy",
         outputs = [out],
     )
@@ -217,7 +238,7 @@ extract_go_module_proxy = rule(
     implementation = _extract_go_module_proxy_impl,
     attrs = {
         "archive": attr.label(mandatory = True, allow_single_file = [".tar"]),
-        "_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),
+        "_tar_files": attr.label(default = Label("@tar//:files"), cfg = "exec"),
     },
 )
 

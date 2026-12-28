@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
 	"math"
 	"slices"
@@ -12,6 +14,22 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
+
+func verdictTimeCommand() subcommand {
+	command := newSubcommand("verdict-time", "Checks that Dispatch decides each event that can change a verdict within 30s at the 95th percentile: every event, read from its own source, has a decided row in the merge window's journal; a Dispatch row carries Dispatch's time, not GitHub's; while the CI gate writes labels, each changed verdict that the held label does not match gets Dispatch's label write.\nEvidence: an independent source manifest for the full UTC day; the journal (GET /api/v2/merge-window/decisions) and the day's label writes; GitHub's repository activity, each pull request's issue events, reviews, and the runs at its heads of the checks main's rulesets required then; Dispatch's event log, plan and acceptance writes, design-gate changes, stagings by start and by end day, and all pull requests credited to the issues named by those sources.",
+		collectVerdictTime, checkVerdictTime)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
+		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
+			return errors.New("--day must be YYYY-MM-DD")
+		}
+		return nil
+	}
+	return command
+}
 
 const (
 	verdictTimeLimit = 30 * time.Second

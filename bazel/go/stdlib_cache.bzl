@@ -1,10 +1,10 @@
-"""Build the pinned Go standard library for tests that compile temporary modules.
+"""Compile packages of the pinned Go standard library for tests that compile temporary modules.
 
-go_stdlib_cache builds it without cgo. go_cgo_stdlib_cache builds, with cgo through zig cc as the
-cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test binary imports, and
-keeps the Zig runtime libraries its links build. go_cgo_stdlib_cache's outputs are reproducible:
-the same key gives the same bytes in any exec root or output base, so a rebuild elsewhere does not
-change the keys of the tests that read them.
+go_stdlib_cache builds the packages it names without cgo. go_cgo_stdlib_cache builds, with cgo
+through zig cc as the cc tool (bazel/tools/defs.bzl) does, the standard packages a small cgo test
+binary imports, and keeps the Zig runtime libraries its links build. go_cgo_stdlib_cache's outputs
+are reproducible: the same key gives the same bytes in any exec root or output base, so a rebuild
+elsewhere does not change the keys of the tests that read them.
 """
 
 def _script(mnemonic, setup, body):
@@ -28,9 +28,10 @@ rm -f -- "$out/trim.txt"
 _BUILD = _script("GoStdlibCache", """files=$3
 trimpath=$4
 source=${5:+$PWD/$5}
+shift 5
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-""", """"$GOROOT/bin/go" build "$trimpath" std
+""", """"$GOROOT/bin/go" build "$trimpath" "$@"
 if [ -n "$source" ]; then
     cp -L "$source" .
     "$GOROOT/bin/go" run -trimpath -exec /bin/true "${source##*/}"
@@ -138,10 +139,10 @@ cp "$tmp/check" "$check"
 """)
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 1200}
+    return {"cpu": 1, "memory": 1200}
 
 def _cgo_resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 1600}
+    return {"cpu": 1, "memory": 1600}
 
 def _sdk_inputs(ctx):
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
@@ -176,24 +177,35 @@ def _go_stdlib_cache_impl(ctx):
         outputs = [cache],
         inputs = depset(source, transitive = [inputs]),
         command = _BUILD,
-        arguments = [toolchain.sdk.root_file.dirname, cache.path, files, "-trimpath=%s" % ("true" if ctx.attr.trimpath else "false")] + [f.path for f in source],
+        arguments = [
+            toolchain.sdk.root_file.dirname,
+            cache.path,
+            files,
+            "-trimpath=%s" % ("true" if ctx.attr.trimpath else "false"),
+            source[0].path if source else "",
+        ] + ctx.attr.packages,
         env = _env(toolchain, cgo = False),
         execution_requirements = {"block-network": "1"},
         resource_set = _resources,
         mnemonic = "GoStdlibCache",
-        progress_message = "Compiling the declared Go SDK's pure-Go standard library %{label}",
+        progress_message = "Compiling pure-Go packages of the declared Go SDK's standard library %{label}",
     )
     return [DefaultInfo(files = depset([cache]), runfiles = ctx.runfiles([cache]))]
 
 go_stdlib_cache = rule(
     implementation = _go_stdlib_cache_impl,
     attrs = {
+        "packages": attr.string_list(
+            allow_empty = False,
+            mandatory = True,
+            doc = "Import paths of the standard packages that the tests' temporary modules import.",
+        ),
         "source_program": attr.label(
             allow_single_file = [".go"],
-            doc = "A program run with -trimpath after std is built, so the cache also holds the -trimpath builds of what it imports.",
+            doc = "A program run with -trimpath after the packages are built, so the cache also holds the -trimpath builds of what it imports.",
         ),
         "trimpath": attr.bool(
-            doc = "Build std with -trimpath, for tests whose go commands all pass it.",
+            doc = "Build the packages with -trimpath, for tests whose go commands all pass it.",
         ),
     },
     toolchains = ["@rules_go//go:toolchain"],
