@@ -499,6 +499,10 @@ func (c *Client) requestRead(ctx context.Context, subject string, data []byte) (
 	for wait := leaderReadTry; ; wait *= 2 {
 		try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
 		reply, err := c.requestConfirmed(try, subject, data)
+		if err != nil && wait == leaderReadTry {
+			println("CONTROL a try lost", subject)
+			time.Sleep(1100 * time.Millisecond)
+		}
 		unanswered := err != nil && windowSpent(try) != nil && windowSpent(ctx) == nil
 		cancel()
 		if !unanswered {
