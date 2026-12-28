@@ -100,6 +100,12 @@ func TestBlockerMergeUnstartedPlanTaskHoldsDespiteAttributedPullLive(t *testing.
 	r.mergeAttributed(t, 11)
 	r.tick(t)
 	r.wantHeld(t, dependent, blocker)
+
+	// The hold above is only evidence if this run can see a start: once Dispatch makes the dependent
+	// eligible, it takes a slot and its first worker reaches the runtime.
+	setDispatchStatus(t, r.base, blocker, "done")
+	r.tick(t)
+	r.wantStarted(t, dependent)
 }
 
 type blockerCutoverLive struct {
@@ -121,6 +127,9 @@ type blockerCutoverLive struct {
 const (
 	blockerCutoverWait = time.Minute
 	blockerCutoverRead = 10 * time.Second
+	// blockerHeldWindow is how long a hold must stand: one read right after a tick could pass before
+	// the daemon judged the dependent.
+	blockerHeldWindow = 3 * time.Second
 )
 
 func cutoverContext(t *testing.T) context.Context {
@@ -337,10 +346,15 @@ func (r *blockerCutoverLive) tick(t *testing.T) {
 
 func (r *blockerCutoverLive) wantHeld(t *testing.T, dependent, blocker string) {
 	t.Helper()
-	r.wantWaiting(t, dependent, blocker)
-	for _, call := range r.rt.Calls() {
-		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == dependent {
-			t.Fatalf("%s reached the runtime before its wait for %s ended", dependent, blocker)
+	for until := time.Now().Add(blockerHeldWindow); ; time.Sleep(testwait.Poll) {
+		r.wantWaiting(t, dependent, blocker)
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == dependent {
+				t.Fatalf("%s reached the runtime before its wait for %s ended", dependent, blocker)
+			}
+		}
+		if time.Now().After(until) {
+			return
 		}
 	}
 }
