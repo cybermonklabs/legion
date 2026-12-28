@@ -54,10 +54,10 @@ func readAgentComments(t *testing.T, response *httptest.ResponseRecorder) agentC
 	return page
 }
 
-// TestTheAgentListNeedsThePersonScope: GET /agents/{session_id}/comments, at both versions, lists
+// TestTheAgentListFollowsTheSessionRule: GET /agents/{session_id}/comments, at both versions, lists
 // the session's posts and no other session's to a person, and refuses the session's own token and
 // a credential that proves no session 403 OAUTH_SCOPE_REQUIRED, with no text of a post.
-func TestTheAgentListNeedsThePersonScope(t *testing.T) {
+func TestTheAgentListFollowsTheSessionRule(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
 	text := directText("S's direct post")
