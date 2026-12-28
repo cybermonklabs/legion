@@ -122,8 +122,10 @@ Each launch records the names its pane holds in `<daemon directory>/pane-env.<pi
 Its `LEGION_OMP_PATH` is a wrapper that answers `--help` and `models` as the rig's stand-in does and runs its revision's own `omp-standin` at its revision's contract for every launch, so each launch is a real worker that registers with the daemon and declares itself ready.
 The wrapper records each launch's `--resume` argument in the daemon's directory.
 A stand-in writes `standin-<pid>.json` in its workspace once registered, and the driver reads a claim's registrations, sessions and process IDs from those files.
-The daemon's tmux server lives under its own `TMUX_TMPDIR`, so the driver stops it by its exact socket, and each process below it by its PID and start time.
-Every process the run starts carries `LEGION_E2E_RUN`, panes included through `runtime.tmux.pane_env`, and the teardown ends with [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s sweep and a count of the marked processes left, which must be zero.
+The daemon's tmux server lives under its own `TMUX_TMPDIR`, a directory under the run's work directory, so the driver stops it by its exact socket, and each process below it by its PID and start time.
+A socket path longer than a Unix socket holds (107 bytes) stops the run with a message to give it a shorter `TMPDIR`.
+Every process the run starts carries `LEGION_E2E_RUN`, panes included through `runtime.tmux.pane_env`; a tmux server, which may not carry it, carries its `TMUX_TMPDIR` under the run's work directory.
+The teardown ends with [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s sweep and a count of the processes left that carry either mark, which must be zero.
 
 SQL serves only to read back, to create and restore databases and to dump them.
 Every claim, suspension and boot in a fixture is written by a real daemon through its own routes, CLI and runtime.
@@ -343,7 +345,9 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
 
     Then, on a fresh copy, the repair binary boots, and the same steps run with the same judges.
     When it serves, the claim must not start for the window and its stop must be on record (`not-started-at-boot`); the deliver must be refused with no row of the task owed, the claim not started and its stop still on record (`stop-kept-after-deliver`: an accepted deliver fails, and a deliver that got no answer, or a daemon gone afterwards, decides nothing; where the stop is on record as its fence alone, the 409 must name the fence's row, `the stop at outbox row <n>`, as the repair's deliver refusal does, `packages/daemon/internal/supervise/table.go:2238` at `da4f9a5c`, or the check decides nothing); and the retry must run the claim once (`newer-start-runs-once`).
-    For the retry the driver reads the outbox ids handed out before it; a start row of the claim above them that still waits decides nothing, one the claim did not take fails, and one that is not newer than the stop (its write mark not above the stop's mark, or its id not above the ids handed out before the retry) decides nothing.
+    For the retry the driver reads the outbox ids handed out before it; a start row of the claim above them that still waits while a worker runs decides nothing, and one that is not newer than the stop (its write mark not above the stop's mark, or its id not above the ids handed out before the retry) decides nothing.
+    An accepted retry that did not run the claim fails when the daemon still serves once the window ends, no worker registered for the claim, its generation is unchanged, and its stop is still on record or the newer start row still waits: the predecessor answers 202 to a retry that a hold stops (`6ca8f1c4:packages/daemon/internal/api/claimstart.go:233-234`), so this is the form a kept stop that refuses the newer start takes.
+    With the stop lifted and nothing run, it decides nothing.
     In the `stopped` store, which has no workflow, the predecessor's retry writes no start row: with no recorded issue it restarts no phase and hands the retry straight to the claim's machine (`6ca8f1c4:packages/daemon/internal/api/claimstart.go:36,49,77-78,122-123,227-229`), so there the judge reads what the retry leaves: the claim, its generation and its workers, and the check says so.
     A deliver or a retry is judged only on a claim that had not started before it; on a claim already running, the check is UNKNOWN, as the request did not start it.
 

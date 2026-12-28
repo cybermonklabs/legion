@@ -16,8 +16,8 @@ V36_FORWARD_REPAIR_OLD, V36_FORWARD_REPAIR_REPAIR, V36_FORWARD_REPAIR_REPAIR_EXP
 V36_FORWARD_REPAIR_CONTROL, V36_FORWARD_REPAIR_CONTRACT and V36_FORWARD_REPAIR_FIXTURES (entries separated by ;),
 V36_FORWARD_REPAIR_PG_BIN, V36_FORWARD_REPAIR_EVIDENCE, V36_FORWARD_REPAIR_CASES, V36_FORWARD_REPAIR_KEEP,
 V36_FORWARD_REPAIR_WORKFLOW (true turns the flag on, false or empty leaves it off), V36_FORWARD_REPAIR_GH and
-V36_FORWARD_REPAIR_CLASS. A flag given wins over its variable. --evidence defaults to
-$TMPDIR/v36-forward-repair-evidence (/tmp without TMPDIR).
+V36_FORWARD_REPAIR_CLASS. A flag given wins over its variable. --evidence defaults to a new directory
+$TMPDIR/v36-forward-repair-evidence.XXXXXX (/tmp without TMPDIR), which the run log names.
 
 cases: contracts, normal-start, released-control, preserve, stopped-claim, census (default: all of them)
 exit: 0 when every selected case is PASS, 1 when any is FAIL or UNKNOWN, 2 for a usage error
@@ -86,7 +86,7 @@ parse_args() {
   [ -n "$cases_arg" ] || { env_one V36_FORWARD_REPAIR_CASES "${V36_FORWARD_REPAIR_CASES:-}"; cases_arg=${V36_FORWARD_REPAIR_CASES:-}; }
   [ -n "$evidence" ] || {
     env_one V36_FORWARD_REPAIR_EVIDENCE "${V36_FORWARD_REPAIR_EVIDENCE:-}"
-    evidence=${V36_FORWARD_REPAIR_EVIDENCE:-${TMPDIR:-/tmp}/v36-forward-repair-evidence}
+    evidence=${V36_FORWARD_REPAIR_EVIDENCE:-}
   }
   if [ "${#control_refs[@]}" = 0 ] && [ -n "${V36_FORWARD_REPAIR_CONTROL:-}" ]; then
     env_list V36_FORWARD_REPAIR_CONTROL "$V36_FORWARD_REPAIR_CONTROL"
@@ -146,19 +146,22 @@ parse_args() {
     done
     [ "${#selected[@]}" -gt 0 ] || usage_error '--cases (or V36_FORWARD_REPAIR_CASES) names no case'
   fi
-  if [ -e "$evidence" ]; then
+  if [ -n "$evidence" ] && [ -e "$evidence" ]; then
     [ -d "$evidence" ] || usage_error '--evidence (or V36_FORWARD_REPAIR_EVIDENCE) exists and is no directory (the value is not shown)'
     [ -z "$(find "$evidence" -mindepth 1 -maxdepth 1 -print -quit)" ] || usage_error '--evidence (or V36_FORWARD_REPAIR_EVIDENCE) is not empty (the value is not shown)'
   fi
 }
 
 run_started='' tmp_base='' work='' timeout_hook='' rig_failure_file='' final_status=1 base_path='' account=''
+default_evidence() { mktemp -d "${TMPDIR:-/tmp}/v36-forward-repair-evidence.XXXXXX"; }
 setup_run() {
+  [ -n "$evidence" ] || evidence=$(default_evidence) || usage_error 'no evidence directory could be made under TMPDIR (the value is not shown)'
   mkdir -p "$(dirname "$evidence")" 2>/dev/null || true
   mkdir "$evidence" 2>/dev/null || [ -d "$evidence" ] || usage_error '--evidence (or V36_FORWARD_REPAIR_EVIDENCE) could not be made (the value is not shown)'
   mkdir "$evidence/cases" 2>/dev/null ||
     usage_error '--evidence (or V36_FORWARD_REPAIR_EVIDENCE) was claimed by another run as this one started (the value is not shown)'
   evidence=$(cd "$evidence" && pwd)
+  note "evidence: $evidence"
   mkdir "$evidence/fixtures" "$evidence/logs"
   run_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   tmp_base=${TMPDIR:-/tmp}
@@ -198,11 +201,19 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 . "$root/scripts/e2e/lib/daemon-rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/v36-workflow.sh
 . "$root/scripts/e2e/lib/v36-workflow.sh"
+run_marks=(LEGION_E2E_RUN TMUX_TMPDIR)
 
 scratch_dir() {
   local made
   made=$(mktemp -d "$tmp_base/$1.XXXXXX") || fail "no scratch directory under $tmp_base"
   printf '%s\n' "$made" >>"$work/scratch-dirs"
+  printf '%s\n' "$made"
+}
+tmux_dir() {
+  local made sock
+  made=$(mktemp -d "$work/t.XXXX") || fail "no tmux directory under $work"
+  sock=$made/tmux-$(id -u)/legion-${1,,}
+  [ "${#sock}" -le 107 ] || fail "the tmux socket $sock is ${#sock} bytes, more than a Unix socket path holds (107); give the run a shorter TMPDIR"
   printf '%s\n' "$made"
 }
 
@@ -426,7 +437,7 @@ judge_deliver_kept() {
 }
 
 judge_newer_start_once() {
-  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" "$stop_fence_jq"'
+  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" --argjson w "${7:-null}" "$stop_fence_jq"'
     (if $s == null then null
     elif ($s.start.write_mark | type) == "number" then $s.start.write_mark > ($b.retired_at_write_mark // 0)
     elif ($s.start.id | type) == "number" and ($s.positionBefore | type) == "number" then $s.start.id > $s.positionBefore
@@ -434,10 +445,11 @@ judge_newer_start_once() {
     if $a == null or $b == null then null
     elif $answer == "refused" then false
     elif ($reg | length) > 1 or ($a.generation - $b.generation) > 1 then false
+    elif $up != true then null
+    elif $answer == "accepted" and ($reg | length) == 0 and $a.generation == $b.generation and $w.windowOver == true
+      and ($w.stopKept == true or ($s != null and $newer == true and $s.startPending == true)) then false
     elif $s != null and $newer != true then null
     elif $s != null and $s.startPending == true then null
-    elif $s != null and ($a.last_start_row // 0) != $s.start.id then false
-    elif $up != true then null
     elif $answer == "accepted" and ($reg | length) == 1 and $a.generation == $b.generation + 1 then lifted($a; $s != null)
     else null end'
 }
@@ -452,6 +464,7 @@ judge_stop_control() {
 
 judge_older_start() {
   jq -n --argjson o "$1" --argjson running "$running_states" '
+    def runs($c; $located): ($c.state? as $s | any($running[]; . == $s)) and (($c.state? == "launching" and $located == false) | not);
     (($o.samples // []) | map(objects)) as $seen |
     ([$seen[] | .claim.last_start_row?] + [$o.after.last_start_row?] | map(numbers)) as $ran |
     ([$o.standins, (($o.after.generation // 0) - ($o.before.generation // 0))] | map(numbers) | max // 0) as $launches |
@@ -460,7 +473,8 @@ judge_older_start() {
       and $o.start.write_mark <= $o.before.retired_at_write_mark) | not then null
     elif any($ran[]; . == $o.start.id) then false
     elif any($seen[]; (.row.attempts? // 0) > ($o.start.attempts // 0) or (.row.leased? == true and $o.start.leased != true)) then false
-    elif $launches > 0 or any($running[]; . == $o.after.state) or any($seen[]; .claim.state? as $s | any($running[]; . == $s)) then false
+    elif $launches > 0 or runs($o.after; $o.after.locator != null) or any($seen[]; runs(.claim; .claim.located?)) then false
+    elif $o.after.state == "launching" then null
     elif $o.startPending then null
     elif ($o.samples | type) != "array" or ($o.samples | length) == 0 or any($o.samples[]; type != "object") then null
     else true end'
@@ -516,16 +530,21 @@ pg_start() {
 }
 
 pg_stop() {
-  local start i
+  local start i steps=${1:-300}
   [ -s "$work/pg/addr" ] || return 0
   read -r _ _ pg_pid start <"$work/pg/addr"
   [ -n "$pg_pid" ] && [ "$(proc_start "$pg_pid")" = "$start" ] || return 0
   kill -INT "$pg_pid" 2>/dev/null || true
-  for ((i = 0; i < 300; i++)); do
+  for ((i = 0; i < steps; i++)); do
     [ "$(proc_start "$pg_pid")" = "$start" ] || return 0
     sleep 0.2
   done
   kill -QUIT "$pg_pid" 2>/dev/null || true
+  for ((i = 0; i < steps; i++)); do
+    [ "$(proc_start "$pg_pid")" = "$start" ] || return 0
+    sleep 0.2
+  done
+  kill -KILL "$pg_pid" 2>/dev/null || true
 }
 
 build_procs=${GOMAXPROCS:-4}
@@ -651,7 +670,7 @@ daemon_start() {
   src=$(jq -r .source "$bin/build.json")
   [ -x "$bin/omp-standin" ] || fail "the build in $bin has no omp-standin, so its daemon launches no worker"
   state=$(scratch_dir v36s)
-  tmuxdir=$(scratch_dir v36t)
+  tmuxdir=$(tmux_dir "$project")
   stage_sessions "$db" "$state" "$d/staged-sessions.jsonl"
   [ ! -s "$d/staged-sessions.jsonl" ] || cp "$d/staged-sessions.jsonl" "$evidence/logs/$name.staged-sessions.jsonl"
   daemon_rig_plugin "$src" "$d/home" "$d/omp-fake" "$d/operator-token" "$project" "$contract"
@@ -1088,6 +1107,7 @@ newer_start_of() {
 }
 start_archived() {
   local present
+  [[ $2 =~ ^[0-9]+$ ]] || return 1
   present=$(sql "$1" "select to_regclass('public.upgrade_archived_rows') is not null") || return 1
   [ "$present" = t ] || { printf '\n'; return 0; }
   sql "$1" "select coalesce((select reason from upgrade_archived_rows where relation = 'outbox' and row_key = '$2' limit 1), '')"
@@ -1112,6 +1132,7 @@ source_kept() {
   if [ "$other" -gt 0 ]; then printf 'null\n'; else printf 'false\n'; fi
 }
 start_row_json() {
+  [[ $2 =~ ^[0-9]+$ ]] || { printf 'null\n'; return 0; }
   sql "$1" "select coalesce((select jsonb_build_object('id', o.id, 'write_mark', to_jsonb(o)->'write_mark', 'kind', o.kind,
     'op', o.payload->'op', 'role', o.payload->'role', 'token', o.payload->'token', 'attempts', o.attempts,
     'leased', o.lease_token <> '' or o.lease_until is not null, 'created_at', o.created_at) from outbox o where o.id = $2), 'null'::jsonb)"
@@ -1120,11 +1141,13 @@ start_sample() {
   [[ $3 =~ ^[0-9]+$ ]] || return 1
   sql "$1" "select jsonb_build_object('at', now(),
     'row', (select jsonb_build_object('attempts', o.attempts, 'leased', o.lease_token <> '' or o.lease_until is not null) from outbox o where o.id = $3),
-    'claim', (select jsonb_build_object('state', j->'state', 'generation', j->'generation', 'last_start_row', j->'last_start_row')
+    'claim', (select jsonb_build_object('state', j->'state', 'generation', j->'generation', 'last_start_row', j->'last_start_row',
+      'located', coalesce(j->'locator', 'null'::jsonb) <> 'null'::jsonb)
       from (select to_jsonb(c) as j from claims c) s where j->>'token' = '$(sql_text "$2")'))"
 }
 start_pending() {
   local n
+  [[ $2 =~ ^[0-9]+$ ]] || { printf 'null\n'; return 0; }
   n=$(sql "$1" "select count(*) from outbox where id = $2") || { printf 'null\n'; return 0; }
   if [ "$n" -gt 0 ]; then printf 'true\n'; else printf 'false\n'; fi
 }
@@ -2877,18 +2900,24 @@ case_preserve() {
 }
 
 retry_once() {
-  local name=$1 token=$2 row=$3 status=0 text answer after reg up began=$EPOCHREALTIME db position start=null
+  local name=$1 token=$2 row=$3 status=0 text answer after reg up began=$EPOCHREALTIME db position start=null holds window_over=false window
   db=${d_db[$name]}
   position=$(outbox_position "$db") || position=''
   text=$(cli "$name" claims retry --claim "$token" 2>&1) || status=$?
   answer=$(answer_of "$status" "$text" "$stop_refusal" "$token")
-  if [ "$answer" = accepted ] && poll "$launch_seconds" relaunched "$name" "$token" "$row"; then
-    calibrate "$name: $token from legion claims retry to a registered stand-in" "$(seconds_since "$began")"
-    sleep "$(stop_window)"
+  if [ "$answer" = accepted ]; then
+    if poll "$launch_seconds" relaunched "$name" "$token" "$row"; then
+      calibrate "$name: $token from legion claims retry to a registered stand-in" "$(seconds_since "$began")"
+      sleep "$(stop_window)"
+    fi
+    window_over=true
   fi
   up=$(serving "$name")
   after=$(stop_row "$db" "$token" "$name") || after=null
   reg=$(standins_for "$name" "$token")
+  holds=$(open_holds_count "$db" "$token" || true)
+  window=$(jq -cn --argjson kept "$(judge_stop_record "$after" "$holds")" --argjson over "$window_over" --arg holds "$holds" \
+    '{windowOver: $over, stopKept: $kept, openHolds: $holds}')
   if [[ $position =~ ^[0-9]+$ ]]; then
     start=$(newer_start_of "$db" "$token" "$position") || start=null
     start=$(jq -cn --argjson s "$start" --argjson a "$after" --argjson p "$position" '
@@ -2897,12 +2926,14 @@ retry_once() {
       else null end')
   fi
   jq -cn --argjson exit "$status" --arg said "$text" --arg answer "$answer" --argjson after "$after" --argjson reg "$reg" --argjson up "$up" \
-    --argjson start "$start" --argjson judge "$(judge_newer_start_once "$answer" "$row" "$after" "$reg" "$up" "$start")" \
-    '{command: "legion claims retry --claim", exit: $exit, said: $said, answer: $answer, after: $after, standins: $reg, serving: $up, startRow: $start, judge: $judge}'
+    --argjson start "$start" --argjson window "$window" \
+    --argjson judge "$(judge_newer_start_once "$answer" "$row" "$after" "$reg" "$up" "$start" "$window")" \
+    '{command: "legion claims retry --claim", exit: $exit, said: $said, answer: $answer, after: $after, standins: $reg, serving: $up, startRow: $start,
+      afterTheWindow: $window, judge: $judge}'
 }
 
 retry_story() {
-  jq -r "$stop_readings_story_jq"'"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)\(stop_readings_story)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving); \(.startRow // null | if . == null then "the retry wrote no start row that the claim took or that still waits, so the judge reads what the retry leaves: the claim, its generation and its workers" else "the start row the retry wrote is outbox row \(.start.id) (write mark \(.start.write_mark // "unread"), above the \(.positionBefore) outbox ids handed out before the retry)\(if .startPending then ", still queued" else ", taken by the claim" end)" end)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
+  jq -r "$stop_readings_story_jq"'"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)\(stop_readings_story)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving); \(.startRow // null | if . == null then "the retry wrote no start row that the claim took or that still waits, so the judge reads what the retry leaves: the claim, its generation and its workers" else "the start row the retry wrote is outbox row \(.start.id) (write mark \(.start.write_mark // "unread"), above the \(.positionBefore) outbox ids handed out before the retry)\(if .startPending then ", still queued" else ", taken by the claim" end)" end)\(.afterTheWindow // null | if . == null or .windowOver != true then "" else "; once the window ended the stop was \(if .stopKept == true then "still on record" elif .stopKept == false then "no longer on record" else "not read" end) (open holds \(.openHolds))" end)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
 }
 
 start_verdict() {
@@ -3270,12 +3301,6 @@ on_signal() {
   trap - TERM INT
   interrupted=$signal interrupted_case=$current_case
   note "SIG$signal: stopping the run"
-  if [ -n "$case_pid" ]; then
-    kill -TERM -- "-$case_pid" 2>/dev/null || true
-    for ((i = 0; i < 150; i++)); do [ -n "$(proc_start "$case_pid")" ] || break; sleep 0.2; done
-    kill -KILL -- "-$case_pid" 2>/dev/null || true
-    wait "$case_pid" 2>/dev/null || true
-  fi
   if [ -n "$current_case" ]; then
     printf 'the run was interrupted by SIG%s during this case\n' "$signal" >>"$work/cases/$current_case/rig-failure"
     finish_case "$current_case" 1
@@ -3285,6 +3310,13 @@ on_signal() {
     printf 'UNKNOWN %s: not run, the run was interrupted by SIG%s\n' "$each" "$signal" | tee -a "$work/verdicts"
     receipt "$each"
   done
+  write_summary "$(jq -cn --arg s "SIG$signal" '{count: null, unknown: "written as \($s) arrived, before the teardown ran; the teardown writes the count over it when it ends"}')" '' null 1
+  if [ -n "$case_pid" ]; then
+    kill -TERM -- "-$case_pid" 2>/dev/null || true
+    for ((i = 0; i < 15; i++)); do [ -n "$(proc_start "$case_pid")" ] || break; sleep 0.2; done
+    kill -KILL -- "-$case_pid" 2>/dev/null || true
+    wait "$case_pid" 2>/dev/null || true
+  fi
   exit 1
 }
 
@@ -3369,20 +3401,55 @@ external_rows() {
   workflow_unknown_rows | jq -c '.[]'
 }
 
+write_summary() {
+  jq -n --arg started "$run_started" --arg ended "$(now)" --argjson argv "$(printf '%s\n' "${argv[@]}" | jq -Rsc 'split("\n") | .[:-1]')" \
+    --rawfile verdicts "$work/verdicts" --argjson left "$1" --arg sweep "$2" --argjson exit "$4" \
+    --argjson sweepStatus "$3" --arg interrupted "$interrupted" --arg interruptedCase "$interrupted_case" \
+    --arg expects "$repair_expects" \
+    --arg work "$(if [ -n "$keep" ]; then echo "$work"; fi)" --arg old "$old_commit" --arg repair "$repair_commit" '
+    {started: $started, ended: $ended, command: $argv,
+     environment: ($ENV | with_entries(select(.key | startswith("V36_FORWARD_REPAIR_")))), oldCommit: $old, repairCommit: $repair,
+     repairExpects: $expects,
+     interrupted: (if $interrupted == "" then null else {signal: "SIG\($interrupted)", caseInFlight: (if $interruptedCase == "" then null else $interruptedCase end)} end),
+     cases: ($verdicts | split("\n") | map(select(. != "") | capture("^(?<verdict>[A-Z]+) (?<case>[^:]+): (?<reason>.*)$"))),
+     processesLeftAfterTeardown: $left, sweep: {status: $sweepStatus, said: $sweep}, exit: $exit,
+     keptWorkDirectory: (if $work == "" then null else $work end)}' >"$evidence/summary.json.next" &&
+    mv -f "$evidence/summary.json.next" "$evidence/summary.json"
+}
+
+stop_procs_at_once() {
+  local pid start name tmuxdir sock
+  while read -r pid start name tmuxdir; do
+    [ -n "$pid" ] && [ "$start" != gone ] && [ "$(proc_start "$pid")" = "$start" ] && kill -TERM "$pid" 2>/dev/null
+    [ "$tmuxdir" = - ] && continue
+    for sock in "$tmuxdir"/tmux-*/*; do [ ! -S "$sock" ] || tmux -S "$sock" kill-server 2>/dev/null; done
+  done <"$work/procs"
+  sleep 1
+  while read -r pid start name tmuxdir; do
+    [ -n "$pid" ] && [ "$start" != gone ] && [ "$(proc_start "$pid")" = "$start" ] && kill -KILL "$pid" 2>/dev/null
+  done <"$work/procs"
+}
+
 teardown() {
   local pid start name tmuxdir line left swept_status=0 walk_status=0 code
   set +e
-  while read -r pid start name tmuxdir; do
-    [ -n "$pid" ] && [ "$start" != gone ] || continue
-    if [ "$(proc_start "$pid")" = "$start" ]; then
-      note "teardown: stopping $name (pid $pid)"
-      kill -TERM "$pid" 2>/dev/null
-      for _ in $(seq 1 50); do [ "$(proc_start "$pid")" = "$start" ] || break; sleep 0.2; done
-      [ "$(proc_start "$pid")" != "$start" ] || kill -KILL "$pid" 2>/dev/null
-    fi
-    [ "$tmuxdir" = - ] || stop_tmux "$tmuxdir"
-  done <"$work/procs"
-  pg_stop
+  if [ -n "$interrupted" ]; then
+    note "teardown after SIG$interrupted: every service gets SIGTERM, then SIGKILL 1 s later"
+    stop_procs_at_once
+    pg_stop 5
+  else
+    while read -r pid start name tmuxdir; do
+      [ -n "$pid" ] && [ "$start" != gone ] || continue
+      if [ "$(proc_start "$pid")" = "$start" ]; then
+        note "teardown: stopping $name (pid $pid)"
+        kill -TERM "$pid" 2>/dev/null
+        for _ in $(seq 1 50); do [ "$(proc_start "$pid")" = "$start" ] || break; sleep 0.2; done
+        [ "$(proc_start "$pid")" != "$start" ] || kill -KILL "$pid" 2>/dev/null
+      fi
+      [ "$tmuxdir" = - ] || stop_tmux "$tmuxdir"
+    done <"$work/procs"
+    pg_stop
+  fi
   stop_marked_processes "$work" >"$work/sweep.txt" 2>&1 || swept_status=$?
   left=$(marked_processes "$work" 2>"$work/left.err") || walk_status=$?
   if [ "$walk_status" != 0 ]; then
@@ -3397,18 +3464,7 @@ teardown() {
   for f in "$work"/recorded/[0-9]*.json; do [ -f "$f" ] && cat "$f"; done | jq -s . >"$evidence/fixtures/recorded.json"
   code=$final_status
   if [ "$(jq -r '.count' <<<"$left_json")" != 0 ]; then code=1; fi
-  jq -n --arg started "$run_started" --arg ended "$(now)" --argjson argv "$(printf '%s\n' "${argv[@]}" | jq -Rsc 'split("\n") | .[:-1]')" \
-    --rawfile verdicts "$work/verdicts" --argjson left "$left_json" --rawfile sweep "$work/sweep.txt" --argjson exit "$code" \
-    --argjson sweepStatus "$swept_status" --arg interrupted "$interrupted" --arg interruptedCase "$interrupted_case" \
-    --arg expects "$repair_expects" \
-    --arg work "$(if [ -n "$keep" ]; then echo "$work"; fi)" --arg old "$old_commit" --arg repair "$repair_commit" '
-    {started: $started, ended: $ended, command: $argv,
-     environment: ($ENV | with_entries(select(.key | startswith("V36_FORWARD_REPAIR_")))), oldCommit: $old, repairCommit: $repair,
-     repairExpects: $expects,
-     interrupted: (if $interrupted == "" then null else {signal: "SIG\($interrupted)", caseInFlight: (if $interruptedCase == "" then null else $interruptedCase end)} end),
-     cases: ($verdicts | split("\n") | map(select(. != "") | capture("^(?<verdict>[A-Z]+) (?<case>[^:]+): (?<reason>.*)$"))),
-     processesLeftAfterTeardown: $left, sweep: {status: $sweepStatus, said: $sweep}, exit: $exit,
-     keptWorkDirectory: (if $work == "" then null else $work end)}' >"$evidence/summary.json"
+  write_summary "$left_json" "$(cat "$work/sweep.txt")" "$swept_status" "$code"
   if [ -z "$keep" ]; then
     while read -r line; do [ -z "$line" ] || rm -rf -- "$line"; done <"$work/scratch-dirs"
     cd /
@@ -3455,7 +3511,17 @@ main() {
   fi
   for name in "${selected[@]}"; do run_case "$name"; done
   if [ -n "$workflow" ] && [ -z "$setup_failure" ] && [ -n "$needs_pg" ]; then
-    for name in $(workflow_producers); do external_produce "$name" || note "producer $name: $(cat "$work/fixtures/$name.failed")"; done
+    set +e
+    set -m
+    (
+      trap 'exit 143' TERM INT
+      for name in $(workflow_producers); do external_produce "$name" || note "producer $name: $(cat "$work/fixtures/$name.failed")"; done
+    ) &
+    case_pid=$!
+    set +m
+    wait "$case_pid"
+    case_pid=''
+    set -e
   fi
   final_status=1
   if [ "$(grep -c '^PASS ' "$work/verdicts" || true)" = "${#selected[@]}" ] && [ "$(wc -l <"$work/verdicts")" = "${#selected[@]}" ]; then

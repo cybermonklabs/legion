@@ -51,12 +51,39 @@ expect 'a refused newer start fails' "$(judge_newer_start_once refused "$marked"
 expect 'a newer start that ran twice fails' "$(judge_newer_start_once accepted "$marked" "$ran_newer" '[{"pid":1},{"pid":2}]' true)" false
 expect 'a newer start two generations on fails' \
   "$(judge_newer_start_once accepted "$marked" '{"generation":3,"state":"ready"}' '[{"pid":1}]' true)" false
-expect 'an accepted newer start no worker registered for decides nothing' "$(judge_newer_start_once accepted "$marked" "$quiet" '[]' true)" null
+expect 'an accepted newer start no worker registered for, with the stop still on record after the window, fails' \
+  "$(judge_newer_start_once accepted "$marked" "$marked" '[]' true null '{"windowOver":true,"stopKept":true}')" false
+expect 'an accepted newer start no worker registered for, with the stop lifted, decides nothing' \
+  "$(judge_newer_start_once accepted "$marked" "$quiet" '[]' true null '{"windowOver":true,"stopKept":false}')" null
 expect 'a newer start on a daemon gone afterwards decides nothing' "$(judge_newer_start_once accepted "$marked" "$ran_newer" '[{"pid":1}]' false)" null
 expect 'a newer start row the claim took holds' \
   "$(judge_newer_start_once accepted "$marked" "$ran_newer" '[{"pid":1}]' true '{"start":{"id":9,"write_mark":9},"startPending":false,"positionBefore":8}')" true
-expect 'a newer start row gone without running the claim fails' \
-  "$(judge_newer_start_once accepted "$marked" "$ran_newer" '[{"pid":1}]' true '{"start":{"id":12,"write_mark":12},"startPending":false,"positionBefore":8}')" false
+d_db[repair]=v36_judges
+outbox_position() { printf '%s\n' "$t_position"; }
+cli() { printf '%s\n' "$t_said"; return "$t_status"; }
+poll() { return "$t_poll"; }
+calibrate() { :; }
+stop_window() { printf '0\n'; }
+serving() { printf '%s\n' "$t_up"; }
+stop_row() { printf '%s\n' "$t_after"; }
+standins_for() { printf '%s\n' "$t_reg"; }
+open_holds_count() { printf '%s\n' "$t_holds"; }
+newer_start_of() { printf '%s\n' "$t_start"; }
+retried() {
+  t_status=0 t_said='legion-proof-proof-1-implementer starting' t_position=8 t_up=true t_holds=0
+  t_poll=$1 t_after=$2 t_reg=$3 t_start=$4
+  [ -z "${5:-}" ] || t_up=$5
+  retry_once repair t "$marked" | jq -c .judge
+}
+expect 'an accepted retry that never ran, its start row gone and the claim still retired with its mark, fails' \
+  "$(retried 1 "$marked" '[]' null)" false
+expect 'an accepted retry whose start row still waits after the window, with no worker, fails' \
+  "$(retried 1 "$quiet" '[]' '{"id":9,"write_mark":9,"attempts":0,"leased":false}')" false
+expect 'an accepted retry that never ran while the fence still keeps the claim fails' \
+  "$(retried 1 "$(jq -c '.generation = 1' <<<"$fenced")" '[]' null)" false
+expect 'an accepted retry that never ran with the stop lifted decides nothing' "$(retried 1 "$quiet" '[]' null)" null
+expect 'an accepted retry that never ran on a daemon gone afterwards decides nothing' "$(retried 1 "$marked" '[]' null false)" null
+expect 'an accepted retry that ran the claim once through the new start row holds' "$(retried 0 "$ran_newer" '[{"pid":1}]' null)" true
 expect 'a newer start row still queued decides nothing' \
   "$(judge_newer_start_once accepted "$marked" "$ran_newer" '[{"pid":1}]' true '{"start":{"id":9,"write_mark":9},"startPending":true,"positionBefore":8}')" null
 expect 'a start row whose write mark is not above the stop'"'"'s is no newer start' \
