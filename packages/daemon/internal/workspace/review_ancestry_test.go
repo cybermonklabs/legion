@@ -2,11 +2,13 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
@@ -623,6 +626,182 @@ func TestReviewPreparationBatchesCommitReadsAcrossDates(t *testing.T) {
 			t.Logf("preparation verified %d objects in %d cat-file body reads (%d Git commands, %d fetches)", store.readObjects, reads, len(run.argv), fetches)
 			if reads == 0 || reads > branches/4 {
 				t.Fatalf("preparation used %d cat-file body reads for %d side branches, want 1 to %d", reads, branches, branches/4)
+			}
+		})
+	}
+}
+
+type reviewKilledGit struct {
+	reviewCommandLog
+	kills int
+}
+
+type reviewCutAnswers struct {
+	io.Writer
+	left int
+	kill context.CancelFunc
+}
+
+func (w *reviewCutAnswers) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		w.kill()
+		return 0, errors.New("the test killed Git here")
+	}
+	return w.Writer.Write(p)
+}
+
+func (r *reviewKilledGit) Run(ctx context.Context, command Command) (Result, error) {
+	if command.stdout != nil && r.kills > 0 {
+		r.kills--
+		var kill context.CancelFunc
+		ctx, kill = context.WithCancel(ctx)
+		defer kill()
+		command.stdout = &reviewCutAnswers{command.stdout, 5000, kill}
+	}
+	return r.reviewCommandLog.Run(ctx, command)
+}
+
+func TestReviewPreparationReadsLongBranchesInFewGitCommands(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const length, most = 400, 20
+	var stream strings.Builder
+	reviewImportCommit(&stream, "refs/heads/fork", 1, "", 0, "fork")
+	from := ":1"
+	for i := range length {
+		reviewImportCommit(&stream, "refs/heads/base", 0, from, 2*i+1, "base")
+		reviewImportCommit(&stream, "refs/heads/review", 0, from, 2*i+2, "head")
+		from = ""
+	}
+	argv := []string{"git", "-c", "fastimport.unpackLimit=" + strconv.Itoa(4*length), "fast-import", "--quiet"}
+	setUp := NewRunnerIn(procgroup.NoReaper, f.fixture.Env, CloneTimeout, map[string]string{"git": f.git})
+	result, err := setUp.Run(t.Context(), Command{Argv: argv, Dir: f.ws.Clone, Stdin: stream.String(), Timeout: CloneTimeout})
+	if _, err := checkedResult(argv, result, err); err != nil {
+		t.Fatal(err)
+	}
+	ids := strings.Fields(f.fixture.Run(f.ws.Clone, f.git, "rev-parse", "fork", "base", "review", "review~200"))
+	fork, base, head, midway := ids[0], ids[1], ids[2], ids[3]
+	f.checkout(head)
+	whole := filepath.Join(f.root, "whole.git")
+	f.fixture.Run(f.root, f.git, "clone", "--quiet", "--bare", "--no-local", f.ws.Clone, whole)
+	for _, tc := range []struct {
+		name    string
+		kills   int
+		missing bool
+	}{
+		{"every_commit_held", 0, false},
+		{"git_killed_midway", 3, false},
+		{"a_commit_missing_midway", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.missing {
+				if err := os.Remove(f.loose(midway)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := &reviewKilledGit{reviewCommandLog{Runner: setUp}, tc.kills}
+			store, err := openReviewObjectStore(t.Context(), run, f.ws.Dir, reviewSHA1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(store.close)
+			origin := ReviewOrigin{URL: whole, credential: func() (remote, error) { return remote{}, nil }}
+			if err := store.prepare(t.Context(), base, head, origin); err != nil {
+				t.Fatal(err)
+			}
+			fetched := slices.ContainsFunc(run.argv, func(argv []string) bool { return slices.Contains(argv, "fetch") })
+			t.Logf("preparation verified %d commits with %d Git commands", store.readObjects, len(run.argv))
+			if run.kills != 0 || fetched != tc.missing || store.readObjects != 2*length+1 {
+				t.Errorf("preparation left %d kills, fetched = %t and verified %d commits, want 0, %t and %d", run.kills, fetched, store.readObjects, tc.missing, 2*length+1)
+			}
+			if len(run.argv) > most {
+				t.Errorf("preparation of two branches of %d commits ran %d Git commands, want at most %d", length, len(run.argv), most)
+			}
+			if got, err := store.mergeBase(t.Context(), base, head); err != nil || got != fork {
+				t.Errorf("merge base = %q, %v; want %s", got, err, fork)
+			}
+		})
+	}
+}
+
+func TestReviewReadOfACommitRemovedAfterItsSizeWasReadDoesNotWait(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t).at(1)
+	id := f.commit("root", map[string]string{"notes.txt": "root\n"})
+	f.checkout(id)
+	store, err := openReviewRead(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, reviewSHA1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.close)
+	store.running = make(map[string]*reviewGitProcess)
+	defer store.endGit()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	sizes, err := store.sizes(ctx, "commit", []string{id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.loose(id)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.readChunk(ctx, "commit", []string{id}, sizes, sizes[0])
+	var unreadable *reviewObjectError
+	if !errors.As(err, &unreadable) {
+		t.Errorf("read of a commit removed after its size was read = %v, want the commit named as unreadable", err)
+	}
+}
+
+type reviewEndlessGit struct{ Runner }
+
+func (reviewEndlessGit) Run(ctx context.Context, _ Command) (Result, error) {
+	<-ctx.Done()
+	return Result{}, ctx.Err()
+}
+
+func TestReviewStopsAGitThatDoesNotEndWithItsInput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	store := &reviewObjectStore{run: reviewEndlessGit{}}
+	git, err := store.startGit(ctx, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git.end()
+	if err := ctx.Err(); err != nil {
+		t.Errorf("Git ended only with the search's own context: %v", err)
+	}
+}
+
+type reviewScriptedGit struct {
+	Runner
+	answer string
+}
+
+func (r reviewScriptedGit) Run(_ context.Context, command Command) (Result, error) {
+	_, err := io.WriteString(command.stdout, r.answer)
+	return Result{}, err
+}
+
+func TestReviewRefusesABrokenAnswerAndIsDoneWithItsQuestions(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, answer string }{
+		{"git_ended", ""},
+		{"body_without_its_newline", "id commit 3\nabcX"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &reviewObjectStore{run: reviewScriptedGit{answer: tc.answer}}
+			git, err := store.startGit(t.Context(), "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			questions := []string{"id"}
+			answer, err := git.ask("commit", questions, []int64{3}, 0, CommandTimeout)
+			questions[0] = "the walk's next commit"
+			git.end()
+			if err == nil {
+				t.Errorf("the reader took the answer %q", answer)
 			}
 		})
 	}
