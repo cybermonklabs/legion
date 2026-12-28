@@ -66,7 +66,11 @@ have=$(df -B1 --output=avail "$volumes" | tail -n 1 | tr -d ' ')
 [[ $have =~ ^[0-9]+$ ]] || fail "df gives no free space of $volumes: $have"
 [ "$have" -ge "$volume_bytes" ] || void "the run's volumes need $volume_bytes bytes free in $volumes, and it has $have"
 note "the kind node's local-path volumes go to $volumes, which has $have bytes free"
-kind_sandbox_install_kind "$work"
+if [ -n "${LEGION_E2E_KIND:-}" ]; then
+  command -v "$kind_bin" >/dev/null || fail "LEGION_E2E_KIND names $kind_bin, which is not on PATH"
+else
+  kind_sandbox_install_kind "$work"
+fi
 kind_sandbox_create "round-read-$$" "$work" "$volumes"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
