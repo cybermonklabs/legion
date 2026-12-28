@@ -65,6 +65,14 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 	}
 	taken := takenRoles(ctx, cfg)
+	if len(taken) != 0 {
+		mail, err := listFormMail(ctx, cfg.client)
+		if err != nil && ctx.Err() == nil {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not list the per-session forms that hold a message, so its takeover passes read each form",
+				slog.String("error", err.Error()))
+		}
+		cfg.formMail = mail
+	}
 	roleNames := make([]string, 0, len(walk.lanes)+len(taken))
 	for role := range walk.lanes {
 		roleNames = append(roleNames, role)
@@ -488,7 +496,7 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		wakes = wakes || laneWakes
 	}
 	if wakes {
-		publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
+		cfg.wakeStore.publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
 	}
 }
 

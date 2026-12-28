@@ -230,7 +230,7 @@ served() {
   check_runtime "$1"
 }
 check_runtime() {
-  local name=$1 container
+  local name=$1 container answer
   container=$(compose ps -q dispatch) || {
     failed "runtime-$name" "docker compose could not name Dispatch's container"
     return 0
@@ -241,6 +241,10 @@ check_runtime() {
       "$evidence/resources-$name.json" >/dev/null; then
     failed "runtime-$name" "Docker did not apply 2 CPUs and 2147483648 memory bytes"
   fi
+  answer=$(docker exec "$container" /bin/true 2>&1) || {
+    failed "runtime-$name" "Docker cannot run a command in Dispatch's container: ${answer%$'\r'}"
+    return 0
+  }
   if ! docker exec "$container" cat /proc/1/environ |
     EXPECTED_DSN=$database_url EXPECTED_APPLICATION_NAME=$application_name LOOPBACK_DSN_HELPER=$root/scripts/e2e/lib/loopback-dsn.py python3 -B -c '
 import os, runpy, sys
@@ -261,16 +265,19 @@ sys.exit(0 if matches and marker_matches else 1)
     failed "runtime-$name" "Dispatch did not receive the original dollar-bearing DATABASE_URL"
   fi
 }
-process_token_file() {
-  docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'"
+check_token_file() {
+  local name=$1 want=$2 record=$evidence/process-env-$1.txt
+  if ! docker exec "$(compose ps -q dispatch)" sh -c "tr '\\0' '\\n' </proc/1/environ | grep '^NATS_SERVICE_TOKEN_FILE=' || echo 'no NATS_SERVICE_TOKEN_FILE'" >"$record" 2>&1; then
+    failed "$name-process" "the token-file setting of Dispatch's process could not be read: $(tr -d '\r' <"$record")"
+  elif [ "$(<"$record")" != "$want" ]; then
+    failed "$name-process" "Dispatch's process reads $(<"$record")"
+  fi
 }
 
 before=$(dispatch_connections)
 dispatch_up admitted "$token_dir"
 served admitted
-process_token_file >"$evidence/process-env-admitted.txt" 2>&1
-[ "$(<"$evidence/process-env-admitted.txt")" = NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token ] ||
-  failed admitted-process "Dispatch's process reads $(<"$evidence/process-env-admitted.txt")"
+check_token_file admitted NATS_SERVICE_TOKEN_FILE=/run/dispatch-nats/token
 if wait_for 120 nats_is true; then
   cp "$work/healthz" "$evidence/healthz-admitted.json"
   after=$(dispatch_connections)
@@ -290,9 +297,7 @@ dispatch_down admitted
 refused_before=$(refusal_lines)
 dispatch_up refused ""
 served refused
-process_token_file >"$evidence/process-env-refused.txt" 2>&1
-[ "$(<"$evidence/process-env-refused.txt")" = 'no NATS_SERVICE_TOKEN_FILE' ] ||
-  failed refused-process "Dispatch's process reads $(<"$evidence/process-env-refused.txt")"
+check_token_file refused 'no NATS_SERVICE_TOKEN_FILE'
 refused_seen() {
   [ "$(refusal_lines)" -gt "$refused_before" ] &&
     compose logs --no-color dispatch 2>/dev/null | grep -qi 'authorization violation'
