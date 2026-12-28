@@ -87,7 +87,8 @@ with_tools_test(
         # and its grace boundary, stall-notice-envoy-interest-before-grace). One target holds them so
         # that the size ratchet takes no new exception: on 16 cores they took 58, 34, 37, 18 and 3 s.
         # Each leg writes its report to its own directory of the undeclared outputs.
-        "set -euo pipefail; out=$$TEST_UNDECLARED_OUTPUTS_DIR; n=0; for id in stall-notice-envoy/quint stall-notice-envoy-interest stall-notice-envoy-interest-stop stall-notice-envoy-interest-before stall-notice-envoy-interest-before-grace; do n=$$((n + 1)); mkdir -p \"$$out/leg$$n\"; TEST_UNDECLARED_OUTPUTS_DIR=\"$$out/leg$$n\" bash tests/models/matrix-leg.sh run \"$$1\" \"$$id\"; done",
+        # Bazel splits each args value as a Bourne shell would, so the script is one single-quoted word.
+        "'set -euo pipefail; out=$$TEST_UNDECLARED_OUTPUTS_DIR; n=0; for id in stall-notice-envoy/quint stall-notice-envoy-interest stall-notice-envoy-interest-stop stall-notice-envoy-interest-before stall-notice-envoy-interest-before-grace; do n=$$((n + 1)); echo \"formal model leg $$n: $$id\"; mkdir -p \"$$out/leg$$n\"; TEST_UNDECLARED_OUTPUTS_DIR=\"$$out/leg$$n\" bash tests/models/matrix-leg.sh run \"$$1\" \"$$id\"; done'",
         "_",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
     ],
