@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import * as nodeModule from "node:module";
 import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@playwright/test";
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
@@ -215,7 +214,6 @@ export async function prepareBrowserStacks(config: FullConfig): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
-  if (nodeModule.getCompileCacheDir?.() !== undefined) nodeModule.flushCompileCache();
   console.error(`startup phase ${Date.now() / 1000} Playwright loaded its config`);
   buildChromiumNetlinkLibrary();
   console.error(`startup phase ${Date.now() / 1000} Chromium network shim ready`);
