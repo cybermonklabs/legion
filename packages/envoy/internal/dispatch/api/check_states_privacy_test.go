@@ -46,8 +46,8 @@ func TestACheckStateNamesNoHiddenResult(t *testing.T) {
 
 			both := map[string]decidedState{}
 			for number, of := range map[int]struct{ head, reviewedOn string }{70: {eachHeadH1, hidden}, 72: {eachHeadH4, rig.issue}} {
-				by, stored := states.settle(t, number, of.head, of.reviewedOn)
-				both[of.head] = by
+				both[of.head] = states.pass(t, number, of.head, of.reviewedOn)
+				stored := states.settle(t, of.head)
 				if saysResultSources(stored) {
 					t.Errorf("with nothing hidden the stored event says where its results were recorded: %s", stored)
 				}
@@ -60,6 +60,8 @@ func TestACheckStateNamesNoHiddenResult(t *testing.T) {
 				}
 			}
 
+			later := states.pass(t, 71, eachHeadH3, hidden)
+			both[eachHeadH3] = later
 			seedMember(t, rig.database, rig.served.deps, limited, "restricted", ciJobProject)
 			if hides.private {
 				accessWrite(t, rig.database, "make the other project private", func(tx pgx.Tx) error {
@@ -80,9 +82,7 @@ func TestACheckStateNamesNoHiddenResult(t *testing.T) {
 				live[login] = dialEvents(t, server, rig.database, asUser(login))
 				subscribeEvents(t, live[login], "events", nil)
 			}
-			later, stored := states.settle(t, 71, eachHeadH3, hidden)
-			both[eachHeadH3] = later
-			if !saysResultSources(stored) {
+			if stored := states.settle(t, eachHeadH3); !saysResultSources(stored) {
 				t.Errorf("the stored event does not say where its results were recorded: %s", stored)
 			}
 			last := rig.fileIssue(t, "End of the states")
@@ -125,20 +125,25 @@ type decidedState struct {
 
 type checkStateReads struct{ rig *checkStatesRig }
 
-func (r checkStateReads) settle(t *testing.T, number int, head, reviewedOn string) (decidedState, json.RawMessage) {
+// pass records both passes of k1 at a new head and leaves its state to settle.
+func (r checkStateReads) pass(t *testing.T, number int, head, reviewedOn string) decidedState {
 	t.Helper()
 	writeHead(t, r.rig.database, ciJobRepository, number, head, "open", r.rig.issue)
 	settleOwed(t, r.rig)
-	by := decidedState{
+	return decidedState{
 		tested:   eachHeadResult(t, r.rig.handler, r.rig.issue, "k1", "tester", "pass", head),
 		reviewed: eachHeadResult(t, r.rig.handler, reviewedOn, "k1", "reviewer", "pass", head),
 		visible:  reviewedOn == r.rig.issue,
 	}
+}
+
+func (r checkStateReads) settle(t *testing.T, head string) json.RawMessage {
+	t.Helper()
 	settled := eventsOfCheck(settleOwed(t, r.rig), "k1", head)
 	if len(settled) != 1 || settled[0].state() != model.PassStandsYes {
 		t.Fatalf("the passes of k1 at %s settle as %v, want one yes", head, eventLines(settled))
 	}
-	return by, settled[0].Raw
+	return settled[0].Raw
 }
 
 func (r checkStateReads) first(t *testing.T, login string) map[string]json.RawMessage {

@@ -249,11 +249,12 @@ func (s *referencesAccessSeeder) seedAccess() {
 	})
 	s.readers(true)
 	s.write("session of P", true, func() {
-		s.exec("place the session in P", `insert into session_projects (session_id, project_key) values ($1, $2)`, referencesAccessSession, referencesAccessPrivate)
-		s.exec("tie the session to the first reader", `insert into session_owners (session_id, login) values ($1, $2)`, referencesAccessSession, ReferencesAccessFirstReader)
+		s.exec("place the first reader's session in P", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`,
+			referencesAccessSession, referencesAccessPrivate, ReferencesAccessFirstReader)
 	})
-	s.write("session pairs filled", false, func() {
-		s.exec("mark the session pairs filled", `insert into session_projects_filled default values`)
+	s.write("sessions filled", false, func() {
+		s.exec("end the fill of the stored sessions", `insert into key_fills (table_name, done_at) values ('agent_sessions', now())
+			on conflict (table_name) do update set done_at = excluded.done_at`)
 	})
 
 	s.issue("P1", true, referencesAccessPrivate, "The parent of X", "", "")

@@ -20,10 +20,9 @@ func hideProject(t *testing.T, database *store.Store, deps Deps, project string)
 	seedMember(t, database, deps, "alice", "full", "")
 	seedMember(t, database, deps, "bob", "full", "")
 	seedExec(t, database, "make "+project+" private to alice", `update projects set owner = 'alice', visibility = 'private' where key = $1`, project)
-	seedExec(t, database, "place the session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`,
-		hiddenNodeSession, project)
-	seedExec(t, database, "tie the session to alice alone", `insert into session_owners (session_id, login) values ($1, 'alice')`, hiddenNodeSession)
-	seedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	seedExec(t, database, "place alice's session in "+project,
+		`insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, 'alice')`, hiddenNodeSession, project)
+	endSessionFill(t, database)
 }
 
 func requireAnsweredAsNobodys(t *testing.T, what string, hidden, nobody *httptest.ResponseRecorder, held *strings.Replacer) {
