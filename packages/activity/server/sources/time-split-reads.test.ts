@@ -1,0 +1,1629 @@
+import { expect, test } from "bun:test";
+import { errorKind, type Span, splitSession } from "../model/time-split";
+import { createReader } from "./store";
+import {
+  admissionWaiting,
+  askSpans,
+  callFromRow,
+  type IntervalRow,
+  intervalsFromRow,
+  issueStates,
+  literal,
+  type MessageRow,
+  messageFromRow,
+  newestSets,
+  type PullRequestSpanRow,
+  pullRequestFacts,
+  sessionCalls,
+  type ToolCallRow,
+  timeSplitSql,
+  toolCallFromRow,
+  workerLifecycle,
+} from "./time-split-reads";
+
+// The two R6 versions of the contract, written here rather than taken from the module under test.
+const prior = "r6-2026-12-22.2";
+const next = "r6-2026-12-28.1";
+const sessionA = "01900000-0000-7000-8000-00000000000a";
+const sessionQ = "it's";
+const keys = [
+  { host: "legion-exa", sessionId: sessionA },
+  { host: "legion-exa", sessionId: sessionQ },
+];
+const T = Date.UTC(2026, 11, 26, 19);
+const window = { from: T, to: Date.UTC(2026, 11, 27, 1) };
+const sec = (s: number) => T + s * 1000;
+const H = 3_600_000;
+const D = 24 * H;
+const MAX = Number.MAX_SAFE_INTEGER;
+
+/** The store, when this run can reach it. The stand-in runs need it; without it they are skipped. */
+const store =
+  process.env.TRANSCRIPT_STORE_URL && process.env.TRANSCRIPT_STORE_TOKEN_FILE
+    ? createReader(process.env)
+    : undefined;
+const storeTest = test.skipIf(store === undefined);
+
+// The store reader sends a statement as a form field, which turns a raw newline into CRLF: a
+// literal writes newline, return and tab as escapes, which ClickHouse reads back.
+const quote = (v: string) =>
+  `'${v
+    .replaceAll("\\", "\\\\")
+    .replaceAll("'", "\\'")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\r", "\\r")
+    .replaceAll("\t", "\\t")}'`;
+const ts = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
+const inline = (type: string, rows: readonly string[]) =>
+  `values(${quote(type)}, ${rows.join(", ")})`;
+
+/** Inline rows, or for a view, inline rows behind the view's own use of its named arguments. */
+type Relation = string | ((args: Readonly<Record<string, string>>) => string);
+
+function namedArguments(text: string) {
+  const args: Record<string, string> = {};
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    const c = text.charAt(i);
+    if (c === "(" || c === "[") depth++;
+    if (c === ")" || c === "]") depth--;
+    if ((c === "," && depth === 0) || i === text.length) {
+      const [name = "", ...value] = text.slice(start, i).split("=");
+      args[name.trim()] = value.join("=").trim();
+      start = i + 1;
+    }
+  }
+  return args;
+}
+
+/**
+ * Runs a statement through the store with each named relation replaced by inline rows, as
+ * `sql-controls.ts` does: FINAL dropped, PREWHERE as WHERE, and a view's arguments passed to its
+ * stand-in. Every read of a relation is replaced, and every PREWHERE, with the lines of `AND` that
+ * continue it, joins the WHERE that follows it. The rows that come back test the statement's own
+ * filters; it reads no table.
+ */
+async function runOn(sql: string, relations: Readonly<Record<string, Relation>>) {
+  if (store === undefined) throw new Error("the stand-in runs need the store");
+  let local = sql;
+  for (const [name, rows] of Object.entries(relations)) {
+    const from = `FROM ${name}`;
+    let start = local.indexOf(from);
+    if (start < 0) throw new Error(`the statement reads no ${name}`);
+    while (start >= 0) {
+      let end = start + from.length;
+      let args: Record<string, string> = {};
+      if (local.startsWith(" FINAL", end)) end += " FINAL".length;
+      else if (local[end] === "(") {
+        const open = end;
+        let depth = 0;
+        do {
+          if (local[end] === "(") depth++;
+          if (local[end] === ")") depth--;
+          end++;
+        } while (depth > 0 && end < local.length);
+        args = namedArguments(local.slice(open + 1, end - 1));
+      }
+      const stand = `FROM ${typeof rows === "string" ? rows : rows(args)}`;
+      local = `${local.slice(0, start)}${stand}${local.slice(end)}`;
+      start = local.indexOf(from, start + stand.length);
+    }
+  }
+  local = local
+    .replace(/(\s)PREWHERE (.*(?:\n\s*AND .*)*)\n(\s*)WHERE /g, "$1WHERE ($2)\n$3AND ")
+    .replace(/(\s)PREWHERE /g, "$1WHERE ");
+  const out: Record<string, unknown>[] = [];
+  const decode = (raw: unknown) => raw as Record<string, unknown>;
+  for await (const row of store(local, {}, decode, AbortSignal.timeout(25_000))) out.push(row);
+  return out;
+}
+
+const by =
+  (...fields: string[]) =>
+  (a: Record<string, unknown>, b: Record<string, unknown>) => {
+    for (const f of fields) {
+      const [x, y] = [String(a[f]), String(b[f])];
+      if (x !== y) return x < y ? -1 : 1;
+    }
+    return 0;
+  };
+
+test("a literal escapes quotes, backslashes, and newline, return and tab", () => {
+  expect(literal("it's \\ fine")).toBe("'it\\'s \\\\ fine'");
+  expect(literal("a\nb\r\tc")).toBe("'a\\nb\\r\\tc'");
+});
+
+test("no statement renames a column to its own name through toString", () => {
+  const statements = [
+    timeSplitSql.intervals(keys, window, true),
+    timeSplitSql.spans(keys),
+    timeSplitSql.marks(keys),
+    timeSplitSql.edges(keys),
+    timeSplitSql.lastMessages(keys),
+    timeSplitSql.calls(keys),
+    timeSplitSql.jobs(keys, window),
+    timeSplitSql.callClasses(keys, ["call-1"], window),
+    timeSplitSql.toolCalls(keys, window),
+    timeSplitSql.workerEvents(keys, window),
+    timeSplitSql.stateChanges(["EXA-6542"], window),
+    timeSplitSql.admission("EXA", window),
+    timeSplitSql.pullRequestSpans("acme/exp-a", [62], window),
+    timeSplitSql.ciRuns("acme/exp-a", [62], window),
+    timeSplitSql.lostIntervals(["EXA-6542", "EXA-6585"]),
+    timeSplitSql.askOpenings(keys, window),
+    timeSplitSql.askCloses(["EXA-5513"]),
+  ];
+  for (const sql of statements)
+    for (const match of sql.matchAll(/toString\((\w+)\) AS (\w+)/g))
+      expect(match[2]).not.toBe(match[1]);
+});
+
+// The live table's types (system.columns), and the facts column of the migration in
+// theorem-labs/agent-infra#23486.
+const setColumns =
+  "host LowCardinality(String), session_id String, classifier LowCardinality(String), " +
+  "outcome LowCardinality(String), version UInt64, intervals Array(Tuple(state LowCardinality(String), " +
+  "started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC'), clock LowCardinality(String), counted UInt8, " +
+  "wait_kind LowCardinality(String), wait_targets Array(Tuple(kind LowCardinality(String), target String, call_id String))))";
+const factColumn =
+  ", facts Array(Tuple(kind LowCardinality(String), class LowCardinality(String), " +
+  "started_at DateTime64(3, 'UTC'), ended_at DateTime64(3, 'UTC')))";
+const iv = (
+  state: string,
+  a: number,
+  b: number,
+  clock: string,
+  counted: number,
+  kind = "",
+  targets = "[]"
+) =>
+  `(${quote(state)}, ${ts(sec(a))}, ${ts(sec(b))}, ${quote(clock)}, ${counted}, ${quote(kind)}, ${targets})`;
+const fact = (kind: string, cls: string, a: number, b: number) =>
+  `(${quote(kind)}, ${quote(cls)}, ${ts(sec(a))}, ${ts(sec(b))})`;
+const setRowSql = (
+  host: string,
+  session: string,
+  classifier: string,
+  outcome: string,
+  version: number,
+  intervals: string[],
+  facts?: string[]
+) =>
+  `(${quote(host)}, ${quote(session)}, ${quote(classifier)}, ${quote(outcome)}, ${version}, [${intervals.join(", ")}]${
+    facts === undefined ? "" : `, [${facts.join(", ")}]`
+  })`;
+
+storeTest(
+  "the interval read: each session's newest ok set, its counted whole intervals in the window, and the facts of those intervals or of no whole interval",
+  async () => {
+    const sets = inline(`${setColumns}${factColumn}`, [
+      setRowSql(
+        "legion-exa",
+        sessionA,
+        prior,
+        "ok",
+        1,
+        [iv("message_wait", 0, 10, "whole", 1)],
+        []
+      ),
+      setRowSql(
+        "legion-exa",
+        sessionA,
+        next,
+        "ok",
+        2,
+        [
+          iv("model", 0, 10, "whole", 1),
+          iv("message_wait", 10, 20, "whole", 1, "command", "[('command', 'bg_1', 'c1')]"),
+          iv("model", 20, 30, "whole", 0),
+          iv("model", 30, 40, "capped", 1),
+          iv("model", 40, 50, "whole", 1),
+          iv("model", 50, 50, "whole", 1),
+          iv("model", 25_000, 25_010, "whole", 1),
+        ],
+        [
+          fact("model_request_failed", "rate_limit", 0, 10),
+          fact("model_request_failed", "quota", 20, 30),
+          fact("model_request_failed", "connection", 30, 40),
+          fact("after_failed_request", "rate_limit", 41, 49),
+          fact("model_request_failed", "other", -100, -90),
+        ]
+      ),
+      setRowSql("legion-exa", sessionA, next, "error", 3, [], []),
+      setRowSql("legion-exa", sessionQ, prior, "ok", 1, [iv("stalled", 100, 160, "whole", 1)], []),
+      setRowSql("legion-exa", sessionQ, next, "error", 2, [iv("model", 100, 160, "whole", 1)], []),
+      setRowSql("other-host", sessionA, prior, "ok", 9, [iv("model", 0, 10, "whole", 1)], []),
+    ]);
+    const rows = await runOn(timeSplitSql.intervals(keys, window, true), {
+      "events.session_state_sets": sets,
+    });
+    expect(rows.sort(by("session_id"))).toEqual([
+      {
+        host: "legion-exa",
+        session_id: sessionA,
+        set_version: 2,
+        classifier_version: next,
+        classified_from: sec(0),
+        classified_to: sec(25_010),
+        in_window: [
+          ["model", sec(0), sec(10), "", []],
+          ["message_wait", sec(10), sec(20), "command", [["command", "bg_1", "c1"]]],
+          ["model", sec(40), sec(50), "", []],
+        ],
+        // Decision 3: the fact on the uncounted whole interval [20,30) goes with that interval.
+        set_facts: [
+          ["model_request_failed", "rate_limit", sec(0), sec(10), 1],
+          ["model_request_failed", "connection", sec(30), sec(40), 0],
+          ["after_failed_request", "rate_limit", sec(41), sec(49), 0],
+        ],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        set_version: 1,
+        classifier_version: prior,
+        classified_from: sec(100),
+        classified_to: sec(160),
+        in_window: [["stalled", sec(100), sec(160), "", []]],
+        set_facts: [],
+      },
+    ]);
+    // The facts that no whole interval has reach the module unmatched.
+    expect(intervalsFromRow(rows[0] as IntervalRow).facts).toEqual([
+      {
+        kind: "model_request_failed",
+        class: "rate_limit",
+        from: sec(0),
+        to: sec(10),
+        matched: true,
+      },
+      {
+        kind: "model_request_failed",
+        class: "connection",
+        from: sec(30),
+        to: sec(40),
+        matched: false,
+      },
+      {
+        kind: "after_failed_request",
+        class: "rate_limit",
+        from: sec(41),
+        to: sec(49),
+        matched: false,
+      },
+    ]);
+  },
+  30_000
+);
+
+storeTest(
+  "a fact has one interval on each clock (whole, 600s, 120s): it reads once, matched by its whole copy, and goes with an uncounted whole copy",
+  async () => {
+    const sets = inline(`${setColumns}${factColumn}`, [
+      setRowSql(
+        "legion-exa",
+        sessionA,
+        next,
+        "ok",
+        1,
+        [
+          // Counted on every clock, with two facts.
+          iv("model", 0, 10, "whole", 1),
+          iv("model", 0, 10, "600s", 1),
+          iv("model", 0, 10, "120s", 1),
+          // Counted on 600s and 120s, not on whole.
+          iv("model", 10, 20, "whole", 0),
+          iv("model", 10, 20, "600s", 1),
+          iv("model", 10, 20, "120s", 1),
+        ],
+        [
+          fact("model_request_failed", "rate_limit", 0, 10),
+          fact("after_failed_request", "quota", 0, 10),
+          fact("model_request_failed", "quota", 10, 20),
+        ]
+      ),
+    ]);
+    const rows = await runOn(timeSplitSql.intervals(keys, window, true), {
+      "events.session_state_sets": sets,
+    });
+    expect(rows.map((r) => [r.in_window, r.set_facts])).toEqual([
+      [
+        [["model", sec(0), sec(10), "", []]],
+        [
+          ["model_request_failed", "rate_limit", sec(0), sec(10), 1],
+          ["after_failed_request", "quota", sec(0), sec(10), 1],
+        ],
+      ],
+    ]);
+  },
+  30_000
+);
+
+/** The module's split of one interval row, with no other records. */
+function splitOf(row: IntervalRow, span: Span) {
+  return splitSession(
+    {
+      kind: "other",
+      repository: "acme/exp-a",
+      span,
+      set: intervalsFromRow(row),
+      messages: [],
+      lastMessage: null,
+      callClasses: new Map(),
+      jobs: [],
+      envoyCalls: [],
+      cutCalls: [],
+      declaredWaits: [],
+      pullRequests: new Map(),
+      legion: null,
+      lostIntervals: [],
+      asks: [],
+      toolCalls: [],
+    },
+    window
+  );
+}
+
+// The capture lead's decision 3 (envoy fa8174fe, 28 December): a fact is matched against every
+// whole interval of its set, counted or not, and an uncounted interval is dropped with its facts.
+// Only a fact that no whole interval has reads unmatched: that breaks the contract.
+storeTest(
+  "decision 3: a fact on an uncounted whole interval goes with it, neither unmatched nor unknown; a fact on no whole interval is unmatched and unknown",
+  async () => {
+    const sets = inline(`${setColumns}${factColumn}`, [
+      setRowSql(
+        "legion-exa",
+        sessionA,
+        next,
+        "ok",
+        1,
+        [
+          iv("model", 0, 10, "whole", 1),
+          iv("model", 10, 20, "whole", 0),
+          iv("message_wait", 20, 30, "whole", 1),
+        ],
+        [
+          fact("model_request_failed", "rate_limit", 0, 10),
+          fact("model_request_failed", "quota", 10, 20),
+        ]
+      ),
+      setRowSql(
+        "legion-exa",
+        sessionQ,
+        next,
+        "ok",
+        1,
+        [
+          iv("model", 100, 110, "whole", 1),
+          iv("model", 110, 120, "600s", 1),
+          iv("model", 120, 130, "whole", 1),
+        ],
+        [fact("model_request_failed", "connection", 110, 120)]
+      ),
+    ]);
+    const rows = (
+      await runOn(timeSplitSql.intervals(keys, window, true), {
+        "events.session_state_sets": sets,
+      })
+    ).sort(by("session_id")) as IntervalRow[];
+    expect(rows.map((r) => [r.session_id, r.set_facts])).toEqual([
+      [sessionA, [["model_request_failed", "rate_limit", sec(0), sec(10), 1]]],
+      [sessionQ, [["model_request_failed", "connection", sec(110), sec(120), 0]]],
+    ]);
+    const [rowA, rowQ] = rows;
+    if (rowA === undefined || rowQ === undefined) throw new Error("the read gave no row");
+    // The fact on the uncounted interval is not placed: its seconds are a residual gap.
+    const dropped = splitOf(rowA, { from: sec(0), to: sec(30) });
+    expect(dropped.slices.map((s) => [s.member, s.startMs, s.endMs])).toEqual([
+      ["failed_model_request", sec(0), sec(10)],
+      ["residual_gap", sec(10), sec(20)],
+      ["cause_unknown", sec(20), sec(30)],
+    ]);
+    expect(dropped.values.failed_model_request).toBe(10_000);
+    expect(dropped.values.unknown).toBe(0);
+    expect(dropped.unknownMembers).toEqual([]);
+    // The fact on no whole interval: its span and its part are unknown, with the reason.
+    const unmatched = splitOf(rowQ, { from: sec(100), to: sec(130) });
+    expect(unmatched.slices.map((s) => [s.member, s.startMs, s.endMs])).toEqual([
+      ["model_work", sec(100), sec(110)],
+      ["unknown", sec(110), sec(120)],
+      ["model_work", sec(120), sec(130)],
+    ]);
+    expect(unmatched.values.failed_model_request).toBeNull();
+    const reason = unmatched.unknownMembers.find((u) => u.member === "failed_model_request");
+    expect(reason?.reason).toContain("model_request_failed");
+    expect(reason?.reason).toContain("no whole interval");
+  },
+  30_000
+);
+
+storeTest(
+  "the interval read without facts runs on a store that has no facts column",
+  async () => {
+    const sets = inline(setColumns, [
+      setRowSql("legion-exa", sessionA, prior, "ok", 1, [iv("model", 0, 10, "whole", 1)]),
+    ]);
+    const rows = await runOn(timeSplitSql.intervals(keys, window), {
+      "events.session_state_sets": sets,
+    });
+    expect(rows).toEqual([
+      {
+        host: "legion-exa",
+        session_id: sessionA,
+        set_version: 1,
+        classifier_version: prior,
+        classified_from: sec(0),
+        classified_to: sec(10),
+        in_window: [["model", sec(0), sec(10), "", []]],
+      },
+    ]);
+  },
+  30_000
+);
+
+storeTest(
+  "the ask reads: the sessions' own ask.opened events in the span, and the named issues' person-wait spans",
+  async () => {
+    const opened = (
+      type: string,
+      kind: string,
+      actor: string,
+      id: string,
+      issue: string,
+      at: number
+    ) =>
+      `(${quote(type)}, ${quote(kind)}, ${quote(actor)}, ${quote(JSON.stringify({ id }))}, ${quote(issue)}, ${ts(at)})`;
+    const events = inline(
+      "type LowCardinality(String), actor_kind LowCardinality(String), actor_id String, payload String, " +
+        "issue_key String, issued_at DateTime64(3, 'UTC')",
+      [
+        opened("ask.opened", "session", sessionA, "ask-1", "EXA-5513", sec(60)),
+        opened("ask.opened", "session", sessionQ, "ask-2", "EXA-1", sec(120)),
+        opened("ask.opened", "person", sessionA, "ask-3", "EXA-5513", sec(70)),
+        opened("ask.answered", "session", sessionA, "ask-1", "EXA-5513", sec(80)),
+        opened("ask.opened", "session", "another-session", "ask-4", "EXA-5513", sec(90)),
+        opened("ask.opened", "session", sessionA, "ask-5", "EXA-5513", window.from - 1),
+        opened("ask.opened", "session", sessionA, "ask-6", "EXA-5513", window.to),
+      ]
+    );
+    const openings = await runOn(timeSplitSql.askOpenings(keys, window), {
+      "events.dispatch_events_public": events,
+    });
+    expect(openings.sort(by("ask_id"))).toEqual([
+      { session_id: sessionA, ask_id: "ask-1", issue_key: "EXA-5513", at_ms: sec(60) },
+      { session_id: sessionQ, ask_id: "ask-2", issue_key: "EXA-1", at_ms: sec(120) },
+    ]);
+    const waits = inline(
+      "ask_id String, issue_key String, from_at DateTime64(3, 'UTC'), to_at Nullable(DateTime64(3, 'UTC'))",
+      [
+        `('ask-1', 'EXA-5513', ${ts(sec(60))}, ${ts(sec(600))})`,
+        `('ask-2', 'EXA-1', ${ts(sec(120))}, NULL)`,
+        `('ask-9', 'EXA-9', ${ts(sec(1))}, ${ts(sec(2))})`,
+      ]
+    );
+    const closes = await runOn(timeSplitSql.askCloses(["EXA-5513", "EXA-1"]), {
+      "events.person_waits_public": waits,
+    });
+    expect(closes.sort(by("ask_id"))).toEqual([
+      { ask_id: "ask-1", from_ms: sec(60), to_ms: sec(600) },
+      { ask_id: "ask-2", from_ms: sec(120), to_ms: null },
+    ]);
+  },
+  30_000
+);
+
+storeTest(
+  "the tool-call read: one span per call per UTC day, from the later of its start and the day's start, unclipped, by session key, through the view's own days and hosts",
+  async () => {
+    const row = (
+      host: string,
+      day: string,
+      session: string,
+      call: string,
+      seconds: number,
+      start: number
+    ) =>
+      `(${quote(host)}, ${quote(day)}, ${quote(session)}, ${quote(call)}, 'bash', ${seconds}, ${ts(start)})`;
+    const before = Date.UTC(2026, 11, 26, 23, 59, 30);
+    const days = inline(
+      "host LowCardinality(String), day Date, session_id String, call_id String, class LowCardinality(String), " +
+        "seconds Float64, started_at DateTime64(3, 'UTC')",
+      [
+        // A call across midnight: 30 s on the 26th, then 45 s on the 27th from midnight.
+        row("legion-exa", "2026-12-26", sessionA, "c-midnight", 30, before),
+        row("legion-exa", "2026-12-27", sessionA, "c-midnight", 45, before),
+        // Starts a minute before the window: read whole, not clipped.
+        row("legion-exa", "2026-12-26", sessionA, "c-early", 120, sec(-60)),
+        // 90.0006 s is 90,001 ms: rounded, not truncated.
+        row("legion-exa", "2026-12-26", sessionA, "c-round", 90.0006, Date.UTC(2026, 11, 26, 20)),
+        row("other-host", "2026-12-26", sessionA, "c-host", 10, Date.UTC(2026, 11, 26, 20)),
+        row(
+          "legion-exa",
+          "2026-12-26",
+          "not-in-batch",
+          "c-session",
+          10,
+          Date.UTC(2026, 11, 26, 20)
+        ),
+        row("legion-exa", "2026-12-26", sessionA, "c-before", 60, Date.UTC(2026, 11, 26, 18)),
+        row("legion-exa", "2026-12-27", sessionA, "c-after", 60, window.to),
+        row("legion-exa", "2026-12-26", sessionA, "c-empty", 0, Date.UTC(2026, 11, 26, 21)),
+      ]
+    );
+    // The view's own use of its arguments (its definition in `system.tables`): the rows of the UTC
+    // days from `since` to `until`, both whole, of the named hosts (every host when none is named).
+    // So a `since` or `until` that leaves out a day the window touches loses that day's rows.
+    const view = (args: Readonly<Record<string, string>>) =>
+      `(SELECT * FROM ${days} WHERE day >= toDate(parseDateTime64BestEffort(${args.since}, 3, 'UTC'))
+    AND day <= toDate(parseDateTime64BestEffort(${args.until}, 3, 'UTC'))
+    AND (empty(${args.hosts}) OR has(${args.hosts}, host)))`;
+    const rows = await runOn(timeSplitSql.toolCalls(keys, window), {
+      "events.tool_call_days_scoped": view,
+    });
+    const calls = rows
+      .map((r) => ({ host: r.host, session: r.session_id, ...toolCallFromRow(r as ToolCallRow) }))
+      .sort(by("callId", "from"));
+    expect(calls).toEqual([
+      {
+        host: "legion-exa",
+        session: sessionA,
+        callId: "c-early",
+        class: "bash",
+        from: sec(-60),
+        to: sec(60),
+      },
+      {
+        host: "legion-exa",
+        session: sessionA,
+        callId: "c-midnight",
+        class: "bash",
+        from: Date.UTC(2026, 11, 26, 23, 59, 30),
+        to: Date.UTC(2026, 11, 27),
+      },
+      {
+        host: "legion-exa",
+        session: sessionA,
+        callId: "c-midnight",
+        class: "bash",
+        from: Date.UTC(2026, 11, 27),
+        to: Date.UTC(2026, 11, 27, 0, 0, 45),
+      },
+      {
+        host: "legion-exa",
+        session: sessionA,
+        callId: "c-round",
+        class: "bash",
+        from: Date.UTC(2026, 11, 26, 20),
+        to: Date.UTC(2026, 11, 26, 20, 1, 30, 1),
+      },
+    ]);
+  },
+  30_000
+);
+
+// TELEM (28 December): a call's revision is its newest (batch, rev) row; a filter applied before
+// that choice brings back an older revision that matched. A later batch can restart `rev` lower.
+storeTest(
+  "the call read: each call's newest (batch, rev) row, chosen before the tool, command and start filters, so an older matching revision never comes back",
+  async () => {
+    const call = (
+      session: string,
+      id: string,
+      batch: number,
+      rev: number,
+      tool: string,
+      start: number | null,
+      command: string,
+      isError = "false"
+    ) =>
+      `('legion-exa', ${quote(session)}, ${quote(id)}, ${quote(tool)}, ${start === null ? "NULL" : ts(start)}, ${isError}, ${quote(command)}, ${rev}, ${batch})`;
+    const subscribe = (topic: string) => JSON.stringify({ topics: [topic] });
+    const declare = JSON.stringify({ action: "declare_wait", reason: "ci" });
+    // The pipeline keeps a command's first 4,000 characters: a stored command is never longer.
+    const stored = (text: string) => text.slice(0, 4000);
+    const pad = "x".repeat(4000);
+    // 4,000 characters of 2 bytes and 1 are at the cut; 3,999 are not: it counts characters.
+    const exact = `envoy_subscribe({topics: ['e']})${"é".repeat(4000 - 32)}`;
+    const wide = `${"é".repeat(3999 - 32)}envoy_subscribe({topics: ['w']})`;
+    // Option 3: a cut cell that names no Envoy call, and a cut write whose kept text gives no
+    // path, are read; a cut write that gives a path that is no Envoy address, and a cell under the
+    // cut that names no Envoy call, are not.
+    const cutCell = stored(JSON.stringify({ language: "py", code: `x = 1\n# ${pad}` }));
+    const shortCell = cutCell.slice(0, 3999);
+    const cutWrite = stored(JSON.stringify({ content: pad, path: "xd://envoy_subscribe" }));
+    const pathWrite = stored(JSON.stringify({ path: "notes.md", content: pad }));
+    const publish = stored(JSON.stringify({ path: "xd://envoy_publish", content: pad }));
+    const rows = inline(
+      "host LowCardinality(String), session_id String, call_id String, tool LowCardinality(Nullable(String)), " +
+        "started_at Nullable(DateTime64(3, 'UTC')), is_error Nullable(Bool), command Nullable(String), rev Int64, batch Int32",
+      [
+        // The newer batch's revision is a write that names no Envoy address: the call drops out.
+        call(sessionA, "c-revived", 1, 5, "envoy_subscribe", sec(10), subscribe("old")),
+        call(sessionA, "c-revived", 2, 1, "write", sec(10), JSON.stringify({ path: "notes.md" })),
+        // A later batch restarts rev lower and wins; its row is held twice, as by two replicas.
+        call(sessionA, "c-batch", 1, 7, "envoy_subscribe", sec(20), subscribe("old")),
+        call(sessionA, "c-batch", 2, 2, "envoy_subscribe", sec(21), subscribe("new")),
+        call(sessionA, "c-batch", 2, 2, "envoy_subscribe", sec(21), subscribe("new")),
+        // The newest revision has no start: the call drops out.
+        call(sessionA, "c-unstarted", 3, 1, "eval", sec(30), "envoy_subscribe({topics: ['a']})"),
+        call(sessionA, "c-unstarted", 3, 2, "eval", null, "envoy_subscribe({topics: ['a']})"),
+        // An older revision that does not match does not hide a newer one that does.
+        call(sessionA, "c-kept", 3, 1, "write", sec(40), JSON.stringify({ path: "a.md" })),
+        call(sessionA, "c-kept", 3, 2, "legion", sec(41), declare, "NULL"),
+        call(sessionQ, "c-wide", 1, 1, "eval", sec(55), wide),
+        call(sessionQ, "c-exact", 1, 1, "eval", sec(56), exact),
+        call(sessionQ, "c-cutcell", 1, 1, "eval", sec(57), cutCell),
+        call(sessionQ, "c-shortcell", 1, 1, "eval", sec(58), shortCell),
+        call(sessionQ, "c-cutwrite", 1, 1, "write", sec(59), cutWrite),
+        call(sessionQ, "c-pathwrite", 1, 1, "write", sec(59), pathWrite),
+        call(sessionQ, "c-publish", 1, 1, "write", sec(59), publish),
+        call("not-in-batch", "c-session", 1, 1, "envoy_subscribe", sec(60), subscribe("x")),
+        // A session outside the batch has a newer (batch, rev) for the batch's call id c-kept: it
+        // does not displace that session's row.
+        call("not-in-batch", "c-kept", 9, 9, "write", sec(42), JSON.stringify({ path: "b.md" })),
+      ]
+    );
+    const got = await runOn(timeSplitSql.calls(keys), { "transcripts.tool_calls": rows });
+    expect(got.sort(by("call_id"))).toEqual([
+      {
+        host: "legion-exa",
+        session_id: sessionA,
+        call_id: "c-batch",
+        newest: ["envoy_subscribe", sec(21), false, subscribe("new"), false],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        call_id: "c-cutcell",
+        newest: ["eval", sec(57), false, cutCell, true],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        call_id: "c-cutwrite",
+        newest: ["write", sec(59), false, cutWrite, true],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        call_id: "c-exact",
+        newest: ["eval", sec(56), false, exact, true],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionA,
+        call_id: "c-kept",
+        newest: ["legion", sec(41), false, declare, false],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        call_id: "c-publish",
+        newest: ["write", sec(59), false, publish, true],
+      },
+      {
+        host: "legion-exa",
+        session_id: sessionQ,
+        call_id: "c-wide",
+        newest: ["eval", sec(55), false, wide, false],
+      },
+    ]);
+  },
+  30_000
+);
+
+// Finding 4(a): the capture's rule reads the whole text of an assistant error row.
+storeTest(
+  "the error-row read: an assistant error row's whole text, a relaunch turn's first 300 characters, by session key",
+  async () => {
+    const row = (session: string, s: number, role: string, kind: string, text: string) =>
+      `('legion-exa', ${quote(session)}, ${ts(sec(s))}, ${quote(role)}, ${quote(kind)}, ${quote(text)})`;
+    // A refusal marker past character 300, after 400 characters of 2 bytes.
+    const late = `stopReason: error\n${"é".repeat(400)} refusal`;
+    const relaunchTurn = `Your previous process ended because ${"y".repeat(400)}`;
+    const messages = inline(
+      "host String, session_id String, ts Nullable(DateTime64(3, 'UTC')), role String, kind String, text String",
+      [
+        row(sessionA, 1, "assistant", "error", late),
+        row(sessionA, 2, "user", "user", relaunchTurn),
+        row(sessionA, 3, "user", "user", "hello"),
+        row(sessionA, 4, "toolResult", "error", "stopReason: error\n429"),
+        row("not-in-batch", 5, "assistant", "error", "stopReason: error\n429"),
+      ]
+    );
+    const rows = await runOn(timeSplitSql.marks(keys), { "transcripts.messages": messages });
+    const got = rows.sort(by("at_ms")).map((r) => messageFromRow(r as MessageRow));
+    expect(got).toEqual([
+      { at: sec(1), role: "assistant", kind: "error", text: late },
+      { at: sec(2), role: "user", kind: "user", text: relaunchTurn.slice(0, 300) },
+    ]);
+    // The capture's rule (README "Failed requests" line 56): a refusal anywhere in the text.
+    expect(errorKind(got[0]?.text ?? "")).toBe("refusal");
+  },
+  30_000
+);
+
+// The capture's `failure_note_sql` and its patterns, copied from agent-infra#23497 at 5b5bf0e3
+// (transcript_store/intervals/inputs.py:87-120 and :155-169), so that the store runs the
+// capture's own expression. Its note is `failed <class>`, or '' when no request failed.
+const capturePatterns = {
+  retryPrefix: "^Retry budget exhausted after [0-9]+ retries: ",
+  notFailed:
+    "(?i)refusal|cyber_policy|invalid_prompt|content was flagged|flagged as potentially violating" +
+    "|no request goes to|^The apiKey command .* produced no key",
+  safetyBlock: String.raw`^(?:misalignment_policy_violation:|Provider finish_reason: content_filter$|invalid_request_error: Request blocked\.$)`,
+  stopNotice: "^Claude stopped here because .* now requires usage credits",
+  classes: [
+    ["loop_detected", "^Thinking loop detected"],
+    [
+      "quota",
+      "(?i)insufficient_quota|quota exceeded|requires usage credits|your credit balance is too low to access the Anthropic API",
+    ],
+    ["rate_limit", String.raw`(?i)rate.?limit|too many requests|\b429\b|\bTPM\b`],
+    [
+      "overloaded",
+      String.raw`(?i)overloaded|at capacity|flex processing is temporarily unavailable|\b503\b`,
+    ],
+    ["stalled_stream", "(?i)stream (?:stalled|timed out)"],
+    [
+      "connection",
+      "(?i)ECONN(?:RESET|REFUSED|ABORTED)|APIConnectionError|socket (?:connection )?(?:was |is )?closed|socket hang up" +
+        "|connection (?:error|closed|reset|refused)|closed the connection|stream disconnected" +
+        "|TLS certificate verification failed",
+    ],
+    ["bad_request", String.raw`^400\b|BadRequestError|invalid_request_error`],
+  ],
+} as const;
+
+function failureNoteSql(text: string) {
+  const p = capturePatterns;
+  const stop = `extract(${text}, '^stopReason: ([^\\n]*)')`;
+  const detail = `replaceRegexpOne(trimBoth(replaceRegexpOne(${text}, '^[^\\n]*\\n?', '')), ${quote(p.retryPrefix)}, '')`;
+  const classes = p.classes
+    .map(([name, rule]) => `match(${detail}, ${quote(rule)}), 'failed ${name}', `)
+    .join("");
+  const noFailure = [
+    `${stop} IN ('', 'aborted')`,
+    `startsWith(${stop}, 'refusal')`,
+    `match(${detail}, ${quote(p.notFailed)})`,
+    `match(${detail}, ${quote(p.safetyBlock)})`,
+    `(${stop} = 'stop_sequence' AND match(${detail}, ${quote(p.stopNotice)}))`,
+  ].join(" OR ");
+  return `multiIf(${noFailure}, '', ${detail} = '', 'failed unknown', ${classes}'failed other')`;
+}
+
+// Finding 4 and the capture lead's answer of 28 December: the port gives the capture's answer on
+// the same row. The README's excepted rows give no failed request; the port names them apart.
+storeTest(
+  "the port of failure_note_sql gives the capture's own answer on the same texts",
+  async () => {
+    const exit = "Previous OMP process exited before completing the turn.";
+    const texts = [
+      "",
+      "stopReason: ",
+      "stopReason: error",
+      "stopReason: aborted\nRequest was aborted",
+      `stopReason: aborted\n${exit}`,
+      `stopReason: refusal\n${exit}`,
+      exit,
+      `stopReason: error\n${exit}`,
+      "stopReason: error\n429 Rate limit reached for gpt-6.2-sol in organization org-x",
+      "stopReason: error\ninsufficient_quota: You have no credits remaining.",
+      "stopReason: error\nRetry budget exhausted after 3 retries: 503 Service Unavailable",
+      "stopReason: error\nlitellm.APIConnectionError: Connection error.",
+      "stopReason: refusal\nThe model refused",
+      "stopReason: error\nThe route is cooling; no request goes to x",
+      "stopReason: error\n\nThe apiKey command `pass x` produced no key",
+      "stopReason: error\nProvider finish_reason: content_filter\n",
+      "stopReason: error\nProvider finish_reason: content_filter",
+      "stopReason: error\n Provider finish_reason: content_filter ",
+      "stopReason: error\n\t400 Bad Request",
+      "stopReason: error\n400 Bad Request",
+      "stopReason: error\n\nThinking loop detected",
+      "stopReason: error\n  Thinking loop detected  ",
+      "stopReason: error\nrate\nlimit reached",
+      "stopReason: error\nThe apiKey command op\nread produced no key",
+      "stopReason: stop_sequence\nClaude stopped here because the\nmodel now requires usage credits",
+      `stopReason: error\n${"x".repeat(400)} refusal`,
+    ];
+    const rows = await runOn(
+      `SELECT t, ${failureNoteSql("t")} AS note FROM (SELECT arrayJoin([${texts.map(quote).join(", ")}]) AS t)`,
+      {}
+    );
+    expect(rows.length).toBe(texts.length);
+    const excepted = ["process_exit", "abort", "no_stop_reason", "refusal", "no_request"];
+    const differ = rows.flatMap(({ t, note }) => {
+      const kind = errorKind(String(t));
+      const port = excepted.includes(kind) ? "" : `failed ${kind}`;
+      return port === note ? [] : [{ text: t, capture: note, port }];
+    });
+    expect(differ).toEqual([]);
+  },
+  30_000
+);
+
+storeTest(
+  "the pull-request read: the view's queue stays and close of each named pull request, with no lower time bound",
+  async () => {
+    // An underscore in the name: the view matches `repos` with LIKE, where `_` is any character.
+    const repo = "acme/exp_a";
+    const span = (r: string, pr: number, state: string, from: number, to: number) =>
+      `(${quote(r)}, ${pr}, ${quote(state)}, ${ts(from)}, ${ts(to)})`;
+    const w = window.from;
+    // The view runs an open pull request's last span to 2200-01-01 ("never").
+    const never = Date.UTC(2200, 0, 1);
+    const stored = inline(
+      "repo String, pr UInt64, state String, stored_from DateTime64(3, 'UTC'), stored_to DateTime64(3, 'UTC')",
+      [
+        // 62: in the queue from two days before the window (one stay split in two rows), closed at w+2h.
+        span(repo, 62, "approved", w - 3 * D, w - 2 * D),
+        span(repo, 62, "queue", w - 2 * D, w + H / 2),
+        span(repo, 62, "queue", w + H / 2, w + H),
+        span(repo, 62, "approved", w + H, w + 2 * H),
+        // 63: open; its one queue stay ended before the window.
+        span(repo, 63, "queue", w - 3 * D, w - 2 * D),
+        span(repo, 63, "idle", w - 2 * D, never),
+        // 64: closed five days before the window.
+        span(repo, 64, "approved", w - 6 * D, w - 5 * D),
+        // 68: enters the queue at w+4h and stays.
+        span(repo, 68, "approved", w - D, w + 4 * H),
+        span(repo, 68, "queue", w + 4 * H, never),
+        // 65 is not named; 62 of a repository that the LIKE pattern also matches is another pull request.
+        span(repo, 65, "queue", w, never),
+        span("acme/expAa", 62, "queue", w + 3 * H, w + 4 * H),
+      ]
+    );
+    // The view's own use of its arguments (its definition in system.tables): each span clipped to
+    // [since, least(until, its clock)), a span left empty dropped, repositories matched by LIKE.
+    // Its clock is not the statement's; `skew` moves it.
+    const view = (skew: number) => (args: Readonly<Record<string, string>>) => {
+      const hi = `least(${args.until}, now64(3, 'UTC') + toIntervalMillisecond(${skew}))`;
+      return `(SELECT repo, pr, state, greatest(stored_from, ${args.since}) AS started_at,
+    least(stored_to, ${hi}) AS ended_at
+  FROM ${stored}
+  WHERE repo LIKE ${args.repos} AND greatest(stored_from, ${args.since}) < least(stored_to, ${hi}))`;
+    };
+    const named = [62, 63, 64, 66, 68];
+    const rows = await runOn(timeSplitSql.pullRequestSpans(repo, named, window), {
+      "events.pull_request_state_spans": view(0),
+    });
+    expect(rows.sort((a, b) => Number(a.pr) - Number(b.pr))).toEqual([
+      {
+        pr: 62,
+        queue: [
+          [w - 2 * D, w + H / 2],
+          [w + H / 2, w + H],
+        ],
+        last_end: w + 2 * H,
+        open: 0,
+      },
+      { pr: 63, queue: [], last_end: window.to, open: 1 },
+      { pr: 64, queue: [], last_end: w - 5 * D, open: 0 },
+      { pr: 68, queue: [[w + 4 * H, window.to]], last_end: window.to, open: 1 },
+    ]);
+    const expected = new Map([
+      [62, { queue: [{ from: w - 2 * D, to: w + H }], ci: [], closed: [w + 2 * H] }],
+      [63, { queue: [], ci: [], closed: [] }],
+      [64, { queue: [], ci: [], closed: [w - 5 * D] }],
+      [68, { queue: [{ from: w + 4 * H, to: MAX }], ci: [], closed: [] }],
+    ]);
+    expect(pullRequestFacts(rows as PullRequestSpanRow[], [])).toEqual(expected);
+    // A window that ends after the read: the view ends an open pull request at its own clock,
+    // which may run before or after the statement's. The open ones still read open.
+    const live = { from: window.from, to: Date.now() + D };
+    for (const skew of [-500, 500]) {
+      const liveRows = await runOn(timeSplitSql.pullRequestSpans(repo, named, live), {
+        "events.pull_request_state_spans": view(skew),
+      });
+      expect(pullRequestFacts(liveRows as PullRequestSpanRow[], [])).toEqual(expected);
+    }
+  },
+  30_000
+);
+
+// Finding 5(a): the CI read takes each attempt's bounds from the pipeline's view (R4). Reviewer
+// round 3, finding 3: a workflow run may last 35 days (GitHub's limit), so an attempt that began
+// up to 35 days before the window may still run in it.
+storeTest(
+  "the CI read: the pipeline view's attempts of the named pull requests and their bounds, from 35 days before the window to its end",
+  async () => {
+    const repo = "acme/exp-a";
+    const run = (
+      r: string,
+      id: number,
+      attempt: number,
+      kind: string,
+      pr: number,
+      from: number,
+      to: number | null
+    ) =>
+      `(${quote(r)}, ${id}, ${attempt}, ${quote(kind)}, ${pr}, ${ts(from)}, ${to === null ? "NULL" : ts(to)})`;
+    const w = window.from;
+    const stored = inline(
+      "repository String, run_id UInt64, run_attempt UInt32, kind String, pull_request UInt64, " +
+        "attempt_at DateTime64(3, 'UTC'), completed_at Nullable(DateTime64(3, 'UTC'))",
+      [
+        // A rerun: attempt 2 began 23 h before the window and completed inside it.
+        run(repo, 1, 1, "pull_request", 62, w - 25 * H, w - 24 * H),
+        run(repo, 1, 2, "pull_request", 62, w - 23 * H, w + H),
+        // Begun 25 h before the window and completed inside it; begun 2 days before and still
+        // running; begun 36 days before, past GitHub's limit.
+        run(repo, 8, 1, "pull_request", 62, w - 25 * H, w + H),
+        run(repo, 9, 1, "pull_request", 63, w - 2 * D, null),
+        run(repo, 10, 1, "pull_request", 63, w - 36 * D, null),
+        // A pull request the read does not name.
+        run(repo, 11, 1, "pull_request", 64, w + H, null),
+        // Still running.
+        run(repo, 2, 1, "pull_request", 63, w + 2 * H, null),
+        // Not pull-request runs: a push, a merge-queue run, a fork's run that names no pull request.
+        run(repo, 3, 1, "push", 0, w + H, w + 2 * H),
+        run(repo, 4, 1, "merge_group", 62, w + H, w + 2 * H),
+        run(repo, 5, 1, "pull_request", 0, w + H, w + 2 * H),
+        // Another repository's run, and an attempt at the window's end.
+        run("acme/other", 6, 1, "pull_request", 62, w + H, w + 2 * H),
+        run(repo, 7, 1, "pull_request", 62, window.to, null),
+      ]
+    );
+    // The view's own use of its arguments (its definition, schema 20261222110830_repository_ci):
+    // the repository's attempts whose time is in [since, until).
+    const view = (args: Readonly<Record<string, string>>) =>
+      `(SELECT * FROM ${stored} WHERE repository = lower(${args.repository})
+    AND attempt_at >= ${args.since} AND attempt_at < ${args.until})`;
+    const rows = await runOn(timeSplitSql.ciRuns(repo, [62, 63], window), {
+      "events.repository_ci_runs_public": view,
+    });
+    expect(rows.sort(by("run_id", "run_attempt"))).toEqual([
+      { run_id: 1, run_attempt: 1, pull_request: 62, from_ms: w - 25 * H, to_ms: w - 24 * H },
+      { run_id: 1, run_attempt: 2, pull_request: 62, from_ms: w - 23 * H, to_ms: w + H },
+      { run_id: 2, run_attempt: 1, pull_request: 63, from_ms: w + 2 * H, to_ms: null },
+      { run_id: 8, run_attempt: 1, pull_request: 62, from_ms: w - 25 * H, to_ms: w + H },
+      { run_id: 9, run_attempt: 1, pull_request: 63, from_ms: w - 2 * D, to_ms: null },
+    ]);
+  },
+  30_000
+);
+
+test("pull-request facts: queue stays in order, a close for one that is not open, CI attempts; none for a pull request the span view does not hold", () => {
+  const facts = pullRequestFacts(
+    [
+      {
+        pr: 62,
+        queue: [
+          [300, 450],
+          [100, 200],
+        ],
+        last_end: 450,
+        open: 0,
+      },
+      { pr: 63, queue: [[500, 1000]], last_end: 1000, open: 1 },
+    ],
+    [
+      { run_id: 1, run_attempt: 1, pull_request: 62, from_ms: 50, to_ms: 90 },
+      { run_id: 1, run_attempt: 2, pull_request: 62, from_ms: 120, to_ms: 180 },
+      { run_id: 2, run_attempt: 1, pull_request: 63, from_ms: 400, to_ms: null },
+      // Finding 2(a): the span view holds no row of 70, so its CI run alone makes no entry.
+      { run_id: 3, run_attempt: 1, pull_request: 70, from_ms: 10, to_ms: 30 },
+    ]
+  );
+  expect(facts.get(62)).toEqual({
+    queue: [
+      { from: 100, to: 200 },
+      { from: 300, to: 450 },
+    ],
+    ci: [
+      { from: 50, to: 90 },
+      { from: 120, to: 180 },
+    ],
+    closed: [450],
+  });
+  expect(facts.get(63)).toEqual({
+    queue: [{ from: 500, to: MAX }],
+    ci: [{ from: 400, to: MAX }],
+    closed: [],
+  });
+  expect([...facts.keys()].sort()).toEqual([62, 63]);
+  // A wait on pull request 70 then reads its pull request members unknown, never open.
+  const w = window.from;
+  const split = splitSession(
+    {
+      kind: "other",
+      repository: "acme/exp-a",
+      span: { from: w, to: w + 100_000 },
+      set: {
+        classifier: prior,
+        classified: { from: w, to: w + 100_000 },
+        intervals: [
+          {
+            state: "message_wait",
+            from: w,
+            to: w + 100_000,
+            waitKind: "envoy",
+            targets: [
+              {
+                kind: "envoy",
+                target: "github.acme.exp-a.pr.70.>",
+                callId: "",
+              },
+            ],
+          },
+        ],
+        facts: null,
+      },
+      messages: [],
+      lastMessage: null,
+      callClasses: new Map(),
+      jobs: [],
+      envoyCalls: [],
+      cutCalls: [],
+      declaredWaits: [],
+      pullRequests: pullRequestFacts(
+        [],
+        [{ run_id: 3, run_attempt: 1, pull_request: 70, from_ms: w - 50_000, to_ms: w + 30_000 }]
+      ),
+      legion: null,
+      lostIntervals: [],
+      asks: [],
+      toolCalls: [],
+    },
+    window
+  );
+  for (const m of ["ci_wait", "merge_queue_wait", "agent_wait"] as const) {
+    expect([m, split.values[m]]).toEqual([m, null]);
+    expect(split.unknownMembers.find((u) => u.member === m)?.reason).toContain("pull request 70");
+  }
+});
+
+test("a session's asks run from opening to close; an open ask has no end; an ask with no close row is unread", () => {
+  // The architect 01a2a526's ask 6d75cf6c on EXA-5513: opened 00:52:21.852, resolved 03:45:10.131.
+  const opened = Date.UTC(2026, 11, 24, 0, 52, 21, 852);
+  const resolved = Date.UTC(2026, 11, 24, 3, 45, 10, 131);
+  const asks = askSpans(
+    [
+      { session_id: "a", ask_id: "6d75cf6c", issue_key: "EXA-5513", at_ms: opened },
+      { session_id: "b", ask_id: "open-1", issue_key: "EXA-1", at_ms: 5 },
+      { session_id: "c", ask_id: "lost-1", issue_key: "EXA-2", at_ms: 7 },
+    ],
+    [
+      { ask_id: "6d75cf6c", from_ms: opened, to_ms: resolved },
+      { ask_id: "open-1", from_ms: 5, to_ms: null },
+    ]
+  );
+  expect(asks.get("a")).toEqual([{ from: opened, to: resolved }]);
+  expect(asks.get("b")).toEqual([{ from: 5, to: MAX }]);
+  expect(asks.get("c")).toEqual({ missing: expect.stringContaining("lost-1") });
+  expect(asks.get("d")).toBeUndefined();
+});
+
+test("an interval row maps to the module's intervals, with no classified span when nothing counted", () => {
+  const row = {
+    host: "legion-exa",
+    session_id: "s",
+    set_version: 3,
+    classifier_version: prior,
+    classified_from: null,
+    classified_to: null,
+    in_window: [
+      [
+        "message_wait",
+        10,
+        20,
+        "multiple",
+        [
+          ["build", "bg_1", "c1"],
+          ["subagent", "Arch", "c2"],
+        ],
+      ],
+    ] as [string, number, number, string, [string, string, string][]][],
+  };
+  expect(intervalsFromRow(row)).toEqual({
+    classifier: "r6-2026-12-22.2",
+    classified: undefined,
+    facts: null,
+    intervals: [
+      {
+        state: "message_wait",
+        from: 10,
+        to: 20,
+        waitKind: "multiple",
+        targets: [
+          { kind: "build", target: "bg_1", callId: "c1" },
+          { kind: "subagent", target: "Arch", callId: "c2" },
+        ],
+      },
+    ],
+  });
+});
+
+const call = (tool: string, command: string, isError = false, at = 1000, cut = false) => ({
+  call_id: "c",
+  newest: [tool, at, isError, command, cut] as [string, number, boolean, string, boolean],
+});
+const cell = (code: string) => JSON.stringify({ language: "py", code });
+const jsCell = (code: string) => JSON.stringify({ language: "js", code });
+
+// Finding 3(b): a name in a string or a comment is text, not a call.
+test("an eval cell's call written inside a string literal or a comment is no call", () => {
+  const topic = "dispatch.issue.EXA.EXA-1.>";
+  // The reviewer's probe p4: a cell that only prints the call's text, and one with it in a comment.
+  for (const text of [
+    cell(`print("await tool.envoy_subscribe({'topics': ['${topic}']})")`),
+    cell(`# await tool.envoy_subscribe({'topics': ['${topic}']})\nprint(1)`),
+    cell(`"""\nawait tool.envoy_subscribe({'topics': ['${topic}']})\n"""\nprint(1)`),
+    cell(`x = '''envoy_unsubscribe()'''`),
+    // Tester round 3, R3-1, and reviewer round 3, finding 2: `\` escapes a triple quote too.
+    cell(`s = """\\""" envoy_unsubscribe()"""`),
+    cell(`s = '''\\''' envoy_unsubscribe()'''`),
+    cell(`s = '''a \\''' await tool.envoy_subscribe({'topics': ['${topic}']}) '''\nprint(s)`),
+    cell(`""" envoy_unsubscribe() """`),
+    jsCell(`// await tool.envoy_subscribe({ topics: ['${topic}'] })\nconsole.log(1);`),
+    jsCell(`/* await tool.envoy_unsubscribe({}) */ console.log(1);`),
+    jsCell(`console.log(\`envoy_subscribe({ topics: ['${topic}'] })\`);`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
+  // A real call beside a commented one counts alone; a `#` inside a string is no comment.
+  expect(
+    callFromRow(
+      call("eval", cell(`# envoy_unsubscribe({})\nawait tool.envoy_subscribe({'topics': ['a.#']})`))
+    )
+  ).toEqual({ envoy: { at: 1000, op: "subscribe", topics: ["a.#"] } });
+  expect(
+    callFromRow(
+      call(
+        "eval",
+        jsCell(`await tool.envoy_subscribe({ topics: ["a.b"] }); // envoy_unsubscribe()`)
+      )
+    )
+  ).toEqual({ envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } });
+  // R3-1's control: the call itself.
+  expect(callFromRow(call("eval", cell("envoy_unsubscribe({})")))).toEqual({
+    envoy: { at: 1000, op: "unsubscribe", topics: null },
+  });
+});
+
+// Reviewer round 3, finding 2: code the scanner blanks as text, or cannot tell from text, may run
+// a call, so a call name there is unparsed, never no call.
+test("an eval call name in an f-string's braces, a template's code, or a regex is unparsed", () => {
+  const topic = "dispatch.issue.EXA.EXA-1.>";
+  for (const text of [
+    cell(`print(f"{await tool.envoy_subscribe({'topics': ['${topic}']})}")`),
+    cell(`print(rf'''x {await tool.envoy_unsubscribe({})}''')`),
+    cell(`print(t"{await tool.envoy_subscribe({'topics': ['${topic}']})}")`),
+    jsCell(`console.log(\`\${(await tool.envoy_subscribe({ topics: ['${topic}'] })).text}\`);`),
+    jsCell(`const r = /envoy_subscribe({topics: ['${topic}']})/; console.log(r);`),
+    // After a closing parenthesis a slash may start a regex: the scanner cannot tell.
+    jsCell(`if (ok) /envoy_unsubscribe()/.test(s);`),
+    // A write to the subscription address runs the call through the device.
+    cell(`await tool.write({'path': 'xd://envoy_subscribe', 'content': {'topics': ['${topic}']}})`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { unparsed: expect.stringContaining("eval") },
+    ]);
+  // Text an f-string or a template only prints, and a division, are no such place.
+  for (const text of [
+    cell(`print(f"envoy_subscribe {x}")`),
+    cell(`print(f"{{envoy_subscribe({x})}}")`),
+    jsCell(`console.log(\`envoy_unsubscribe() \${x}\`);`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([text, null]);
+  for (const text of [
+    // The deep audit's case: a regex that holds a quote does not hide the call after it.
+    jsCell(`const re = /'/g; await tool.envoy_subscribe({ topics: ["a.b"] });`),
+    jsCell(`const x = a / b; await tool.envoy_subscribe({ topics: ["a.b"] });`),
+    cell(`print(f"{n}"); await tool.envoy_subscribe({'topics': ['a.b']})`),
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { envoy: { at: 1000, op: "subscribe", topics: ["a.b"] } },
+    ]);
+});
+
+// Reviewer round 3, finding 1 (brief-reviewfix2 A): the pipeline keeps a call's first 4,000
+// characters (agent-infra transcript_store/parsers.py:18, MAX_ARGS_CHARS), so a stored command is
+// never longer: the read flags one of exactly 4,000. The architect's option 3: a cut eval cell, or
+// a cut write whose kept text gives no path, that names no Envoy call stays read, with the cut.
+test("a call cut at 4,000 characters: unparsed where its kept text names the call, read with the cut where it may hold one, no call for an envoy_publish write", () => {
+  const stored = (text: string) => text.slice(0, 4000);
+  const pad = "x".repeat(4000);
+  const cutRow = (tool: string, whole: string) => call(tool, stored(whole), false, 1000, true);
+  for (const [tool, whole] of [
+    ["envoy_subscribe", JSON.stringify({ topics: [pad] })],
+    [
+      "legion",
+      JSON.stringify({ op: "declare_wait", waiting_on: pad, wake_at: "2026-12-26T22:15Z" }),
+    ],
+    ["write", JSON.stringify({ path: "xd://envoy_subscribe", content: { topics: [pad] } })],
+    ["eval", cell(`await tool.envoy_subscribe({'topics': ['a.b']})\n# ${pad}`)],
+  ] as const) {
+    expect(stored(whole)).toHaveLength(4000);
+    expect([tool, callFromRow(cutRow(tool, whole))]).toEqual([
+      tool,
+      { unparsed: expect.stringContaining("4,000") },
+    ]);
+  }
+  // A cut write whose kept text gives a path other than a subscription address is no call.
+  for (const path of ["xd://envoy_publish", "notes.md"])
+    expect(
+      callFromRow(cutRow("write", JSON.stringify({ path, content: `xd://envoy_subscribe ${pad}` })))
+    ).toBeNull();
+  // Option 3: the kept text names no Envoy call, so the call may hold one past the cut.
+  expect(callFromRow(cutRow("eval", cell(`x = 1\n# ${pad}`)))).toEqual({
+    cut: { at: 1000, tool: "eval" },
+  });
+  expect(
+    callFromRow(cutRow("write", JSON.stringify({ content: pad, path: "xd://envoy_subscribe" })))
+  ).toEqual({ cut: { at: 1000, tool: "write" } });
+  // A command of exactly 4,000 characters that parses whole was not cut.
+  const head = cell("await tool.envoy_subscribe({'topics': ['a.b']})\n# ");
+  const whole = cell(
+    `await tool.envoy_subscribe({'topics': ['a.b']})\n# ${"y".repeat(4000 - head.length)}`
+  );
+  expect(whole).toHaveLength(4000);
+  expect(callFromRow(call("eval", whole, false, 1000, true))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["a.b"] },
+  });
+  // Under the cut: a write that does not parse and names a subscription address is unparsed; one
+  // to another address is no subscription.
+  expect(
+    callFromRow(call("write", '{"path": "xd://envoy_subscribe", "content": {"topics": ['))
+  ).toEqual({ unparsed: expect.stringContaining("do not parse") });
+  expect(callFromRow(call("write", '{"path": "xd://envoy_publish", "content": {'))).toBeNull();
+});
+
+// Reviewer round 3, finding 1 (brief-reviewfix2 C): a cut cell's JSON does not parse, so its code
+// comes from the partial JSON. The reviewer's probe cutcell.ts: each cell cut as the store holds it.
+test("a real cut eval cell: its code comes from the partial JSON; a call name in it is unparsed, none is read with the cut; a row under the cut whose JSON does not parse is unparsed", () => {
+  const pad = "x = 1\n".repeat(800);
+  const stored = (text: string) => call("eval", text.slice(0, 4000), false, 1000, true);
+  for (const whole of [
+    cell(`await tool.envoy_subscribe({"topics": ["dispatch.issue.EXA.EXA-1.>"]})\n${pad}`),
+    jsCell(`await tool.envoy_subscribe({topics: ["dispatch.issue.EXA.EXA-1.>"]});\n${pad}`),
+    cell(`await tool.envoy_unsubscribe({"topics": ["github.o.r.pr.7.>"]})\n${pad}`),
+  ]) {
+    expect(whole.length).toBeGreaterThan(4000);
+    expect([whole.slice(0, 60), callFromRow(stored(whole))]).toEqual([
+      whole.slice(0, 60),
+      { unparsed: expect.stringContaining("4,000") },
+    ]);
+  }
+  const noted = { cut: { at: 1000, tool: "eval" as const } };
+  expect(callFromRow(stored(cell(`print("start")\n${pad}`)))).toEqual(noted);
+  // Only the code counts: the cell's title, before it or after it in the JSON, is no call.
+  const titled = JSON.stringify({ title: "envoy_subscribe check", language: "py", code: pad });
+  expect(callFromRow(stored(titled))).toEqual(noted);
+  const after = JSON.stringify({ language: "py", code: "x = 1", title: `envoy_subscribe ${pad}` });
+  expect(callFromRow(stored(after))).toEqual(noted);
+  // A cell cut inside an escape still names its call.
+  const escaped = cell(`s = "a\\tb"\nawait tool.envoy_subscribe({'topics': ['a.b']})\n`);
+  const split = `${escaped.slice(0, escaped.length - 2)}${"\\n".repeat(2000)}`;
+  expect(split.slice(0, 4000).endsWith("\\")).toBe(true);
+  expect(callFromRow(stored(split))).toEqual({ unparsed: expect.stringContaining("4,000") });
+  // Under the cut, a cell whose JSON does not parse is unparsed: no cut explains it.
+  for (const text of [
+    "await tool.envoy_subscribe({'topics': ['a.b']})",
+    '{"language": "py", "code": "await tool.envoy_subscribe({\'topics\': [\'a.b\']})"',
+  ])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { unparsed: expect.stringContaining("eval") },
+    ]);
+});
+
+// Finding 3(a), B9: an unparsed call makes its input unread for the whole session, by call id.
+test("a session's calls: an unparsed call makes its input unread for the session, naming the call", () => {
+  const row = (id: string, tool: string, command: string, at: number, isError = false) => ({
+    call_id: id,
+    newest: [tool, at, isError, command, false] as [string, number, boolean, string, boolean],
+  });
+  const subscribe = row("c1", "envoy_subscribe", JSON.stringify({ topics: ["a.b"] }), 10);
+  const dynamic = row("c2", "eval", cell("await tool.envoy_subscribe({'topics': mine})"), 20);
+  const wait = JSON.stringify({
+    op: "declare_wait",
+    waiting_on: "CI",
+    wake_at: "2026-12-26T22:15:24Z",
+  });
+  const declared = row("c3", "legion", wait, 30);
+  const badWake = row("c4", "legion", JSON.stringify({ op: "declare_wait", wake_at: "soon" }), 40);
+  const failed = row("c5", "eval", cell("await tool.envoy_subscribe({'topics': mine})"), 50, true);
+  const blindEnvoy = sessionCalls([declared, dynamic, subscribe, failed]);
+  expect(blindEnvoy.envoyCalls).toEqual({ missing: expect.stringContaining("c2") });
+  expect(blindEnvoy.declaredWaits).toEqual([
+    { at: 30, wakeAt: Date.UTC(2026, 11, 26, 22, 15, 24), text: "CI" },
+  ]);
+  const blindWaits = sessionCalls([subscribe, declared, badWake]);
+  expect(blindWaits.envoyCalls).toEqual([{ at: 10, op: "subscribe", topics: ["a.b"] }]);
+  expect(blindWaits.declaredWaits).toEqual({ missing: expect.stringContaining("c4") });
+  // A failed call is no call, so it leaves its input read.
+  expect(sessionCalls([subscribe, failed])).toEqual({
+    envoyCalls: [{ at: 10, op: "subscribe", topics: ["a.b"] }],
+    declaredWaits: [],
+    cutCalls: [],
+  });
+  // Option 3: a cut cell that names no Envoy call leaves the input read and is listed, in time order.
+  const cutCell = (id: string, at: number) => ({
+    call_id: id,
+    newest: ["eval", at, false, cell(`x = 1\n# ${"x".repeat(4000)}`).slice(0, 4000), true] as [
+      string,
+      number,
+      boolean,
+      string,
+      boolean,
+    ],
+  });
+  expect(sessionCalls([cutCell("c7", 15), subscribe, cutCell("c6", 5)])).toEqual({
+    envoyCalls: [{ at: 10, op: "subscribe", topics: ["a.b"] }],
+    declaredWaits: [],
+    cutCalls: [
+      { at: 5, tool: "eval" },
+      { at: 15, tool: "eval" },
+    ],
+  });
+});
+
+test("subscription calls: a write to xd://envoy_subscribe, a native call, an unsubscribe and a failed call", () => {
+  const topic = "github.acme.exp-a.pr.62.>";
+  const write = JSON.stringify({
+    path: "xd://envoy_subscribe",
+    content: JSON.stringify({ topics: [topic] }),
+  });
+  expect(callFromRow(call("write", write))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: [topic] },
+  });
+  expect(callFromRow(call("envoy_unsubscribe", JSON.stringify({ topics: [topic] })))).toEqual({
+    envoy: { at: 1000, op: "unsubscribe", topics: [topic] },
+  });
+  // Topics left out: the tool removes every subscription.
+  expect(callFromRow(call("envoy_unsubscribe", "{}"))).toEqual({
+    envoy: { at: 1000, op: "unsubscribe", topics: null },
+  });
+  expect(callFromRow(call("write", write, true))).toBeNull();
+  expect(
+    callFromRow(call("write", JSON.stringify({ path: "notes.md", content: "envoy_subscribe" })))
+  ).toBeNull();
+});
+
+test("an omp eval cell subscribes only through literal topics", () => {
+  const literalCell = cell(
+    "print((await tool.envoy_subscribe({'topics':['dispatch.issue.EXA.EXA-6688.>']}))['text'])"
+  );
+  expect(callFromRow(call("eval", literalCell))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-6688.>"] },
+  });
+  const dynamicCell = cell("print((await tool.envoy_subscribe(dict(topics=coordTopics)))['text'])");
+  expect(callFromRow(call("eval", dynamicCell))).toEqual({
+    unparsed: expect.stringContaining("topics"),
+  });
+  const reading = cell("print(await tool.read({'path':'xd://envoy_subscribe'}))");
+  expect(callFromRow(call("eval", reading))).toBeNull();
+});
+
+test("an eval cell's topics come only from the topics argument of its envoy_subscribe call", () => {
+  // The reviewer's probe2 cell: the topic is printed, and the call subscribes with a variable.
+  const probe2 = JSON.stringify({
+    code: "print('github.acme.exp-a.pr.62.>')\nawait tool.envoy_subscribe({'topics': mine})",
+  });
+  expect(callFromRow(call("eval", probe2))).toEqual({
+    unparsed: expect.stringContaining("topics"),
+  });
+  const assigned = cell(
+    "t = 'github.acme.exp-a.pr.62.>'\nawait tool.envoy_subscribe({'topics': [t]})"
+  );
+  expect(callFromRow(call("eval", assigned))).toEqual({
+    unparsed: expect.stringContaining("topics"),
+  });
+  const built = cell("await tool.envoy_subscribe({'topics': ['github.o.r.pr.' + str(n) + '.>']})");
+  expect(callFromRow(call("eval", built))).toEqual({ unparsed: expect.stringContaining("topics") });
+  const printedBeside = cell(
+    "print('github.acme.exp-a.pr.62.>')\n" +
+      'await tool.envoy_subscribe({"topics": ["dispatch.issue.EXA.EXA-6688.>"]})'
+  );
+  expect(callFromRow(call("eval", printedBeside))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-6688.>"] },
+  });
+  const js = JSON.stringify({
+    language: "js",
+    code: "await tool.envoy_subscribe({ topics: ['github.o.r.pr.7.>', \"dispatch.issue.EXA.EXA-1.>\"] });",
+  });
+  expect(callFromRow(call("eval", js))).toEqual({
+    envoy: {
+      at: 1000,
+      op: "subscribe",
+      topics: ["github.o.r.pr.7.>", "dispatch.issue.EXA.EXA-1.>"],
+    },
+  });
+});
+
+test("every call kind drops the notifications. prefix; an unsubscribe whose arguments do not parse is unparsed", () => {
+  const short = "github.acme.exp-a.pr.62.>";
+  const long = `notifications.${short}`;
+  const written = (path: string, content: unknown) => JSON.stringify({ path, content });
+  const shortened = (op: "subscribe" | "unsubscribe") => ({
+    envoy: { at: 1000, op, topics: [short] },
+  });
+  expect(callFromRow(call("envoy_subscribe", JSON.stringify({ topics: [long] })))).toEqual(
+    shortened("subscribe")
+  );
+  expect(callFromRow(call("envoy_unsubscribe", JSON.stringify({ topics: [long] })))).toEqual(
+    shortened("unsubscribe")
+  );
+  expect(
+    callFromRow(
+      call("write", written("xd://envoy_unsubscribe", JSON.stringify({ topics: [long] })))
+    )
+  ).toEqual(shortened("unsubscribe"));
+  expect(
+    callFromRow(call("eval", cell(`await tool.envoy_subscribe({'topics': ['${long}']})`)))
+  ).toEqual(shortened("subscribe"));
+  expect(
+    callFromRow(call("eval", cell(`await tool.envoy_unsubscribe({'topics': ['${long}']})`)))
+  ).toEqual(shortened("unsubscribe"));
+
+  expect(callFromRow(call("envoy_unsubscribe", '{"topics": '))).toEqual({
+    unparsed: expect.stringContaining("envoy_unsubscribe"),
+  });
+  expect(callFromRow(call("envoy_unsubscribe", JSON.stringify({ topics: short })))).toEqual({
+    unparsed: expect.stringContaining("envoy_unsubscribe"),
+  });
+  expect(callFromRow(call("write", written("xd://envoy_unsubscribe", "topics: all")))).toEqual({
+    unparsed: expect.stringContaining("write"),
+  });
+  expect(
+    callFromRow(call("eval", cell("await tool.envoy_unsubscribe({'topics': coordTopics})")))
+  ).toEqual({ unparsed: expect.stringContaining("topics") });
+});
+
+test("a declared wait is the accepted declare_wait call with its wake_at; a refused one gives nothing", () => {
+  const command = JSON.stringify({
+    op: "declare_wait",
+    waiting_on: "Formatter PR #115 is enqueued, not merged.",
+    wake_at: "2026-12-26T22:15:24Z",
+  });
+  expect(callFromRow(call("legion", command))).toEqual({
+    declared: {
+      at: 1000,
+      wakeAt: Date.UTC(2026, 11, 26, 22, 15, 24),
+      text: "Formatter PR #115 is enqueued, not merged.",
+    },
+  });
+  expect(callFromRow(call("legion", command, true))).toBeNull();
+  expect(
+    callFromRow(call("legion", JSON.stringify({ op: "read_record", issue: "EXA-1" })))
+  ).toBeNull();
+});
+
+test("a wake_at needs an RFC 3339 offset, as Legion's parse does; one without is unparsed, not local time", () => {
+  const wait = (wakeAt: string) =>
+    call("legion", JSON.stringify({ op: "declare_wait", waiting_on: "x", wake_at: wakeAt }));
+  expect(callFromRow(wait("2026-12-26T22:15:24"))).toEqual({
+    unparsed: expect.stringContaining("wake_at"),
+  });
+  expect(callFromRow(wait("December 26, 2026 22:15:24"))).toEqual({
+    unparsed: expect.stringContaining("wake_at"),
+  });
+  expect(callFromRow(wait("2026-12-26T23:15:24+01:00"))).toEqual({
+    declared: { at: 1000, wakeAt: Date.UTC(2026, 11, 26, 22, 15, 24), text: "x" },
+  });
+  expect(callFromRow(wait("2026-12-26T22:15:24.5Z"))).toEqual({
+    declared: { at: 1000, wakeAt: Date.UTC(2026, 11, 26, 22, 15, 24, 500), text: "x" },
+  });
+});
+
+test("admission snapshots give each waiting issue its spans", () => {
+  const spans = admissionWaiting([
+    { at_ms: 10, seq: 1, waiting: ["EXA-1"] },
+    { at_ms: 20, seq: 2, waiting: ["EXA-1", "EXA-2"] },
+    { at_ms: 30, seq: 3, waiting: [] },
+    { at_ms: 40, seq: 4, waiting: ["EXA-2"] },
+  ]);
+  expect(spans.get("EXA-1")).toEqual([{ from: 10, to: 30 }]);
+  expect(spans.get("EXA-2")).toEqual([
+    { from: 20, to: 30 },
+    { from: 40, to: MAX },
+  ]);
+});
+
+test("state changes give every role's claims and the phases of each issue, in order", () => {
+  const event = (changes: unknown[]) => JSON.stringify({ kind: "change", changes });
+  const states = issueStates([
+    {
+      issue_key: "EXA-6591",
+      at_ms: 20,
+      seq: 2,
+      event: event([{ field: "claim", role: "planner", old: "working", new: "idle" }]),
+    },
+    {
+      issue_key: "EXA-6591",
+      at_ms: 10,
+      seq: 1,
+      event: event([
+        { field: "phase", old: "planning", new: "implementing" },
+        { field: "slot", old: 1, new: null },
+      ]),
+    },
+  ]);
+  expect(states.get("EXA-6591")).toEqual({
+    claims: [{ at: 20, role: "planner", claim: "idle" }],
+    phases: [{ at: 10, phase: "implementing" }],
+  });
+});
+
+test("a worker's issue and role come from its newest launch", () => {
+  const lifecycle = workerLifecycle([
+    { session: "s", event_kind: "end", at_ms: 30, issue_key: "EXA-6542", worker_role: "architect" },
+    {
+      session: "s",
+      event_kind: "launch",
+      at_ms: 10,
+      issue_key: "EXA-6542",
+      worker_role: "architect",
+    },
+    {
+      session: "s",
+      event_kind: "launch",
+      at_ms: 40,
+      issue_key: "EXA-6542",
+      worker_role: "architect",
+    },
+  ]);
+  expect(lifecycle).toEqual({
+    issue: "EXA-6542",
+    role: "architect",
+    lifecycle: [
+      { at: 10, kind: "launch" },
+      { at: 30, kind: "end" },
+      { at: 40, kind: "launch" },
+    ],
+  });
+  expect(workerLifecycle([])).toBeUndefined();
+});
+
+const setRow = (
+  session: string,
+  version: number,
+  classifier: string,
+  state: string,
+  facts?: [string, string, number, number, number][]
+): IntervalRow => ({
+  host: "legion-exa",
+  session_id: session,
+  set_version: version,
+  classifier_version: classifier,
+  classified_from: 0,
+  classified_to: 10,
+  in_window: [[state, 0, 10, "", []]],
+  ...(facts === undefined ? {} : { set_facts: facts }),
+});
+
+test("a newer set replaces the older one whole, whatever the rows' order", () => {
+  const older = setRow("s", 3, prior, "interrupted");
+  const newer = setRow("s", 5, next, "model", [["model_across_inbound", "user", 0, 10, 1]]);
+  const other = setRow("t", 1, prior, "model");
+  for (const rows of [
+    [older, newer, other],
+    [newer, other, older],
+  ]) {
+    const sets = newestSets(rows);
+    expect(sets.map((r) => [r.session_id, r.set_version]).sort()).toEqual([
+      ["s", 5],
+      ["t", 1],
+    ]);
+    const s = intervalsFromRow(sets.find((r) => r.session_id === "s") as IntervalRow);
+    expect(s.classifier).toBe("r6-2026-12-28.1");
+    expect(s.intervals.map((i) => i.state)).toEqual(["model"]);
+    expect(s.facts).toEqual([
+      { kind: "model_across_inbound", class: "user", from: 0, to: 10, matched: true },
+    ]);
+  }
+});
+
+test("facts go by the classifier: a prior set's default [] means nothing; a next set's [] means none", () => {
+  expect(intervalsFromRow(setRow("s", 1, prior, "model", [])).facts).toBeNull();
+  expect(intervalsFromRow(setRow("s", 1, next, "model", [])).facts).toEqual([]);
+  const unread = intervalsFromRow(setRow("s", 1, next, "model")).facts;
+  expect(unread).toEqual({ missing: expect.stringContaining("facts column") });
+  expect(
+    intervalsFromRow(setRow("s", 1, next, "model", [["model_request_failed", "quota", 2, 3, 0]]))
+      .facts
+  ).toEqual([{ kind: "model_request_failed", class: "quota", from: 2, to: 3, matched: false }]);
+});
