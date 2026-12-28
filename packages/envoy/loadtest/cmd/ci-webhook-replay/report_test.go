@@ -33,7 +33,10 @@ func metricsText(applied, parked, under, total float64, lag, age float64) string
 		fmt.Sprintf(`envoy_dispatch_ci_intake_apply_seconds_bucket{le="+Inf"} %g`, total),
 		fmt.Sprintf("envoy_dispatch_ci_intake_lag_messages %g", lag),
 		fmt.Sprintf("envoy_dispatch_ci_intake_oldest_pending_seconds %g", age),
-		"envoy_dispatch_ci_intake_bound 1",
+		`envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 1`,
+		`envoy_dispatch_ci_intake_bound{durable="dispatch-ci-notifications"} 1`,
+		`envoy_dispatch_ci_intake_bound{durable="dispatch-ci-receipts"} 1`,
+		`envoy_dispatch_ci_intake_bound{durable="other"} 0`,
 	}, "\n")
 }
 
@@ -312,7 +315,7 @@ func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
 		{"the hold lost with work pending, then a bound catch-up", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			lost := caught(t, w, 210)
-			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+			lost["metrics"] = strings.Replace(lost["metrics"].(string), `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 1`, `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 0`, 1)
 			lost["consumer"].(map[string]any)["num_pending"] = 5
 			caught(t, w, 260)
 		}, 0, "PASS", 60.0},
@@ -325,13 +328,13 @@ func TestTheCatchUpCountsOnlyABoundSampleWithNothingPending(t *testing.T) {
 		{"the only zero-lag sample is the lost hold", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			lost := caught(t, w, 210)
-			lost["metrics"] = strings.Replace(lost["metrics"].(string), "envoy_dispatch_ci_intake_bound 1", "envoy_dispatch_ci_intake_bound 0", 1)
+			lost["metrics"] = strings.Replace(lost["metrics"].(string), `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 1`, `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 0`, 1)
 			lost["consumer"].(map[string]any)["num_pending"] = 5
 		}, 1, "FAIL", nil},
 		{"a sample in the window with no bound gauge", func(t *testing.T, w *reportWorld) {
 			lagUntil(t, w, 600)
 			missing := w.sample(t, "1x-after", 210)
-			missing["metrics"] = strings.Replace(missing["metrics"].(string), "\nenvoy_dispatch_ci_intake_bound 1", "", 1)
+			missing["metrics"] = strings.Replace(missing["metrics"].(string), "\n"+`envoy_dispatch_ci_intake_bound{durable="dispatch-ci"} 1`, "", 1)
 			caught(t, w, 260)
 		}, 2, nil, nil},
 		{"a sample in the window with no pending count", func(t *testing.T, w *reportWorld) {

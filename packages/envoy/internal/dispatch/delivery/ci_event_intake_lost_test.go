@@ -38,9 +38,10 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	r.awaitBound()
 	failingCommits(r)
 	r.publishDelivery(ciTestKind, "behind", `{}`)
-	gauge := func(name string) int64 {
+	gauge := func(series string) int64 {
+		name, _, _ := strings.Cut(series, "{")
 		for _, line := range strings.Split(string(own.Text(name)), "\n") {
-			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == name {
+			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == series {
 				value, err := strconv.ParseInt(fields[1], 10, 64)
 				if err != nil {
 					t.Fatalf("%s reads %q: %v", name, fields[1], err)
@@ -55,8 +56,8 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 		v := gauge("envoy_dispatch_ci_intake_oldest_pending_seconds")
 		return v, v > 0
 	})
-	if bound := gauge("envoy_dispatch_ci_intake_bound"); bound != 1 {
-		t.Fatalf("the holder's envoy_dispatch_ci_intake_bound reads %d, want 1", bound)
+	if bound := gauge(ciBoundSeries(ciRigDurable)); bound != 1 {
+		t.Fatalf("the holder's %s reads %d, want 1", ciBoundSeries(ciRigDurable), bound)
 	}
 	tag, err := r.pool.Exec(t.Context(), `update duty_holds set holder = gen_random_uuid() where name = $1`, intakeHoldName(ciRigDurable))
 	if err != nil || tag.RowsAffected() != 1 {
@@ -64,7 +65,7 @@ func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
 	}
 	testwait.Until(t, "the former holder's gauges to read 0", func() ([3]int64, bool) {
 		v := [3]int64{gauge("envoy_dispatch_ci_intake_oldest_pending_seconds"), gauge("envoy_dispatch_ci_intake_lag_messages"),
-			gauge("envoy_dispatch_ci_intake_bound")}
+			gauge(ciBoundSeries(ciRigDurable))}
 		return v, v == [3]int64{}
 	})
 	if len(r.logged("dispatch ci intake: the hold is lost; it stops delivering")) == 0 {
@@ -78,7 +79,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	holder, other := metrics.New(), metrics.New()
 	bound := func(registry *metrics.Registry) string {
 		for _, line := range strings.Split(string(registry.Text("envoy_dispatch_ci_intake_bound")), "\n") {
-			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "envoy_dispatch_ci_intake_bound" {
+			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == ciBoundSeries(ciRigDurable) {
 				return fields[1]
 			}
 		}
@@ -117,6 +118,107 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 	if got := bound(holder) + "/" + bound(other); got != "1/0" && got != "0/1" {
 		t.Fatalf("the two processes read bound %s, want one 1 and one 0", got)
 	}
+}
+
+func ciBoundSeries(durable string) string {
+	return `envoy_dispatch_ci_intake_bound{durable="` + durable + `"}`
+}
+
+// ciLanesBound reads from registry the bound series of each dedicated CI lane's durable, in the
+// lanes' order, joined by "/". It reads "none" for a series the registry does not write.
+func ciLanesBound(registry *metrics.Registry) string {
+	text := string(registry.Text("envoy_dispatch_ci_intake_bound"))
+	var read []string
+	for _, lane := range dedicatedCILanes {
+		value := "none"
+		for _, line := range strings.Split(text, "\n") {
+			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == ciBoundSeries(lane.durable) {
+				value = fields[1]
+			}
+		}
+		read = append(read, value)
+	}
+	return strings.Join(read, "/")
+}
+
+// startLanes starts the three dedicated CI lanes in one process, as StartDedicatedCIIntake does: one
+// client, and one registration of the intake's metrics that the lanes share, each lane under its own
+// hold. The lanes take the rig's tuning, so the rig's hooks reach them.
+func (r *ciRig) startLanes(met *metrics.Registry) {
+	r.t.Helper()
+	client := r.connectIntake()
+	leases := storetest.RawLeases(r.t, r.pool)
+	var lanes []*CIIntake
+	for _, lane := range dedicatedCILanes {
+		lanes = append(lanes, newCILane(r.tuning, client, r.pool, leases, r.registry, lane.stream, lane.durable, lane.positionKey))
+	}
+	meters := registerCIIntakeMetrics(met, func() int { return 0 }, lanes[0].replayer.Attempts)
+	failures := ciIntakeWindowFailures(met)
+	ctx, cancel := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	for _, lane := range lanes {
+		lane.metrics, lane.windowFailures = meters, failures
+		running.Go(func() { lane.Run(ctx) })
+	}
+	r.t.Cleanup(func() {
+		cancel()
+		done := make(chan struct{})
+		go func() {
+			running.Wait()
+			close(done)
+		}()
+		testwait.Receive(r.t, "the CI lanes to stop", done)
+		client.Close()
+	})
+}
+
+// Each lane of the dedicated CI intake exports its own series of envoy_dispatch_ci_intake_bound,
+// labelled with its durable, so a lane that binds cannot hide one that does not. One process runs
+// the three lanes as StartDedicatedCIIntake does. While the receipts stream is missing and the hub
+// refuses the create of the notifications durable, the copy lane alone binds: its series reads 1 and
+// the other two read 0. Once both can bind, all three read 1. A lane whose stream is then deleted
+// reads 0 again beside the two that stay bound.
+//
+// Mutant: one gauge with no label that only the copy lane sets (it reads 1 for the whole intake
+// while two lanes are unbound, and no lane's series is written; fails).
+func TestEachDedicatedCILaneExportsItsOwnBoundSeries(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, bus.DispatchCIDurable, cievidence.CopiesSubjects)
+	var refused atomic.Bool
+	refused.Store(true)
+	var tries atomic.Int32
+	refuse := func() error {
+		if refused.Load() {
+			tries.Add(1)
+			return errors.New("the test refuses the create: the server answered 503")
+		}
+		return nil
+	}
+	r.tuning.beforeCreate.Store(&refuse)
+	met := metrics.New()
+	r.startLanes(met)
+	await := func(what, want string) {
+		t.Helper()
+		testwait.Until(t, what+" (copies/receipts/notifications "+want+")", func() (string, bool) {
+			got := ciLanesBound(met)
+			return got, got == want
+		})
+	}
+	await("the copy lane alone to read bound", "1/0/0")
+	testwait.Until(t, "three refused creates of the notifications durable", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
+	if got := ciLanesBound(met); got != "1/0/0" {
+		t.Fatalf("after three refused binds of the notifications lane the lanes read bound %s, want 1/0/0", got)
+	}
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	makeDedicatedTestConsumer(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsDurable, cievidence.ReceiptsSubjects)
+	refused.Store(false)
+	await("every lane to read bound", "1/1/1")
+	if err := r.js.DeleteStream(cievidence.ReceiptsStream); err != nil {
+		t.Fatal(err)
+	}
+	await("the receipts lane alone to read unbound", "1/0/1")
 }
 
 func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
