@@ -40,6 +40,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -705,8 +707,8 @@ func TestASettledCIRunPublishesTheStateOfItsCheck(t *testing.T) {
 // no for not_completed. While a holder before -- a subscriber bound to the durable that
 // acknowledges every message and marks nothing -- holds the durable, the run's success is written
 // into the record with no mark (the marks of this build's batch are deleted), and k3 stays
-// published no. Once the holder lets go, this build's intake takes the durable over, which marks
-// ACME-1 before it binds the durable (cievents.MarkOpenHeadsOwed), and the settle publishes k3 at H1 yes,
+// published no. Once the holder lets go, this build's intake takes the durable over, and the marking its
+// bind starts (cievents.MarkOpenHeadsOwed) marks ACME-1, and the settle publishes k3 at H1 yes,
 // with roles [ci] and ci_case success. The CI intake marks so too after its bind (a delivery test).
 // It fails at a settler that appends no check.state_changed, and where the take-over marks none.
 func TestARecordWriteTheBuildBeforeLeftUnmarkedIsPublishedAfterTheTakeOver(t *testing.T) {
@@ -1172,6 +1174,36 @@ func TestEventFedCIQueuesAndSupersedesAnOpenHeadWithoutAResultsRead(t *testing.T
 		t.Fatalf("published state while job B is queued: %+v (held=%t), want the fallback not to count", row, held)
 	}
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 903, "completed", "failure", ciRunCompletedAt)
+	requireCheckStatesCIFailure(t, rig, id)
+}
+
+func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesWithTwoJobs)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+	id := recordCheckStatesFallback(t, rig.handler, rig)
+	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJobB, 902, "completed", "failure", ciRunCompletedAt)
+
+	held := newHoldOnce(t)
+	rig.settler.hooks.afterMarks = held.hook
+	settled := make(chan [3]bool, 1)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	go func() {
+		ran, failed, owed := rig.settler.settle(ctx, rig.issue)
+		settled <- [3]bool{ran, failed, owed}
+	}()
+	held.await(t, "the former holder's settle")
+	pool, lease := rig.database.Pool, checkStatesLeasePrefix+rig.issue
+	dutytest.LoseLease(t, pool, lease)
+	if _, err := duty.AdvanceGeneration(t.Context(), pool, lease); err != nil {
+		t.Fatalf("the successor's take of the lease: %v", err)
+	}
+	held.release()
+	if outcome := testwait.Receive(t, "the former holder's settle", settled); outcome != [3]bool{false, true, false} {
+		t.Fatalf("the former holder's settle answered ran, failed, owed = %v, want a settle its refused write ended", outcome)
+	}
+	wantCheckStatesSupersession(t, rig, id, ciNeverSuperseded)
 	requireCheckStatesCIFailure(t, rig, id)
 }
 

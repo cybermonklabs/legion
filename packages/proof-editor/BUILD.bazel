@@ -330,6 +330,7 @@ with_tools_test(
     tools = [
         "bun",
         "tar",
+        "zstd",
     ],
 )
 
@@ -355,10 +356,7 @@ filegroup(
 )
 
 exports_files(
-    [
-        "ARCHITECTURE.md",
-        "package.json",
-    ],
+    ["package.json"],
     visibility = ["//visibility:public"],
 )
 

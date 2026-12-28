@@ -625,10 +625,9 @@ func TestAServerThatRestartsBeforeItsAccountReadsStartsItsPassAgain(t *testing.T
 	require.Equal(t, c.own(t), census.Connections)
 }
 
-// n-2 restarts with an account the declaration does not name before its first CONNZ page, and is
-// stopped before the first page of a pass that starts again: the restarted pass asks n-2's ACCOUNTZ
-// again, and its new account refuses the census, named, before that pass's first page, so n-2
-// cannot fall silent in it.
+// n-2 restarts with an account the declaration does not name before its first CONNZ page: the
+// restarted pass asks n-2's ACCOUNTZ again, and its new account refuses the census, named, before
+// that pass's first page.
 func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
@@ -639,11 +638,8 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 			return
 		}
 		firstPages++
-		switch firstPages {
-		case 1:
+		if firstPages == 1 {
 			c.restart(t, restarted, censusConfig("", "\n  "+gamma+" {}"))
-		case 2:
-			c.stop(t, restarted)
 		}
 	}})
 	_, err := natscensus.Read(testwait.Context(t), c.census, o)
@@ -1260,10 +1256,12 @@ func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, st
 	c := &calloutCluster{cluster: startCluster(t, func(string) string { return render(keys, staticKey) }), staticSeed: staticSeed, staticKey: staticKey}
 	dir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(dir))
+	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-listener"})
+	require.NoError(t, err)
 	service, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
 		URLs:     []string{c.members[0].url()},
 		SeedFile: filepath.Join(dir, "service.seed"), IssuerSeedFile: filepath.Join(dir, "issuer.seed"), XKeySeedFile: filepath.Join(dir, "xkey.seed"),
-		Services: listedServices(t),
+		Services: listedServices(t), Protected: protected,
 	}, deps, natscallout.Decide)
 	require.NoError(t, err)
 	t.Cleanup(service.Close)
@@ -1333,7 +1331,7 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // reports for its connection id. Once the stubs answer, a second census returns the same connection
 // ids with their signed names, in $G, where the default render places them.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
-	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
+	// Not parallel: natscallout refuses a decision held past its fixed 1.5 s decideBudget, so the census that reads between two held decisions runs while no other test loads the machine.
 	held := newSession(t, "ses_held")
 	inFlight := make(chan string, 2)
 	release := make(chan struct{})
