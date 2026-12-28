@@ -1129,12 +1129,12 @@ func TestDeliveryCheckCatchUpSendsAtMostOneHundredRequestsAPass(t *testing.T) {
 // of the first quarter, the last window the first pass listed in full; it starts at that end, since
 // windows meet at their shared second, so no fraction of a second falls between them. It lists the
 // second quarter first, whole, in 50 pages, then sends the first page of the second half, lists the
-// 470 runs of that half's first half in 47 pages, and sends 2 pages of the 40 runs after them, where
-// the budget ends it. The third pass lists only those 40 runs, in 4 pages, and records the
-// enumeration with gaps 1,510. With the rest of its 100 requests it reads the 48 lowest gaps, each
-// by its id and its attempt's numbered jobs, and leaves open 1,462. Each pass's check catch-up line
-// counts its 100 requests and says the budget ended it. The catch-up step runs alone: the old poll,
-// later in a pass, lists the same runs.
+// 470 runs of that half's first half (created from second 2,500 to 2,969) in 47 pages, and sends 2
+// pages of the 40 runs after them, where the budget ends it. The third pass lists only those 40
+// runs, in 4 pages, and records the enumeration with gaps 1,510. With the rest of its 100 requests
+// it reads the 48 lowest gaps, each by its id and its attempt's numbered jobs, and leaves open
+// 1,462. Each pass's check catch-up line counts its 100 requests and says the budget ended it. The
+// catch-up step runs alone: the old poll, later in a pass, lists the same runs.
 func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *testing.T) {
 	t.Parallel()
 	rig := newChecksRig(t)
@@ -1143,7 +1143,7 @@ func TestDeliveryCheckCatchUpResumesItsListingAfterTheWindowsItListedInFull(t *t
 	done := func(seconds int) time.Time { return at(seconds).Add(5 * time.Minute) }
 	const first, read = int64(30001), 48
 	id := first
-	for _, cluster := range []struct{ from, runs int }{{10, 500}, {1100, 500}, {2600, 470}, {3300, 40}} {
+	for _, cluster := range []struct{ from, runs int }{{10, 500}, {1100, 500}, {2500, 470}, {3300, 40}} {
 		for i := range cluster.runs {
 			end := done(cluster.from + i)
 			rig.putChecksRun(id, 1, at(cluster.from+i), at(cluster.from+i), &end)
@@ -2541,11 +2541,13 @@ func TestDeliveryCheckCatchUpRefusesARunReadThatAnswersAnotherRun(t *testing.T) 
 // TestDeliveryCheckCatchUpRefusesANumberedJobsAnswerOfAnotherAttempt: the poll stored a PR-checks
 // run of its window in progress at attempt 2, and the catch-up's listing names that attempt
 // completed, so it is a gap of attempt 2. GitHub answers the read of the run by its id at attempt 2,
-// the attempt the gap is owed, and the numbered listing of attempt 2's jobs with a job its own body
+// the attempt the gap is owed, and each numbered listing of attempt 2's jobs with a job its own body
 // names under another attempt, or under another run, as a redirect from that listing's path to
-// another attempt's or another run's answers it. Such a listing proves no attempt: the pass writes
-// no job row of the run and no final jobs proof, and the gap stays open with its try (gaps 1, open
-// 1).
+// another attempt's or another run's answers it. Such a listing proves no attempt, and a job of
+// another attempt or run is a change of the listing: the pass lists it again from page 1 once, and
+// when that page names the other attempt or run again it writes no job row of the run and no final
+// jobs proof, and the gap ends unavailable with reason jobs_listing_changed and failed_attempt 2,
+// its one try counted (open 0, closed 0, unavailable 1).
 func TestDeliveryCheckCatchUpRefusesANumberedJobsAnswerOfAnotherAttempt(t *testing.T) {
 	t.Parallel()
 	const mixed, other = 50511, 50512
@@ -2581,14 +2583,16 @@ func TestDeliveryCheckCatchUpRefusesANumberedJobsAnswerOfAnotherAttempt(t *testi
 			rig.request(requested)
 
 			requireAsked(t, "the request's pass", rig.catchUp(checksStart),
-				rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(mixed), rig.attemptJobs(mixed, 2))
+				rig.listing(checksStart.Add(-70*time.Minute), requested), rig.runRead(mixed), rig.attemptJobs(mixed, 2), rig.attemptJobs(mixed, 2))
 			stored, found := readStoredRun(t, rig.ctx, rig.pool, repo, mixed)
 			if !found || stored.proof != nil || len(stored.jobs) != 0 {
 				t.Fatalf("run %d holds the final jobs proof of attempt %s and the job rows %+v (found %v) after the numbered listing of its attempt 2 answered %s; want no job row and no proof: a listing whose own body names another run or another attempt proves no attempt",
 					mixed, describeCount(stored.proof), stored.jobs, found, row.name)
 			}
-			rig.requireGap("after the request's pass", requested, mixed, "", "", 1)
-			rig.requireOutcomes("after the request's pass", requested, 1, 0, 0)
+			rig.requireGap("after the request's pass", requested, mixed, "unavailable", checkGapJobsListingChanged, 1)
+			two := 2
+			rig.requireFailedAttempt("after the request's pass", requested, mixed, &two)
+			rig.requireOutcomes("after the request's pass", requested, 0, 0, 1)
 		})
 	}
 }
