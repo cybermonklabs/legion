@@ -289,7 +289,8 @@ const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
-const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
+const keptRetiredFill =
+  "the record of a one-time fill this build neither runs nor reads: the build before it reads the record, so the reset leaves it as its migration or that build wrote it";
 const keptCoverageCounts =
   "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
 const keptWordCounts =
@@ -331,17 +332,19 @@ const kept: Readonly<Record<string, string>> = {
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
-  embeddings_project_key_backfill: keptFillRecord,
-  search_items_fill: keptFillRecord,
+  embeddings_project_key_backfill: keptRetiredFill,
+  search_items_fill: keptRetiredFill,
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
     "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
-  priority_members_fill: keptFillRecord,
-  priority_members_fields_fill: keptFillRecord,
-  priority_members_order_fill: keptFillRecord,
-  issue_resolved_fill: keptFillRecord,
+  priority_members_fill: keptRetiredFill,
+  priority_members_fields_fill: keptRetiredFill,
+  priority_members_order_fill: keptRetiredFill,
+  issue_resolved_fill: keptRetiredFill,
   key_fill_control:
     "the key fill's one row (migration 20261227022148), whether an operator has paused it, which its migration inserts: without it the fill stops for good and never reads done (store.ErrKeyFillsGone)",
+  row_security_switch:
+    "whether an operator has turned the row policies on (migration 20261225163007), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
   key_fills:
     "how far the key fill has come in each table (migration 20261225163050), which the fill writes after a boot: emptied, the server would take every session without a record for one from before the fill (sessionFillEnded, internal/dispatch/api/seen_sessions.go)",
   agent_sessions:
@@ -352,13 +355,11 @@ const kept: Readonly<Record<string, string>> = {
     "the proof that a document was removed (migration 20261226000502), which the reset's own delete of artifacts writes: question_document_revisions is kept and names such documents, and a write of its rows reads the proof",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
-  document_search_backfill:
-    "the record of the document search fill, which its migration inserts: without it no process starts (internal/dispatch/store/document_search_fill.go)",
-  issue_sessions_fill: keptFillOwed,
-  session_titles_backfill: keptFillOwed,
+  document_search_backfill: keptRetiredFill,
+  issue_sessions_fill: keptRetiredFill,
+  session_titles_backfill: keptRetiredFill,
   session_projects_filled: "marks a fill done",
-  search_coverage_filled:
-    "marks a fill done, without which GET /api/v1/search/coverage answers 503",
+  search_coverage_filled: keptRetiredFill,
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
   text_tree_builds:

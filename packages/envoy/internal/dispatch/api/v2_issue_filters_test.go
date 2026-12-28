@@ -496,10 +496,9 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // access-02, the member access-01 too, and advances=none neither. The restating child under d4
 // states access-01, which advances=access-01&own=true answers to the non-member alone.
 //
-// It runs twice, over two databases: one whose fills of priority_members and issue_resolved read
-// not done and one whose fills read done, where the plain list's priority= and advances= send the
+// The plain list's priority= and advances= send the
 // stored texts (plain_stored_counted_keys, and plain_stored_keys and plain_stored_count under
-// parent=). Each reads the same oracle, so the two answer the same: both readers read priority=
+// parent=): both readers read priority=
 // from the stored tables, the member advances= too, and the non-member, who sees every project but
 // PB, reads advances= from them less each entry a hidden issue cuts.
 //
@@ -508,24 +507,10 @@ func newFakeListenerServer(t *testing.T, roster *fakeRoster) string {
 // non-member g2, h1, e5 and f6 no resolved_priority and fails; a build that names c3 as g2's or h1's
 // priority_from to the non-member fails; a build that gives the non-member g2 under ancestor=p, c3
 // in p's progress, or g2's and e5's access-01 entries fails; and a build that serves the stored
-// advances rows to every reader fails the run with the fills done, where the non-member gets g2 and
-// e5 under advances=access-01. The read with the fills recorded not done is this test, and the read
-// with them done is TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled,
-// so that neither holds Bazel's 60 s case cap.
+// advances rows to every reader fails where the non-member gets g2 and
+// e5 under advances=access-01.
 func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead(t *testing.T) {
 	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, false)
-}
-
-// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled is
-// TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayRead with the fills of
-// priority_members and issue_resolved recorded done, when the server sends the stored texts.
-func TestTheAncestorFilterAnswersEveryIssueBelowTheAnchorThatTheReaderMayReadFilled(t *testing.T) {
-	t.Parallel()
-	ancestorFilterAnswersWhatTheReaderMayRead(t, true)
-}
-
-func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	ctx := t.Context()
 	roster := &fakeRoster{}
 	handler, database := routeStatusServer(t, roster)
@@ -534,7 +519,6 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, filled bool) {
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
-	recordV2ChainFills(t, database, filled)
 
 	const link33 = "PA-99933"
 	if _, err := database.Pool.Exec(ctx, `
@@ -2356,17 +2340,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	}
 	mine := func(at int) bool { return at%v2InventoryParts == part }
 	for at, row := range inventory {
-		if !row.stored && mine(at) {
-			checkRow(row)
-		}
-	}
-	recordV2ChainFills(t, database, true)
-	for _, reading := range []*fillRecordRead{&rig.served.priorityMembers, &rig.served.issueResolved} {
-		reading.filled.Store(false)
-		reading.rereadAt.Store(0)
-	}
-	for at, row := range inventory {
-		if row.stored && mine(at) {
+		if mine(at) {
 			checkRow(row)
 		}
 	}
@@ -3741,10 +3715,9 @@ var v2ChildWalks = []string{"priority_descent", "advances_spread", "advances_tai
 // to reading each walked issue's children through issues_parent_key, the one read whose cost
 // follows the walk rather than the table. It plans every statement of priority=, advances= and
 // advances=&own=true on GET /api/v2/issues over AccessTree, as the member, who sees both projects,
-// and as the outsider, who sees every project but PB, with the fills of priority_members and
-// issue_resolved recorded not done (the walking texts) and done (the stored texts), and once every
-// project is public with the fills not done (the walk of priority=, which a reader who may not see
-// every issue is not sent), under
+// and as the outsider, who sees every project but PB, with pinned=true (the walking texts) and
+// without it (the stored texts), and once every project is public with pinned=true (the walk of
+// priority=, which a reader who may not see every issue is not sent), under
 // enable_nestloop = off. Postgres then prices every other join first, so a child lookup it can
 // flatten into a join with the walk's work table reads issues whole, as it chose to on its own at
 // ten times production's issues, where it hashed all 164,710 of them on each level of the walk;
@@ -3764,16 +3737,17 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 		t.Fatalf("vacuum and analyze AccessTree: %v", err)
 	}
 	planned := map[string]bool{}
-	for _, phase := range []struct{ done, public bool }{{false, false}, {true, false}, {false, true}} {
-		done := phase.done
-		recordV2ChainFills(t, database, done)
+	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
+	for _, phase := range []struct {
+		pinned string
+		public bool
+	}{{"&pinned=true", false}, {"", false}, {"&pinned=true", true}} {
 		if phase.public {
 			seedExec(t, database, "make every project public", `update projects set visibility = 'public'`)
 		}
-		rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 		for _, reader := range []string{corpus.Member, corpus.Outsider} {
 			for _, query := range []string{"priority=2", "advances=" + corpus.Priorities[0].ID, "advances=" + corpus.Priorities[0].ID + "&own=true"} {
-				target := "/api/v2/issues?limit=50&" + query
+				target := "/api/v2/issues?limit=50&" + query + phase.pinned
 				rig.trace.take()
 				request := newDispatchRequest(t, http.MethodGet, target, nil, reader)
 				answer := httptest.NewRecorder()
@@ -3788,7 +3762,7 @@ func TestEveryV2WalkReadsEachChildByItsParent(t *testing.T) {
 					}
 					plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_nestloop = off"}, statement.arguments...)
 					for _, walk := range unkeyedChildReads(t, plan, planned) {
-						t.Errorf("%s as %s (fills done %t, every project public %t): %s\n%s", target, reader, done, phase.public, walk, explaintest.Outline(t, plan))
+						t.Errorf("%s as %s (every project public %t): %s\n%s", target, reader, phase.public, walk, explaintest.Outline(t, plan))
 					}
 				}
 			}

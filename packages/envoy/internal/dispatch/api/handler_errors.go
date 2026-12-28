@@ -93,10 +93,7 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	viewer, limited := restrictedPersonViewer(ctx)
 	if !limited {
 		named := *original
-		named.Participants = slices.Clone(original.Participants)
-		for i, participant := range named.Participants {
-			named.Participants[i] = namedActor(ctx, participant)
-		}
+		named.Participants = s.namedParticipants(ctx, original.Participants)
 		return &named
 	}
 	filtered := *original
@@ -128,14 +125,29 @@ func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 		return &filtered
 	}
 	slices.Sort(names)
+	var visible []model.Actor
 	for _, participant := range original.Participants {
 		if login, ok := actorPerson(participant); ok {
-			if _, visible := slices.BinarySearch(names, login); visible {
-				filtered.Participants = append(filtered.Participants, namedActor(ctx, participant))
+			if _, named := slices.BinarySearch(names, login); named {
+				visible = append(visible, participant)
 			}
 		}
 	}
+	filtered.Participants = s.namedParticipants(ctx, visible)
 	return &filtered
+}
+
+func (s *server) namedParticipants(ctx context.Context, participants []model.Actor) []model.Actor {
+	var named []model.Actor
+	for _, participant := range participants {
+		shown, err := s.namedActor(ctx, participant)
+		if err != nil {
+			slog.Warn("dispatch: read which participants of a concurrent edit the caller sees", "error", err)
+			return nil
+		}
+		named = append(named, shown)
+	}
+	return named
 }
 
 func deletedPostError(kind refs.ItemKind) *apiError {
@@ -182,7 +194,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		code, status := refusalPair(r, apicode.ArtifactDeleted)
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, status, deleted.body(refusalContext(r), code))
+		WriteJSON(w, status, s.deletedArtifactBody(refusalContext(r), deleted, code))
 		return
 	}
 	// (refuseOpenForeignChildren in issue_parent.go).

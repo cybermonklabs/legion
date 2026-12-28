@@ -5,7 +5,8 @@ import "testing"
 func TestRowSecurityTargetPredicateEvaluatesStoredTargets(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
-	viewer := RowSecurityViewer{Projects: "$1::text[]", Open: "$2::boolean", Parties: "$3::text[]"}
+	// A caller can give bare parameters, whose types only the template tells.
+	viewer := RowSecurityViewer{Projects: "$1", Open: "$2", Parties: "$3"}
 	viewers := []struct {
 		name     string
 		projects []string

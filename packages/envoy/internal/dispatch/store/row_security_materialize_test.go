@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -17,18 +18,19 @@ import (
 
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 
-// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders. The
-// one for the issue lists and the workflow runs makes every function before its first trigger, so that it locks no table
-// while it still has a function to make.
+// TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
+	rendered := map[string]bool{}
 	for _, migration := range migrations {
 		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
+	requireNoOtherContentFile(t, rendered)
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -60,6 +62,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchIssueListPolicies(t)
 	searchPolicies, err := RowSecuritySearchPoliciesSQL()
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +104,32 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	}
 }
 
+// requireNoOtherContentFile finds a file of a content stage that the registry no longer renders, such as the one of a table
+// that left busy_tables.txt.
+func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
+	t.Helper()
+	var files fs.FS = migrationFiles
+	if *updateContentRowSecurity {
+		files = os.DirFS(".")
+	}
+	for _, step := range []string{contentColumns.Step, contentPolicies.Step, "content_reader_columns"} {
+		held, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range held {
+			if rendered[path] {
+				continue
+			}
+			if !*updateContentRowSecurity {
+				t.Errorf("%s has no renderer; remove it with -run '^%s$' -update-content-row-security", path, t.Name())
+			} else if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func heldMigration(t *testing.T, path string) string {
 	t.Helper()
 	read := migrationFiles.ReadFile
@@ -116,18 +145,16 @@ func heldMigration(t *testing.T, path string) string {
 
 func matchCoverageStamps(t *testing.T) {
 	t.Helper()
-	for direction, classes := range map[string]RowSecurityList{"up": RowSecurityClasses, "down": contentSQLRegistry()} {
-		path := "migrations/20261226000503_retained_search_maintenance." + direction + ".sql"
-		written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
-		if !found {
-			t.Fatalf("%s has no coverage stamper", path)
-		}
-		stamp, err := classes.stampSQL("search_coverage_issues")
-		if err != nil {
-			t.Fatal(err)
-		}
-		matchContentMigration(t, path, written+stamp)
+	const path = "migrations/20261226000503_retained_search_maintenance.up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), "create or replace function public.search_coverage_issues_row_security_stamp()")
+	if !found {
+		t.Fatalf("%s has no coverage stamper", path)
 	}
+	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, written+stamp)
 }
 
 func matchIssueListStamps(t *testing.T) {
@@ -137,21 +164,39 @@ func matchIssueListStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no stamp of issues_never_appended", path)
 	}
-	var functions, triggers strings.Builder
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
 		stamp, err := RowSecurityClasses.stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}
-		const trigger = "create or replace trigger "
-		function, installed, found := strings.Cut(stamp, trigger)
-		if !found {
-			t.Fatalf("the stamp of %s installs no trigger", table)
-		}
-		functions.WriteString(function)
-		triggers.WriteString(trigger + installed)
+		written += stamp
 	}
-	matchContentMigration(t, path, written+functions.String()+triggers.String())
+	matchContentMigration(t, path, triggersAtOnce(written))
+}
+
+func matchIssueListPolicies(t *testing.T) {
+	t.Helper()
+	for name, tables := range map[string][]string{
+		"20261227153101_issue_folds_policy":           {"issue_folds"},
+		"20261227153102_issue_last_event_policy":      {"issue_last_event"},
+		"20261227153103_issues_never_appended_policy": {"issues_never_appended"},
+		"20261227153104_workflow_run_policies":        {"workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"},
+	} {
+		path := "migrations/" + name + ".up.sql"
+		header, _, found := strings.Cut(heldMigration(t, path), "set local lock_timeout")
+		if !found {
+			t.Fatalf("%s bounds no lock", path)
+		}
+		var policies strings.Builder
+		for _, table := range tables {
+			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policies.WriteString(policy)
+		}
+		matchContentMigration(t, path, header+RowSecurityClasses.readsStopped(tables, policies.String()))
+	}
 }
 
 func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
@@ -271,7 +316,7 @@ func TestContentMigrationBoundariesKeepOlderWritesAndNeverBroadenReads(t *testin
 		previous[index] = read(viewer)
 	}
 	for _, migration := range shippedMigrations(t) {
-		if migration.Version <= 20261225192310 || migration.Version > 20261225193641 {
+		if migration.Version <= 20261225192310 || migration.Version > 20261225194000 {
 			continue
 		}
 		t.Run(migration.Name, func(t *testing.T) {
@@ -318,7 +363,9 @@ func TestContentRowSecurityDownFilesRestoreTheirPredecessors(t *testing.T) {
 	}
 }
 
-func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
+// TestAContentFileOfOneTableHoldsNoOtherWhileItWaits: a file that waits for a reader of its table must stop nobody at
+// another table meanwhile.
+func TestAContentFileOfOneTableHoldsNoOtherWhileItWaits(t *testing.T) {
 	rendered, err := RowSecurityContentMigrations()
 	if err != nil {
 		t.Fatal(err)
@@ -364,8 +411,6 @@ func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			seed["migrations/"+migration.Name+".up.sql"] = &fstest.MapFile{Data: []byte(migration.Up)}
-			fake := underLocking(database, 0)
-			pause := fake.Now().Add(retryPause(1))
 			done := make(chan struct{})
 			var migrated error
 			go func() {
@@ -373,33 +418,32 @@ func TestContentTableMigrationsDoNotQueueBehindAReader(t *testing.T) {
 				migrated = database.migrate(ctx, seed)
 			}()
 			defer func() { cancel(); <-done }()
-			testwait.Until(t, "isolated content migration to retry without queuing", func() (bool, bool) {
-				var queued bool
-				if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks
-					where database = (select oid from pg_database where datname = current_database())
-					and relation = 'public.comments'::regclass and mode = 'AccessExclusiveLock' and not granted)`).Scan(&queued); err != nil {
-					t.Fatal(err)
-				}
-				if queued {
-					t.Fatal("isolated content migration queued an exclusive lock behind a reader")
-				}
+			testwait.Until(t, "the migration to wait for the reader", func() (bool, bool) {
 				select {
 				case <-done:
-					t.Fatalf("migration stopped instead of retrying: %v", migrated)
+					t.Fatalf("the migration did not wait for the reader: %v", migrated)
 				default:
 				}
-				armed := slices.ContainsFunc(fake.Armed(), pause.Equal)
-				return armed, armed
+				var waits bool
+				var held []string
+				if err := database.Pool.QueryRow(ctx, `with here as (
+						select * from pg_locks where locktype = 'relation' and database = (select oid from pg_database where datname = current_database())
+					), waiting as (
+						select pid from here where relation = 'public.comments'::regclass and mode = 'AccessExclusiveLock' and not granted
+					)
+					select exists (select from waiting), array(select here.relation::regclass || ' ' || here.mode from here join waiting using (pid)
+						where here.granted and here.mode in ('ShareLock', 'ShareRowExclusiveLock', 'ExclusiveLock', 'AccessExclusiveLock'))`).Scan(&waits, &held); err != nil {
+					t.Fatal(err)
+				}
+				if len(held) != 0 {
+					t.Fatalf("the migration holds %v while it waits", held)
+				}
+				return waits, waits
 			})
-			var kept string
-			if err := database.Pool.QueryRow(ctx, "select id from public.comments").Scan(&kept); err != nil || kept != "kept" {
-				t.Fatalf("read during retry = %q (%v), want kept", kept, err)
-			}
 			if err := reader.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			fake.Advance(retryPause(1))
-			testwait.Receive(t, "isolated content migration to finish after the reader", done)
+			testwait.Receive(t, "the migration to finish after the reader", done)
 			if migrated != nil {
 				t.Fatal(migrated)
 			}

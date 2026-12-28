@@ -66,17 +66,22 @@ func (reference DispatchReference) Item() (kind, id string) {
 	}
 }
 
+// CountedReferenceLimit is how many items of one kind an event names in its references_changed.
+const CountedReferenceLimit = 100
+
 const (
-	referencesChanged               = "references_changed"
-	referencesChangedTruncated      = "references_changed_truncated"
-	referencesChangedTruncatedKinds = "references_changed_truncated_kinds"
+	referencesChanged                  = "references_changed"
+	referencesChangedTruncated         = "references_changed_truncated"
+	referencesChangedTruncatedKinds    = "references_changed_truncated_kinds"
+	referencesChangedTruncatedProjects = "references_changed_truncated_projects"
 )
 
-// WithoutReferenceProjects returns an event's payload without the project that its stored
-// references_changed entries record for the servers that decide who reads them. Every other byte
-// stays.
+// WithoutReferenceProjects returns an event's payload without what it stores for the servers that
+// decide who reads its references: the project of each references_changed entry, and the count of
+// each project's items of a kind past the cap. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	if !bytes.Contains(payload, []byte(`"`+referencesChanged+`"`)) || !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+	if !bytes.Contains(payload, []byte(`"`+referencesChanged+`"`)) && !bytes.Contains(payload, []byte(`"`+referencesChangedTruncatedProjects+`"`)) ||
+		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader(payload))
@@ -98,10 +103,25 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 		_, err := decoder.Token()
 		return err
 	}
+	leaveOut := func(start int64, first bool) {
+		end := decoder.InputOffset()
+		if first {
+			rest := bytes.TrimLeft(payload[end:], " \t\r\n")
+			if next, more := bytes.CutPrefix(rest, []byte(",")); more {
+				end = int64(len(payload) - len(bytes.TrimLeft(next, " \t\r\n")))
+			}
+		}
+		kept = append(kept, payload[from:start]...)
+		from = end
+	}
 	var value json.RawMessage
-	err := eachMember(func(name string, _ int64, _ bool) error {
+	err := eachMember(func(name string, start int64, first bool) error {
 		if name != referencesChanged {
-			return decoder.Decode(&value)
+			err := decoder.Decode(&value)
+			if err == nil && name == referencesChangedTruncatedProjects {
+				leaveOut(start, first)
+			}
+			return err
 		}
 		if opened, err := decoder.Token(); err != nil || opened != json.Delim('[') {
 			return err
@@ -111,15 +131,7 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 				if err := decoder.Decode(&value); err != nil || name != "project" {
 					return err
 				}
-				end := decoder.InputOffset()
-				if first {
-					rest := bytes.TrimLeft(payload[end:], " \t\r\n")
-					if next, more := bytes.CutPrefix(rest, []byte(",")); more {
-						end = int64(len(payload) - len(bytes.TrimLeft(next, " \t\r\n")))
-					}
-				}
-				kept = append(kept, payload[from:start]...)
-				from = end
+				leaveOut(start, first)
 				return nil
 			}); err != nil {
 				return err

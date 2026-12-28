@@ -172,7 +172,7 @@ type socketEventDelivery struct {
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent) bool {
 	var reader eventReader
-	var readableMarks []int64
+	var readable []int64
 	var resolvedEpoch <-chan struct{}
 	var resolved bool
 	for index, event := range events {
@@ -188,8 +188,8 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			after = event.Event.ID
 			continue
 		}
-		mark, projected := event.Event.Type == agentMarkEvent, liveEventNeedsProjection(event.Event)
-		if mark || projected {
+		judged, projected := judgedByItsRow(event.Event.Type), liveEventNeedsProjection(event.Event)
+		if judged || projected {
 			if !resolved || resolvedEpoch != d.epoch {
 				viewer, err := d.eventViewer()
 				if err != nil {
@@ -197,14 +197,14 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 					return false
 				}
 				if !viewerSeesEveryRow(viewer) {
-					var marks []int64
+					var ids []int64
 					for _, later := range events[index:] {
-						if later.Event.Type == agentMarkEvent {
-							marks = append(marks, later.Event.ID)
+						if judgedByItsRow(later.Event.Type) {
+							ids = append(ids, later.Event.ID)
 						}
 					}
-					if readableMarks, err = d.readableAgentMarks(viewer, marks); err != nil {
-						endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which agent marks the viewer reads", err: err})
+					if readable, err = d.readableEvents(viewer, ids); err != nil {
+						endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the viewer reads", err: err})
 						return false
 					}
 				}
@@ -215,8 +215,8 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				}
 				resolved, resolvedEpoch = true, d.epoch
 			}
-			if mark && !reader.everyRow {
-				if _, readable := slices.BinarySearch(readableMarks, event.Event.ID); !readable {
+			if judged && !reader.everyRow {
+				if _, reads := slices.BinarySearch(readable, event.Event.ID); !reads {
 					after = event.Event.ID
 					continue
 				}
@@ -249,44 +249,48 @@ func liveEventNeedsProjection(event model.Event) bool {
 	return !ok || contracts.MayNameDispatchSession(payload) || bytes.Contains(payload, askSessionsMember) || bytes.Contains(payload, referencesChangedPrefix)
 }
 
-func (d *socketEventDelivery) readableAgentMarks(viewer model.Viewer, marks []int64) ([]int64, error) {
-	if len(marks) == 0 {
+func judgedByItsRow(kind string) bool {
+	return kind == agentMarkEvent || contracts.IsDispatchResultEvent(kind)
+}
+
+func (d *socketEventDelivery) readableEvents(viewer model.Viewer, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	ctx := store.WithViewerSource(withHeldViewer(d.ctx, viewer), d.server.storeViewer)
 	rows, err := d.server.deps.Store.Pool.Query(ctx, `
 		select id, coalesce(payload->>'login' = nullif($2::text, ''), false), coalesce(payload->>'session_id', '')
 		from events where id = any($1::bigint[]) order by id
-	`, marks, viewer.Person)
+	`, ids, viewer.Person)
 	if err != nil {
-		return nil, fmt.Errorf("read the viewer's agent marks: %w", err)
+		return nil, fmt.Errorf("read which events the viewer reads: %w", err)
 	}
-	type agentMark struct {
+	type servedEvent struct {
 		ID      int64
-		Own     bool
+		OwnMark bool
 		Session string
 	}
-	served, err := pgx.CollectRows(rows, pgx.RowToStructByPos[agentMark])
+	served, err := pgx.CollectRows(rows, pgx.RowToStructByPos[servedEvent])
 	if err != nil {
-		return nil, fmt.Errorf("read the viewer's agent marks: %w", err)
+		return nil, fmt.Errorf("read which events the viewer reads: %w", err)
 	}
 	reader, _ := model.SocketReader(d.ctx)
 	if !reader.Credential.Holds(model.ScopePerson) {
 		var own []string
-		for _, mark := range served {
-			if mark.Own {
-				own = append(own, mark.Session)
+		for _, event := range served {
+			if event.OwnMark {
+				own = append(own, event.Session)
 			}
 		}
 		seen, err := d.server.projectVisibleSessions(ctx, own, viewer)
 		if err != nil {
 			return nil, err
 		}
-		served = slices.DeleteFunc(served, func(mark agentMark) bool { return mark.Own && !seen[mark.Session] })
+		served = slices.DeleteFunc(served, func(event servedEvent) bool { return event.OwnMark && !seen[event.Session] })
 	}
 	readable := make([]int64, len(served))
-	for index, mark := range served {
-		readable[index] = mark.ID
+	for index, event := range served {
+		readable[index] = event.ID
 	}
 	return readable, nil
 }
@@ -399,17 +403,17 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 	if len(rows) != len(frames) {
 		return nil, errSocketEventLogChanged
 	}
-	var marks []int64
+	var judgedIDs []int64
 	for i, event := range rows {
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return nil, errSocketEventLogChanged
 		}
-		if event.Type == agentMarkEvent {
-			marks = append(marks, event.ID)
+		if judgedByItsRow(event.Type) {
+			judgedIDs = append(judgedIDs, event.ID)
 		}
 	}
 	var reader eventReader
-	var readableMarks []int64
+	var readable []int64
 	var resolved bool
 	recovered := frames[:0]
 	for i, event := range rows {
@@ -420,8 +424,8 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 		if !visible {
 			continue
 		}
-		mark, projected := event.Type == agentMarkEvent, liveEventNeedsProjection(event)
-		if !mark && !projected {
+		judged, projected := judgedByItsRow(event.Type), liveEventNeedsProjection(event)
+		if !judged && !projected {
 			recovered = append(recovered, frames[i])
 			continue
 		}
@@ -431,7 +435,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 				return nil, err
 			}
 			if !viewerSeesEveryRow(viewer) {
-				if readableMarks, err = d.readableAgentMarks(viewer, marks); err != nil {
+				if readable, err = d.readableEvents(viewer, judgedIDs); err != nil {
 					return nil, err
 				}
 			}
@@ -441,8 +445,8 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEv
 			}
 			resolved = true
 		}
-		if mark && !reader.everyRow {
-			if _, readable := slices.BinarySearch(readableMarks, event.ID); !readable {
+		if judged && !reader.everyRow {
+			if _, reads := slices.BinarySearch(readable, event.ID); !reads {
 				continue
 			}
 		}

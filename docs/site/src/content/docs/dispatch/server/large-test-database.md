@@ -28,17 +28,21 @@ A scale outside that range is refused with exit status 2 before any row is writt
 Each count rounds separately and small runs keep the minimum rows needed by their fixture.
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
-`--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
+`--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database that another commit migrated.
+That schema must have the functions that saving a document calls.
+The schema of an earlier release lacks them, and the command refuses it with exit status 1 before any row is written.
+So in a before-and-after measurement across two commits, fill the "before" database with the `dispatch-seed` of the commit that migrated it.
 Seed replies inherit their parent's owner and ask thread.
-The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
+The writer stores the comment that each reply answers.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
 — and then settles the document and delivery state those writes leave owed:
-the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
-A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
+the block index, the item blocks, the task counts, the reference excerpts, the event publication, the record of the `document_search` fill an older build runs and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
+On the current schema form, versions are copied newest first, keeping every historical version and its schema version without rewriting the latest document-search row for each older version.
+A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the text tree fill, the refs forms index and the recount of the coverage counts.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
 The ask read resolves it in the ask's own row statement (`events.AskOpenedEventIDSQL`), and the ask lists, the Inbox and `open_asks` resolve it for all their asks in one statement of their batch (`events.QueueOpenedEventIDs`, the statement of `events.OpenedEventIDs`).
 Some of the `issue.updated` events of each issue record its status moves, each with the payload that the status write of Dispatch gives that event: the issue with its new `status`, and a `changed` list that names `status`.
@@ -49,10 +53,8 @@ The other filler events take types the keyword fill passes over (`child.added`, 
 It ends with one full `search_term_stats` build for every project, so no measured related-terms pass is a first-use full build, and with `vacuum (analyze)`, not `analyze`:
 a freshly loaded table has no all-visible pages, so the planner avoids an index-only scan on it however good the statistics are.
 
-That build is the one the database's own schema carries, read once from the catalogue rather than by running a build and catching its error, which could not tell a missing column from a real failure:
-a database holding `search_term_totals.snapshot` (migration `20261101182515_search_term_totals_snapshot`) is built by the server's own pass (`api.RefreshEverySearchTermStats`, which the command's `buildEverySearchTermStats` calls), so the row carries the snapshot that makes the first measured pass a step pass;
-a database migrated from an older commit, which is what `--no-migrate` seeds for the "before" side of a two-commit measurement, is built by that release's four statements, which write `items` and `refreshed_at` alone.
-Either way the step fails the command when it built fewer projects than the seed wrote.
+That build is the server's own pass (`api.RefreshEverySearchTermStats`), so each project's totals carry the snapshot that makes the first measured pass a step pass.
+The step fails the command when it built fewer projects than the seed wrote.
 
 The seed also delivers the words of a person to agent sessions, so the agents' answers read (`GET /api/v1/agents/{session_id}/answers`, `sessionanswers.List`) has items to list.
 A delivery is an event of one of the five types that this read lists: `ask.answered`, `comment.created`, `message.created`, `message.answered`, and `ask.resolved` for a decline.
@@ -78,6 +80,10 @@ For the answers read, it prints the start of the window and three sessions, each
 The first session is the old one, which has the most deliveries before the window.
 Of the other sessions, the second has the most deliveries in the window, and the third has the fewest there, but at least one.
 When two sessions have the same count, the session with the lower id is chosen.
+
+Tests that run paired seeds write each seed's progress directly to a separate `dispatch-seed-<test>-seed-<index>-*.log` in Bazel's undeclared outputs.
+The heavy Inbox reader test keeps its output there too, while retaining the buffer its assertions read.
+These files retain completed phase timings if the test process times out; outside Bazel they go to the system temporary directory, and the test logs their paths.
 
 Measurements are taken with durability on and memory pinned, and every number is recorded beside those settings:
 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, and a `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` the run names.
@@ -118,7 +124,7 @@ The ranking counts every row with the issue's key, including ask replies, and br
 The hub's spec cites issues in two private projects; the restricted test reader can see the spec and only one of those projects.
 
 Use a fresh, disposable Postgres for a full seed; the default profile's size and runtime measurements above do not apply.
-With `--no-migrate`, use a schema that already includes project access.
+With `--no-migrate`, use a schema that this release has migrated.
 From the repository root, run the reduced profile test against a private test Postgres:
 
 ```sh

@@ -84,6 +84,9 @@ func callerWrites() map[string]callerRequest {
 	})
 	add("DELETE /api/v1/comments/{id}/followers/{session_id}", func(t *testing.T, tour *routeTour) callerSend {
 		thread := comment(t, tour)
+		seedExec(t, tour.database, "the session that follows", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+			select $1, i.project_key, true, 'alice' from comments c join issues i on i.key = c.issue_key where c.id = $2::uuid
+			on conflict (id) do nothing`, tourSession, thread)
 		followed := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/comments/"+thread+"/followers/"+tourSession, none, "alice")
 		if followed.Code != http.StatusNoContent {
 			t.Fatalf("follow comment %s as %s: status=%d body=%s", thread, tourSession, followed.Code, cutBody(followed.Body.String()))
