@@ -62,6 +62,7 @@ const (
 	callerTaskRelease
 	callerWorkflowWaitSession
 	callerIssueCloser
+	callerPersonOrSession
 )
 
 type callerKindFacts struct {
@@ -255,6 +256,12 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerIssueCloser", auth: "any", code: apicode.CloseCallerForbidden, path: "key",
 			message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
 			lateGate: (*server).gateIssueCloser}
+	case callerPersonOrSession:
+		return callerKindFacts{name: "callerPersonOrSession", auth: "any", code: apicode.ResultSupersessionForbidden,
+			message: "a signed-in person or a credential that proves its session must record the explanation",
+			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, human bool) bool {
+				return !human && (!credentialProvesSession(actor) || !actor.Proven)
+			}}
 	}
 	return callerKindFacts{}
 }

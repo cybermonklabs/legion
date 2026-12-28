@@ -144,7 +144,8 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			case callerBrowser, callerBrowserSignIn:
 				refusesTokens = admitted
 			case callerProjectRepositoryReader, callerServiceAlone, callerUnscoped, callerExclusionRosterReader,
-				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession, callerWorkflowWaitSession:
+				callerAccessAccount, callerSessionMoveConsumer, callerBoxSession, callerProvenSession, callerPrivacyStore, callerReportSession, callerWorkflowWaitSession,
+				callerReportDaemon:
 				if admitted {
 					probeRoute.Caller = callerRule{Kind: callerSignedIn}
 				}
