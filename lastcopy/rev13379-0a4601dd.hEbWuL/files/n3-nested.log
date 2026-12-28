@@ -1,0 +1,6 @@
+inputs: legion=85be758d2e4e70a21959f679d960d6629a376a79 converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/v3 scenario=nested out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL
+wrapper expected exit 0, got 0
+{"case":"TestWaitThenParallelChild","status":"pass","seconds":1.401354238,"wait":1.199616102}
+{"complete":true}
+true
+exit 0

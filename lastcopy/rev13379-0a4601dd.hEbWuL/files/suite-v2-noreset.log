@@ -1,0 +1,6 @@
+--- FAIL: TestCaseClockSubtestBudgetExcludesProcessWait (0.00s)
+    --- FAIL: TestCaseClockSubtestBudgetExcludesProcessWait/a_wait_before_PAUSE_does_not_reduce_work_after_CONT (0.00s)
+        casecap_test.go:471: charged 51.12 s after 0 s wait; want 76 to 76.25 s charged and 0 s wait
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.028s
+FAIL

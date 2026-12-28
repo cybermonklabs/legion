@@ -1,0 +1,76 @@
+0a4601dd2ebbf89c69ef628c6d7b8b1f5104494f 31010bc96d683c8d563c4fd607051fa0ffd1dc0b 459594208370b26f5612a66b392cef2b341a69d7
+
+diff --git a/patches/rules_go-case-cap.patch b/patches/rules_go-case-cap.patch
+remerge CONFLICT (content): Merge conflict in patches/rules_go-case-cap.patch
+index 59d35e5be4d..06f2f1c7a42 100644
+--- a/patches/rules_go-case-cap.patch
++++ b/patches/rules_go-case-cap.patch
+@@ -102,14 +102,10 @@ index 0000000..49f9872
+ +}
+ diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
+ new file mode 100644
+-<<<<<<< 31010bc96d6 (Merge the parallel subtest clock into the Dispatch slot-wait cap)
+-index 0000000000000000000000000000000000000000..4c3a62e3331adb07ea5df14610c5cfd90f5d5b15
+-=======
+-index 0000000..cfc871f
+->>>>>>> 45959420837 (Merge main into the parallel subtest case clock)
++index 0000000..1ac0352
+ --- /dev/null
+ +++ b/go/tools/bzltestutil/casecap.go
+-@@ -0,0 +1,489 @@
++@@ -0,0 +1,492 @@
+ +package bzltestutil
+ +
+ +import (
+@@ -244,6 +240,9 @@ index 0000000..cfc871f
+ +		clock.addSpan(caseSpan{clock.lastSubEnd, now})
+ +	}
+ +	clock.addSpan(caseSpan{start, end})
+++	for _, span := range clock.waits {
+++		clock.addSpan(span)
+++	}
+ +	return clock.elapsed()
+ +}
+ +
+@@ -601,14 +600,10 @@ index 0000000..cfc871f
+ +}
+ diff --git a/go/tools/bzltestutil/casecap_test.go b/go/tools/bzltestutil/casecap_test.go
+ new file mode 100644
+-<<<<<<< 31010bc96d6 (Merge the parallel subtest clock into the Dispatch slot-wait cap)
+-index 0000000000000000000000000000000000000000..7bbcf798b11377dd5f332a2286f54f86bd248c07
+-=======
+-index 0000000..ee76ae8
+->>>>>>> 45959420837 (Merge main into the parallel subtest case clock)
++index 0000000..abfcfa7
+ --- /dev/null
+ +++ b/go/tools/bzltestutil/casecap_test.go
+-@@ -0,0 +1,392 @@
++@@ -0,0 +1,397 @@
+ +package bzltestutil
+ +
+ +import (
+@@ -948,6 +943,11 @@ index 0000000..ee76ae8
+ +			{0, "=== CONT  TestOne/a/b"}, {0, "=== WAIT  TestOne/a/b"}, {2000, "=== WAKE  TestOne/a/b"}, {2500, "--- PASS: TestOne/a/b (2.50s)"},
+ +			{2500, "--- PASS: TestOne/a (2.50s)"}, {3000, "--- PASS: TestOne (3.00s)"}},
+ +			`{"case":"TestOne","status":"pass","seconds":3,"wait":2}`, ""},
+++		{"parallel subtest waits, then runs a parallel child", []step{
+++			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== CONT  TestOne/a"},
+++			{0, "=== WAIT  TestOne/a"}, {100000, "=== WAKE  TestOne/a"}, {100000, "=== RUN   TestOne/a/b"}, {100000, "=== PAUSE TestOne/a/b"},
+++			{100000, "=== CONT  TestOne/a/b"}, {101000, "--- PASS: TestOne/a/b (1.00s)"}, {101000, "--- PASS: TestOne/a (100.00s)"}, {101000, "--- PASS: TestOne (0.00s)"}},
+++			`{"case":"TestOne","status":"pass","seconds":101,"wait":100}`, ""},
+ +		{"sibling works", []step{
+ +			{0, "=== RUN   TestOne"}, {0, "=== RUN   TestOne/a"}, {0, "=== PAUSE TestOne/a"}, {0, "=== RUN   TestOne/b"}, {0, "=== PAUSE TestOne/b"},
+ +			{0, "=== CONT  TestOne/a"}, {0, "=== CONT  TestOne/b"}, {0, "=== WAIT  TestOne/a"}, {1000, "--- PASS: TestOne/b (1.00s)"},
+@@ -1002,11 +1002,7 @@ index 0000000..ee76ae8
+ +	}
+ +}
+ diff --git a/go/tools/bzltestutil/test2json.go b/go/tools/bzltestutil/test2json.go
+-<<<<<<< 31010bc96d6 (Merge the parallel subtest clock into the Dispatch slot-wait cap)
+-index b1d8fc4902a6927b86c72ab961da2dd742ec60d5..f69865d9ac6ecc9ca46234047e162c8c48c75e42 100644
+-=======
+-index b1d8fc4..5fa3b8f 100644
+->>>>>>> 45959420837 (Merge main into the parallel subtest case clock)
++index b1d8fc4..f69865d 100644
+ --- a/go/tools/bzltestutil/test2json.go
+ +++ b/go/tools/bzltestutil/test2json.go
+ @@ -66,6 +66,7 @@ type Converter struct {

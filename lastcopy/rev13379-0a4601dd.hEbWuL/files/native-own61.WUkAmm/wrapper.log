@@ -1,0 +1,9 @@
+=== RUN   TestOwnWorkAfterAWait
+=== PAUSE TestOwnWorkAfterAWait
+=== NAME  
+=== CONT  TestOwnWorkAfterAWait
+=== WAIT  TestOwnWorkAfterAWait
+=== WAKE  TestOwnWorkAfterAWait
+--- PASS: TestOwnWorkAfterAWait (66.06s)
+PASS
+//fx:probe: ["TestOwnWorkAfterAWait"] took 66.064825491 s, 5.022204473 s of it waiting for a slot other tests share, 61.04262101799999 s of its own; cap 60 s (default)

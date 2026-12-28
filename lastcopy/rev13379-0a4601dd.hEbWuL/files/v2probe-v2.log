@@ -1,0 +1,16 @@
+=== RUN   TestReviewV2Probe
+=== RUN   TestReviewV2Probe/G1_goroutine_ForSlot_on_a's_t_while_a's_parallel_child_works_(a_worked_31_s_first)
+    zz_v2probe_test.go:68: RESULT G1 goroutine ForSlot on a's t while a's parallel child works (a worked 31 s first) {"case":"TestOne","status":"pass","seconds":31.12} charged=31.12 own=61 UNDER
+=== RUN   TestReviewV2Probe/G1c_control:_G1_without_the_goroutine_wait
+    zz_v2probe_test.go:68: RESULT G1c control: G1 without the goroutine wait                                       {"case":"TestOne","status":"pass","seconds":61} charged=61.00 own=61 ok
+=== RUN   TestReviewV2Probe/G2_goroutine_ForSlot_on_a's_t_while_its_child_works,_child_queued_first
+    zz_v2probe_test.go:68: RESULT G2 goroutine ForSlot on a's t while its child works, child queued first          {"case":"TestOne","status":"pass","seconds":39.11,"wait":9} charged=30.11 own=61 UNDER
+=== RUN   TestReviewV2Probe/G3_sequential_subtest_waits,_then_its_parallel_child_works
+    zz_v2probe_test.go:68: RESULT G3 sequential subtest waits, then its parallel child works                       {"case":"TestOne","status":"pass","seconds":61} charged=61.00 own=31 OVER
+--- PASS: TestReviewV2Probe (0.00s)
+    --- PASS: TestReviewV2Probe/G1_goroutine_ForSlot_on_a's_t_while_a's_parallel_child_works_(a_worked_31_s_first) (0.00s)
+    --- PASS: TestReviewV2Probe/G1c_control:_G1_without_the_goroutine_wait (0.00s)
+    --- PASS: TestReviewV2Probe/G2_goroutine_ForSlot_on_a's_t_while_its_child_works,_child_queued_first (0.00s)
+    --- PASS: TestReviewV2Probe/G3_sequential_subtest_waits,_then_its_parallel_child_works (0.00s)
+PASS
+ok  	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.034s

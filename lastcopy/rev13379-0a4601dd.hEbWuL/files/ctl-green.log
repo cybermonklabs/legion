@@ -1,0 +1,8 @@
+--- FAIL: TestCaseClockSiblingNameDoesNotImplyParent (0.00s)
+    --- FAIL: TestCaseClockSiblingNameDoesNotImplyParent/a/b/waiting_first=false (0.00s)
+        casecap_test.go:498: charged 0 s after 100 s wait; want 100 to 100 s charged and 0 s wait
+    --- FAIL: TestCaseClockSiblingNameDoesNotImplyParent/a/b/waiting_first=true (0.00s)
+        casecap_test.go:498: charged 0 s after 100 s wait; want 100 to 100 s charged and 0 s wait
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.014s
+FAIL

@@ -1,0 +1,33 @@
+=== RUN   TestQueuedAfterSlotWait
+=== PAUSE TestQueuedAfterSlotWait
+=== NAME  
+=== RUN   TestHog
+=== PAUSE TestHog
+=== NAME  
+=== CONT  TestQueuedAfterSlotWait
+=== RUN   TestQueuedAfterSlotWait/holder
+=== PAUSE TestQueuedAfterSlotWait/holder
+=== NAME  TestQueuedAfterSlotWait
+=== CONT  TestQueuedAfterSlotWait/holder
+=== WAIT  TestQueuedAfterSlotWait/holder
+=== CONT  TestHog
+=== RUN   TestHog/h1
+=== PAUSE TestHog/h1
+=== NAME  TestHog
+=== RUN   TestHog/h2
+=== PAUSE TestHog/h2
+=== NAME  TestHog
+=== CONT  TestHog/h1
+=== WAKE  TestQueuedAfterSlotWait/holder
+=== RUN   TestQueuedAfterSlotWait/holder/child
+=== PAUSE TestQueuedAfterSlotWait/holder/child
+=== NAME  TestQueuedAfterSlotWait/holder
+=== CONT  TestHog/h2
+--- PASS: TestHog/h1 (3.00s)
+=== CONT  TestQueuedAfterSlotWait/holder/child
+--- PASS: TestQueuedAfterSlotWait/holder/child (0.05s)
+--- PASS: TestQueuedAfterSlotWait/holder (1.20s)
+--- PASS: TestQueuedAfterSlotWait (0.00s)
+--- PASS: TestHog/h2 (3.00s)
+--- PASS: TestHog (0.20s)
+PASS

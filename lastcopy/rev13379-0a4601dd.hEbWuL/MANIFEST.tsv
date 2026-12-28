@@ -1,0 +1,206 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n3-wait65.log		e33932f146f349be98cd43f0874b744aea1e4935	files/n3-wait65.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/red-test.log		df2a33272da265e040278c67a2b14849df1082e0	files/red-test.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/suite-v2-red.log		c1b92804c018fcc2cc484bb82af8b4be4e88ec72	files/suite-v2-red.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2probe-green.log		10ca25dad82cfb01e1a789bf66920779dd9722ae	files/v2probe-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/subagent-context.md		174da041d9ee4f7da7335f7499186719606b6257	files/subagent-context.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/adv-probe.log		404d40c12b1503f136a909c249d0b8169995daa0	files/adv-probe.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/checker-test.log		d8f7b0a74535943a4d45a1f49ca0db5771fab277	files/checker-test.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/adv-red.log		77c719ab01624a8e9f3e1607e9b132bc21649309	files/adv-red.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe-plant.log		0ee05beee342cd4cf666d0b91eab13869f3cde37	files/probe-plant.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3-suite.log		4cc97e606d1a7b13bc8b6c31a08e2c87f67bffaf	files/v3-suite.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n-nested-red.log		e972f63b9aabbb430ee997e7ce88e955732e6dca	files/n-nested-red.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/py-tests.log		f38c5c86726a75c6bb96eff2684fa55ba0eb2031	files/py-tests.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/suite-v2-noreset.log		099c549aa3638984d2f76567def8abe906e89625	files/suite-v2-noreset.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n-nested-green.log		af79fb4f1e64b8b3800a47fb810aeb58e4fe46d9	files/n-nested-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/f1-fix2.log		9b7579b95fe969ce7893890afbcf95fa9bf3dd5b	files/f1-fix2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-green.log		c284519f73b86dea89e3c41b9c27f373db33cbc3	files/ctl-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/plan-v48.md		8c0f768b5435cdf93649af5d1ae1371bede9103e	files/plan-v48.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n-wait65-green.log		f9996632a139e17712960c965e682a1418a990cb	files/n-wait65-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-src.diff		2fa3ed948e0bc11ad8fed271a3dfd10cc7ad9a36	files/v2-src.diff
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.sh		cb0d086400561318e5b1822b8d4d0f6200d26cba	files/native-f1.sh
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/deeprev-rgfix.diff		419ab7009af7b342854b4cd1bc67ff56b1d95410	files/deeprev-rgfix.diff
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe-red.log		b998923708e43abaad3f4ed2ec793dab50875ef2	files/probe-red.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2.log		d9a1dcc20be0123adc2d5f126b64042a0b6fdb8c	files/fix2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native.sh		4eabd7afe5283cac7085c426a16632750bf9a5a4	files/native.sh
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/toplevel-fix2.log		af45023e476952350c1f20068854c891aef07fb9	files/toplevel-fix2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3-src.diff		b803d4d7cb7a28bf89d65b8cb6ee4a00b5fad3f1	files/v3-src.diff
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/remerge.diff		fecf615a0fc34504e09ac327b9ae1570434386f8	files/remerge.diff
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix.log		05733fadfc9a110dc02e3253c68198109f946105	files/dr-fix.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/py-plant-fault.log		36021c6057421e3abbfc53c388b165ff938cc53c	files/py-plant-fault.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n3-nested.log		4984fab58c470599c1d7faf2a12210854af53075	files/n3-nested.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n-own61-green.log		60746c2fa51d6163ed1e6c2b07212bd6483e9bc2	files/n-own61-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/suite-plant.log		284d0f28f902cff00a0729c463ba999048f760ae	files/suite-plant.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/prepause-probe.log		96a0facf5bcdef05f38ab2d588123ab36403e4af	files/prepause-probe.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/prepause-fix2.log		2cbf9c3a03e8c15e40d3bcaa8beb6b5a646a4261	files/prepause-fix2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-v2.log		77102236d8cddd4639717ab952f206f1176731cc	files/ctl-v2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/spec-v1.md		9566082f6e51d452ed0a1dfc5a1059494069053c	files/spec-v1.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/suite-v2.log		8490e5da4f65cb5fac9f003a2f672a657261d792	files/suite-v2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3-probes.log		b20dbc4f787bb329344859ffb2049c6ede64dbee	files/v3-probes.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/toplevel-probe.log		133b628ee26b86c93e429dbbe1b773e3c2467c40	files/toplevel-probe.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/n3-own61.log		d1a5a31e5954d0e224fe669b133a7b8b7f028a12	files/n3-own61.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2-budget-limit.diff		82f0521b034c5f214cb04b3ff8d093c86627db19	files/fix2-budget-limit.diff
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/py-planted.log		59247c206c231c6ff32e1ba6dfa21f858074d242	files/py-planted.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2probe-v2.log		802e3e35205d4764709ccd346e91121747923b09	files/v2probe-v2.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe-probe.log		3f69a4444b7d3170e5b274e788cb5c3c73bb7037	files/probe-probe.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/f1-green.log		5c00dfb268b40699e5ff555483140a31baa41b4b	files/f1-green.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/AGENTS.md		5d67c5951d7ce11f9c13c92580b563eafba9e271	files/guides/AGENTS.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/CONTRIBUTING.md		6fdc70155c018179cb36540737d4fdc7e2fd72de	files/guides/CONTRIBUTING.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/packages_envoy_AGENTS.md		44d90c28e1e7073ecf5887f7ec69b76198006dd1	files/guides/packages_envoy_AGENTS.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/docs_testing_running-tests-with-bazel.md		0829444bbadaf529fe4e1d3749d8f1b6640be705	files/guides/docs_testing_running-tests-with-bazel.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/ARCHITECTURE.md		82179bc481b5809ef73ab60aa5a05a398f1453a2	files/guides/ARCHITECTURE.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/guides/packages_envoy_ARCHITECTURE.md		180ad211a6776e421a151b5f5f4bf6e16a872f00	files/guides/packages_envoy_ARCHITECTURE.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-union.tMPvpu/wrapper.log		5cb3b4e2733f2b9f97db86036a30e6b1a00fe8c9	files/native-union.tMPvpu/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-union.tMPvpu/fx/queue_test.go		28ef8971c89ad80b990d2c20ec65b6968cb7d546	files/native-union.tMPvpu/fx/queue_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-union.tMPvpu/records/casecap/go-556965.jsonl		504be205b54cf3b63b37741d4436a661b22e86c5	files/native-union.tMPvpu/records/casecap/go-556965.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-union.tMPvpu/runfiles/caps.tsv		2c370afaa2af2377d94fd4cb20fc82a01846b0ac	files/native-union.tMPvpu/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/objects/0e/7578aeb501ea156569327a3f3d54a2b4e16e27		0aa0b75f4e8a7c39ec59802da5e1f2f66efa00ad	files/objects/0e/7578aeb501ea156569327a3f3d54a2b4e16e27
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-d2d45c82.patch		c34e470481135fa776090c735f4e03eadd1c8028	files/trees/cc-d2d45c82.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-31010bc9.patch		e6bf39a40a4a38789f4116e4c124a3cbb2adeb6f	files/trees/cc-31010bc9.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-0a4601dd.patch		06f2f1c7a42c31b24c175aa1bc82909acd396737	files/trees/cc-0a4601dd.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-e34b3db9.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/trees/cc-e34b3db9.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-45959420.patch		d739de9fe7e1327244ceae4634ffb48a70e0abbc	files/trees/cc-45959420.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-39ea9d36.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/trees/cc-39ea9d36.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/trees/cc-3d98dc47.patch		8118d1dd19b6dedc4e0a1ebd467ff285742de199	files/trees/cc-3d98dc47.patch
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/wrapper.log		ba35121a2eb430f79ccd2af7d45dca61baecc625	files/native-nested.04BoGJ/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/fx/go.mod		c396eb4a5aebb6e61ce8be05afc9b7e0866cc829	files/native-nested.04BoGJ/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-nested.04BoGJ/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-nested.04BoGJ/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-nested.04BoGJ/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-nested.04BoGJ/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/records/casecap/go-537555.jsonl		bc1001851de62f8302d8effe32f5c0e895fb459b	files/native-nested.04BoGJ/records/casecap/go-537555.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.04BoGJ/runfiles/caps.tsv		c74b1719825a4236095c7753e6a542f52812519c	files/native-nested.04BoGJ/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/wrapper.log		8c6c9c5516db5c6a074fa8837035bb8949f63b64	files/native-nested.z6HY5h/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/fx/go.mod		7c15920ef0a0d176909f2eb0e51ba16074bdb455	files/native-nested.z6HY5h/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-nested.z6HY5h/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-nested.z6HY5h/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-nested.z6HY5h/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-nested.z6HY5h/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/records/casecap/go-537554.jsonl		ef5b7d2a96487beb2b26935b041ff5a46e584811	files/native-nested.z6HY5h/records/casecap/go-537554.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/runfiles/caps.tsv		c74b1719825a4236095c7753e6a542f52812519c	files/native-nested.z6HY5h/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/wrapper.log		47a65eb157820e7659b5eaa99158a58127042838	files/native-wait65.rOlBYq/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/fx/go.mod		cc9a0fea2583a85a6f18cc906ea5a3fe7b447bdf	files/native-wait65.rOlBYq/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-wait65.rOlBYq/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-wait65.rOlBYq/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-wait65.rOlBYq/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-wait65.rOlBYq/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.rOlBYq/records/casecap/go-537556.jsonl		7568b2d2565a906041988477e4ce6e2b3a4c4bce	files/native-wait65.rOlBYq/records/casecap/go-537556.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/wrapper.log		47a65eb157820e7659b5eaa99158a58127042838	files/native-wait65.FeTYwG/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/fx/go.mod		17bd310326146a23667c6e5b4d937a9277937803	files/native-wait65.FeTYwG/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-wait65.FeTYwG/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-wait65.FeTYwG/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-wait65.FeTYwG/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-wait65.FeTYwG/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG/records/casecap/go-660186.jsonl		1f49ccfbe08dc884acb25a5ca61f621b6c105e67	files/native-wait65.FeTYwG/records/casecap/go-660186.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/wrapper.log		0c0f892fbb489b6c98358a1044b915844325de49	files/native-own61.a0cfeG/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/fx/go.mod		4f5567b082222dfd522ec66328155c18e04423e4	files/native-own61.a0cfeG/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-own61.a0cfeG/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-own61.a0cfeG/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-own61.a0cfeG/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-own61.a0cfeG/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.a0cfeG/records/casecap/go-537557.jsonl		daa8801f04b14252a325beec531751a033fda0b6	files/native-own61.a0cfeG/records/casecap/go-537557.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/wrapper.log		ed59a652bb4516f0d8d1cd54f7da6bdf504e7b3d	files/native-f1.qLpt9G/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/fx/go.mod		5eeb9177eef829c60f2fb8cdc0bd3591cccef5fc	files/native-f1.qLpt9G/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/fx/f1_test.go		507156851d5957455fc281db6ddc671ae5b264ff	files/native-f1.qLpt9G/fx/f1_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-f1.qLpt9G/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-f1.qLpt9G/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-f1.qLpt9G/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/records/casecap/go-580721.jsonl		688afe1753f7a5c1186fff39f93c06b2b59ac83b	files/native-f1.qLpt9G/records/casecap/go-580721.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G/runfiles/caps.tsv		8045fd5dc2e18ff052b1f1bc57678a7cd4dc08a8	files/native-f1.qLpt9G/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/wrapper.log		ba35121a2eb430f79ccd2af7d45dca61baecc625	files/native-nested.7BuHlL/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/fx/go.mod		8eafb4ff0737d3da5e7e05128cc18e848d598bbb	files/native-nested.7BuHlL/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-nested.7BuHlL/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-nested.7BuHlL/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-nested.7BuHlL/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-nested.7BuHlL/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/records/casecap/go-660184.jsonl		104a82b406b46caef5747e2f01a7e89b4887acc3	files/native-nested.7BuHlL/records/casecap/go-660184.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.7BuHlL/runfiles/caps.tsv		c74b1719825a4236095c7753e6a542f52812519c	files/native-nested.7BuHlL/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/f1-probe/f1_test.go		507156851d5957455fc281db6ddc671ae5b264ff	files/f1-probe/f1_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/wrapper.log		47e2fecec4d6a97cd891dc598a5b2511798e74e8	files/native-f1.uuokYt/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/fx/go.mod		840154cf0c72730650ce27421568220d96204d99	files/native-f1.uuokYt/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/fx/f1_test.go		507156851d5957455fc281db6ddc671ae5b264ff	files/native-f1.uuokYt/fx/f1_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-f1.uuokYt/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-f1.uuokYt/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-f1.uuokYt/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/records/casecap/go-580722.jsonl		db717f08aefb9afad709583a2900f327f0fc2f61	files/native-f1.uuokYt/records/casecap/go-580722.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/runfiles/caps.tsv		8045fd5dc2e18ff052b1f1bc57678a7cd4dc08a8	files/native-f1.uuokYt/runfiles/caps.tsv
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2probe/zz_v2probe_test.go		6718226790e99a764890d37f371686aeff64fb10	files/v2probe/zz_v2probe_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/wrapper.log		b73b83b994c954c1dc36ff14c7286f5ecfe78184	files/native-own61.WUkAmm/wrapper.log
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/fx/go.mod		839f94b4c7ec247371af16be667c7e6cab1ab2a7	files/native-own61.WUkAmm/fx/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/fx/gap_test.go		f471c7621d16ffe1ff55fd42afa522aef4a60340	files/native-own61.WUkAmm/fx/gap_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/envoy/go.mod		b22164be77bf3c7cfe5253e978632becb9ae0cf3	files/native-own61.WUkAmm/envoy/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/envoy/testwait/run_test.go		537d09b456d887960dea9a8f1cdeb60e950cffb8	files/native-own61.WUkAmm/envoy/testwait/run_test.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/envoy/testwait/run.go		52d1695150be4c6abcfc18dcefd91cf37a2f0696	files/native-own61.WUkAmm/envoy/testwait/run.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm/records/casecap/go-660185.jsonl		176a603c9674b141ba650db3620fc9a0e16413e0	files/native-own61.WUkAmm/records/casecap/go-660185.jsonl
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go.mod		05b9b51663dae18abb4966460ecf164e6ad4e46f	files/dr-fix/go.mod
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/CONTRIBUTING.md		fb0f8581a9ce52d38681af493f856cb39fb40429	files/dr-fix/CONTRIBUTING.md
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/windows.rst		69aa400bc1493aed97f22f20f0b829c954e6a275	files/dr-fix/windows.rst
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/CODEOWNERS		1950b862801fa986e564aff0b986d37312c79d5a	files/dr-fix/CODEOWNERS
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/MODULE.bazel.lock		2f6a11c9d166fb27ebaf97ded43cfc230d1a78f2	files/dr-fix/MODULE.bazel.lock
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/CONTRIBUTORS		87f122d2684e78366f7c047e133a13c64e14ac02	files/dr-fix/CONTRIBUTORS
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/.gitignore		2e51ff901aafbdc635a015720c68f882590324ea	files/dr-fix/.gitignore
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go.sum		86d7830a71c42489739f0cfd1c1809176d71ab08	files/dr-fix/go.sum
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/MODULE.bazel		edbec9b8f040a749905fc2a3e7eeafff115d52ac	files/dr-fix/MODULE.bazel
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/WORKSPACE		92a7c246f2afdc5aae07b322a726ddc6cb11ba2d	files/dr-fix/WORKSPACE
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/.bazelversion		deeb3d66ef07789c9e436c72cf8270492b990602	files/dr-fix/.bazelversion
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/tools.go		fa8dcebf7febf11267e7039cc78863d74fe18a68	files/dr-fix/tools.go
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/.bazelignore		397609d158469898510bf26e2c1005a3cb8c3765	files/dr-fix/.bazelignore
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/AUTHORS		22f946388d588e95aa920c168a94aeee70a8f0b5	files/dr-fix/AUTHORS
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/.bazelrc		154c322839504b8269b3f9c0795be43608643fac	files/dr-fix/.bazelrc
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/BUILD.bazel		360e100c7974d917e6eaa7eaf0df2c4ab73ef8de	files/dr-fix/BUILD.bazel
+authored text file	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/README.rst		5e5e69da40951b5eb71421c0765f54340644c407	files/dr-fix/README.rst
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/rg:go/private/rules/transition.bzl.rej	go/private/rules/transition.bzl.rej	076f5939029b7fb2b0136422661fa19ee46d8ed7	rules_go-uncovered/076f5939029b/go/private/rules/transition.bzl.rej
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/chain-0a4601dd:go/tools/builders/nogo_main.go	go/tools/builders/nogo_main.go	2e352778c2e4e73bf6b50ec43ea2a64ee28af2d5	rules_go-uncovered/2e352778c2e4/go/tools/builders/nogo_main.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/chain-e34b3db9:go/tools/builders/nogo_main.go	go/tools/builders/nogo_main.go	2e352778c2e4e73bf6b50ec43ea2a64ee28af2d5	rules_go-uncovered/2e352778c2e4/go/tools/builders/nogo_main.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/rg:go/tools/builders/nogo_main.go	go/tools/builders/nogo_main.go	2e352778c2e4e73bf6b50ec43ea2a64ee28af2d5	rules_go-uncovered/2e352778c2e4/go/tools/builders/nogo_main.go
+uncovered rules_go file in nested checkout (head,index,work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/chain-0a4601dd:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-green:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/green:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/plant:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/red:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/rg:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	1ac035298e36b6f5364a71c0167b474d274a8af6	rules_go-uncovered/1ac035298e36/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (head,index,work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-v2:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	29b2d225f4be5cb46db4954984486f154479eda5	rules_go-uncovered/29b2d225f4be/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	29b2d225f4be5cb46db4954984486f154479eda5	rules_go-uncovered/29b2d225f4be/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-noreset:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	29b2d225f4be5cb46db4954984486f154479eda5	rules_go-uncovered/29b2d225f4be/go/tools/bzltestutil/casecap.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-red:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	29b2d225f4be5cb46db4954984486f154479eda5	rules_go-uncovered/29b2d225f4be/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-red:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	3a10500cc7281e7b430aa910d4f44fcd788ca588	rules_go-uncovered/3a10500cc728/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-noreset:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	792dde5b68d569c02542276ff04b883b247d400d	rules_go-uncovered/792dde5b68d5/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	b7981961b89bd28790aade1351e53ccb4fb2b0d8	rules_go-uncovered/b7981961b89b/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/plant:go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	e431e87afc4a8b15ded80a6933f928dc64c68c00	rules_go-uncovered/e431e87afc4a/go/tools/bzltestutil/casecap.go
+uncovered rules_go file in nested checkout (head,index,work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/chain-0a4601dd:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-green:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/green:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/plant:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/red:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/rg:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file in nested checkout (head,index)	/work/.tmp/rev13379-0a4601dd.hEbWuL/ctl-v2:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	c2d89122b03de1578572944b5028018d7848bdf1	rules_go-uncovered/c2d89122b03d/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	c2d89122b03de1578572944b5028018d7848bdf1	rules_go-uncovered/c2d89122b03d/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-noreset:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	c2d89122b03de1578572944b5028018d7848bdf1	rules_go-uncovered/c2d89122b03d/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2-red:go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	c2d89122b03de1578572944b5028018d7848bdf1	rules_go-uncovered/c2d89122b03d/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/plant:go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	1e91876bf01e0510bf5ef9df44f13f98cacd9b4d	rules_go-uncovered/1e91876bf01e/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/red:go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	1e91876bf01e0510bf5ef9df44f13f98cacd9b4d	rules_go-uncovered/1e91876bf01e/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2:go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	6c2fed9c5b33a3d93951b53c36e609bb59360902	rules_go-uncovered/6c2fed9c5b33/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe:go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	6c2fed9c5b33a3d93951b53c36e609bb59360902	rules_go-uncovered/6c2fed9c5b33/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3:go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	6c2fed9c5b33a3d93951b53c36e609bb59360902	rules_go-uncovered/6c2fed9c5b33/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2:go/tools/bzltestutil/zz_adversarial_test.go	go/tools/bzltestutil/zz_adversarial_test.go	1e87cf08081ba13c2a82f8460b8390f795e277e7	rules_go-uncovered/1e87cf08081b/go/tools/bzltestutil/zz_adversarial_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/probe:go/tools/bzltestutil/zz_adversarial_test.go	go/tools/bzltestutil/zz_adversarial_test.go	1e87cf08081ba13c2a82f8460b8390f795e277e7	rules_go-uncovered/1e87cf08081b/go/tools/bzltestutil/zz_adversarial_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/red:go/tools/bzltestutil/zz_adversarial_test.go	go/tools/bzltestutil/zz_adversarial_test.go	1e87cf08081ba13c2a82f8460b8390f795e277e7	rules_go-uncovered/1e87cf08081b/go/tools/bzltestutil/zz_adversarial_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3:go/tools/bzltestutil/zz_adversarial_test.go	go/tools/bzltestutil/zz_adversarial_test.go	1e87cf08081ba13c2a82f8460b8390f795e277e7	rules_go-uncovered/1e87cf08081b/go/tools/bzltestutil/zz_adversarial_test.go
+uncovered rules_go file in nested checkout (work)	/work/.tmp/rev13379-0a4601dd.hEbWuL/green:go/tools/bzltestutil/zz_v2probe_test.go	go/tools/bzltestutil/zz_v2probe_test.go	6718226790e99a764890d37f371686aeff64fb10	rules_go-uncovered/6718226790e9/go/tools/bzltestutil/zz_v2probe_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v2:go/tools/bzltestutil/zz_v2probe_test.go	go/tools/bzltestutil/zz_v2probe_test.go	6718226790e99a764890d37f371686aeff64fb10	rules_go-uncovered/6718226790e9/go/tools/bzltestutil/zz_v2probe_test.go
+uncovered rules_go file (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/v3:go/tools/bzltestutil/zz_v2probe_test.go	go/tools/bzltestutil/zz_v2probe_test.go	6718226790e99a764890d37f371686aeff64fb10	rules_go-uncovered/6718226790e9/go/tools/bzltestutil/zz_v2probe_test.go
+uncovered rules_go file, untracked copy (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/builders/nogo_main.go	go/tools/builders/nogo_main.go	2e352778c2e4e73bf6b50ec43ea2a64ee28af2d5	rules_go-uncovered/2e352778c2e4/go/tools/builders/nogo_main.go
+uncovered rules_go file, untracked copy (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/bzltestutil/zz_adversarial_test.go	go/tools/bzltestutil/zz_adversarial_test.go	1e87cf08081ba13c2a82f8460b8390f795e277e7	rules_go-uncovered/1e87cf08081b/go/tools/bzltestutil/zz_adversarial_test.go
+uncovered rules_go file, untracked copy	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/bzltestutil/zz_live_test.go	go/tools/bzltestutil/zz_live_test.go	a7552d1b37c2015d1e75c96fa6b1b6380a069db9	rules_go-uncovered/a7552d1b37c2/go/tools/bzltestutil/zz_live_test.go
+uncovered rules_go file, untracked copy (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/bzltestutil/probe_review_test.go	go/tools/bzltestutil/probe_review_test.go	6c2fed9c5b33a3d93951b53c36e609bb59360902	rules_go-uncovered/6c2fed9c5b33/go/tools/bzltestutil/probe_review_test.go
+uncovered rules_go file, untracked copy	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/bzltestutil/casecap.go	go/tools/bzltestutil/casecap.go	8c8d145672bc6b5494c18182dd890676aaf45157	rules_go-uncovered/8c8d145672bc/go/tools/bzltestutil/casecap.go
+uncovered rules_go file, untracked copy (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/tools/bzltestutil/casecap_test.go	go/tools/bzltestutil/casecap_test.go	abfcfa7443a36307f5538f0654197ca334165d82	rules_go-uncovered/abfcfa7443a3/go/tools/bzltestutil/casecap_test.go
+uncovered rules_go file, untracked copy (same blob as above)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/go/private/rules/transition.bzl.rej	go/private/rules/transition.bzl.rej	076f5939029b7fb2b0136422661fa19ee46d8ed7	rules_go-uncovered/076f5939029b/go/private/rules/transition.bzl.rej
+file equal to upstream rules_go fb591bc8 (not saved)	/work/.tmp/rev13379-0a4601dd.hEbWuL/dr-fix/.github/workflows/release.yaml	.github/workflows/release.yaml	f44da05495ccf24a8de3cfb25e1b7ab9c5ba33d1	
+legion-tree copy file on no origin ref (path never on origin)	/work/.tmp/rev13379-0a4601dd.hEbWuL/tree/bazel/planted_size_test.py	bazel/planted_size_test.py	5818dea470d9cf6caed4daec884ccdda6895c26b	legion-copies/tree/bazel/planted_size_test.py
+legion-tree copy file on no origin ref (path on origin)	/work/.tmp/rev13379-0a4601dd.hEbWuL/tree-plant/bazel/size_ratchet.py	bazel/size_ratchet.py	2fa7909358f0287658c73ca46db734d4dde5731b	legion-copies/tree-plant/bazel/size_ratchet.py
+legion-tree copy file on no origin ref (path never on origin)	/work/.tmp/rev13379-0a4601dd.hEbWuL/tree-plant/bazel/planted_size_test.py	bazel/planted_size_test.py	5818dea470d9cf6caed4daec884ccdda6895c26b	legion-copies/tree-plant/bazel/planted_size_test.py

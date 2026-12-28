@@ -1,0 +1,3 @@
+{"case":"TestQueuedAfterSlotWait","status":"pass","seconds":1.312969657,"wait":1.203530971}
+{"case":"TestHog","status":"pass","seconds":4.202282777}
+{"complete":true}

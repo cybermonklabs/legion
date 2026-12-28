@@ -1,0 +1,58 @@
+=== RUN   TestReviewAdversarialSlotWaits
+=== RUN   TestReviewAdversarialSlotWaits/R1_slot_wait_in_parallel_subtest,_child_queued_70_s_for_-test.parallel
+    zz_adversarial_test.go:127: RESULT R1 slot wait in parallel subtest, child queued 70 s for -test.parallel      {"case":"TestOne","status":"pass","seconds":171,"wait":100} charged=71.00 own=1 OVER
+=== RUN   TestReviewAdversarialSlotWaits/R1c_control:_R1_without_the_slot_wait
+    zz_adversarial_test.go:127: RESULT R1c control: R1 without the slot wait                                       {"case":"TestOne","status":"pass","seconds":1.12} charged=1.12 own=1 ok
+=== RUN   TestReviewAdversarialSlotWaits/R1b_slot_wait_in_parallel_subtest,_child_queued_30_s
+    zz_adversarial_test.go:127: RESULT R1b slot wait in parallel subtest, child queued 30 s                        {"case":"TestOne","status":"pass","seconds":131,"wait":100} charged=31.00 own=1 OVER
+=== RUN   TestReviewAdversarialSlotWaits/R2_slot_wait,_child_queued_30_s,_parent_cleanup_50_s
+    zz_adversarial_test.go:127: RESULT R2 slot wait, child queued 30 s, parent cleanup 50 s                        {"case":"TestOne","status":"pass","seconds":181,"wait":100} charged=81.00 own=51 OVER
+=== RUN   TestReviewAdversarialSlotWaits/R2n_slot_wait,_child_runs_at_once,_parent_cleanup_50_s
+    zz_adversarial_test.go:127: RESULT R2n slot wait, child runs at once, parent cleanup 50 s                      {"case":"TestOne","status":"pass","seconds":151,"wait":100} charged=51.00 own=51 ok
+=== RUN   TestReviewAdversarialSlotWaits/R3_sibling_named_a/b_run_on_the_root's_t_from_inside_a_(a_works_100_s_after_CONT)
+    zz_adversarial_test.go:127: RESULT R3 sibling named a/b run on the root's t from inside a (a works 100 s after CONT) {"case":"TestOne","status":"pass","seconds":100,"wait":100} charged=0.00 own=100 UNDER
+=== RUN   TestReviewAdversarialSlotWaits/R3r_R3_with_a/b_continuing_first
+    zz_adversarial_test.go:127: RESULT R3r R3 with a/b continuing first                                            {"case":"TestOne","status":"pass","seconds":100,"wait":100} charged=0.00 own=100 UNDER
+=== RUN   TestReviewAdversarialSlotWaits/R3c_control:_R3_names_without_the_slash_collision_(b_instead_of_a/b)
+    zz_adversarial_test.go:127: RESULT R3c control: R3 names without the slash collision (b instead of a/b)        {"case":"TestOne","status":"pass","seconds":100} charged=100.00 own=100 ok
+=== RUN   TestReviewAdversarialSlotWaits/R4_ForSlot_in_the_root's_t.Cleanup_after_a_parallel_child
+    zz_adversarial_test.go:127: RESULT R4 ForSlot in the root's t.Cleanup after a parallel child                   {"case":"TestOne","status":"pass","seconds":111,"wait":100} charged=11.00 own=11 ok
+=== RUN   TestReviewAdversarialSlotWaits/R5_ForSlot_on_the_root's_t_from_a_goroutine_while_a_parallel_child_works
+    zz_adversarial_test.go:127: RESULT R5 ForSlot on the root's t from a goroutine while a parallel child works    {"case":"TestOne","status":"pass","seconds":100} charged=100.00 own=100 ok
+=== RUN   TestReviewAdversarialSlotWaits/R6_parent_cleanup_50_s_after_a_waiting_parallel_child
+    zz_adversarial_test.go:127: RESULT R6 parent cleanup 50 s after a waiting parallel child                       {"case":"TestOne","status":"pass","seconds":150,"wait":100} charged=50.00 own=50 ok
+=== RUN   TestReviewAdversarialSlotWaits/R7_serial_wrapper_of_a_waiting_parallel_child_(documented_overcount)
+    zz_adversarial_test.go:127: RESULT R7 serial wrapper of a waiting parallel child (documented overcount)        {"case":"TestOne","status":"pass","seconds":100} charged=100.00 own=0 OVER
+=== RUN   TestReviewAdversarialSlotWaits/R8_two_overlapping_sibling_waits,_a_third_sibling_works_10_s
+    zz_adversarial_test.go:127: RESULT R8 two overlapping sibling waits, a third sibling works 10 s                {"case":"TestOne","status":"pass","seconds":100,"wait":90} charged=10.00 own=10 ok
+=== RUN   TestReviewAdversarialSlotWaits/R9_two_waits_of_one_test_with_work_between_and_after
+    zz_adversarial_test.go:127: RESULT R9 two waits of one test with work between and after                        {"case":"TestOne","status":"pass","seconds":110,"wait":90} charged=20.00 own=20 ok
+=== RUN   TestReviewAdversarialSlotWaits/R10_parallel_subtest_waits,_then_its_parallel_child_waits_too
+    zz_adversarial_test.go:127: RESULT R10 parallel subtest waits, then its parallel child waits too               {"case":"TestOne","status":"pass","seconds":201,"wait":200} charged=1.00 own=1 ok
+=== RUN   TestReviewAdversarialSlotWaits/R11_root_body_works_30_s,_then_its_parallel_child_waits
+    zz_adversarial_test.go:127: RESULT R11 root body works 30 s, then its parallel child waits                     {"case":"TestOne","status":"pass","seconds":130,"wait":100} charged=30.00 own=30 ok
+=== RUN   TestReviewAdversarialSlotWaits/R12_two_waiting_parallel_subtests,_each_with_a_child_queued_70_s
+    zz_adversarial_test.go:127: RESULT R12 two waiting parallel subtests, each with a child queued 70 s            {"case":"TestOne","status":"pass","seconds":171,"wait":100} charged=71.00 own=1 OVER
+=== RUN   TestReviewAdversarialSlotWaits/R13_root_missing_duration,_child_waits
+    zz_adversarial_test.go:127: RESULT R13 root missing duration, child waits                                      {"case":"TestOne","status":"pass","seconds":100,"wait":100} charged=0.00 own=0 ok
+--- PASS: TestReviewAdversarialSlotWaits (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R1_slot_wait_in_parallel_subtest,_child_queued_70_s_for_-test.parallel (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R1c_control:_R1_without_the_slot_wait (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R1b_slot_wait_in_parallel_subtest,_child_queued_30_s (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R2_slot_wait,_child_queued_30_s,_parent_cleanup_50_s (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R2n_slot_wait,_child_runs_at_once,_parent_cleanup_50_s (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R3_sibling_named_a/b_run_on_the_root's_t_from_inside_a_(a_works_100_s_after_CONT) (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R3r_R3_with_a/b_continuing_first (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R3c_control:_R3_names_without_the_slash_collision_(b_instead_of_a/b) (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R4_ForSlot_in_the_root's_t.Cleanup_after_a_parallel_child (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R5_ForSlot_on_the_root's_t_from_a_goroutine_while_a_parallel_child_works (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R6_parent_cleanup_50_s_after_a_waiting_parallel_child (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R7_serial_wrapper_of_a_waiting_parallel_child_(documented_overcount) (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R8_two_overlapping_sibling_waits,_a_third_sibling_works_10_s (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R9_two_waits_of_one_test_with_work_between_and_after (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R10_parallel_subtest_waits,_then_its_parallel_child_waits_too (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R11_root_body_works_30_s,_then_its_parallel_child_waits (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R12_two_waiting_parallel_subtests,_each_with_a_child_queued_70_s (0.00s)
+    --- PASS: TestReviewAdversarialSlotWaits/R13_root_missing_duration,_child_waits (0.00s)
+PASS
+ok  	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.040s

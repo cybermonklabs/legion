@@ -1,0 +1,60 @@
+diff --git a/go/tools/bzltestutil/casecap.go b/go/tools/bzltestutil/casecap.go
+index 1ac0352..b798196 100644
+--- a/go/tools/bzltestutil/casecap.go
++++ b/go/tools/bzltestutil/casecap.go
+@@ -30,6 +30,8 @@ type caseTest struct {
+ 	beforePause        time.Duration
+ 	paused             bool
+ 	parallelDescendant bool
++	slotSince          time.Time
++	slotWait           time.Duration
+ }
+ 
+ type caseBudget struct {
+@@ -152,7 +154,7 @@ func (clock *caseClock) resumeDescendant(top, name string) {
+ func (clock *caseClock) addDescendant(test caseTest, now time.Time, seconds float64) {
+ 	span := caseSpan{test.since, now}
+ 	if test.parallelDescendant && seconds >= 0 {
+-		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()) + frameLatencyAllowance
++		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()-test.slotWait.Seconds()) + frameLatencyAllowance
+ 		if bound < now.Sub(test.since).Seconds() {
+ 			limit := time.Duration(math.Round(bound * float64(time.Second)))
+ 			clock.budgets = append(clock.budgets, caseBudget{span, limit})
+@@ -312,6 +314,7 @@ func (c *caseCap) observe(action, name string, seconds float64) {
+ 		delete(clock.running, name)
+ 		span := caseSpan{test.since, now}
+ 		test.paused = true
++		test.slotWait = 0
+ 		if subtest {
+ 			test.beforePause = now.Sub(test.since)
+ 			clock.addSpan(span)
+@@ -375,13 +378,28 @@ func (c *caseCap) slot(line []byte) bool {
+ 		c.fault("unexpected framed %s", strings.TrimSpace(string(line)))
+ 		return true
+ 	}
++	now := c.now()
++	record := &clock.root
++	sub, isSub := clock.subtests[test]
++	if test != top {
++		record = &sub
++	}
+ 	if begin {
++		if open == 0 {
++			record.slotSince = now
++		}
+ 		open++
+ 	} else {
+ 		open--
++		if open == 0 {
++			record.slotWait += now.Sub(record.slotSince)
++		}
++	}
++	if isSub {
++		clock.subtests[test] = sub
+ 	}
+ 	clock.running[test] = open
+-	clock.updateWait(c.now())
++	clock.updateWait(now)
+ 	return true
+ }
+ 

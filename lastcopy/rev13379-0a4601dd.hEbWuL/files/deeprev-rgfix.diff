@@ -1,0 +1,76 @@
+--- /work/.tmp/rev13379-0a4601dd.hEbWuL/green/go/tools/bzltestutil/casecap.go	2026-12-25 14:49:16.727006566 +0000
++++ /work/.tmp/deeprev13379.AVLGPo/rg-fix/go/tools/bzltestutil/casecap.go	2026-12-25 15:15:15.579775686 +0000
+@@ -26,8 +26,8 @@
+ }
+ 
+ type caseTest struct {
+-	since              time.Time
+-	beforePause        time.Duration
++	since, slotSince   time.Time
++	beforePause, slot  time.Duration
+ 	paused             bool
+ 	parallelDescendant bool
+ }
+@@ -48,6 +48,7 @@
+ 	running            map[string]int
+ 	parent             map[string]string
+ 	released           map[string]bool
++	opened             map[string]bool
+ 	blocked            bool
+ 	waitStart          time.Time
+ 	waits              []caseSpan
+@@ -103,6 +104,9 @@
+ func (clock *caseClock) runningParent(top, name string) string {
+ 	for at := strings.LastIndex(name, "/"); at > len(top); at = strings.LastIndex(name[:at], "/") {
+ 		if _, ok := clock.running[name[:at]]; ok {
++			if !clock.opened[clock.parent[name[:at]]] {
++				return ""
++			}
+ 			return name[:at]
+ 		}
+ 	}
+@@ -152,7 +156,7 @@
+ func (clock *caseClock) addDescendant(test caseTest, now time.Time, seconds float64) {
+ 	span := caseSpan{test.since, now}
+ 	if test.parallelDescendant && seconds >= 0 {
+-		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()) + frameLatencyAllowance
++		bound := max(0, seconds+reportResolution-test.beforePause.Seconds()-test.slot.Seconds()) + frameLatencyAllowance
+ 		if bound < now.Sub(test.since).Seconds() {
+ 			limit := time.Duration(math.Round(bound * float64(time.Second)))
+ 			clock.budgets = append(clock.budgets, caseBudget{span, limit})
+@@ -272,7 +276,7 @@
+ 	c.ended = false
+ 	now := c.now()
+ 	if clock == nil {
+-		clock = &caseClock{running: make(map[string]int), parent: make(map[string]string), released: make(map[string]bool)}
++		clock = &caseClock{running: make(map[string]int), parent: make(map[string]string), released: make(map[string]bool), opened: make(map[string]bool)}
+ 		c.active[top] = clock
+ 	}
+ 	if subtest {
+@@ -305,6 +309,7 @@
+ 		test.since = now
+ 		if subtest {
+ 			clock.released[name] = true
++			clock.opened[clock.parent[name]] = true
+ 			clock.resumeDescendant(top, name)
+ 		}
+ 		test.paused = false
+@@ -381,7 +386,17 @@
+ 		open--
+ 	}
+ 	clock.running[test] = open
+-	clock.updateWait(c.now())
++	now := c.now()
++	if test != top {
++		sub := clock.subtests[test]
++		if begin && open == 1 {
++			sub.slotSince = now
++		} else if !begin && open == 0 {
++			sub.slot += now.Sub(sub.slotSince)
++		}
++		clock.subtests[test] = sub
++	}
++	clock.updateWait(now)
+ 	return true
+ }
+ 

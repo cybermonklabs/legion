@@ -1,0 +1,8 @@
+inputs: legion=0a4601dd2ebbf89c69ef628c6d7b8b1f5104494f converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/green out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt
+wrapper expected exit 1, got 1
+//fx:probe: ["TestQueuedAfterSlotWait"] took 2.516465338 s, 1.203471747 s of it waiting for a slot other tests share, 1.3129935910000001 s of its own; cap 1 s (/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.uuokYt/runfiles/caps.tsv)
+{"case":"TestQueuedAfterSlotWait","status":"pass","seconds":2.516465338,"wait":1.203471747}
+{"case":"TestHog","status":"pass","seconds":4.204089505}
+{"complete":true}
+true
+exit 0

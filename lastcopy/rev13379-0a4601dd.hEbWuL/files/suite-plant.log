@@ -1,0 +1,12 @@
+--- FAIL: TestCaseClockLessSlotWaits (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/sequential_subtest (0.00s)
+        casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":3,\"wait\":2}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":3}\n{\"complete\":true}\n"
+    --- FAIL: TestCaseClockLessSlotWaits/subtest_run_from_a_goroutine_beside_the_parent's_work (0.00s)
+        casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61,\"wait\":50}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61}\n{\"complete\":true}\n"
+    --- FAIL: TestCaseClockLessSlotWaits/sibling_named_a/b (0.00s)
+        casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61,\"wait\":50}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":61}\n{\"complete\":true}\n"
+    --- FAIL: TestCaseClockLessSlotWaits/sibling_works (0.00s)
+        casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.5,\"wait\":1.5}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":1.5,\"wait\":0.5}\n{\"complete\":true}\n"
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.019s
+FAIL

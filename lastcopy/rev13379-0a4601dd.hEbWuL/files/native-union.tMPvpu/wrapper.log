@@ -1,0 +1,46 @@
+=== RUN   TestCase
+=== PAUSE TestCase
+=== NAME  
+=== RUN   TestBusy1
+=== PAUSE TestBusy1
+=== NAME  
+=== RUN   TestBusy2
+=== PAUSE TestBusy2
+=== NAME  
+=== RUN   TestBusy3
+=== PAUSE TestBusy3
+=== NAME  
+=== RUN   TestBusy4
+=== PAUSE TestBusy4
+=== NAME  
+=== CONT  TestCase
+=== RUN   TestCase/0
+=== PAUSE TestCase/0
+=== CONT  TestBusy3
+=== NAME  TestCase
+=== RUN   TestCase/1
+=== PAUSE TestCase/1
+=== NAME  TestCase
+=== RUN   TestCase/2
+=== PAUSE TestCase/2
+=== NAME  TestCase
+=== RUN   TestCase/3
+=== PAUSE TestCase/3
+=== NAME  TestCase
+=== CONT  TestBusy2
+--- PASS: TestBusy2 (1.00s)
+=== CONT  TestBusy1
+--- PASS: TestBusy3 (1.00s)
+=== CONT  TestBusy4
+--- PASS: TestBusy4 (1.00s)
+=== CONT  TestCase/0
+--- PASS: TestBusy1 (1.00s)
+=== CONT  TestCase/3
+--- PASS: TestCase/3 (0.05s)
+=== CONT  TestCase/2
+--- PASS: TestCase/0 (0.05s)
+=== CONT  TestCase/1
+--- PASS: TestCase/1 (0.05s)
+--- PASS: TestCase/2 (0.05s)
+--- PASS: TestCase (0.00s)
+PASS

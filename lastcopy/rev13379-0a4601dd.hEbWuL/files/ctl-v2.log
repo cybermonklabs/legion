@@ -1,0 +1,23 @@
+--- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime (0.00s)
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/CONT_does_not_prove_the_timer_has_reset (0.00s)
+        casecap_test.go:469: charged 1.0600000000000023 s after 100 s wait; want 71 to 71.25 s charged and 100 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/shorter_child_queue_after_nested_process_waits (0.00s)
+        casecap_test.go:469: charged 1.0600000000000023 s after 100 s wait; want 31 to 31.25 s charged and 100 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/unlocated_cleanup_and_child_queue (0.00s)
+        casecap_test.go:469: charged 51.06 s after 100 s wait; want 81 to 81.25 s charged and 100 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/overlapping_waits_and_child_queues (0.00s)
+        casecap_test.go:469: charged 1.1200000000000045 s after 100 s wait; want 71 to 71.25 s charged and 100 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/nested_waits_retain_later_work_when_timing_is_ambiguous (0.00s)
+        casecap_test.go:469: charged 70.06 s after 100 s wait; want 100 to 100.25 s charged and 100 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/wait_on_parent_handle_while_child_runs (0.00s)
+        casecap_test.go:469: charged 31.12 s after 0 s wait; want 61 to 61.25 s charged and 0 s wait
+    --- FAIL: TestCaseClockUnlocatedBudgetKeepsAmbiguousTime/wait_on_parent_handle_while_child_queues_and_runs (0.00s)
+        casecap_test.go:469: charged 30.11 s after 9 s wait; want 61 to 61.25 s charged and 9 s wait
+--- FAIL: TestCaseClockSiblingNameDoesNotImplyParent (0.00s)
+    --- FAIL: TestCaseClockSiblingNameDoesNotImplyParent/a/b/waiting_first=false (0.00s)
+        casecap_test.go:498: charged 0 s after 100 s wait; want 100 to 100 s charged and 0 s wait
+    --- FAIL: TestCaseClockSiblingNameDoesNotImplyParent/a/b/waiting_first=true (0.00s)
+        casecap_test.go:498: charged 0 s after 100 s wait; want 100 to 100 s charged and 0 s wait
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.016s
+FAIL

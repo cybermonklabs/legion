@@ -1,0 +1,7 @@
+inputs: legion=0a4601dd2ebbf89c69ef628c6d7b8b1f5104494f converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/red scenario=nested out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h
+wrapper expected exit 1, got 1
+//fx:probe: ["TestWaitThenParallelChild"] took 1.401195706 s, 0.059707391 s of it waiting for a slot other tests share, 1.3414883149999999 s of its own; cap 1 s (/work/.tmp/rev13379-0a4601dd.hEbWuL/native-nested.z6HY5h/runfiles/caps.tsv)
+{"case":"TestWaitThenParallelChild","status":"pass","seconds":1.401195706,"wait":0.059707391}
+{"complete":true}
+true
+exit 0

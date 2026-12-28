@@ -1,0 +1,46 @@
+=== RUN   TestGoCaseCap
+=== RUN   TestGoCaseCap/within
+=== RUN   TestGoCaseCap/at_cap
+=== RUN   TestGoCaseCap/default_over
+=== RUN   TestGoCaseCap/fragment
+=== RUN   TestGoCaseCap/late_skip
+=== RUN   TestGoCaseCap/slot_wait
+=== RUN   TestGoCaseCap/only_a_slot_wait
+=== RUN   TestGoCaseCap/own_work_beside_a_slot_wait
+=== RUN   TestGoCaseCap/zero_wait
+=== RUN   TestGoCaseCap/wait_above_the_case's_time
+=== RUN   TestGoCaseCap/negative_wait
+=== RUN   TestGoCaseCap/wait_as_text
+=== RUN   TestGoCaseCap/wait_on_the_footer
+=== RUN   TestGoCaseCap/missing
+=== RUN   TestGoCaseCap/incomplete
+=== RUN   TestGoCaseCap/malformed
+=== RUN   TestGoCaseCap/malformed_second_record_beats_over-cap
+=== RUN   TestGoCaseCap/row_after_footer
+=== RUN   TestGoCaseCap/missing_declared_fragment
+=== RUN   TestGoCaseCap/legitimate_empty_shard
+--- PASS: TestGoCaseCap (0.92s)
+    --- PASS: TestGoCaseCap/within (0.03s)
+    --- PASS: TestGoCaseCap/at_cap (0.03s)
+    --- PASS: TestGoCaseCap/default_over (0.03s)
+    --- PASS: TestGoCaseCap/fragment (0.03s)
+    --- PASS: TestGoCaseCap/late_skip (0.04s)
+    --- PASS: TestGoCaseCap/slot_wait (0.29s)
+    --- PASS: TestGoCaseCap/only_a_slot_wait (0.09s)
+    --- PASS: TestGoCaseCap/own_work_beside_a_slot_wait (0.04s)
+    --- PASS: TestGoCaseCap/zero_wait (0.02s)
+    --- PASS: TestGoCaseCap/wait_above_the_case's_time (0.03s)
+    --- PASS: TestGoCaseCap/negative_wait (0.02s)
+    --- PASS: TestGoCaseCap/wait_as_text (0.02s)
+    --- PASS: TestGoCaseCap/wait_on_the_footer (0.03s)
+    --- PASS: TestGoCaseCap/missing (0.03s)
+    --- PASS: TestGoCaseCap/incomplete (0.04s)
+    --- PASS: TestGoCaseCap/malformed (0.02s)
+    --- PASS: TestGoCaseCap/malformed_second_record_beats_over-cap (0.03s)
+    --- PASS: TestGoCaseCap/row_after_footer (0.04s)
+    --- PASS: TestGoCaseCap/missing_declared_fragment (0.02s)
+    --- PASS: TestGoCaseCap/legitimate_empty_shard (0.03s)
+=== RUN   TestBunCaseCap
+--- PASS: TestBunCaseCap (0.24s)
+PASS
+ok  	_/work/.tmp/rev13379-0a4601dd.hEbWuL/tree/bazel/casecap	1.212s

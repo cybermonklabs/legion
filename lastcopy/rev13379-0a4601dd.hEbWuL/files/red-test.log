@@ -1,0 +1,6 @@
+--- FAIL: TestCaseClockLessSlotWaits (0.00s)
+    --- FAIL: TestCaseClockLessSlotWaits/parallel_subtest_waits,_then_runs_a_parallel_child (0.00s)
+        casecap_test.go:393: got <nil> and records "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":101,\"wait\":0.06}\n{\"complete\":true}\n", want "{\"case\":\"TestOne\",\"status\":\"pass\",\"seconds\":101,\"wait\":100}\n{\"complete\":true}\n"
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.329s
+FAIL

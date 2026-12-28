@@ -1,0 +1,7 @@
+inputs: legion=85be758d2e4e70a21959f679d960d6629a376a79 converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/v3 scenario=own61 out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-own61.WUkAmm
+wrapper expected exit 1, got 1
+//fx:probe: ["TestOwnWorkAfterAWait"] took 66.064825491 s, 5.022204473 s of it waiting for a slot other tests share, 61.04262101799999 s of its own; cap 60 s (default)
+{"case":"TestOwnWorkAfterAWait","status":"pass","seconds":66.064825491,"wait":5.022204473}
+{"complete":true}
+true
+exit 0

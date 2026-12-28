@@ -1,0 +1,7 @@
+inputs: legion=0a4601dd2ebbf89c69ef628c6d7b8b1f5104494f converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/fix2 out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-f1.qLpt9G
+wrapper expected exit 0, got 0
+{"case":"TestQueuedAfterSlotWait","status":"pass","seconds":1.312969657,"wait":1.203530971}
+{"case":"TestHog","status":"pass","seconds":4.202282777}
+{"complete":true}
+true
+exit 0

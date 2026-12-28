@@ -1,0 +1,6 @@
+inputs: legion=85be758d2e4e70a21959f679d960d6629a376a79 converter=/work/.tmp/rev13379-0a4601dd.hEbWuL/v3 scenario=wait65 out=/work/.tmp/rev13379-0a4601dd.hEbWuL/native-wait65.FeTYwG
+wrapper expected exit 0, got 0
+{"case":"TestOwnWorkAfterAWait","status":"pass","seconds":65.016923678,"wait":10.009752642}
+{"complete":true}
+true
+exit 0

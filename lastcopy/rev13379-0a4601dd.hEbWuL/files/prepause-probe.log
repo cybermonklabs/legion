@@ -1,0 +1,7 @@
+=== RUN   TestReviewProbeOwnWorkNotSubtracted
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/wait_before_the_parallel_pause,_work_after_CONT,_then_a_parallel_child
+    probe_review_test.go:88: record {"case":"TestOne","status":"pass","seconds":16.06} own 16.060 true own 6.000
+--- PASS: TestReviewProbeOwnWorkNotSubtracted (0.00s)
+    --- PASS: TestReviewProbeOwnWorkNotSubtracted/wait_before_the_parallel_pause,_work_after_CONT,_then_a_parallel_child (0.00s)
+PASS
+ok  	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.008s

@@ -1,0 +1,25 @@
+=== RUN   TestReviewProbeOwnWorkNotSubtracted
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/work,_then_wait,_then_a_parallel_child
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":101,"wait":50} own 51.000 true own 51.000
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/wait,_parallel_child_works,_parent_cleanup_works
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":161,"wait":100} own 61.000 true own 61.000
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/parent_cleanup_works_while_a_sibling_waits
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":71,"wait":71} own 0.000 true own 61.000
+    probe_review_test.go:85: own 0.000 outside [61.000, 61.200]
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/two_nested_waiting_parents,_one_child_works
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":151,"wait":150} own 1.000 true own 62.000
+    probe_review_test.go:85: own 1.000 outside [62.000, 62.300]
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/wait_in_a_parallel_parent's_cleanup_after_its_child_works
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":161,"wait":100} own 61.000 true own 61.000
+=== RUN   TestReviewProbeOwnWorkNotSubtracted/sequential_parent_of_a_waiting_parallel_child
+    probe_review_test.go:83: record {"case":"TestOne","status":"pass","seconds":100,"wait":100} own 0.000 true own 0.000
+--- FAIL: TestReviewProbeOwnWorkNotSubtracted (0.00s)
+    --- PASS: TestReviewProbeOwnWorkNotSubtracted/work,_then_wait,_then_a_parallel_child (0.00s)
+    --- PASS: TestReviewProbeOwnWorkNotSubtracted/wait,_parallel_child_works,_parent_cleanup_works (0.00s)
+    --- FAIL: TestReviewProbeOwnWorkNotSubtracted/parent_cleanup_works_while_a_sibling_waits (0.00s)
+    --- FAIL: TestReviewProbeOwnWorkNotSubtracted/two_nested_waiting_parents,_one_child_works (0.00s)
+    --- PASS: TestReviewProbeOwnWorkNotSubtracted/wait_in_a_parallel_parent's_cleanup_after_its_child_works (0.00s)
+    --- PASS: TestReviewProbeOwnWorkNotSubtracted/sequential_parent_of_a_waiting_parallel_child (0.00s)
+FAIL
+FAIL	github.com/bazelbuild/rules_go/go/tools/bzltestutil	0.020s
+FAIL
