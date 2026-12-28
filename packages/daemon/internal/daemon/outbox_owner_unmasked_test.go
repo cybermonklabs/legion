@@ -124,33 +124,18 @@ func clearBoundStart(t *testing.T, r *outbox) {
 	}
 }
 
-// assertUnmaskedAge checks the time the clear recorded on the start for the gauge to age it from,
-// on a clock independent of that stamp. after is a PostgreSQL clock read taken before the clear;
-// a fresh clock_timestamp() read after it closes the window. The stamp must lie inside the window,
-// and the gauge read 20 s after the window closes must give an age the window allows. A clear that
-// took the grant of a lease it should have read as expired stamps a time before after; a clear
-// that stamps a later floor than its own clock stamps a time after the window and ages too little.
-func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, id int64, after time.Time) {
+// assertUnmaskedAge reads the overdue age at clearedAt, the clear transaction's own `select now()`
+// read apart from the stamp, and 20 s later, and requires 0 s and 20 s. The clear stamps its
+// transaction's time, so a stamp from any other clock, or the grant of a lease the clear should have
+// read as expired, moves one of the two readings. atRead, when given, checks the start after each.
+func assertUnmaskedAge(t *testing.T, r *outbox, now *time.Time, clearedAt time.Time, atRead func()) {
 	t.Helper()
-	var floor, before time.Time
-	if err := r.pool.QueryRow(t.Context(), `select hold_released_at, clock_timestamp() from outbox where id = $1`, id).
-		Scan(&floor, &before); err != nil {
-		t.Fatal(err)
-	}
-	if floor.Before(after) || floor.After(before) {
-		t.Fatalf("the unmasked start ages from %s, want the moment its binding cleared, between %s and %s", floor, after, before)
-	}
 	for _, elapsed := range []time.Duration{0, 20 * time.Second} {
-		*now = floor.Add(elapsed)
+		*now = clearedAt.Add(elapsed)
 		assertOutboxAge(t, r, elapsed.Seconds())
-	}
-	*now = before.Add(20 * time.Second)
-	if !r.sweep(t.Context()) {
-		t.Fatal("sweep did not finish")
-	}
-	least, most := 20.0, now.Sub(after).Seconds()
-	if got := outboxSample(t, r, "owner_outbox_oldest_overdue_seconds"); got < least || got > most {
-		t.Fatalf("20 s after the clear's clock window closed, oldest overdue = %g seconds, want between %g and %g", got, least, most)
+		if atRead != nil {
+			atRead()
+		}
 	}
 }
 
@@ -327,18 +312,24 @@ func reenterTheChildAt(t *testing.T, r *outbox, now *time.Time) time.Time {
 
 func assertUnmaskedStartAges(t *testing.T, r *outbox, now *time.Time, id int64, clearedAt time.Time, failure *time.Time) {
 	t.Helper()
-	assertBindingState(t, r, false)
-	var waitsForSlot, unleased bool
-	var recorded *time.Time
-	if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot',
-		lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
-		Scan(&waitsForSlot, &unleased, &recorded); err != nil {
-		t.Fatal(err)
-	}
-	if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
-		t.Fatalf("start after clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v", waitsForSlot, unleased, recorded, failure)
-	}
-	assertUnmaskedAge(t, r, now, id, clearedAt)
+	assertUnmaskedAge(t, r, now, clearedAt, func() {
+		assertBindingState(t, r, false)
+		var waitsForSlot, unleased bool
+		var recorded *time.Time
+		err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot',
+			lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
+			Scan(&waitsForSlot, &unleased, &recorded)
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("%s after the clear, start %d is gone; want the same row still pending", now.Sub(clearedAt), id)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
+			t.Fatalf("%s after the clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v",
+				now.Sub(clearedAt), waitsForSlot, unleased, recorded, failure)
+		}
+	})
 }
 
 func TestAStartUnmaskedWhileLeasedKeepsItsAgeAfterExpiry(t *testing.T) {
@@ -463,15 +454,15 @@ func TestClearingTheBindingOfAStartLeasedBeforeTheGrantRecordStartsItsClock(t *t
 				t.Fatalf("start after clear: unmarked=%t lease live=%t grant recorded=%t, want it unmarked and still leased with no grant",
 					unmarked, leaseLive, grantRecorded)
 			}
-			assertUnmaskedAge(t, r, now, id, clearedAt)
+			assertUnmaskedAge(t, r, now, clearedAt, nil)
 		})
 	}
 }
 
 // A lease that is live when the clear's transaction starts and expired by the time the clear runs
 // must not hand the gauge the grant that lease ran under: no slot is left, so the row ages from
-// the clear. The transaction waits once, because only a clock that moves inside it tells the
-// transaction's start time apart from the moment the clear reads.
+// the clear's transaction time. The transaction waits once, because only a clock that moves inside
+// it tells the transaction's start time apart from the moment the clear reads.
 func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *testing.T) {
 	t.Parallel()
 	r, now, id := boundStartGaugeFixture(t)
@@ -505,5 +496,5 @@ func TestALeaseThatExpiresDuringTheClearTransactionDoesNotSetTheOverdueAge(t *te
 		t.Fatalf("the crossing lease: live at the transaction's start = %t, expired at the clear = %t, no current slot = %t; want all three",
 			liveAtStart, expiredAtClear, slotless)
 	}
-	assertUnmaskedAge(t, r, now, id, began)
+	assertUnmaskedAge(t, r, now, began, nil)
 }

@@ -42,13 +42,14 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 	return s.clearSlotBindings(ctx, tx, clearedIssue, issue)
 }
 
-// A start whose grant no record names ages from the unmark: the statement takes one clock reading
-// and uses it both to decide whether the lease is still live and to stamp the release. The unmark
-// time is the database's clock and the gauge reads the daemon's, so that age is off by their skew,
-// and never below zero.
+// A start whose grant no record names ages from the unmark, stamped with the clear transaction's
+// time: `now()`, the time every statement in that transaction reads. Whether a lease is still live
+// is read on the clock at this statement, so a lease that expired while the transaction ran does not
+// hand the start its grant. The unmark time is the database's clock and the gauge reads the
+// daemon's, so that age is off by their skew, and never below zero.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
-	err := tx.QueryRow(ctx, `with unmarked_at as (
+	err := tx.QueryRow(ctx, `with lease_read as (
 		select clock_timestamp() as at
 	), cleared as (
 		update issues set slot_binding_tree = null, slot_binding_generation = null,
@@ -58,9 +59,9 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 	), unmarked as (
 		update outbox set payload = payload - 'needsSlot',
 			hold_released_at = greatest(hold_released_at,
-				coalesce(case when lease_until > (select at from unmarked_at) then lease_slot_admitted_at end,
+				coalesce(case when lease_until > (select at from lease_read) then lease_slot_admitted_at end,
 					(select slots.admitted_at from slots where slots.issue = outbox.issue),
-					(select at from unmarked_at)))
+					now()))
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
