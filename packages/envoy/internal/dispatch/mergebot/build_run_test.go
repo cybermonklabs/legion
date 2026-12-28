@@ -1022,6 +1022,33 @@ func TestMergeBotBuildServiceCreate(t *testing.T) {
 	}
 }
 
+func TestMergeBotBuildServiceLostCreateRejectsTheSameGeneratedJob(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.mgr.noAnswer = true
+	r.read()
+	plans := r.jobsOf(BuildRolePlan)
+	if len(plans) != 1 || len(r.mgr.creates) != 1 {
+		t.Fatalf("lost create did not leave exactly one plan: intents=%v manager=%v", plans, r.mgr.creates)
+	}
+	plan, name := plans[0], r.mgr.creates[0]
+	job, exists, err := r.mgr.GetJob(t.Context(), name)
+	if err != nil || !exists || !strings.HasPrefix(name, plan+"-") || job.UID == "" || job.Labels[rigLabel] != r.token(plan) {
+		t.Fatalf("the generated Job does not match the intent's name and token: %+v, %t, %v", job, exists, err)
+	}
+	r.mgr.edit(name, func(j *fakeBuildJob) {
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+		j.job.Complete = true
+	})
+	r.publish(plan, jobRun{objects: r.planObjects()})
+
+	wantNoResult(t, r.read(), "outcome is unknown")
+	if len(r.jr.kinds(BuildJobCreated)) != 0 || len(r.bkt.reads) != 0 || len(r.mgr.deletes) != 0 {
+		t.Fatalf("without a create receipt the bot claimed the Job: receipts=%v reads=%v deletes=%v",
+			r.jr.kinds(BuildJobCreated), r.bkt.reads, r.mgr.deletes)
+	}
+}
+
 func TestMergeBotBuildServiceTester(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
