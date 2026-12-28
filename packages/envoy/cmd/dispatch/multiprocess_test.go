@@ -106,20 +106,6 @@ func (p *dispatchProcess) kill(t *testing.T) {
 	<-p.Exited
 }
 
-func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
-	t.Helper()
-	return p.startProcessSettling(t, env, 0)
-}
-
-func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
-	t.Helper()
-	proxy := testnats.StartProxy(t, p.nats)
-	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
-	p.proxies[process] = proxy
-	return process
-}
-
 func (p *dispatchPair) proxy(one *dispatchProcess) *testnats.Proxy {
 	return p.proxies[one]
 }

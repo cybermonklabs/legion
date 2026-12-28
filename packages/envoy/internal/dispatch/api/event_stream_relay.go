@@ -32,8 +32,6 @@ const (
 
 const RelayLagMeasurement = "dispatch: event stream relay lag behind the head"
 
-const EventsChannel = "dispatch_events"
-
 type eventGapReread struct {
 	first time.Duration
 	clock clock.Clock
@@ -230,7 +228,7 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
 		Dial:        dial,
-		Channels:    []string{EventsChannel},
+		Channels:    []string{events.LogChannel},
 		Clock:       r.clock,
 		OnConnected: g.onConnected,
 		OnNotify:    g.onNotify,
@@ -254,6 +252,14 @@ func (r *eventStreamRelay) endLocked(g *relayGeneration) {
 	}
 	g.stop()
 	g.stream.CloseAll()
+}
+
+func (r *eventStreamRelay) wake() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.generation != nil {
+		signal(r.generation.wake)
+	}
 }
 
 func (g *relayGeneration) onNotify(_, _ string) { signal(g.wake) }
@@ -483,7 +489,7 @@ func (s *server) firstRelayFloor(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	if !ok && floor == 0 {
-		slog.Warn("dispatch: the event stream relay's start reads the whole event log: an event insert of this database has been open since before every mark it keeps, and no horizon is proven or persisted")
+		slog.Warn("dispatch: a live reader's start reads the whole event log: an event insert of this database has been open since before every mark this process keeps, and no horizon is proven or persisted")
 	}
 	return floor, nil
 }

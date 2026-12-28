@@ -745,6 +745,8 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 250 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/processes/#event-wake), so while this counter rises, live pages and the outbox can lag. The first failure logs at WARN and the read that ends them at INFO.
+
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until

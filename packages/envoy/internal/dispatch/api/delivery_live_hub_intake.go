@@ -13,101 +13,31 @@ import (
 )
 
 func (h *deliveryHub) intake(g *hubGeneration) {
-	var feed relaySubscription
-	var held, open bool
-	defer func() {
-		if held {
-			feed.cancel()
-		}
-	}()
-	polls := h.server.pollClock()
-	for attempt := 1; !h.readChangeCursor(g); attempt++ {
-		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
-			return
-		}
+	if !h.untilRead(g, h.readChangeCursor) || !h.untilRead(g, h.seedEvents) {
+		return
 	}
 	close(g.ready)
 	for {
-		var events <-chan relayedEvent
-		if open {
-			events = feed.events
-		}
 		select {
 		case <-g.ctx.Done():
 			return
-		case taken := <-g.feeds:
-			if held {
-				feed.cancel()
-			}
-			feed, held, open = taken.feed, true, true
-			h.applyFeed(g, taken)
-		case <-g.wakeChanges:
-			h.catchUp(g)
-		case <-g.connected:
-			h.catchUp(g)
-			h.dirtyLegionViews(g)
-			h.readFreshness(g)
-			h.note(deliveryHubNote{what: "connected"})
-		case <-g.wakeFreshness:
-			h.readFreshness(g)
+		case <-g.inbox.filled:
+			h.hear(g, g.inbox.take())
 		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
-		case relayed, more := <-events:
-			if !more {
-				open = false
-				h.note(deliveryHubNote{what: "feed closed"})
-				h.seedEvents(g)
-				continue
-			}
-			h.receive(g, relayed.Event)
 		}
 	}
 }
 
-type hubEventFeed struct {
-	feed relaySubscription
-	p0   map[string]struct{}
-}
-
-func (h *deliveryHub) seedEvents(g *hubGeneration) {
-	h.running.Go(func() {
-		polls := h.server.pollClock()
-		for attempt := 1; ; attempt++ {
-			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
-			var p0 map[string]struct{}
-			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
-					feed.cancel()
-				}
-			}
-			if err == nil {
-				h.note(deliveryHubNote{what: "feed ready", eventID: feed.head})
-				select {
-				case g.feeds <- hubEventFeed{feed: feed, p0: p0}:
-				case <-g.ctx.Done():
-					feed.cancel()
-				}
-				return
-			}
-			if g.ctx.Err() != nil {
-				return
-			}
-			slog.Warn("dispatch: delivery live hub could not take the live event stream's feed; retrying", "error", err)
-			if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
-				return
-			}
+func (h *deliveryHub) untilRead(g *hubGeneration, read func(*hubGeneration) bool) bool {
+	polls := h.server.pollClock()
+	for attempt := 1; !read(g); attempt++ {
+		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
+			return false
 		}
-	})
-}
-
-func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
-	now := h.clock.Now()
-	h.mu.Lock()
-	g.p0, g.p0Heard = taken.p0, nil
-	h.dirtyAllLocked(g, now, deliveryMarkFeed)
-	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
+	}
+	return true
 }
 
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
@@ -129,7 +59,7 @@ func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 func (h *deliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
 		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(eventRelayRetry, func() { signal(g.wakeChanges) })
+		time.AfterFunc(eventRelayRetry, func() { g.inbox.put(func(heard *hubHeard) { heard.changes = true }) })
 	}
 }
 
@@ -207,8 +137,12 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		} else {
 			delete(g.p0, key)
 		}
-		if decided && g.p0Heard != nil {
-			g.p0Heard[key] = after
+		if decided {
+			for _, view := range g.views {
+				if view.p0Heard != nil {
+					view.p0Heard[key] = after
+				}
+			}
 		}
 		h.dirtyIssueLocked(g, key, before || after, now)
 	case "issue.claimed", "issue.released":
@@ -261,18 +195,18 @@ func (issue issueEventP0) openP0() (p0, decided bool) {
 	}
 }
 
-func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
-	if g.p0Heard == nil {
+func (g *hubGeneration) installP0Locked(view *deliveryView, read deliveryViewRead) {
+	if read.p0 == nil || view.p0Heard == nil || read.p0Read < g.p0Installed {
 		return
 	}
-	for key, p0 := range g.p0Heard {
+	for key, p0 := range view.p0Heard {
 		if p0 {
-			open[key] = struct{}{}
+			read.p0[key] = struct{}{}
 		} else {
-			delete(open, key)
+			delete(read.p0, key)
 		}
 	}
-	g.p0 = open
+	g.p0, g.p0Installed = read.p0, read.p0Read
 }
 
 func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {

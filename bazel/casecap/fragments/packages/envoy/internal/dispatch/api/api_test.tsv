@@ -130,7 +130,6 @@
 ["TestACloseOfAnotherSessionsAskIsRecordedAsTheCredentialsPerson"]	300
 ["TestACloseStaysTheSessionsWhereItIsNoPersonsActOnAnothersAsk"]	300
 ["TestACloseSweepThatWaitedOutAReopenWritesNothing"]	300
-["TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView"]	300
 ["TestAClosedIssueRefusesABeforeMergeResultFirst"]	300
 ["TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun"]	300
 ["TestAClosedIssueTakesItsMergeRecord"]	300
@@ -418,7 +417,6 @@
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
-["TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber"]	300
 ["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]	300
 ["TestAGoingQuestionsWordsCarryTheirTreeOnlyUnderTheHeader"]	300
 ["TestAGoingRequestRecordsItsWindowAndReadsBack"]	300
@@ -459,12 +457,9 @@
 ["TestAHitsBodyIsThePassageSearchMatched"]	300
 ["TestAHoldOfAParentIsTakenAndChangesNoChild"]	300
 ["TestAHolderThatLostItsKeyCommitsNoWrite"]	300
-["TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal"]	300
 ["TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer"]	300
-["TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock"]	300
 ["TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook"]	300
 ["TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock"]	300
-["TestAHubWithNoViewReadsNothingAndHoldsNoListener"]	300
 ["TestAHumanAddsAndRemovesAnyFollower"]	300
 ["TestAJobBrokerTokenIsNamedByWhoami"]	300
 ["TestAJobBrokerTokenWritesAsItsSessionForItsService"]	300
@@ -1080,7 +1075,6 @@
 ["TestARequestThatDropsTheListedDefinitionIsJudgedAgainstTheNextOne"]	300
 ["TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex"]	300
 ["TestARerunThatEndsBeforeItsModelCallKeepsNoCalls"]	300
-["TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker"]	300
 ["TestAResetChangeLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestAResetEventLogIsCaughtAndEveryViewRecomputed"]	300
 ["TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict"]	300
@@ -3286,7 +3280,6 @@
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
 ["TestOnePersonReachesNoneOfAnothersSignIns"]	300
-["TestOneRecomputeAtATime"]	300
 ["TestOneResultsReadAsksGitHubEachKeyOnce"]	300
 ["TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText"]	300
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
@@ -4056,7 +4049,6 @@
 ["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]	300
 ["TestTheHubDrainsBeforeItReadsTheLog"]	300
 ["TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead"]	300
-["TestTheHubsCloseWaitsForAnAdmittedSeedWorker"]	300
 ["TestTheHubsP0SetFollowsEachEventAndRead"]	300
 ["TestTheInFlightIndexHoldsTheStatusesInFlight"]	300
 ["TestTheInboxGateReadsOneReviewPerDocumentWithHistory"]	300

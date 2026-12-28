@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -375,8 +374,8 @@ func dueHeldCopy(t *testing.T, database *dispatchstore.Store, commentID string) 
 	if held.RowsAffected() == 0 {
 		return
 	}
-	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, dispatchapi.EventsChannel); err != nil {
-		t.Fatalf("wake the outbox on %s: %v", dispatchapi.EventsChannel, err)
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, events.LogChannel); err != nil {
+		t.Fatalf("wake the outbox on %s: %v", events.LogChannel, err)
 	}
 }
 

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A delivery view and the Legion facts show a committed event within a second while another issue's write is still open, and a slow delivery view no longer holds back the others: a process reads up to three views at once.
+  Each Dispatch process reads the newest event id every 250 ms, on a connection of its own, and wakes its readers of the event log by it, so a lost notification delays them by at most half a second. `envoy_dispatch_event_wake_read_failures_total` on `/metrics` counts the reads that failed.
+  The delivery live hub no longer holds `LISTEN` connections of its own: open views add none, and the most Postgres connections a process can hold stays the same.
+time: 2026-12-27T20:15:00Z
+custom:
+  Issue: INFRA-7332

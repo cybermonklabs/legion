@@ -9,7 +9,8 @@ The code owns the class definitions and the inventory of starts; this page does 
 [`internal/dispatch/duty`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/duty) owns scheduling, leases and renewable holds.
 A `duty.RunWoken` loop with no work owed and no due time waits for a wake without polling the database.
 
-One shared **PostgreSQL listener** per process delivers notifications to document room sync and the woken loops registered with it.
+One shared **PostgreSQL listener** per process delivers notifications to document room sync, the delivery live hub and the woken loops registered with it.
 Features that need their own connection can still use a separate listener.
+The process's [event wake](/legion/dispatch/server/processes/#event-wake) signals the listener's readers of the event log too, from a read of its own every 250 ms, so they need no notification.
 
 [`internal/pglisten`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/pglisten) owns the shared listener.

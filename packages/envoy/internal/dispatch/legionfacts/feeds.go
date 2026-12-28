@@ -25,7 +25,7 @@ type pages struct {
 	unfed        bool
 }
 
-func readPages(ctx context.Context, q store.Queryer, cursors feedCursors, committed bool, safe int64, now func() time.Time, limit int, unfed bool) (pages, error) {
+func readPages(ctx context.Context, q store.Queryer, cursors feedCursors, taken []int64, committed bool, safe int64, now func() time.Time, limit int, unfed bool) (pages, error) {
 	checked := now()
 	if !committed {
 		read, err := readFeedHeads(ctx, q, safe, checked)
@@ -37,7 +37,7 @@ func readPages(ctx context.Context, q store.Queryer, cursors feedCursors, commit
 	}
 	read := pages{}
 	var err error
-	if read.events, err = readEventPage(ctx, q, cursors.events, safe, limit); err != nil {
+	if read.events, err = readEventPage(ctx, q, cursors.events, taken, safe, limit); err != nil {
 		return pages{}, err
 	}
 	read.at = now()
@@ -91,7 +91,7 @@ type feed struct {
 	filings  []filing
 	full     bool
 	held     bool
-	count    int
+	events   []readEvent
 	oldest   time.Time
 }
 
@@ -110,7 +110,20 @@ type touch struct {
 	admission bool
 }
 
-func readEventPage(ctx context.Context, q store.Queryer, after, safe int64, limit int) (feed, error) {
+type readEvent struct {
+	id int64
+	at time.Time
+}
+
+func untakenEventAbove(ctx context.Context, q store.Queryer, position int64, taken []int64) (bool, error) {
+	var untaken bool
+	if err := q.QueryRow(ctx, `select exists (select from events where id > $1 and id <> all($2::bigint[]))`, position, taken).Scan(&untaken); err != nil {
+		return false, fmt.Errorf("read whether an event above %d is untaken: %w", position, err)
+	}
+	return untaken, nil
+}
+
+func readEventPage(ctx context.Context, q store.Queryer, after int64, taken []int64, safe int64, limit int) (feed, error) {
 	rows, err := q.Query(ctx, `
 		select event.id, event.created_at, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
 		       coalesce(event.payload -> 'changed' @> '["parent"]', false),
@@ -120,28 +133,28 @@ func readEventPage(ctx context.Context, q store.Queryer, after, safe int64, limi
 		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
 		from events event
 		left join issues issue on issue.key = event.issue_key
-		where event.id > $1 and event.id <= $2
+		where event.id > $1 and event.id <> all($2::bigint[])
 		order by event.id
 		limit $3
-	`, after, safe, limit)
+	`, after, taken, limit)
 	if err != nil {
 		return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 	}
 	defer rows.Close()
-	page := feed{position: after}
+	page := feed{}
 	carried := map[string]map[string]bool{}
 	titles := map[string]bool{}
 	for rows.Next() {
 		var touched touch
-		var created time.Time
+		var event readEvent
 		var session, title string
-		if err := rows.Scan(&page.position, &created, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
+		if err := rows.Scan(&event.id, &event.at, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
 			return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 		}
-		if page.count == 0 || created.Before(page.oldest) {
-			page.oldest = created
+		if len(page.events) == 0 || event.at.Before(page.oldest) {
+			page.oldest = event.at
 		}
-		page.count++
+		page.events = append(page.events, event)
 		if session != "" {
 			if carried[session] == nil {
 				carried[session] = map[string]bool{}
@@ -160,8 +173,12 @@ func readEventPage(ctx context.Context, q store.Queryer, after, safe int64, limi
 	if err := rows.Err(); err != nil {
 		return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 	}
-	page.full = page.count == limit
-	retitled, err := retitledSessions(ctx, q, after, carried)
+	page.full = len(page.events) == limit
+	page.position = max(after, safe)
+	if page.full {
+		page.position = max(after, min(safe, page.events[limit-1].id))
+	}
+	retitled, err := retitledSessions(ctx, q, after, taken, carried)
 	if err != nil {
 		return feed{}, err
 	}
@@ -176,7 +193,7 @@ func readEventPage(ctx context.Context, q store.Queryer, after, safe int64, limi
 	return page, nil
 }
 
-func retitledSessions(ctx context.Context, q store.Queryer, after int64, carried map[string]map[string]bool) ([]string, error) {
+func retitledSessions(ctx context.Context, q store.Queryer, after int64, taken []int64, carried map[string]map[string]bool) ([]string, error) {
 	titled := make([]string, 0, len(carried))
 	for session, titles := range carried {
 		if len(titles) > 0 {
@@ -187,7 +204,7 @@ func retitledSessions(ctx context.Context, q store.Queryer, after int64, carried
 		return nil, nil
 	}
 	slices.Sort(titled)
-	rows, err := q.Query(ctx, titleBeforeQuery, titled, after)
+	rows, err := q.Query(ctx, titleBeforeQuery, titled, after, taken)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of %d sessions before event %d: %w", len(titled), after, err)
 	}
@@ -212,7 +229,7 @@ const titleBeforeQuery = `
 		select event.actor -> 'origin' ->> 'session_title'
 		from events event
 		where event.actor ->> 'kind' = 'session' and event.actor ->> 'id' = session.id
-		  and event.id <= $2 and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
+		  and (event.id <= $2 or event.id = any($3::bigint[])) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
 		order by event.created_at desc, event.id
 		limit 1)
 	from unnest($1::text[]) as session(id)`

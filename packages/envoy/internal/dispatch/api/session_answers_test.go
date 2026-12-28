@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1167,7 +1168,7 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 	if err != nil || putBack.RowsAffected() != 1 {
 		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
 	}
-	if _, err := f.database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, EventsChannel); err != nil {
+	if _, err := f.database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.LogChannel); err != nil {
 		t.Fatalf("wake the outbox for the event put back: %v", err)
 	}
 	f.publishOutbox(t)

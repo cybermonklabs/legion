@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -250,7 +251,7 @@ func (r *hubRig) heardEvent(t *testing.T, event model.Event) {
 
 func holdRecomputes(t *testing.T, pause *notePause) *pausePoint {
 	t.Helper()
-	point := pause.at(recomputeBegin(""))
+	point := pause.atEach(recomputeBegin(""))
 	testcleanup.Add(t, point.proceed)
 	return point
 }
@@ -416,15 +417,18 @@ func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 			rig.waitFor(t, start, "the held recompute's end", noteIs("recompute end"))
 			seed.require(t, rig, "once the read from before the event, which does not find it, is installed", seed.low, true)
 		}},
-		{"in, then the feed closing and taken again, with OpenP0Keys not finding it: out", func(t *testing.T) {
+		{"in, then the event log reset, with OpenP0Keys not finding it: out", func(t *testing.T) {
 			rig, _, seed := newP0SetRig(t)
-			seed.require(t, rig, "before the feed closes", seed.child, true)
+			seed.require(t, rig, "before the reset", seed.child, true)
 			setOwnPriority(t, rig, seed.root, new(2))
 			start := rig.mark()
-			endRelayGeneration(rig.relay)
-			rig.waitForEvent(t, start, "the hub's feed taken again", noteIs("events seeded"))
-			seed.require(t, rig, "once the feed is taken again", seed.child, false)
-			seed.require(t, rig, "once the feed is taken again", seed.root, false)
+			if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+				t.Fatalf("truncate events: %v", err)
+			}
+			notifyChannel(t, rig.database, events.LogChannel, "")
+			rig.waitForEvent(t, start, "the hub's start in the reset log", noteIs("events seeded"))
+			seed.require(t, rig, "once the hub started again", seed.child, false)
+			seed.require(t, rig, "once the hub started again", seed.root, false)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

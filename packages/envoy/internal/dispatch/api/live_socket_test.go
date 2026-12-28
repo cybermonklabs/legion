@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -649,19 +650,21 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 }
 
 // A delivery subscribe answers a fresh read's snapshot, and a merge after it reaches the page as
-// a delta that lands on a fresh read's body, even when the initial event feed arrives after the
-// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
-// feed mark can postpone the recompute past it. The hub shares the server's fake through
-// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
+// a delta that lands on a fresh read's body, while another write holds the event horizon. The hub
+// shares the server's fake through fakeHubClock, whose arm and move take the same lock, so the move
+// cannot split a timer's read and arm.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	fake := clocktest.New(now)
-	rig := newLiveSocketRig(t, testServerOptions{clock: fake}, nil)
+	database := storetest.Open(t)
+	notices := newNoticeHub(database)
+	rig := newLiveSocketRig(t, testServerOptions{clock: fake, store: database, notices: notices.hub}, nil)
+	notices.run(t)
 	hub := rig.hubOnClock(fake)
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, now.Add(-3*time.Hour)))
-	release := holdEventWrite(t, rig.database)
+	holdEventWrite(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 
 	client := rig.dialBuild(t, "dev", asUser("alice"))
@@ -678,10 +681,6 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("read the newest delivery change after the merge: %v", err)
 	}
 	hub.waitChangeCursor(t, head.Seq)
-	if hub.count(0, noteIs("events seeded")) != 0 {
-		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
-	}
-	release()
 	hub.passQuiet(t)
 	delta := client.delta(t, "t")
 	if got := liveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {

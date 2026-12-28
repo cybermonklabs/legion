@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,7 +149,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	source := createOutcomeIssue(t, handler, project, "Source issue")
 
 	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
-	wake := hub.Wake(EventsChannel)
+	wake := hub.Wake(events.LogChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 

@@ -130,6 +130,7 @@ func (state *startupState) prepareServer() {
 		state.exitBoot()
 	}
 	go state.listenerHub.Run(ctx)
+	go state.logWaker.Run(ctx)
 	serving := state.serving
 	fillStopped := make(chan struct{})
 	if boot.SearchFillOff {

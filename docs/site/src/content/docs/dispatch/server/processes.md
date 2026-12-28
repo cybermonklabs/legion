@@ -115,7 +115,7 @@ What the two processes share, and what each keeps to itself:
   Dispatch publishes nothing on `notifications.role.*`.
 
 - A reader's events subscription on its live socket carries the other process's events.
-  It is re-sourced from Postgres through a per-process relay on `listen dispatch_events` (migration `0107_events_notify`), so an event committed on either process reaches every open subscription with no reconnect.
+  It is re-sourced from Postgres through a per-process relay, which the process's [event wake](#event-wake) and a `dispatch_events` notification (migration `0107_events_notify`) wake, so an event committed on either process reaches every open subscription with no reconnect.
 
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with an [intake lease](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock, renewed at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
@@ -259,10 +259,16 @@ What the two processes share, and what each keeps to itself:
   A step-on process's repair after its gate opens logs a failed reopen and tries again on the boot repairs' backoff, without leaving the process unready.
   With no projects listed, the repair reads and writes nothing, records no receipt, and readiness does not wait for one.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
+- <a id="event-wake"></a>Each process wakes its own readers of the event log, whichever process, statement or migration wrote the event (`events.LogWaker`, on a connection of its own).
+  Every 250 ms it reads the newest event id and whether `search_items_queue` holds a row, and it wakes every reader when that id or the safe horizon moved, for as long as the horizon stands below that id, and when a search item is queued.
+  So a commit reaches each reader's wake within 0.5 s, also where a notification was lost or never sent, and a write that rolled back wakes nobody.
+  `envoy_dispatch_event_wake_read_failures_total` counts its reads that failed; it logs once when they begin to fail and once when one succeeds.
+
+- The delivery live hub, the event-stream relay and the events outbox run in every process.
+  The relay and the outbox each `LISTEN` on a connection of their own (`api/event_stream_relay.go`, `outbox/lease.go`), and the delivery live hub (`api/delivery_live_hub.go`) and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) share the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
   The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  the relay's and the outbox's, the shared listener hub and the room sync's NOTIFY sender, the relay's held only while something subscribes to it.
 
 - A warning of a deploy run that counts as no deploy is logged once across the processes.
   Each reconcile pass judges the deploy runs on `main` of the last 28 days that completed at least five minutes before it, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;

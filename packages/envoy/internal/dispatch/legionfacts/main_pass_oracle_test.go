@@ -6,7 +6,7 @@ package legionfacts
 // its whole read and after its narrow pass (TestAPassWritesMainsFactsAndFilings), and every
 // statement its narrow pass sent, each occurrence of it (TestAPassKeepsMainsOtherStatements). It
 // is recorded in a copy of that commit, not in a workspace, into which only this file as 4a18e3d0
-// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the eight statements of
+// holds it, legion/legiontest/legiontest.go as fa1a7917 holds it, and the nine statements of
 // ../legion/metrics/testdata/main-6fe28d84/ (main's own text of the reads this head rewrote,
 // rewrittenReads) are copied, so no production file of 6fe28d84 changes:
 //
@@ -30,7 +30,7 @@ package legionfacts
 // it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
 // reads as 0) and whether it registered a row in server_process_excerpts_owed_by_document. These
 // registrations have their own tables so their migrations take no lock on server_processes.
-// Neither read is one of the eight rewritten reads, so the comparison counts each among the rest.
+// Neither read is one of the nine rewritten reads, so the comparison counts each among the rest.
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ const mainPassCommit = "6fe28d84"
 // mainPassFile is main's pass, recorded as the header says (mainPass).
 var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 
-// mainStatementsDir holds main's statements of the eight reads of a narrow pass this head rewrote
+// mainStatementsDir holds main's statements of the nine reads of a narrow pass this head rewrote
 // (rewrittenReads), as main sends them at 6fe28d84, letter for letter, one file each:
 // read_session_issues.sql is legion's readSessionIssues' narrow shape (legion/phase_work.go:125-127,
 // its raw string with sessionWrote after it), read_role_events.sql is metrics' roleEventsStatement,
@@ -74,9 +74,10 @@ var mainPassFile = filepath.Join("testdata", "main-6fe28d84-pass.json")
 // readStatusMarks' (population.go:651-656), read_observations.sql is readObservations'
 // (population.go:898-903), issues_plans.sql is workflowstore's IssuesPlans'
 // (workflowstore/read.go:422-434, with the constants and PlanTuplesOf's term written in),
-// session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518), and
-// read_event_page.sql is readEventPage's (feeds.go:253-265). A recording fails unless main's
-// narrow pass sends each of the eight exactly as its file holds it.
+// session_issues.sql is legionfacts' sessionIssues' (legionfacts/feeds.go:494-518),
+// read_event_page.sql is readEventPage's (feeds.go:253-265) and title_before.sql is
+// titleBeforeQuery (feeds.go:366-374). A recording fails unless main's narrow pass sends each read
+// that its copy of this file lists exactly as the read's file holds it.
 var mainStatementsDir = filepath.Join("..", "legion", "metrics", "testdata", "main-6fe28d84")
 
 // rewrittenRead is one read of a narrow pass whose statement this head rewrote: the function that
@@ -86,7 +87,7 @@ type rewrittenRead struct {
 	read, mainFile, head string
 }
 
-// rewrittenReads is the eight reads, main's file of each beside this head's text of the same read.
+// rewrittenReads is the nine reads, main's file of each beside this head's text of the same read.
 // sessionIssues sends all three arms in one statement even when the retitled-sessions argument is
 // empty, so none of this head's texts is optional.
 var rewrittenReads = []rewrittenRead{
@@ -158,9 +159,19 @@ var rewrittenReads = []rewrittenRead{
 		            then coalesce(event.actor -> 'origin' ->> 'session_title', '') else '' end
 		from events event
 		left join issues issue on issue.key = event.issue_key
-		where event.id > $1 and event.id <= $2
+		where event.id > $1 and event.id <> all($2::bigint[])
 		order by event.id
 		limit $3
+	`)},
+	{"legionfacts' retitledSessions", "title_before.sql", normalizedSQL(`
+		select session.id, (
+			select event.actor -> 'origin' ->> 'session_title'
+			from events event
+			where event.actor ->> 'kind' = 'session' and event.actor ->> 'id' = session.id
+			  and (event.id <= $2 or event.id = any($3::bigint[])) and coalesce(event.actor -> 'origin' ->> 'session_title', '') <> ''
+			order by event.created_at desc, event.id
+			limit 1)
+		from unnest($1::text[]) as session(id)
 	`)},
 }
 
@@ -513,7 +524,7 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // TestAPassKeepsMainsOtherStatements (R1, the other reads of a pass keep main's statements): the
 // narrow pass on SeedOneTree's history with WriteOneTreeCases' cases, on a traced pool
 // (storetest.Traced), sends every statement main's narrow pass sent at 6fe28d84, as often as main
-// sent it, but the eight rewritten reads (rewrittenReads), whose text it sends in place of main's,
+// sent it, but the nine rewritten reads (rewrittenReads), whose text it sends in place of main's,
 // the reads of the whole project it sends no more (narrowedReads), and the reads this head adds
 // (addedReads), each as often as its row says, plus SaveStatementTimeout,
 // LiftDefaultStatementTimeout and RestoreStatementTimeout once each, which ExecLockWait sends
@@ -522,10 +533,10 @@ func (r *passStatementRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.Tr
 // mainPassFile holds main's text of it, and in main's text never (rewrittenDifference); a file
 // that holds no statement of one of them is no recording of every statement main's pass sent, and
 // fails the test rather than be counted. Each narrowed read must be held by the recording as often
-// as its row says and sent never. The rest, what the pass sent less this head's eight texts and its
-// added reads, and the file's statements less main's eight and the narrowed reads, with those three
+// as its row says and sent never. The rest, what the pass sent less this head's nine texts and its
+// added reads, and the file's statements less main's nine and the narrowed reads, with those three
 // settings added once each, must be equal as multisets. A recording writes every statement main's
-// pass sent, and fails unless main's pass sent each of the eight exactly as its file holds it.
+// pass sent, and fails unless main's pass sent each rewritten read exactly as its file holds it.
 //
 // Its controls must each make the comparison fail: the recorded rest with one token of one of its
 // statements changed, for each rewritten read the pass's statements with one more of it, and for

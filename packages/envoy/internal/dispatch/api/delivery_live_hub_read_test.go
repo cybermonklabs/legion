@@ -17,7 +17,9 @@ type notePause struct {
 
 type pausePoint struct {
 	match   func(deliveryHubNote) bool
+	each    bool
 	reached chan struct{}
+	reach   sync.Once
 	note    deliveryHubNote
 	resume  chan struct{}
 	once    sync.Once
@@ -34,10 +36,14 @@ func pauseNotes(hub *deliveryHub) *notePause {
 			pause.mu.Unlock()
 			return
 		}
-		pause.armed = nil
-		point.note = note
+		if !point.each {
+			pause.armed = nil
+		}
+		point.reach.Do(func() {
+			point.note = note
+			close(point.reached)
+		})
 		pause.mu.Unlock()
-		close(point.reached)
 		select {
 		case <-point.resume:
 		case <-lifetime.Done():
@@ -47,7 +53,15 @@ func pauseNotes(hub *deliveryHub) *notePause {
 }
 
 func (p *notePause) at(match func(deliveryHubNote) bool) *pausePoint {
-	point := &pausePoint{match: match, reached: make(chan struct{}), resume: make(chan struct{})}
+	return p.arm(&pausePoint{match: match})
+}
+
+func (p *notePause) atEach(match func(deliveryHubNote) bool) *pausePoint {
+	return p.arm(&pausePoint{match: match, each: true})
+}
+
+func (p *notePause) arm(point *pausePoint) *pausePoint {
+	point.reached, point.resume = make(chan struct{}), make(chan struct{})
 	p.mu.Lock()
 	p.armed = point
 	p.mu.Unlock()

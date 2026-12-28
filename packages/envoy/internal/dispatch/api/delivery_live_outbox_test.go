@@ -1,11 +1,8 @@
 package api
 
 import (
-	"context"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
@@ -30,7 +27,7 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("b", frame))
 	conn.snapshot(t, "b")
-	rig.settleConnected(t)
+	rig.settle(t)
 
 	mark := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
@@ -68,15 +65,13 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 // into the change log when the hub wakes to read, and marks the subscribed `legion` view of that
 // project, which recomputes, with no drain by hand.
 //
-// The listener is blind here (dial refuses every connection), so nothing wakes the hub while the
-// row sits in the outbox and the test sees the row still pending before catchUpNow wakes it.
+// The listener never dials here, so nothing wakes the hub while the row sits in the outbox and the
+// test sees the row still pending before catchUpNow wakes it.
 // Negative control: remove delivery.DrainPending from deliveryHub.catchUpChanges; catchUpNow
 // leaves the row in delivery_changes_pending and recomputes nothing.
 func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 	t.Parallel()
-	rig := newHubRig(t, func(hub *deliveryHub) {
-		hub.dial = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
-	})
+	rig := newDeafHubRig(t, newNoonHubClock(), nil)
 	seedLegionProjects(t, rig.handler, "HUB")
 	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.internal:13370")
 	now := rig.clock.Now()

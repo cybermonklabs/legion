@@ -175,7 +175,6 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	conn.snapshot(t, "vault")
-	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 
 	accessWrite(t, rig.database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
@@ -247,7 +246,6 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	held := newFakeLiveConn()
 	rig.hub.Subscribe(held, subscribeFrame("a", legionView("VAULT")))
 	held.snapshot(t, "a")
-	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 
 	armed.Store(true)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -102,7 +103,7 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 
 func startSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -140,8 +141,8 @@ func restAfter(t *testing.T, run *dutytest.Run, passes int64, what string) {
 }
 
 // A write of a searched item reaches search_items through the dispatch_events notification its
-// queue row's statement sends (EventsChannel), and through no timer of the worker's. The worker's
-// loop runs as RunSearchItemsWorker runs it, on a wake on EventsChannel of a listener hub of the
+// queue row's statement sends (events.LogChannel), and through no timer of the worker's. The worker's
+// loop runs as RunSearchItemsWorker runs it, on a wake on events.LogChannel of a listener hub of the
 // test's own (hubtest.Wakes), as configureWakes registers the worker's, with its gap and its
 // retries on the real clock. Its boot pass, and the one pass the hub's LISTEN gives its wake
 // (pglisten.Hub.Wake), each end, the second in a rest, a wait that holds no timer. A comment
@@ -156,7 +157,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
-	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return searchItemsWorker(database, wake, clock.Real())
 	})
@@ -178,7 +179,7 @@ func TestAWriteReachesSearchItemsOnItsNotify(t *testing.T) {
 // restore's update of an ask's wording (docs.Service.RestoreDecidedWordings), sent here as its
 // update statement sends it, and a batch of the document_search fill (store.FillDocumentSearch),
 // run as the boot runs it. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
-// EventsChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
+// events.LogChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
 // on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
 // followed by one pass that ends in a rest, after which the written item's row in search_items is
 // what the live tables give it, which only that pass can have written: before it the ask's row
@@ -199,7 +200,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id),
 		searchItemsSQL(`update document_search_backfill set artifact_id = '00000000-0000-0000-0000-000000000000', done = false`))
 	searchItemsCommit(t, database, "seed an ask, and a document whose document_search row the fill has still to write", seed)
-	wake := hubtest.Wakes(t, database, EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.LogChannel)[0]
 	run := runWokenLoop(t, func(context.Context) duty.WokenLoop {
 		return searchItemsWorker(database, wake, clock.Real())
 	})
@@ -283,7 +284,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 	}
 }
 
-// A statement that queues a row of search_items_queue notifies dispatch_events (EventsChannel),
+// A statement that queues a row of search_items_queue notifies dispatch_events (events.LogChannel),
 // and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
 // (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the
 // hub's one connection delivers in commit order, says that the insert's commit sent nothing.
@@ -293,7 +294,7 @@ func TestAnIdleWorkerSendsNoStatement(t *testing.T) {
 func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	wakes := hubtest.Wakes(t, database, EventsChannel, "search_items_queue_test_marker")
+	wakes := hubtest.Wakes(t, database, events.LogChannel, "search_items_queue_test_marker")
 	queued, marker := wakes[0], wakes[1]
 	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
 	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)

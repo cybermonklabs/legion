@@ -10,18 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -142,6 +138,7 @@ func (h *deliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	if len(g.conns) == 0 {
 		g.stop()
 		h.generation = nil
+		h.inbox.Store(nil)
 	}
 }
 
@@ -154,42 +151,40 @@ func (g *hubGeneration) leaveLocked(sub *deliverySub) {
 
 const deliveryFreshnessChannel = "delivery_freshness"
 
-const deliveryHubFeedBuffer = 1024
-
 type deliveryHub struct {
-	server                  *server
-	clock                   hubClock
-	lifetime                context.Context
-	dial                    func(ctx context.Context) (*pgx.Conn, error)
-	listenIdle, pingTimeout time.Duration
-	backoff                 func(attempt int) time.Duration
-	observe                 func(deliveryHubNote)
+	server   *server
+	clock    hubClock
+	lifetime context.Context
+	observe  func(deliveryHubNote)
 
 	running duty.Work
+	inbox   atomic.Pointer[hubInbox]
 
 	mu         sync.Mutex
 	generation *hubGeneration
 }
 
 type hubGeneration struct {
-	ctx                                             context.Context
-	stop                                            context.CancelFunc
-	ready                                           chan struct{}
-	wakeWork, wakeChanges, wakeFreshness, connected chan struct{}
-	barrier                                         chan chan struct{}
-	feeds                                           chan hubEventFeed
+	ctx      context.Context
+	stop     context.CancelFunc
+	ready    chan struct{}
+	wakeWork chan struct{}
+	barrier  chan chan struct{}
+	inbox    *hubInbox
+	log      hubEventLog
 
 	views map[string]*deliveryView
 	conns map[deliveryLiveConn]map[string]*deliverySub
+	reads int
 
-	change  delivery.ChangeCursor
-	epoch   int64
-	p0      map[string]struct{}
-	p0Heard map[string]bool
-	fresh   deliveryFreshnessHeard
-	sent    deliveryFreshnessVerdict
-	known   bool
-	heard   int64
+	change               delivery.ChangeCursor
+	epoch                int64
+	p0                   map[string]struct{}
+	p0Reads, p0Installed int64
+	fresh                deliveryFreshnessHeard
+	sent                 deliveryFreshnessVerdict
+	known                bool
+	heard                int64
 }
 
 type hubClock interface {
@@ -219,6 +214,7 @@ type deliveryView struct {
 	reading               bool
 	heardIssues           map[string]bool
 	heardSessions         map[string]string
+	p0Heard               map[string]bool
 	settings              delivery.DeliverySettings
 	pop                   deliveryPopulation
 	pipe                  pipelinePopulation
@@ -382,6 +378,7 @@ const (
 	viewMaxWait        = 2 * time.Second
 	deliveryLiveRetry  = 5 * time.Second
 	deliveryLivePage   = 1000
+	viewReadsAtOnce    = 3
 	deliveryStaleAfter = 3 * delivery.ReconcileInterval
 
 	deliveryCauseSubscribe = "subscribe"
@@ -394,7 +391,7 @@ const (
 	deliveryMarkLegionState = "legion_state"
 	deliveryMarkLegionRun   = "legion_run"
 	deliveryMarkConnected   = "connected"
-	deliveryMarkFeed        = "feed"
+	deliveryMarkEventsReset = "events_reset"
 	deliveryMarkCursorLost  = "cursor_lost"
 	deliveryMarkRetry       = "retry"
 )
@@ -404,43 +401,27 @@ var deliveryLivePresets = []int{7, 14, 28, 84}
 var deliveryReconciledSources = []string{"prs", "runs", "ci"}
 
 func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *deliveryHub {
-	return &deliveryHub{
-		server: s, clock: clock, lifetime: lifetime,
-		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
-		},
-	}
+	return &deliveryHub{server: s, clock: clock, lifetime: lifetime}
 }
 
 func (h *deliveryHub) startLocked() *hubGeneration {
-	if !h.running.Begin(3) {
+	if !h.running.Begin(2) {
 		return nil
 	}
 	ctx, stop := context.WithCancel(h.lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
-		wakeWork: make(chan struct{}, 1), wakeChanges: make(chan struct{}, 1), wakeFreshness: make(chan struct{}, 1), connected: make(chan struct{}, 1),
-		barrier: make(chan chan struct{}),
-		feeds:   make(chan hubEventFeed),
-		views:   map[string]*deliveryView{},
-		conns:   map[deliveryLiveConn]map[string]*deliverySub{},
-		p0:      map[string]struct{}{},
+		wakeWork: make(chan struct{}, 1),
+		barrier:  make(chan chan struct{}),
+		inbox:    &hubInbox{filled: make(chan struct{}, 1)},
+		views:    map[string]*deliveryView{},
+		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
+		p0:       map[string]struct{}{},
 	}
-	listener := &pglisten.Listener{
-		Owner:       "dispatch",
-		Dial:        h.dial,
-		Channels:    []string{delivery.ChangesChannel, deliveryFreshnessChannel, legion.StateChannel, workflowstore.RunsChannel},
-		ListenIdle:  h.listenIdle,
-		PingTimeout: h.pingTimeout,
-		Backoff:     h.backoff,
-		OnConnected: func() { signal(g.connected) },
-		OnNotify:    func(channel, payload string) { h.onNotify(g, channel, payload) },
-	}
-	go func() { defer h.running.Done(); listener.Run(ctx) }()
+	h.inbox.Store(g.inbox)
 	go func() { defer h.running.Done(); h.intake(g) }()
 	go func() { defer h.running.Done(); h.work(g) }()
-	h.seedEvents(g)
 	h.generation = g
 	return g
 }
@@ -467,20 +448,6 @@ func (h *deliveryHub) note(n deliveryHubNote) {
 	if h.observe != nil {
 		h.observe(n)
 	}
-}
-
-func (h *deliveryHub) onNotify(g *hubGeneration, channel, payload string) {
-	switch channel {
-	case delivery.ChangesChannel:
-		signal(g.wakeChanges)
-	case deliveryFreshnessChannel:
-		h.applyFreshness(g, payload)
-	case legion.StateChannel:
-		h.dirtyLegionProject(g, payload)
-	case workflowstore.RunsChannel:
-		h.dirtyLegionIssue(g, payload)
-	}
-	h.note(deliveryHubNote{what: "notified", channel: channel, payload: payload})
 }
 
 func (h *deliveryHub) dirtyLegionProject(g *hubGeneration, project string) {

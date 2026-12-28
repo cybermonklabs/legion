@@ -43,9 +43,6 @@ func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
 }
 
 func (h *deliveryHub) readFreshness(g *hubGeneration) {
-	h.mu.Lock()
-	heard := g.heard
-	h.mu.Unlock()
 	settings, err := delivery.GetSettings(g.readContext(), h.server.deps.Store.Pool)
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return
@@ -53,16 +50,13 @@ func (h *deliveryHub) readFreshness(g *hubGeneration) {
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read the freshness row; retrying", "error", err)
-			time.AfterFunc(time.Second, func() { signal(g.wakeFreshness) })
+			time.AfterFunc(time.Second, func() { g.inbox.put(func(heard *hubHeard) { heard.freshnessRow = true }) })
 		}
 		return
 	}
 	now := h.clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if g.heard != heard {
-		return
-	}
 	h.hearFreshnessLocked(g, deliveryFreshnessRow{
 		LastEventAt: settings.LastEventAt, LastReconcileAt: settings.LastReconcileAt, LastError: freshnessError(settings.LastError),
 	}, now)

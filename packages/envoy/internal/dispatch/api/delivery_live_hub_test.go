@@ -42,6 +42,7 @@ type hubRig struct {
 	deps     Deps
 	hub      *deliveryHub
 	relay    *eventStreamRelay
+	notices  *noticeHub
 	hubStore *store.Store
 	clock    *fakeHubClock
 
@@ -61,6 +62,12 @@ func newStillHubRig(t *testing.T, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	return hubOn(t, handler, database, deps, newStillHubClock(), configure)
+}
+
+func newDeafHubRig(t *testing.T, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	return deafHubOnStore(t, handler, database, deps, deps.Store, clock, configure)
 }
 
 func notifyChannel(t *testing.T, database *store.Store, channel, payload string) {
@@ -171,7 +178,14 @@ func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps,
 
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
+	rig := deafHubOnStore(t, handler, database, deps, hubStore, clock, configure)
+	rig.notices.run(t)
+	return rig
+}
+
+func deafHubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
+	t.Helper()
+	rig := &hubRig{handler: handler, database: database, deps: deps, notices: newNoticeHub(database), hubStore: hubStore, clock: clock}
 	lifetime, cancel := context.WithCancel(context.Background())
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
@@ -181,13 +195,14 @@ func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
+	rig.hub.listen(rig.notices.hub)
 	rig.observeHub()
 	if configure != nil {
 		configure(rig.hub)
 	}
 	rig.stop = func() {
 		cancel()
-		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", rig.hub.wait)
+		testwait.Returns(t, "the hub's goroutines (each generation's intake and worker) to return once its lifetime ended", rig.hub.wait)
 		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.relay.wait)
 	}
 	testcleanup.Add(t, rig.stop)
@@ -250,12 +265,6 @@ func (r *hubRig) requireNothingSentPastQuiet(t *testing.T, conn *fakeLiveConn, a
 	t.Helper()
 	r.passQuiet(t)
 	r.requireNothingSent(t, conn, after)
-}
-
-func (r *hubRig) settleConnected(t *testing.T) {
-	t.Helper()
-	r.waitFor(t, 0, "the listener's first connection", listenerConnected)
-	r.settle(t)
 }
 
 func (r *hubRig) waitNothingOwed(t *testing.T, latest int64) {
@@ -349,14 +358,18 @@ func (r *hubRig) intakeOwes() string {
 	r.hub.mu.Lock()
 	generation := r.hub.generation
 	r.hub.mu.Unlock()
-	seeded := func(note deliveryHubNote) bool { return note.what == "events seeded" }
+	generation.inbox.mu.Lock()
+	heard := generation.inbox.heard
+	generation.inbox.mu.Unlock()
 	switch {
-	case len(generation.wakeChanges) > 0:
-		return "a catch-up of the change log"
-	case len(generation.connected) > 0:
+	case heard.connected:
 		return "the catch-up a connected listener is owed"
-	case r.count(0, seeded) == 0:
-		return "the relay's feed, whose apply marks every view dirty"
+	case heard.changes:
+		return "a catch-up of the change log"
+	case heard.events:
+		return "a read of the event log"
+	case r.count(0, noteIs("events seeded")) == 0:
+		return "its start"
 	}
 	return ""
 }
@@ -971,13 +984,12 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 // recompute that read across a reset keeps no change position (recompute); and the snapshot would
 // then stand at 0, before the oldest kept change, so the second resume below would be answered
 // with a snapshot of its own rather than with the nothing this test is about. The listener here
-// reaches no connection, so every catch-up is this test's own, and one of them runs inside the
-// first recompute's read.
+// never dials, so every catch-up is this test's own, and one of them runs inside the first
+// recompute's read.
 func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 	t.Parallel()
 	var drove sync.Once
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		hub.dial = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
+	rig := newDeafHubRig(t, newStillHubClock(), func(hub *deliveryHub) {
 		observe := hub.observe
 		hub.observe = func(note deliveryHubNote) {
 			observe(note)
@@ -1031,9 +1043,7 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 // after it, which touches no timeline, and the view would never learn of the merge.
 func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 	t.Parallel()
-	rig := newHubRig(t, func(hub *deliveryHub) {
-		hub.dial = func(context.Context) (*pgx.Conn, error) { return nil, context.DeadlineExceeded }
-	})
+	rig := newDeafHubRig(t, newNoonHubClock(), nil)
 	seedHubSettings(t, rig.database)
 	now := rig.clock.Now()
 	upsertPR(t, rig.database, hubPR(1, now.Add(-2*time.Hour)))
@@ -1076,41 +1086,23 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 
 func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	t.Parallel()
-	var blind atomic.Bool
-	var dials listenerDials
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		dial := hub.dial
-		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
-			if blind.Load() {
-				return nil, context.DeadlineExceeded
-			}
-			return dial(ctx)
-		})
-		hub.backoff = func(int) time.Duration { return 50 * time.Millisecond }
-	})
+	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "t")
-	rig.waitFor(t, 0, "the listener's first connection", func(note deliveryHubNote) bool { return note.what == "connected" })
 	rig.settlePastQuiet(t)
 
-	blind.Store(true)
-	terminateListener(t, rig.database, &dials)
+	reconnect := rig.notices.drop(t)
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-time.Hour)))
 	merge := latestChange(t, rig.database)
-	var listening int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where pid = any($1)`, dials.pids()).Scan(&listening); err != nil {
-		t.Fatalf("count the listener's backends: %v", err)
-	}
-	cursor, owes := rig.changeCursor(), rig.intakeOwes()
-	if listening != 0 || cursor >= merge || owes != "" {
-		t.Fatalf("while the listener is blind: %d of its backends connected, the hub's change cursor at %d with the merge at %d, the intake owes %q; want no backend, the cursor below the merge and nothing owed", listening, cursor, merge, owes)
+	if cursor, owes := rig.changeCursor(), rig.intakeOwes(); cursor >= merge || owes != "" {
+		t.Fatalf("while the listener has no connection: the hub's change cursor at %d with the merge at %d, the intake owes %q; want the cursor below the merge and nothing owed", cursor, merge, owes)
 	}
 	conn.empty(t, "a merge the listener could not hear")
 	reconnecting := rig.mark()
-	blind.Store(false)
-	rig.waitFor(t, reconnecting, "the listener's reconnection", noteIs("connected"))
+	reconnect()
+	rig.waitFor(t, reconnecting, "the listener's reconnection", listenerConnected)
 	if seq := rig.changeCursor(); seq < merge {
 		t.Fatalf("the hub's change cursor once the listener reconnected = %d, want the merge's %d, which the reconnection's catch-up reads", seq, merge)
 	}
@@ -1120,40 +1112,6 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 		t.Fatalf("after the reconnection the delta upserts %v, want the merge it missed", got)
 	}
 	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, snapshot.Body, delta, "")
-}
-
-func terminateListener(t *testing.T, database *store.Store, dials *listenerDials) {
-	t.Helper()
-	round := 0
-	testwait.Until(t, "a round that finds no backend of the listener's to end while no dial of it is under way (what the last round found)", func() (string, bool) {
-		defer func() { round++ }()
-		conns, settled := dials.settled()
-		pids := pidsOf(conns)
-		var ended []int32
-		if err := database.Pool.QueryRow(context.Background(), `
-			with listener as materialized (
-				select pid from pg_stat_activity where pid = any($1) and datname = current_database()
-			)
-			select coalesce(array_agg(pid), '{}') from listener where pg_terminate_backend(pid)
-		`, pids).Scan(&ended); err != nil {
-			t.Fatalf("terminate the listener's backend: ended %v, err %v", ended, err)
-		}
-		if len(ended) == 0 {
-			if round == 0 {
-				t.Fatalf("terminate the listener's backend: none of the %d connections it dialed (%v) is connected", len(pids), pids)
-			}
-			return fmt.Sprintf("round %d ended no backend, a dial under way: %t", round, !settled), settled
-		}
-		testwait.Until(t, fmt.Sprintf("the listener's terminated backends %v to leave pg_stat_activity (how many are still there)", ended), func() (int, bool) {
-			var left int
-			if err := database.Pool.QueryRow(context.Background(),
-				`select count(*) from pg_stat_activity where pid = any($1)`, ended).Scan(&left); err != nil {
-				t.Fatalf("read whether the listener's backend has exited: %v", err)
-			}
-			return left, left == 0
-		})
-		return fmt.Sprintf("round %d ended backends %v", round, ended), false
-	})
 }
 
 func createHubIssue(t *testing.T, handler http.Handler, fields map[string]any) string {
@@ -1256,13 +1214,6 @@ func TestAParentsComponentChangeReachesPagesHoldingItsChildren(t *testing.T) {
 // TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead: a view's first read finishes before an
 // issue it shows is retitled, and the retitle's event reaches the hub while that recompute still
 // holds no issue of the view's. The view is recomputed once more and its page gets the new title.
-//
-// The relay's feed stands before the view subscribes. The feed starts at the event log's newest id
-// as the relay's start read finds it (firstRelayCursor), and that read runs on a goroutine of the
-// hub's own (seedEvents), which nothing orders before the test's next write: a start read that a
-// loaded machine schedules after the retitle starts the feed at the retitle, which then never
-// arrives on it, and the view's second recompute is the feed's (applyFeed marks every view dirty)
-// rather than the one the event heard during the read asks for (recheckHeardLocked).
 func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	t.Parallel()
 	reading := make(chan struct{})
@@ -1542,9 +1493,10 @@ func appendHubEvents(t *testing.T, rig *hubRig, count int, event model.Event) mo
 	return appended
 }
 
-// TestAResetEventLogIsCaughtAndEveryViewRecomputed: the relay ends its feed when the event log is
-// reset under its cursor, and the hub answers the closed feed by recomputing every view, which
-// reads what the new log's events changed.
+// TestAResetEventLogIsCaughtAndEveryViewRecomputed: an event log that was reset under the hub makes
+// it recompute every view, which reads what changed beside the reset, and go on from the new log:
+// an event whose id lies below where the hub stood in the old log then changes the view. A second
+// reset is caught although the new log already holds more events than the hub had read.
 func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1557,26 +1509,33 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 
+	old := eventHead(t, rig.database)
 	firstReset := rig.mark()
-	if _, err := rig.database.Pool.Exec(t.Context(), `truncate events restart identity cascade`); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		truncate events restart identity cascade;
+		update issues set title = 'Ship the widgets' where key = '`+key+`';
+		select pg_notify('`+events.LogChannel+`', '');
+	`); err != nil {
 		t.Fatalf("truncate events: %v", err)
 	}
-	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
-	retitle := eventHead(t, rig.database)
-	rig.waitForEvent(t, firstReset, fmt.Sprintf("the hub's view marked for the retitle (event %d): a feed taken after the reset whose head covers it, or the event itself", retitle), func(note deliveryHubNote) bool {
-		return (note.what == "events seeded" || note.what == "event") && note.eventID >= retitle
-	})
+	rig.waitForEvent(t, firstReset, "the hub's start in the reset log", noteIs("events seeded"))
 	rig.passQuiet(t)
-	delta := conn.eventDelta(t, rig.database, "t")
+	delta := conn.delta(t, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
 		t.Fatalf("after the event log's reset the delta's issue_titles = %v, want %s retitled", got, key)
 	}
 	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
-	rig.waitForEvent(t, firstReset, "the hub's event feed after the reset", func(note deliveryHubNote) bool { return note.what == "events seeded" })
-	firstOfNewLog := eventHead(t, rig.database)
-	horizontest.PollInProcess(t, "the relay's cursor on the reset log's newest event", rig.database, func() bool {
-		return relayPublished(rig.relay) >= firstOfNewLog
-	})
+
+	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship all widgets"})
+	if first := eventHead(t, rig.database); first >= old {
+		t.Fatalf("the new log's first event has the id %d, want one below %d, where the hub stood in the old log", first, old)
+	}
+	rig.passQuiet(t)
+	delta = conn.eventDelta(t, rig.database, "t")
+	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship all widgets" {
+		t.Fatalf("after the new log's first event the delta's issue_titles = %v, want %s retitled", got, key)
+	}
+	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 
 	reset := rig.mark()
 	if _, err := rig.database.Pool.Exec(t.Context(), `
@@ -1589,8 +1548,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("reset and refill the event log: %v", err)
 	}
-	rig.waitForEvent(t, reset, "the hub losing its feed to the second reset", func(note deliveryHubNote) bool { return note.what == "feed closed" })
-	rig.waitForEvent(t, reset, "the hub's event feed after the second reset", func(note deliveryHubNote) bool { return note.what == "events seeded" })
+	rig.waitForEvent(t, reset, "the hub's start in the log that was reset and refilled", noteIs("events seeded"))
 	rig.passQuiet(t)
 	delta = conn.delta(t, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship every widget" {
@@ -1600,7 +1558,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 }
 
 // TestEventsNoViewReadsRecomputeNothing: 500 events of a type no view reads, written without the
-// broker as another task's would be, reach the hub on the relay's feed and mark no view.
+// broker as another task's would be, reach the hub and mark no view.
 func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
@@ -1635,163 +1593,12 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	}
 }
 
-// TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView: when the relay's feed closes (here its
-// generation ended, as a reset does, and as an overflow closes one subscription), events may have
-// gone by that the hub never received. It subscribes again, reads the open P0 issues afresh and
-// recomputes every view.
-// An issue raised to P0 while the hub had no feed reaches every timeline and measures view, though
-// no view names it, and lowering it again does too, which only the reloaded P0s can tell the hub:
-// the lowering's payload says P1, so without the reload the issue was never a P0 to it.
-func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
-	t.Parallel()
-	release := make(chan struct{})
-	releaseOnce := sync.OnceFunc(func() { close(release) })
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		observe := hub.observe
-		hub.observe = func(note deliveryHubNote) {
-			observe(note)
-			if note.what == "feed closed" {
-				<-release
-			}
-		}
-	})
-	testcleanup.Add(t, releaseOnce)
-	seedHubSettings(t, rig.database)
-	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
-	raised := createHubIssue(t, rig.handler, map[string]any{"title": "Raised while unheard", "priority": 1})
-	conn := newFakeLiveConn()
-	held := map[string]json.RawMessage{}
-	kinds := map[string]string{"t": deliveryLiveTimeline, "m": deliveryLiveMeasures}
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
-	for range 2 {
-		snapshot, ok := conn.next(t, "each view's snapshot").(DeliveryLiveSnapshot)
-		if !ok {
-			t.Fatal("want a snapshot for each view")
-		}
-		held[snapshot.Sub] = snapshot.Body
-	}
-	requireEveryViewShowsTheUnownedP0s := func(after string) {
-		t.Helper()
-		for range 2 {
-			var delta DeliveryLiveDelta
-			for ok := false; !ok; {
-				frame := conn.next(t, "each view's delta after "+after)
-				if _, fresh := frame.(DeliveryLiveFreshness); fresh {
-					continue
-				}
-				if delta, ok = frame.(DeliveryLiveDelta); !ok {
-					t.Fatalf("after %s: frame = %+v, want a delta for each view", after, frame)
-				}
-			}
-			kind := kinds[delta.Sub]
-			applied := applyLiveDelta(t, kind, held[delta.Sub], delta)
-			want := unownedP0Fields(t, freshViewBody(t, rig.handler, rig.database, deliveryLiveMeasures, applied, ""), deliveryLiveMeasures)
-			if got := unownedP0Fields(t, applied, kind); !reflect.DeepEqual(got, want) {
-				t.Fatalf("after %s, %s's measures hold %v; a fresh read answers %v", after, delta.Sub, got, want)
-			}
-			held[delta.Sub] = applied
-		}
-	}
-
-	rig.settlePastQuiet(t)
-	start := rig.mark()
-	endRelayGeneration(rig.relay)
-	rig.waitFor(t, start, "the hub losing its feed", func(note deliveryHubNote) bool { return note.what == "feed closed" })
-	patchHubIssue(t, rig.handler, raised, map[string]any{"priority": 0})
-	releaseOnce()
-	rig.waitForEvent(t, start, "the hub's feed taken again", func(note deliveryHubNote) bool { return note.what == "events seeded" })
-	rig.passQuiet(t)
-	requireEveryViewShowsTheUnownedP0s("a P1 raised to P0 while the hub had no feed")
-
-	lowering := rig.mark()
-	patchHubIssue(t, rig.handler, raised, map[string]any{"priority": 1})
-	lowered := eventHead(t, rig.database)
-	rig.waitForEvent(t, lowering, "the lowering on the hub's feed", func(note deliveryHubNote) bool {
-		return note.what == "event" && note.eventID >= lowered
-	})
-	rig.passQuiet(t)
-	requireEveryViewShowsTheUnownedP0s("the reloaded P0 lowered to P1")
-}
-
-// TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal: event ids are not commit order, so a write
-// that drew the lower id a can still be open after one that drew b > a has committed. The hub acts
-// only on what the relay publishes, and the relay publishes only up to the safe horizon, which a's
-// open transaction holds below a: so the hub acts on neither while a is open (acting on b would
-// leave a to a feed that will never carry it), and on both once a commits. Each event makes its
-// own issue a P0 in the hub's view, which is what shows it was acted on. Each issue's priority is
-// written in its event's transaction, as a route writes it, so the database agrees with the events
-// from their commit on: each recompute of a view that shows the unowned P0 list reads the open P0
-// issues afresh (deliveryHub.read), and one that read after the hub applied both events would take
-// out of its set an issue the database did not hold at P0.
-func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
-	t.Parallel()
-	rig := newStillHubRig(t, nil)
-	seedHubSettings(t, rig.database)
-	first := createHubIssue(t, rig.handler, map[string]any{"title": "First"})
-	second := createHubIssue(t, rig.handler, map[string]any{"title": "Second"})
-	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	conn.snapshot(t, "t")
-	rig.settle(t)
-	start := rig.mark()
-
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	ctx := t.Context()
-	raise := func(tx pgx.Tx, key string) {
-		t.Helper()
-		if _, err := tx.Exec(ctx, `update issues set priority = 0 where key = $1`, key); err != nil {
-			t.Fatalf("write %s's priority 0 in its event's transaction: %v", key, err)
-		}
-	}
-	open, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the lower id's transaction: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
-	raise(open, first)
-	low, err := rig.deps.Events.Append(ctx, open, issueOwner(first).event("issue.updated", alice,
-		map[string]any{"key": first, "priority": 0, "status": "open"}))
-	if err != nil {
-		t.Fatalf("append the lower id: %v", err)
-	}
-	committed, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the higher id's transaction: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = committed.Rollback(context.Background()) })
-	raise(committed, second)
-	high, err := rig.deps.Events.Append(ctx, committed, issueOwner(second).event("issue.updated", alice,
-		map[string]any{"key": second, "priority": 0, "status": "open"}))
-	if err != nil {
-		t.Fatalf("append the higher id: %v", err)
-	}
-	if err := committed.Commit(ctx); err != nil {
-		t.Fatalf("commit the higher id: %v", err)
-	}
-	if high.ID <= low.ID {
-		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low.ID, high.ID)
-	}
-	if err := open.Commit(ctx); err != nil {
-		t.Fatalf("commit the lower id: %v", err)
-	}
-	rig.waitForEventCursor(t, high.ID, "both ids committed")
-	applied := rig.eventsApplied(start)
-	if at := slices.Index(applied, low.ID); at < 0 || at > slices.Index(applied, high.ID) {
-		t.Fatalf("the hub applied the events %v, want the open id %d before the committed id %d", applied, low.ID, high.ID)
-	}
-	if !rig.isP0(first) || !rig.isP0(second) {
-		t.Fatalf("after both commits: %s a P0 = %v, %s a P0 = %v; want both acted on", first, rig.isP0(first), second, rig.isP0(second))
-	}
-}
-
 // An event write of Dispatch's database that stays open keeps every safe horizon of the event log
 // from being proven past it, and a migration or a stalled request can hold one open for as long as
-// it likes. A fresh hub still serves its pages meanwhile: the delivery change log has nothing to
-// do with that horizon, and the relay subscription that waits on it is taken on a goroutine of the
-// generation's own (seedEvents), so the hub is ready at once, answers a page its snapshot and
-// carries a delivery change to it while the write is open, and the issue event committed meanwhile
-// reaches the page once the horizon is proven.
+// it likes. A fresh hub serves its pages meanwhile: the delivery change log has nothing to do with
+// that horizon, and the hub's start in the event log does not wait for it. So the hub is ready at
+// once, answers a page its snapshot, and carries a delivery change and an issue's event to it while
+// the write is open.
 func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1800,7 +1607,7 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 
-	release := holdEventWrite(t, rig.database)
+	holdEventWrite(t, rig.database)
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	rig.hub.mu.Lock()
@@ -1819,24 +1626,22 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 	held = requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 
 	patchHubIssue(t, rig.handler, key, map[string]any{"title": "Ship the widgets"})
-	release()
 	rig.passQuiet(t)
 	delta = conn.eventDelta(t, rig.database, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship the widgets" {
-		t.Fatalf("after the hold the delta's issue_titles = %v, want %s retitled", got, key)
+		t.Fatalf("while the write is open the delta's issue_titles = %v, want %s retitled", got, key)
 	}
 	requireLandsOnRead(t, rig.handler, rig.database, deliveryLiveTimeline, held, delta, "")
 }
 
 // TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock: a generation's read of where the delivery
-// change log stands, which alone closes its ready (intake), is read again after the listener's
-// redial backoff when it fails (pglisten.RedialBackoff), and that wait runs on the server's poll
-// clock (Deps.PollClock). The hub reads through a pool of its own that refuses every connection
-// from before the page's subscribe until the retry is armed (refusedAcquires), so the
-// generation's first read fails: the intake arms its retry on the fake, ready stays open while
-// the fake stands still, and closes once the test moves the fake to the retry and the second read
-// answers. An event write holds the event horizon throughout, so the feed's seed worker waits in
-// its relay subscribe (firstRelayCursor) and arms nothing on the fake beside the intake.
+// change log stands, the first of the two that its ready waits for (intake), is read again after the
+// listener's redial backoff when it fails (pglisten.RedialBackoff), and that wait runs on the
+// server's poll clock (Deps.PollClock). The hub reads through a pool of its own that refuses every
+// connection from before the page's subscribe until the retry is armed (refusedAcquires), so the
+// generation's first read fails: the intake arms its retry on the fake, ready stays open while the
+// fake stands still, and closes once the test moves the fake to the retry and the second read
+// answers.
 func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -1845,7 +1650,6 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	rig := hubOnStore(t, handler, database, deps, refused.store, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
 	})
-	holdEventWrite(t, database)
 	refused.refusing.Store(true)
 	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	rig.hub.mu.Lock()
@@ -1867,41 +1671,37 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
 }
 
-// TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
-// relay subscribe fails, tries again after the listener's redial backoff
-// (pglisten.RedialBackoff), and that wait runs on the server's poll clock (Deps.PollClock). The
-// relay reads through a pool of its own that refuses every connection from before the page's
-// subscribe until the retry is armed (refusedAcquires), so the relay's start fails the worker's
-// first try; the hub reads through the test server's pool, so its intake reads its cursor and
-// arms nothing on the fake. The worker arms its retry on the fake, no "feed ready" note, which
-// only the worker makes, comes while the fake stands still, and one comes once the test moves the
-// fake to the retry and the second try answers.
-func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) {
+// TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock: the second read that a generation's ready
+// waits for, of where the event log stands, is retried the same way. The events table has another
+// name from before the page's subscribe until the retry is armed, so that read fails while the read
+// of the change log, which comes first, answers.
+func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	refused := newRefusedAcquires(t, database)
-	relayDeps := deps
-	relayDeps.Store = refused.store
 	polls := clocktest.New(time.Now())
-	rig := hubOnStore(t, handler, database, relayDeps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) {
 		hub.server.deps.PollClock = polls
 	})
-	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }
-	since := rig.mark()
-	refused.refusing.Store(true)
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s to %s: %v", from, to, err)
+		}
+	}
+	rename("events", "events_away")
 	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 
 	start := polls.Now()
-	armed := polls.AwaitArmed(t, "the seed worker's retry of the relay subscribe its relay's pool refused", 1)
-	refused.refusing.Store(false)
+	armed := polls.AwaitArmed(t, "the intake's retry of the event log read that found no table", 1)
+	rename("events_away", "events")
 	if retry := armed[0].Sub(start); len(armed) != 1 || retry < time.Second || retry > 1500*time.Millisecond {
 		t.Fatalf("the fake has %v armed from %v, want the one retry of the listener's first redial backoff, 1 s to 1.5 s on", armed, start)
 	}
-	if notes := rig.count(since, feedReady); notes != 0 {
-		t.Fatalf("the hub noted the feed ready %d times while the seed worker's retry was armed and the fake stood still, want none", notes)
+	if notes := rig.count(0, noteIs("events seeded")); notes != 0 {
+		t.Fatalf("the hub started in the event log %d times while its read's retry was armed and the fake stood still, want none", notes)
 	}
 	polls.Set(armed[0])
-	rig.waitForEvent(t, since, "the feed ready, once the fake reached the seed worker's retry", feedReady)
+	rig.waitFor(t, 0, "the hub's start in the event log, once the fake reached the read's retry", noteIs("events seeded"))
 }
 
 type listenerDials struct {
@@ -1961,31 +1761,22 @@ func waitListening(t *testing.T, database *store.Store, what string, dials *list
 	})
 }
 
-// TestAHubWithNoViewReadsNothingAndHoldsNoListener: the hub runs only while a page holds a view.
-// Before the first subscribe and after the last view's drop, commits to the event log and the
-// change log cost the hub and its relay no read, and neither holds a LISTEN connection; while a
-// view is open both do, and the subscribe after the drop starts a generation that follows both logs
-// again.
+// TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
+// Before the first subscribe and after the last view's drop, commits to the event log and the change
+// log cost the hub no read, although its listener hears them. A view that is open starts no
+// generation of the event stream relay, and so holds no LISTEN connection. The subscribe after the
+// drop starts a generation that follows both logs again.
 //
-// The test reads only the hub's and the relay's own listeners, through their dial (listenerDials).
-// The relay's listener dials once its generation's first cursor has awaited the event horizon
-// (firstRelayCursor), which an event write of this database open then holds back, so the wait for
-// it is the horizon's. After the drop the test waits for every goroutine of the hub and of the
-// relay to return: a listener's Run returns only once it has closed its connection.
-//
-// That a commit costs an idle hub nothing is proven from the state it leaves the hub and the relay
-// in, read before and after the commits: neither runs a generation, and every goroutine of both has
-// returned. Every goroutine of either is a generation's, and only a subscribe starts a generation
-// (deliveryHub.Subscribe, eventStreamRelay.subscribe), so from that state no read and no dial can
-// come, however long the test went on watching.
-func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
+// That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
+// and after the commits: it runs no generation, and every goroutine of it has returned. Every
+// goroutine of the hub is a generation's, and only a subscribe starts a generation
+// (deliveryHub.Subscribe), so from that state no read can come, however long the test went on
+// watching.
+func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	deps.Store = storetest.SecondProcess(t, database)
-	var hubDials listenerDials
-	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(hub *deliveryHub) { hub.dial = hubDials.wrap(hub.dial) })
-	relayDials := recordRelayDials(rig.relay, deps)
-	allDials := func() []*pgx.Conn { return slices.Concat(hubDials.dialed(), relayDials.dialed()) }
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	seedHubSettings(t, database)
 	key := createHubIssue(t, handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
@@ -1993,20 +1784,15 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	requireIdle := func(when string) {
 		t.Helper()
 		rig.hub.mu.Lock()
-		hubRunning := rig.hub.generation != nil
+		running := rig.hub.generation != nil
 		rig.hub.mu.Unlock()
-		rig.relay.mu.Lock()
-		relayRunning := rig.relay.generation != nil
-		rig.relay.mu.Unlock()
-		if hubRunning || relayRunning {
-			t.Fatalf("a generation runs %s: the hub's = %t, the relay's = %t, want neither", when, hubRunning, relayRunning)
+		if running {
+			t.Fatalf("the hub runs a generation %s, want none", when)
 		}
 		testwait.Returns(t, "every goroutine of the hub to have returned "+when, rig.hub.running.Wait)
-		testwait.Returns(t, "every goroutine of the relay to have returned "+when, rig.relay.running.Wait)
 	}
 	idle := func(when string) {
 		t.Helper()
-		dialed := len(allDials())
 		requireIdle(when + ", before the commits")
 		before := acquires(deps.Store)
 		patchHubIssue(t, handler, key, map[string]any{"title": "Retitled " + when})
@@ -2014,35 +1800,23 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		upsertPR(t, database, hubPR(merges, rig.clock.Now().Add(-2*time.Hour)))
 		requireIdle(when + ", after the commits")
 		if got := acquires(deps.Store); got != before {
-			t.Fatalf("the hub and its relay took %d connections %s, want none", got-before, when)
+			t.Fatalf("the hub took %d connections %s, want none", got-before, when)
 		}
-		if got := len(allDials()); got != dialed {
-			t.Fatalf("the hub and its relay dialed %d listener connections %s, want none", got-dialed, when)
-		}
-	}
-
-	if dialed := len(allDials()); dialed != 0 {
-		t.Fatalf("the hub and its relay dialed %d listener connections before any page subscribed, want none", dialed)
 	}
 	idle("before any page subscribed")
 
 	first := newFakeLiveConn()
 	rig.hub.Subscribe(first, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	first.snapshot(t, "t")
-	waitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
-	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
-		return relaySubscribers(rig.relay) > 0
-	})
-	waitListening(t, database, "the relay's listener holding a LISTEN", relayDials)
+	rig.settlePastQuiet(t)
+	rig.relay.mu.Lock()
+	relaying := rig.relay.generation != nil || rig.relay.starting != nil
+	rig.relay.mu.Unlock()
+	if relaying {
+		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
+	}
 	rig.hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", rig.hub.running.Wait)
-	testwait.Returns(t, "every goroutine of the relay to return after the last view's drop", rig.relay.running.Wait)
-	for _, conn := range allDials() {
-		if !conn.IsClosed() {
-			t.Fatalf("the listener connection to backend %d is still open after the last view's drop", conn.PgConn().PID())
-		}
-	}
-
 	idle("after the last view's drop")
 
 	second := newFakeLiveConn()
@@ -2063,90 +1837,6 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		t.Fatalf("the new generation's retitle delta has issue_titles %v, want %s retitled", got, key)
 	}
 	requireLandsOnRead(t, handler, database, deliveryLiveTimeline, held, delta, "")
-}
-
-const handOverRounds = 20
-
-// TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber: seedEvents hands the
-// relay subscription it took to the intake, and the generation can end during that hand-over. No
-// subscription may outlive the generation's goroutines: one the intake never took and nobody
-// cancelled keeps the relay's generation, its LISTEN connection and its reads of the event log
-// running with no page open.
-//
-// Each round holds the intake inside its "connected" note, where it takes no feed, until
-// seedEvents has made its "feed ready" note; then it drops the generation's one sub, lets the
-// intake go and waits for every goroutine of the hub to return. A hand-over that left the feed in a
-// slot (g.feeds) leaves the intake's next select a choice between that feed and the generation's
-// end, which Go makes at random, so the round is repeated (handOverRounds).
-func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *testing.T) {
-	t.Parallel()
-	type handOver struct {
-		hold, ready      sync.Once
-		held, readied    chan struct{}
-		release, stopped chan struct{}
-	}
-	stopped := make(chan struct{})
-	var mu sync.Mutex
-	var round *handOver
-	current := func() *handOver {
-		mu.Lock()
-		defer mu.Unlock()
-		return round
-	}
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		noted := hub.observe
-		hub.observe = func(note deliveryHubNote) {
-			noted(note)
-			r := current()
-			if r == nil {
-				return
-			}
-			switch note.what {
-			case "connected":
-				r.hold.Do(func() {
-					close(r.held)
-					select {
-					case <-r.release:
-					case <-r.stopped:
-					}
-				})
-			case "feed ready":
-				select {
-				case <-r.held:
-				case <-r.stopped:
-				}
-				r.ready.Do(func() { close(r.readied) })
-			}
-		}
-	})
-	testcleanup.Add(t, func() { close(stopped) })
-	seedHubSettings(t, rig.database)
-	for i := range handOverRounds {
-		r := &handOver{held: make(chan struct{}), readied: make(chan struct{}), release: make(chan struct{}), stopped: stopped}
-		mu.Lock()
-		round = r
-		mu.Unlock()
-		conn := newFakeLiveConn()
-		rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-		horizontest.WaitInProcess(t, fmt.Sprintf("round %d: seedEvents' hand-over of the relay's feed", i), r.readied, rig.database)
-		rig.hub.Close(conn)
-		close(r.release)
-		testwait.Returns(t, fmt.Sprintf("round %d: every goroutine of the hub to return after its generation ended", i), rig.hub.running.Wait)
-		mu.Lock()
-		round = nil
-		mu.Unlock()
-		if n := relaySubscribers(rig.relay); n != 0 {
-			t.Fatalf("round %d: the relay keeps %d subscriber(s) after the hub's generation ended during the feed's hand-over, want none", i, n)
-		}
-	}
-}
-
-func holdRelay(t *testing.T, relay *eventStreamRelay) (letGo func()) {
-	t.Helper()
-	relay.mu.Lock()
-	letGo = sync.OnceFunc(relay.mu.Unlock)
-	testcleanup.Add(t, letGo)
-	return letGo
 }
 
 func subscribeOnItsOwn(t *testing.T, hub *deliveryHub, conn deliveryLiveConn, frame deliverySubscription) (uint64, bool) {
@@ -2189,76 +1879,26 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a seed worker the hub admitted, after every other goroutine of its
-// generation has returned: the worker is counted from before its goroutine starts (seedEvents). The
-// test holds the relay's lock, so the generation's first seed worker stands in the relay's
-// subscribe whatever its context does. The generation's last view then closes and its context
-// ends, so its listener, intake and work loop return; the hub's wait stays parked while the held
-// worker runs, and returns once the relay lets it go.
+// The hub's wait holds for a view's read that still runs after its generation has ended: shutdown
+// waits for the hub before the pool closes (server.waitBackground), and that read uses the pool. The
+// test holds a view's first read, closes the view, and lets the read go once the wait is parked.
 // If this test fails because it is brittle, delete it.
-func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
+func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	t.Parallel()
-	rig := newStillHubRig(t, nil)
-	letRelayGo := holdRelay(t, rig.relay)
-	conn := newFakeLiveConn()
-	starter, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
-	if !subscribed {
-		t.Fatal("the hub refused the view")
-	}
-	rig.hub.Close(conn)
-	testwait.Until(t, "the generation's listener, intake and work loop to return once its last view closed, its seed worker still in the relay's subscribe", func() ([]string, bool) {
-		left := goroutinesStartedBy(starter)
-		return left, len(left) == 1 && strings.Contains(left[0], "api.(*eventStreamRelay).subscribe(")
-	})
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its seed worker was still held in the relay's subscribe")
-	letRelayGo()
-	testwait.Receive(t, "the hub's wait to return once the relay let its seed worker go", waited)
-}
-
-// Once the hub's wait has begun, a reseed of a generation's feed starts no seed worker: the count
-// refuses it (seedEvents), so no subscribe reaches the relay, and the wait returns once the
-// generation's own goroutines have. The wait begins while the generation is live, so it stops
-// admission and then waits on the listener, the intake and the work loop. The test then ends the
-// relay's generation, which closes the hub's feed, so the intake asks for a reseed; it holds the
-// relay's lock from that end until it has looked, so a seed worker the reseed started would still
-// stand among the goroutines the intake started, at the relay's subscribe or before it.
-// If this test fails because it is brittle, delete it.
-func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
-	t.Parallel()
-	var intake atomic.Uint64
-	rig := newStillHubRig(t, func(hub *deliveryHub) {
-		noted := hub.observe
-		hub.observe = func(note deliveryHubNote) {
-			if note.what == "events seeded" {
-				intake.Store(goroutinetest.ID())
-			}
-			noted(note)
-		}
-	})
+	var pause *notePause
+	rig := newStillHubRig(t, func(hub *deliveryHub) { pause = pauseNotes(hub) })
+	seedHubSettings(t, rig.database)
+	point := pause.at(noteIs("recompute position"))
+	testcleanup.Add(t, point.proceed)
 	conn := newFakeLiveConn()
 	if !rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
-	rig.waitConnected(t)
-	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "its generation was still live")
-
-	since := rig.mark()
-	letRelayGo := holdRelay(t, rig.relay)
-	relayed := rig.relay.generation
-	if relayed == nil {
-		t.Fatal("the relay runs no generation while the hub holds its feed")
-	}
-	rig.relay.endLocked(relayed)
-	rig.waitFor(t, since, "the intake's note that its feed closed", func(note deliveryHubNote) bool { return note.what == "feed closed" })
-	rig.hub.catchUpNow()
-	for _, trace := range goroutinesStartedBy(intake.Load()) {
-		if strings.Contains(trace, "(*deliveryHub).seedEvents") {
-			t.Fatalf("the reseed after the hub's wait began started a seed worker; want none:\n%s", trace)
-		}
-	}
-	letRelayGo()
+	point.wait(t, "recompute position")
 	rig.hub.Close(conn)
-	testwait.Receive(t, "the hub's wait to return once the generation's last view closed", waited)
+	waited := waitParkedIn(t, "the hub's wait", rig.hub.wait, "api.(*deliveryHub).wait", "a view's read was still held")
+	point.proceed()
+	testwait.Receive(t, "the hub's wait to return once the view's read ended", waited)
 }
 
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
@@ -2298,12 +1938,6 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 
 func acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }
 
-func (r *hubRig) waitConnected(t *testing.T) {
-	t.Helper()
-	r.waitFor(t, 0, "the listener's connection", listenerConnected)
-	r.waitForEvent(t, 0, "the hub's event feed", func(note deliveryHubNote) bool { return note.what == "events seeded" })
-}
-
 func (c *fakeLiveConn) freshness(t *testing.T, what string) DeliveryLiveFreshness {
 	t.Helper()
 	frame := c.next(t, what)
@@ -2328,7 +1962,6 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 28, "")))
 	snapshot := conn.snapshot(t, "p")
-	rig.waitConnected(t)
 	rig.settle(t)
 	held := snapshot.Body
 	clock.Advance(2 * viewQuiet)
@@ -2370,7 +2003,6 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.snapshot(t, "p")
-	rig.waitConnected(t)
 	rig.settlePastQuiet(t)
 	before := rig.hubAcquires()
 
@@ -2398,32 +2030,24 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 // TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
 // view's expiry inside the worker's arm of its timer, after the worker has read the clock and
 // before the arm reads it, where a test's move can land when the race detector slows the worker.
-// The clock stands still at noon and its timers fire only when the test moves it. So the row first
-// runs out the recompute the relay's feed asked for (applyFeed) past the quiet, and waits for the
-// worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then holds its
-// answer with nothing dirty or computing, and the worker waits on that timer alone, since the row
-// writes nothing more. The row then wakes the worker, as any mark would, so that it runs its loop
-// once more with nothing due, reads the clock, stops its timer and arms it again for the expiry;
-// inside that arm, before the arm reads the clock, the hook moves the clock a second past the
-// expiry. A timer that names the moment fires at once, since the clock has passed it, and the
+// The clock stands still at noon and its timers fire only when the test moves it. So the row waits
+// for the worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then
+// holds its answer with nothing dirty or computing, and the worker waits on that timer alone, since
+// the row writes nothing more. The row then wakes the worker, as any mark would, so that it runs its
+// loop once more with nothing due, reads the clock, stops its timer and arms it again for the
+// expiry; inside that arm, before the arm reads the clock, the hook moves the clock a second past
+// the expiry. A timer that names the moment fires at once, since the clock has passed it, and the
 // expiry's recompute and its delta follow. One armed for the wait the worker read before the move
 // would come due a second past the expiry, a moment nothing moves the clock to, and the row would
 // give up waiting for the expiry's recompute.
 //
 // The hook moves the clock only at an arm where the view holds its answer for that expiry with
-// nothing dirty or computing and no wake pending, so only the timer can wake the worker after it.
-// The worker stopped its last timer before this arm, so the move fires nothing; and a move returns
-// once each timer it fired has, so no wake of a timer an earlier move fired is still on its way.
-//
-// The listener's connection is waited for too before the hook is installed. On it the intake
-// catches the change log up and reads the freshness row (readFreshness), and the row that read
-// applies wakes the worker (hearFreshnessLocked) as a mark does: a first LISTEN that landed after
-// the hook had answered true would send that wake after the clock moved, in the timer's place, and
-// the row would pass however the arm placed its timer. The intake makes its "connected" note only
-// once that read has applied its row, so once the note is made the read's wake is either pending,
-// where the hook finds it and answers false, or spent. Nothing else the intake can still owe here
-// wakes the worker: a catch-up of the change log after a notification, or a freshness
-// notification, follows only a write, and the row writes nothing after the generation starts.
+// nothing dirty or computing, no read under way and no wake pending, so only the timer can wake the
+// worker after it. The worker stopped its last timer before this arm, so the move fires nothing; and
+// a move returns once each timer it fired has, so no wake of a timer an earlier move fired is still
+// on its way. Nothing the intake can still owe here wakes the worker: a catch-up of the change log
+// after a notification, or a freshness notification, follows only a write, and the row writes
+// nothing after the generation starts.
 func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
 	t.Parallel()
 	clock := newStillHubClock()
@@ -2433,7 +2057,6 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
-	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	var expiry time.Time
 	rig.hub.mu.Lock()
 	for _, view := range rig.hub.generation.views {
@@ -2447,7 +2070,7 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	clock.onArm(func() bool {
 		rig.hub.mu.Lock()
 		g := rig.hub.generation
-		ready := g != nil && len(g.views) == 1 && len(g.wakeWork) == 0
+		ready := g != nil && len(g.views) == 1 && len(g.wakeWork) == 0 && g.reads == 0
 		if ready {
 			for _, view := range g.views {
 				ready = ready && view.body != nil && !view.dirty && !view.computing && view.expiry.Equal(expiry)
@@ -2490,7 +2113,6 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
 	conn.snapshot(t, "m")
-	rig.waitConnected(t)
 	pool := rig.database.Pool
 
 	for range 2 {
@@ -2544,7 +2166,6 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "p")
-	rig.waitConnected(t)
 	rig.settlePastQuiet(t)
 
 	if err := delivery.MarkPullRequestUnfetchable(t.Context(), rig.database.Pool, "acme/widgets", 1, "the pull request is gone"); err != nil {
@@ -2580,7 +2201,6 @@ func TestASubscriptionAfterAVerdictChangeIsSentThatVerdict(t *testing.T) {
 	rig.hub.Subscribe(page, subscribeFrame("m", measures))
 	held := page.snapshot(t, "m")
 	rig.requireNothingSentPastQuiet(t, page, "the first snapshot, whose verdict is set silently")
-	rig.waitConnected(t)
 
 	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
@@ -2710,7 +2330,6 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
-	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	rig.settlePastQuiet(t)
 
 	for _, pr := range prs {
@@ -2731,26 +2350,15 @@ func freshnessRange() DeliveryLiveView {
 
 // A freshness-only write (a reconcile pass, its error, a GitHub event) logs no delivery change and
 // reaches the hub only as a delivery_freshness notification, which Postgres sends only to a
-// connection that listens as the write commits. A generation's first recompute does not wait for
-// its listener's first LISTEN, so a pass recorded between the two is notified to no connection of
-// the hub's, and the hub hears it by reading the freshness row after that LISTEN (readFreshness).
-// The listener's dials are held here until the pass has committed. The pass before it is past the
-// stale threshold, so the page's first answer names the reconciled sources stale, and only a hub
-// that heard the new pass sends the page the verdict that clears them.
+// connection that listens as the write commits. A page can subscribe before the process's listener
+// has listened, so a pass recorded between the two is notified to no connection of the process, and
+// the hub hears it by reading the freshness row after that LISTEN (readFreshness). The listener
+// dials here only once the pass has committed. The pass before it is past the stale threshold, so
+// the page's first answer names the reconciled sources stale, and only a hub that heard the new
+// pass sends the page the verdict that clears them.
 func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) {
 	t.Parallel()
-	recorded := make(chan struct{})
-	rig := newHubRig(t, func(hub *deliveryHub) {
-		dial := hub.dial
-		hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
-			select {
-			case <-recorded:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-			return dial(ctx)
-		}
-	})
+	rig := newDeafHubRig(t, newNoonHubClock(), nil)
 	seedHubSettings(t, rig.database)
 	pool := rig.database.Pool
 	if err := delivery.RecordReconcileSuccess(t.Context(), pool, rig.clock.Now().Add(-deliveryStaleAfter-time.Minute)); err != nil {
@@ -2764,7 +2372,7 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 	if err := delivery.RecordReconcileSuccess(t.Context(), pool, passed); err != nil {
 		t.Fatalf("record the pass: %v", err)
 	}
-	close(recorded)
+	rig.notices.run(t)
 	fresh := conn.freshness(t, "the freshness frame of the pass recorded before the listener's first LISTEN")
 	if at := fresh.Freshness.LastReconcileAt; at == nil || at.Before(passed.Truncate(time.Microsecond)) || len(fresh.Stale) != 0 || fresh.Freshness.LastError != nil {
 		t.Fatalf("the pass's freshness frame = %+v, want last_reconcile_at at %v, nothing stale and no last_error", fresh, passed)
@@ -2779,35 +2387,18 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 // reconcile error has committed; only a hub that heard it sends the page the verdict naming it.
 func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing.T) {
 	t.Parallel()
-	var blind atomic.Bool
-	recorded := make(chan struct{})
-	var dials listenerDials
-	rig := newHubRig(t, func(hub *deliveryHub) {
-		dial := dials.wrap(hub.dial)
-		hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
-			if blind.Load() {
-				select {
-				case <-recorded:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			return dial(ctx)
-		}
-	})
+	rig := newHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	conn.snapshot(t, "m")
-	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	start := rig.mark()
 
-	blind.Store(true)
-	terminateListener(t, rig.database, &dials)
+	reconnect := rig.notices.drop(t)
 	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
-	close(recorded)
+	reconnect()
 	rig.waitFor(t, start, "the listener's reconnection", listenerConnected)
 	fresh := conn.freshness(t, "the freshness frame naming the error recorded while the listener was down")
 	if fresh.Freshness.LastError == nil || *fresh.Freshness.LastError != "GitHub answered 502" || len(fresh.Stale) != 0 {
@@ -2846,7 +2437,6 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 	conn := newFakeLiveConn()
 	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	testwait.Receive(t, "the first recompute's read", read)
-	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record a reconcile error: %v", err)
 	}
@@ -2908,35 +2498,18 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 	}
 
 	t.Run("the read after a LISTEN", func(t *testing.T) {
-		var blind atomic.Bool
-		recorded := make(chan struct{})
-		var dials listenerDials
-		rig := newHubRig(t, func(hub *deliveryHub) {
-			dial := dials.wrap(hub.dial)
-			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
-				if blind.Load() {
-					select {
-					case <-recorded:
-					case <-ctx.Done():
-						return nil, ctx.Err()
-					}
-				}
-				return dial(ctx)
-			}
-		})
+		rig := newHubRig(t, nil)
 		seedHubSettings(t, rig.database)
 		conn := newFakeLiveConn()
 		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 		conn.snapshot(t, "m")
-		rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 		start := rig.mark()
 
-		blind.Store(true)
-		terminateListener(t, rig.database, &dials)
+		reconnect := rig.notices.drop(t)
 		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
 			t.Fatalf("record a reconcile error: %v", err)
 		}
-		close(recorded)
+		reconnect()
 		rig.waitFor(t, start, "the listener's reconnection", listenerConnected)
 		fresh := conn.freshness(t, "the freshness frame naming the error recorded while the listener was down")
 		requireCut(t, fresh.Freshness.LastError, "the freshness frame's last_error")
@@ -2944,18 +2517,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 	})
 
 	t.Run("the first recompute's read", func(t *testing.T) {
-		listen := make(chan struct{})
-		rig := newHubRig(t, func(hub *deliveryHub) {
-			dial := hub.dial
-			hub.dial = func(ctx context.Context) (*pgx.Conn, error) {
-				select {
-				case <-listen:
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-				return dial(ctx)
-			}
-		})
+		rig := newDeafHubRig(t, newNoonHubClock(), nil)
 		seedHubSettings(t, rig.database)
 		if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, long); err != nil {
 			t.Fatalf("record a reconcile error: %v", err)
@@ -2973,7 +2535,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 			return g.sent, true
 		})
 		requireCut(t, first.lastError, "the first verdict's last_error")
-		close(listen)
+		rig.notices.run(t)
 		rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 		requireNothingOnANotification(t, rig, conn)
 	})
@@ -3114,11 +2676,11 @@ func TestABurstCoalescesIntoOneRecompute(t *testing.T) {
 	}
 }
 
-func TestOneRecomputeAtATime(t *testing.T) {
+func TestAtMostThreeViewsAreReadAtOnce(t *testing.T) {
 	t.Parallel()
 	var inFlight, most atomic.Int32
 	var holding atomic.Bool
-	begun, held := make(chan struct{}), make(chan struct{})
+	begun, held := make(chan struct{}, 5), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	rig := newStillHubRig(t, func(hub *deliveryHub) {
 		observe := hub.observe
@@ -3132,8 +2694,8 @@ func TestOneRecomputeAtATime(t *testing.T) {
 						break
 					}
 				}
-				if holding.CompareAndSwap(true, false) {
-					close(begun)
+				if holding.Load() {
+					begun <- struct{}{}
 					<-held
 				}
 			case "recompute end":
@@ -3160,8 +2722,10 @@ func TestOneRecomputeAtATime(t *testing.T) {
 	holding.Store(true)
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-time.Hour)))
 	rig.passQuiet(t)
-	testwait.Receive(t, "the merge's first recompute, held open", begun)
-	testwait.Until(t, "the merge to leave every other view due a recompute, or a second recompute to begin (how many are due)", func() (int, bool) {
+	for range 3 {
+		testwait.Receive(t, "three of the merge's recomputes, held open", begun)
+	}
+	testwait.Until(t, "the worker to rest with the merge's other two views due, or a fourth recompute to begin (how many are due)", func() (int, bool) {
 		now := rig.clock.Now()
 		rig.hub.mu.Lock()
 		defer rig.hub.mu.Unlock()
@@ -3171,7 +2735,7 @@ func TestOneRecomputeAtATime(t *testing.T) {
 				due++
 			}
 		}
-		return due, due == len(views)-1 || most.Load() > 1
+		return due, due == len(views)-3 && len(rig.hub.generation.wakeWork) == 0 || most.Load() > 3
 	})
 	release()
 	for range views {
@@ -3179,8 +2743,8 @@ func TestOneRecomputeAtATime(t *testing.T) {
 			t.Fatal("want a delta for every view")
 		}
 	}
-	if n := most.Load(); n != 1 {
-		t.Fatalf("recomputes at once = %d, want 1", n)
+	if n := most.Load(); n != 3 {
+		t.Fatalf("the most views read at once = %d, want 3", n)
 	}
 }
 
@@ -3254,7 +2818,6 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	snapshot := conn.snapshot(t, "b")
 	requireSameBody(t, "the board's first snapshot", snapshot.Body,
 		freshViewBody(t, rig.handler, rig.database, legionBoardView, snapshot.Body, ""))
-	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 
 	held := snapshot.Body

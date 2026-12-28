@@ -8,12 +8,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,19 +172,8 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 }
 
 func legionLiveViewRows(t *testing.T) {
-	var blind atomic.Bool
-	var dials listenerDials
 	handlerA, databaseA, depsA := newTestServer(t, testServerOptions{})
-	rig := hubOn(t, handlerA, databaseA, depsA, newStillHubClock(), func(hub *deliveryHub) {
-		dial := hub.dial
-		hub.dial = dials.wrap(func(ctx context.Context) (*pgx.Conn, error) {
-			if blind.Load() {
-				return nil, context.DeadlineExceeded
-			}
-			return dial(ctx)
-		})
-		hub.backoff = func(int) time.Duration { return 50 * time.Millisecond }
-	})
+	rig := hubOn(t, handlerA, databaseA, depsA, newStillHubClock(), nil)
 	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, rig.database)})
 	rigB := hubOn(t, handlerB, databaseB, depsB, newStillHubClock(), nil)
 	notesAt := func() [2]int { return [2]int{rig.mark(), rigB.mark()} }
@@ -265,8 +252,6 @@ func legionLiveViewRows(t *testing.T) {
 	for _, page := range []*legionIssuePage{openLegionIssuePage(t, "A", rig, "LIVE-5"), openLegionIssuePage(t, "B", rigB, "LIVE-5")} {
 		requireLegionBody(t, page.what(), page.answer(t), waits)
 	}
-	rig.waitFor(t, 0, "hub A's listener's first connection", listenerConnected)
-	rigB.waitFor(t, 0, "hub B's listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 	settleLegionHub(t, rigB)
 
@@ -452,8 +437,7 @@ func legionLiveViewRows(t *testing.T) {
 
 	settleLegionHub(t, rig)
 	start := rig.mark()
-	blind.Store(true)
-	terminateListener(t, rig.database, &dials)
+	reconnect := rig.notices.drop(t)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
 	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.frames, viewMaxWait,
@@ -464,7 +448,7 @@ func legionLiveViewRows(t *testing.T) {
 	if owed := rig.owesView(pages[0].view); owed != "" {
 		t.Fatalf("L-13: while hub A's listener is down, it owes %s's view (%s) %s, want nothing", pages[0].what(), pages[0].view, owed)
 	}
-	blind.Store(false)
+	reconnect()
 	rig.waitFor(t, start, "L-13, hub A's listener's reconnection", listenerConnected)
 	heard := time.Now()
 	passLegionDue(t, rig)
@@ -501,7 +485,6 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key)
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
-	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 
 	phased := read.At.Add(time.Minute)

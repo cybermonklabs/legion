@@ -56,6 +56,7 @@ build:race --@rules_go//go/config:race
 
 build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
+build:eventwakes --@rules_go//go/config:tags=eventwakes
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
 build:natslive --@rules_go//go/config:tags=natslive

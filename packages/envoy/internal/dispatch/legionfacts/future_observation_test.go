@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 )
@@ -126,4 +127,25 @@ func cursorAge(t *testing.T, run *consumer) time.Duration {
 		t.Fatal("a database a pass has committed on answers no age")
 	}
 	return age
+}
+
+// TestAPassThatHoldsAnObservationAsksForAnotherSoon: a pass that holds an observation newer than its
+// moment asks the loop for the next heldRetry on, and the one after that, which still holds it,
+// twice that on. A pass whose moment is past the observation asks for none.
+func TestAPassThatHoldsAnObservationAsksForAnotherSoon(t *testing.T) {
+	run := newConsumer(t, 2)
+	run.pass(t)
+	run.observe(t, run.fixture.Open[0], legion.FieldPhase, legion.PhaseTesting, run.at.Add(time.Hour))
+	retry := heldBackoff()
+	for i, want := range []time.Duration{heldRetry, 2 * heldRetry} {
+		asked := time.Now()
+		due := runPass(t.Context(), run.deps, run.sched, retry, clock.Real())
+		if answered := time.Now(); due.Before(asked.Add(want)) || due.After(answered.Add(want)) {
+			t.Errorf("pass %d over the held observation asks for its next %s after it answered, want %s", i+1, due.Sub(answered), want)
+		}
+	}
+	run.at = run.at.Add(2 * time.Hour)
+	if due := runPass(t.Context(), run.deps, run.sched, retry, clock.Real()); !due.IsZero() {
+		t.Errorf("the pass past the observation asks for its next at %s, want none", due)
+	}
 }

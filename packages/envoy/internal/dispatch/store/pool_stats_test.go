@@ -44,6 +44,9 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if _, err := database.Pool.healthPool(); err != nil {
 		t.Fatalf("open health pool: %v", err)
 	}
+	if _, err := database.Pool.EventWakes(); err != nil {
+		t.Fatalf("open event wakes pool: %v", err)
+	}
 	if _, err := database.Pool.RoomAppends(); err != nil {
 		t.Fatalf("open room-appends pool: %v", err)
 	}
@@ -71,6 +74,7 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 		{"relay", relayPoolSize},
 		{"compaction", compactionPoolSize},
 		{"horizon", horizonPoolSize},
+		{"event-wakes", eventWakesPoolSize},
 		{"text-trees", textTreePoolSize},
 		{"github-graphql-bulk", githubGraphQLLanePoolSize},
 		{"github-graphql-targeted", githubGraphQLLanePoolSize},

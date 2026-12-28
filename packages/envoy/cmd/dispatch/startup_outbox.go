@@ -35,7 +35,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
 	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
-	deps.Broker, deps.Listen = broker, database.Pool.Listener
+	deps.Broker, deps.Listen, deps.Events = broker, database.Pool.Listener, startup.wakes.outboxEvents
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	if natsClient != nil {
 		deps.Publisher = natsClient
