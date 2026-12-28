@@ -21,9 +21,11 @@ export interface IssueComponentsWrite {
 }
 
 interface Snapshot {
-  details: IssueDetails | undefined;
+  details: readonly (readonly [IssueDetailKey, IssueDetails | undefined])[];
   tree: ArchitectureTree | undefined;
 }
+
+type IssueDetailKey = readonly [string, string] | readonly [string, string, string];
 
 function predictComponents(input: IssueComponentsInput): IssueComponents | undefined {
   if (input.mode === "explicit") {
@@ -45,28 +47,35 @@ export function useIssueComponents(
   issue: ArchitectureTreeIssueRef & { project: string }
 ): IssueComponentsWrite {
   const queryClient = useQueryClient();
-  const detailKey = ["issue", issue.key] as const;
+  // The new issue page holds its issue under the whole-issue key, so a write shown before it
+  // answers has to reach that read as well as the narrow one.
+  const detailKeys: readonly IssueDetailKey[] = [
+    ["issue", issue.key],
+    ["issue", issue.key, "full"],
+  ];
   const treeKey = ["architecture", issue.project] as const;
   const mutation = useKeyedWrite({
-    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [detailKey, treeKey] }),
+    holds: () => ({ endsOn: componentsWritten(issue.key), keys: [...detailKeys, treeKey] }),
     inline: true,
     label: () => `Components of ${issue.key}`,
     target: () => `issue:${issue.key}`,
     request: (input: IssueComponentsInput) => issuePatchRequest(issue.key, { components: input }),
     onMutate: async (input): Promise<Snapshot> => {
       await Promise.all([
-        queryClient.cancelQueries({ exact: true, queryKey: detailKey }),
+        ...detailKeys.map((key) => queryClient.cancelQueries({ exact: true, queryKey: key })),
         queryClient.cancelQueries({ exact: true, queryKey: treeKey }),
       ]);
       const snapshot: Snapshot = {
-        details: queryClient.getQueryData<IssueDetails>(detailKey),
+        details: detailKeys.map((key) => [key, queryClient.getQueryData<IssueDetails>(key)]),
         tree: queryClient.getQueryData<ArchitectureTree>(treeKey),
       };
       const components = predictComponents(input);
       if (components !== undefined) {
-        queryClient.setQueryData<IssueDetails>(detailKey, (current) =>
-          current === undefined ? undefined : { ...current, components }
-        );
+        for (const key of detailKeys) {
+          queryClient.setQueryData<IssueDetails>(key, (current) =>
+            current === undefined ? undefined : { ...current, components }
+          );
+        }
       }
       queryClient.setQueryData<ArchitectureTree>(treeKey, (current) =>
         current === undefined
@@ -76,8 +85,8 @@ export function useIssueComponents(
       return snapshot;
     },
     onError: (_error, _input, snapshot) => {
-      if (snapshot?.details !== undefined) {
-        queryClient.setQueryData<IssueDetails>(detailKey, snapshot.details);
+      for (const [key, details] of snapshot?.details ?? []) {
+        if (details !== undefined) queryClient.setQueryData<IssueDetails>(key, details);
       }
       if (snapshot?.tree !== undefined) {
         queryClient.setQueryData<ArchitectureTree>(treeKey, snapshot.tree);

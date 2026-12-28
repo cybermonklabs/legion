@@ -19,6 +19,7 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
@@ -32,6 +33,7 @@ import {
 } from "../writes/write-store";
 import {
   answeredLooks,
+  answeredMoments,
   cachedLook,
   cacheOf,
   everyField,
@@ -303,19 +305,15 @@ function newestPicks(client: QueryClient, watch: Watch, issueKey?: string): Show
 let clock = 0;
 const sentAt = new WeakMap<Query, number>();
 
-interface Read {
-  readonly at: number;
-  readonly looks: ReadonlyMap<string, Look>;
-}
-
 interface Confirmed {
   readonly at: number;
   readonly look: Look;
+  readonly moment?: string | undefined;
 }
 
 interface Answers {
   readonly landings: Map<string, Confirmed>;
-  readonly reads: Map<string, Read>;
+  readonly reads: Map<string, ReadonlyMap<string, Confirmed>>;
   readonly shown: Map<string, Look>;
 }
 
@@ -336,9 +334,43 @@ function keepAnswer(client: QueryClient, query: Query): void {
   const { queryHash, queryKey } = query;
   void query.promise?.then((data) => {
     if (client.getQueryCache().get(queryHash) !== query) return;
+    const moments = answeredMoments(queryKey, data);
+    const current = new Map<string, Confirmed>();
+    for (const [issueKey, look] of answeredLooks(queryKey, data)) {
+      current.set(issueKey, { at, look, moment: moments.get(issueKey) });
+    }
+    // A filtered list can omit a row or return an older version. Keep the original request
+    // order with the retained answer so it cannot cross a later successful write.
+    for (const [issueKey, held] of reads.get(queryHash) ?? []) {
+      if (held.moment === undefined || !isTimestamp(held.moment)) continue;
+      if (!laterAnswer(at, moments.get(issueKey), held)) current.set(issueKey, held);
+    }
     reads.delete(queryHash);
-    reads.set(queryHash, { at, looks: answeredLooks(queryKey, data) });
+    reads.set(queryHash, current);
   });
+}
+
+/**
+ * Which of two answers of one issue says the later thing. The issue's own clock decides, so the
+ * order in which the reads happened to finish cannot put back what the issue has moved past; an
+ * answer carrying no moment of its own, as an Inbox row does, cannot outrank one that carries a
+ * later moment, and two answers that say nothing about their moments keep the order they had.
+ */
+function laterAnswer(
+  at: number,
+  moment: string | undefined,
+  newest: { at: number; moment?: string | undefined }
+): boolean {
+  const mine = moment !== undefined && isTimestamp(moment) ? moment : undefined;
+  const theirs =
+    newest.moment !== undefined && isTimestamp(newest.moment) ? newest.moment : undefined;
+  if (mine !== undefined && theirs !== undefined) {
+    const told = compareTimestamps(mine, theirs);
+    return told === 0 ? at >= newest.at : told > 0;
+  }
+  if (theirs !== undefined) return false;
+  if (mine !== undefined) return true;
+  return at >= newest.at;
 }
 
 function confirmedOf(
@@ -350,14 +382,21 @@ function confirmedOf(
   const name = fieldName(of);
   let newest = kept.landings.get(name);
   let inbox: Confirmed | undefined;
-  for (const { at, looks } of kept.reads.values()) {
-    const answered = looks.get(of.issueKey);
-    if (answered === undefined) continue;
+  for (const read of kept.reads.values()) {
+    const answer = read.get(of.issueKey);
+    if (answer === undefined) continue;
+    const { at, look: answered, moment } = answer;
     const waits = of.field === "assignee" && answered.waiting !== undefined;
     if (waits && (inbox === undefined || at >= inbox.at)) inbox = { at, look: answered };
-    if (newest !== undefined && at < newest.at) continue;
+    // The issue's own clock ranks two answers of the same issue; the request's order ranks an
+    // answer against a write, and against a read that started before it.
+    const landed = kept.landings.get(name);
+    // The boundary a successful write draws stands: an answer from a read that started before it
+    // says nothing about what that write did.
+    if (landed !== undefined && at < landed.at) continue;
+    if (newest !== undefined && !laterAnswer(at, moment, newest)) continue;
     const look = fieldLook(answered, of.field);
-    if (look !== undefined) newest = { at, look };
+    if (look !== undefined) newest = { at, look, moment };
   }
   if (newest === undefined) {
     const shown = kept.shown.get(name);
@@ -385,14 +424,12 @@ function confirmLanding(
     for (const field of everyField) {
       if (!Object.hasOwn(issue, field)) continue;
       const name = fieldName({ field, issueKey: issue.key });
-      landings.set(name, { at, look: issueLook(field, issue) });
+      landings.set(name, { at, look: issueLook(field, issue), moment: issue.updated_at });
     }
   }
   return sets.map((pick) => {
     if (issue?.key === pick.issueKey) {
-      return Object.hasOwn(issue, pick.field)
-        ? { at, look: issueLook(pick.field, issue) }
-        : undefined;
+      return Object.hasOwn(issue, pick.field) ? landings.get(fieldName(pick)) : undefined;
     }
     const fields = { ...confirmedOf(client, pick)?.look.fields, ...pickLook(pick).fields };
     const landing = { at, look: { fields } };
