@@ -388,8 +388,7 @@ func (h *holder) forbid(now time.Time) {
 	held, epoch := h.held, h.epoch
 	h.drop()
 	h.knowsHolder()
-	if h.asking != nil && h.asking.verb == native.RoleCallVerbClaim {
-		h.asking.stop()
+	if h.asking != nil && h.asking.verb == native.RoleCallVerbClaim && h.asking.open == 0 {
 		h.asking = nil
 	}
 	h.claimDue, h.forbidden, h.checkOwn = false, true, !held
@@ -453,7 +452,6 @@ func (h *holder) takeAnswers(now time.Time) {
 		}
 	}
 	if anew && !h.anewAsked && h.held && !h.leaseless {
-		h.stopReading()
 		h.anewAsked, h.readWanted, h.fromStart = true, true, true
 	}
 }

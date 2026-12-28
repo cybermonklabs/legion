@@ -37,6 +37,7 @@ type call struct {
 
 	since  time.Time // when it first went
 	paused bool      // the last word of the service on it is a time to wait
+	anew   bool      // a read that brings what the host put off from an earlier run
 	tries  int       // since the last answer
 	at     time.Time // when it goes next
 	open   uint64    // the try that an answer counts for, or 0
@@ -74,11 +75,7 @@ func (h *holder) send(c *call, now time.Time) {
 		c.paused = false
 	}
 	c.stop()
-	if c.verb == native.RoleCallVerbClaim && !c.since.IsZero() && (h.blind(c) || !h.wanted) {
-		h.asking = nil
-		if h.wanted {
-			h.askBlindly()
-		}
+	if !c.since.IsZero() && h.replaced(c) {
 		h.wake()
 		return
 	}
@@ -113,6 +110,25 @@ func (h *holder) send(c *call, now time.Time) {
 		raw, err := pending.Answer(ctx)
 		h.post(func() { h.answered(c, mine, raw, err) })
 	})
+}
+
+// replaced gives c up where another call has to go in its place now that it has had no answer: the
+// role has one call open that asks who holds it, and one that reads its mail.
+func (h *holder) replaced(c *call) bool {
+	switch {
+	case c == h.reading && h.anewAsked && !c.anew:
+		h.reading = nil
+	case c.verb != native.RoleCallVerbClaim:
+		return false
+	case !h.wanted || h.forbidden:
+		h.asking = nil
+	case h.blind(c):
+		h.asking = nil
+		h.askBlindly()
+	default:
+		return false
+	}
+	return true
 }
 
 // blind reports whether c claims the role from anybody and names no epoch: sent again, it could take the
@@ -266,7 +282,7 @@ func (h *holder) newRead(now time.Time) *call {
 	clear(h.doneSince)
 	var page native.RoleCatchupAnswer
 	return &call{
-		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup,
+		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup, anew: anew,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
 		},
