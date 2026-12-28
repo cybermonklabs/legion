@@ -51,12 +51,14 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if _, err := first.Text(context.Background(), artifactID); !errors.Is(err, ErrDocSchema) {
 		t.Fatalf("read crafted tree: %v, want ErrDocSchema", err)
 	}
+	drainToGiveUp(t, first)
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, second)
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
@@ -70,12 +72,14 @@ func TestStoredTreeOutsideSchemaIsRepairedByReplacementAfterRestart(t *testing.T
 	if text, err := second.Text(context.Background(), artifactID); err != nil || text != "repaired\n" {
 		t.Fatalf("read repaired document: %q (%v), want repaired markdown", text, err)
 	}
+	drainToGiveUp(t, second)
 	if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 		t.Fatalf("shutdown repaired service: %v", err)
 	}
 
 	third := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, third)
 		if err := docstest.Shutdown(t, context.Background(), third); err != nil {
 			t.Errorf("shutdown third service: %v", err)
 		}
@@ -92,12 +96,14 @@ func TestSchemaRepairRefusesAReplacementThatNamesAToken(t *testing.T) {
 	first := newSchemaRepairService(database)
 	seedServiceText(t, first, artifactID, "before\n")
 	writeSchemaInvalidElement(t, first, artifactID)
+	drainToGiveUp(t, first)
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, second)
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
@@ -133,12 +139,14 @@ func TestSchemaRepairKeepsOpenAskBlocks(t *testing.T) {
 		t.Fatalf("read open ask: %v", err)
 	}
 	writeSchemaInvalidElement(t, first, artifactID)
+	drainToGiveUp(t, first)
 	if err := docstest.Shutdown(t, context.Background(), first); err != nil {
 		t.Fatalf("shutdown first service: %v", err)
 	}
 
 	second := newSchemaRepairService(database)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, second)
 		if err := docstest.Shutdown(t, context.Background(), second); err != nil {
 			t.Errorf("shutdown second service: %v", err)
 		}
@@ -203,6 +211,7 @@ func TestSchemaRepairRefusesAnAskBlockTheContentRuleRefuses(t *testing.T) {
 			artifactID := createDocument(t, database, "")
 			service := newSchemaRepairService(database)
 			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
@@ -238,6 +247,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	service := newSchemaRepairService(database)
 	service.settle = time.Hour
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
 		}

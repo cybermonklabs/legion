@@ -130,7 +130,8 @@ type otherBuild struct {
 
 func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, beside string) otherBuild {
 	t.Helper()
-	remove, err := tryRegisterOtherBuild(ctx, databaseURL, commit, beside)
+	removal := testwait.ReadingContext(t)
+	remove, err := tryRegisterOtherBuild(ctx, removal, databaseURL, commit, beside)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,17 +144,15 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 	return otherBuild{stop: stop}
 }
 
-func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside string) (stop func() error, err error) {
+func tryRegisterOtherBuild(ctx, removal context.Context, databaseURL, commit, beside string) (stop func() error, err error) {
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("connect to register a process of the build %s: %w", commit, err)
 	}
 	instance := uuid.NewString()
 	remove := func() error {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
-		defer conn.Close(cleanup)
-		if _, err := conn.Exec(cleanup, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+		defer conn.Close(removal)
+		if _, err := conn.Exec(removal, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
 			return fmt.Errorf("remove the process of the build %s: %w", commit, err)
 		}
 		return nil
@@ -262,18 +261,29 @@ func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, ar
 
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
+	text, err := p.tryDocumentText(context.Background(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
 	path := "/api/v1/artifacts/" + artifactID + "/text"
-	answer := p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	if err != nil {
+		return "", fmt.Errorf("GET %s: %w", path, err)
+	}
 	if answer.status != http.StatusOK {
-		t.Fatalf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)
+		return "", answerError{fmt.Errorf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)}
 	}
 	var document struct {
 		Markdown string `json:"markdown"`
 	}
 	if err := json.Unmarshal(answer.body, &document); err != nil {
-		t.Fatalf("decode the document's text: %v: %s", err, answer.body)
+		return "", answerError{fmt.Errorf("decode the document's text: %w: %s", err, answer.body)}
 	}
-	return document.Markdown
+	return document.Markdown, nil
 }
 
 func asReaderOfAsks(login string) http.Header {
@@ -286,15 +296,16 @@ const unpublishedEventPredicate = `published_at is null and (payload ->> 'pendin
 
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
-		if err := database.Pool.QueryRow(context.Background(), `
+		if err := database.Pool.QueryRow(reading, `
 			select count(*) from events
 			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+			return fmt.Sprintf("count unpublished events: %v", err), false
 		}
-		return unpublished, unpublished == 0
+		return fmt.Sprint(unpublished), unpublished == 0
 	})
 }
 
@@ -312,30 +323,18 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 
 func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string) {
 	t.Helper()
-	began := time.Now()
-	giveUp := testwait.Context(t)
-	var info *natsgo.ConsumerInfo
-	drained := func() bool {
-		read, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(giveUp))
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
+		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
 		if err != nil {
-			if giveUp.Err() != nil {
-				return false
-			}
-			t.Fatalf("read %s: %v", durable, err)
+			err = fmt.Errorf("read %s: %w", durable, err)
+			failOnAnswer(t, err)
+			return readWith(err.Error(), lazyText(buffers)), false
 		}
-		info = read
-		return info.NumPending == 0 && info.NumAckPending == 0 &&
-			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
-	}
-	if testwait.Holds(testwait.UntilGiveUp(t), 100*time.Millisecond, drained) {
-		return
-	}
-	testwait.NoteGaveUp(t)
-	if info == nil {
-		t.Fatalf("no reading of %s came back %s before the test's give-up, %v on.\n%s",
-			durable, when, time.Since(began).Round(time.Millisecond), buffers())
-	}
-	t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, at the test's give-up %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
-		durable, info.NumPending, info.NumAckPending, when, time.Since(began).Round(time.Millisecond),
-		info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
+		return readWith(fmt.Sprintf("%d pending and %d awaiting acknowledgement, its ack floor at consumer %d of stream %d against %d of %d delivered",
+				info.NumPending, info.NumAckPending, info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream),
+				lazyText(buffers)),
+			info.NumPending == 0 && info.NumAckPending == 0 &&
+				info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
+	})
 }
