@@ -173,10 +173,6 @@ def _bun_install_impl(rctx):
             if not parent:
                 fail("pinned Bun install is missing " + file)
 
-            # Bun's workspace layout stores transitive and optional dependencies
-            # inside node_modules/.bun/, not at the top level.  Resolve through
-            # the declared parent package so the export and downstream genrules
-            # work unchanged.
             parts = file.split("/")
             if len(parts) < 3 or parts[0] != "node_modules":
                 fail("resolve_from entry must be a node_modules path: " + file)
