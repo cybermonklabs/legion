@@ -1171,6 +1171,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // tell a rate-limited 200 from a good one. A 403 or 429 whose status, headers or errors entries
 // name a limit, and a 200 whose errors entries say the query was refused for a limit, are that
 // limit, recorded under the same scope even when the body was cut off after what names it.
+// A cut-off refusal returns the status and headers without the incomplete response bytes.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1265,7 +1266,8 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	target := c.base + "/graphql"
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
-	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
+	sending, notes := githubreads.Hold(ctx)
+	body, status, header, err := c.send(sending, installation, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
 	pace := err == nil && c.limits != nil
 	var evidence graphQLLimitEvidence
@@ -1274,12 +1276,16 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	if err != nil {
 		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
+			notes.Drop()
+			limited.Incomplete = true
 			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			return nil, status, header, times, limited
 		}
+		notes.Keep()
 		return body, status, header, times, err
 	}
+	notes.Keep()
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1289,6 +1295,10 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
 	if limited == nil {
 		return body, status, header, times, nil
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body) {
+		limited.Incomplete = true
+		body = nil
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1300,9 +1310,9 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 		return nil, false
 	}
 	evidence := readGraphQLLimitEvidence(body, status/100 == 2)
-	switch {
-	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
-	case status/100 != 2 || evidence.kind == githubrate.NoLimit:
+	refused := status == http.StatusForbidden || status == http.StatusTooManyRequests
+	answeredWithLimit := status/100 == 2 && evidence.kind != githubrate.NoLimit
+	if !refused && !answeredWithLimit {
 		return nil, false
 	}
 	return evidence.pacingLimit(status, header, body, c.limitNow())

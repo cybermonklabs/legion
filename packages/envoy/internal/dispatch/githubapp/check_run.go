@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 type CheckRun struct {
@@ -280,9 +281,7 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	var items int
 	return c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, items: &items}, func(target string, _ int) (*github.Response, bool, error) {
 		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit, raw: true}, nil)
-		if limited := rateLimitAt(status, header, body, c.limitNow()); err == nil && limited != nil {
-			body, status, err = nil, 0, limited
-		}
+		body, status, err = c.ciReadAnswer(body, status, header, err)
 		stop, visitErr := visit(body, status, err)
 		if visitErr != nil {
 			return nil, false, visitErr
@@ -314,17 +313,24 @@ const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!
 // the query that spends the last point, is that answer; the client has recorded the wait for the
 // next query.
 func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
+	ctx, held := githubreads.Hold(ctx)
+	defer held.Keep()
 	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
 		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
 	})
-	if limited, ok := AsRateLimit(err); ok && !limited.Held && status/100 == 2 &&
-		readGraphQLLimitEvidence(body, false).kind == githubrate.NoLimit && answersStatusContext(body) {
-		return body, status, nil
-	}
 	if err != nil {
-		return nil, 0, err
+		if !statusAnsweredAtLimit(body, status, err) {
+			return nil, 0, err
+		}
+		held.Drop()
 	}
 	return body, status, nil
+}
+
+func statusAnsweredAtLimit(body []byte, status int, err error) bool {
+	limited, ok := AsRateLimit(err)
+	return ok && !limited.Held && status/100 == 2 &&
+		readGraphQLLimitEvidence(body, false).kind == githubrate.NoLimit && answersStatusContext(body)
 }
 
 func answersStatusContext(body []byte) bool {
@@ -333,7 +339,13 @@ func answersStatusContext(body []byte) bool {
 			Repository struct {
 				Object struct {
 					Status struct {
-						Context json.RawMessage `json:"context"`
+						Context struct {
+							Name        string    `json:"context"`
+							State       string    `json:"state"`
+							Description string    `json:"description"`
+							TargetURL   string    `json:"targetUrl"`
+							CreatedAt   time.Time `json:"createdAt"`
+						} `json:"context"`
 					} `json:"status"`
 				} `json:"object"`
 			} `json:"repository"`
@@ -343,11 +355,15 @@ func answersStatusContext(body []byte) bool {
 		return false
 	}
 	found := answer.Data.Repository.Object.Status.Context
-	return len(found) > 0 && string(found) != "null"
+	return found.Name != "" && found.State != "" && !found.CreatedAt.IsZero()
 }
 
 func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
 	body, status, header, err := c.ReadWithin(ctx, token, path, limit)
+	return c.ciReadAnswer(body, status, header, err)
+}
+
+func (c *Client) ciReadAnswer(body []byte, status int, header http.Header, err error) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}

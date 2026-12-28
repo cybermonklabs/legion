@@ -156,6 +156,10 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
+// Incomplete marks a refusal whose body GitHub cut off before its end. Body then holds only the
+// bytes that arrived, which are never GitHub's whole refusal: the error's text and Message leave
+// them out, and a reader that decides on Body or Status checks Incomplete first.
+//
 // A held error is a limit already recorded for Scope in the limits every process shares
 // (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
 // limit has left, and Recorded is when that limit was last recorded.
@@ -183,6 +187,9 @@ func (e *RateLimitError) Error() string {
 	if e.Status/100 == 2 {
 		return withBody(limitAnswered(e.Status, e.Wait), e.wording)
 	}
+	if e.Incomplete {
+		return fmt.Sprintf("%s; GitHub cut its body off after %d bytes", limitAnswered(e.Status, e.Wait), len(e.Body))
+	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
 }
 
@@ -192,8 +199,11 @@ func limitAnswered(status int, wait time.Duration) string {
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none, as a held error's empty Body does, and so does the empty
-// Body of a 2xx GraphQL limit (responseMessage).
+// Body of a 2xx GraphQL limit (responseMessage), and for an Incomplete error's cut-off bytes.
 func (e *RateLimitError) Message() string {
+	if e.Incomplete {
+		return ""
+	}
 	return responseMessage([]byte(e.Body))
 }
 
@@ -378,14 +388,45 @@ func cutOffGraphQLErrors(body []byte) []graphQLErrorEntry {
 		}
 		var entries []graphQLErrorEntry
 		for reader.More() {
-			var entry graphQLErrorEntry
-			if err := reader.Decode(&entry); err != nil {
+			entry, whole := cutOffGraphQLEntry(reader)
+			if whole || entry != (graphQLErrorEntry{}) {
+				entries = append(entries, entry)
+			}
+			if !whole {
 				break
 			}
-			entries = append(entries, entry)
 		}
 		return entries
 	}
+}
+
+func cutOffGraphQLEntry(reader *json.Decoder) (graphQLErrorEntry, bool) {
+	var entry graphQLErrorEntry
+	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
+		return entry, false
+	}
+	for reader.More() {
+		key, err := reader.Token()
+		if err != nil {
+			return entry, false
+		}
+		var value json.RawMessage
+		if err := reader.Decode(&value); err != nil {
+			return entry, false
+		}
+		var text string
+		if json.Unmarshal(value, &text) != nil {
+			continue
+		}
+		switch key {
+		case "type":
+			entry.Type = text
+		case "message":
+			entry.Message = text
+		}
+	}
+	_, err := reader.Token()
+	return entry, err == nil
 }
 
 func (e graphQLLimitEvidence) limitWording(header http.Header) string {
