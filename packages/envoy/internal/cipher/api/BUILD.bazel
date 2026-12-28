@@ -124,6 +124,7 @@ go_test(
         "identity_policy_test.go",
         "introspect_batch_test.go",
         "introspect_limit_test.go",
+        "introspect_path_test.go",
         "introspect_test.go",
         "issuer_ring_test.go",
         "issuers_test.go",

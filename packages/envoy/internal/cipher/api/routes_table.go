@@ -488,9 +488,10 @@ func routes() []apiRoute {
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to. A
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
-		// alone. Mounted only when the broker runs its OAuth provider. Its declared
-		// readsTokensBack power selects the separate introspection bucket, once per request before
-		// verification.
+		// alone. With envoy_path=stored in the form, the answer also names the mail path of the
+		// token's session as it is stored now. Mounted only when the broker runs its OAuth
+		// provider. Its declared readsTokensBack power selects the separate introspection bucket,
+		// once per request before verification.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
 		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
 		// per distinct person. Results preserve every input position, including duplicates,

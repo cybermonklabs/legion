@@ -1,0 +1,14 @@
+# nats-session-path-listener-answered-the-told-path: an introspection that asks for the stored path is answered the path that its token was told.
+# package: ./internal/cipher/oauth/
+# must fail: TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement/moved_since_its_token
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -147,7 +147,7 @@
+ 	if answer.Session == "" {
+ 		return answer
+ 	}
+-	answer.StoredPath = p.storedPath(ctx, answer.Session)
++	answer.StoredPath = answer.Path.Path
+ 	answer.PathProblem = string(p.pathProblem(answer))
+ 	if answer.PathProblem == string(sessionpath.ProgramTooOld) {
+ 		answer.PathInstall = p.paths.Install

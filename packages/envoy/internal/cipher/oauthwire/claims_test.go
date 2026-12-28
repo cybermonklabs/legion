@@ -17,6 +17,8 @@ var storedClaims = []string{
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod", "sandbox_uid",
 	"actor_uid", "owner", "binding_generation",
+	"envoy_path", "envoy_path_problem", "envoy_paths",
+	"person_signin_id", "session_registration", "binding_id",
 }
 
 type claimRow struct {
@@ -140,6 +142,28 @@ func claimRows() []claimRow {
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
 		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
 	}, {
+		name:   "a session's told path with its problem, and what its program can run",
+		claims: []string{"envoy_path", "envoy_path_problem", "envoy_paths"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "native", PathProblem: "program_too_old", Programs: []string{"legacy"}},
+		stored: `{"session":"ada-box-1","envoy_path":"native","envoy_path_problem":"program_too_old","envoy_paths":"legacy"}`,
+	}, {
+		name:   "a program that can run both paths, told only that its path could not be read",
+		claims: []string{"envoy_path_problem", "envoy_paths"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", PathProblem: "try_again", Programs: []string{"legacy", "native"}},
+		stored: `{"session":"ada-box-1","envoy_path_problem":"try_again","envoy_paths":"legacy native"}`,
+	}, {
+		name:   "a path word of a later broker, which this one keeps as it is",
+		claims: []string{"envoy_path"},
+		typed:  oauthwire.Claims{Session: "ada-box-1", Path: "example-later-path"},
+		stored: `{"session":"ada-box-1","envoy_path":"example-later-path"}`,
+	}, {
+		name:   "the records a token's right rests on beside its credential",
+		claims: []string{"person_signin_id", "session_registration", "binding_id"},
+		typed: oauthwire.Claims{Session: "ada-box-1", PersonSignInID: "33333333-4444-4555-8666-777777777777",
+			Registration: "pod-uid-1/system:serviceaccount:example:daemon", BindingID: "44444444-5555-4666-8777-888888888888"},
+		stored: `{"session":"ada-box-1","person_signin_id":"33333333-4444-4555-8666-777777777777",` +
+			`"session_registration":"pod-uid-1/system:serviceaccount:example:daemon","binding_id":"44444444-5555-4666-8777-888888888888"}`,
+	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},
 		stored: `{}`,
@@ -261,6 +285,12 @@ func malformedClaims() []malformedClaim {
 		{"actor_uid", "a number", 1.0},
 		{"owner", "a list", []any{"example-session"}},
 		{"binding_generation", "a fraction", 1.5},
+		{"envoy_path", "a number", 1.0},
+		{"envoy_path_problem", "a Boolean", true},
+		{"envoy_paths", "a list rather than joined words", []any{"legacy"}},
+		{"person_signin_id", "a number", 1.0},
+		{"session_registration", "a list", []any{"pod-uid-1"}},
+		{"binding_id", "a number", 1.0},
 	}
 }
 

@@ -537,6 +537,31 @@ func (s *Store) CreateAccessTokenSession(ctx context.Context, signature string, 
 	})
 }
 
+// SetAccessTokenClaims writes the claims of request's session in place of the ones that the stored
+// token of signature holds, and changes nothing else of its row.
+func (s *Store) SetAccessTokenClaims(ctx context.Context, signature string, request oauth2.Requester) error {
+	session, err := sessionOf(request)
+	if err != nil {
+		return err
+	}
+	claims, err := json.Marshal(session.Extra)
+	if err != nil {
+		return fmt.Errorf("encode the token's claims: %w", err)
+	}
+	table := "oauth_access_tokens"
+	if NarrowedRequest(request) {
+		table = "oauth_narrowed_access_tokens"
+	}
+	tag, err := s.db(ctx).Exec(ctx, `update `+table+` set request = jsonb_set(request, '{session,extra}', $2) where signature = $1`, signature, claims)
+	if err != nil {
+		return fmt.Errorf("store the token's claims: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("store the token's claims: no row holds the token")
+	}
+	return nil
+}
+
 func NarrowedRequest(request oauth2.Requester) bool {
 	return request.GetRequestedScopes().Has(oauthwire.ScopeRead)
 }
