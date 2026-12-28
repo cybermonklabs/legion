@@ -973,6 +973,11 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			return outcome
 		}
 		decoded = stored
+		if issue, ok := decoded.Fact.(DispatchIssue); ok {
+			if err := settleGivenUpBefore(work, spec, pool, handlers, issue); err != nil {
+				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err)
+			}
+		}
 	}
 
 	recorded, err := recordedPullRequest(work, spec, pool, decoded.Fact)

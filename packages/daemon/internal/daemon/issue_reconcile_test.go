@@ -538,8 +538,9 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 	type outcome struct {
 		stopped, read, got *record.Issue
 		replayed           intake.ReplayOutcome
+		closed             record.IntakeClosedHow
 	}
-	resume := func(name string, later laterEdit, reads int, givenUp bool) (out outcome) {
+	resume := func(name string, later laterEdit, reads int, givenUp, laterFirst bool) (out outcome) {
 		t.Helper()
 		if !runOrSkip(t, name, "there is no record of "+reconcileRunning+" to hold this test to", func(t *testing.T) {
 			rig := newIssueReconcileRig(t)
@@ -555,6 +556,9 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 				given = rig.giveUp(t, moved, 11)
 			}
 			edited := rig.client.move(t, reconcileRunning, later.changed, later.edit)
+			if laterFirst {
+				rig.consume(t, edited)
+			}
 			for range reads {
 				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 			}
@@ -562,9 +566,22 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			if !givenUp {
 				rig.deliver(t, deliveredID(moved), moved)
 			}
-			rig.deliver(t, deliveredID(edited), edited)
+			if !laterFirst {
+				rig.deliver(t, deliveredID(edited), edited)
+			}
 			if givenUp {
-				out.replayed = rig.replayOf(t, given, true).Replayed[0].Outcome
+				answer, err := rig.replayAnswer(t, given, true)
+				var closed *record.IntakeGiveUpClosedError
+				switch {
+				case errors.As(err, &closed):
+					out.closed = closed.How
+				case err != nil:
+					t.Fatalf("replay give-up %d: %v", given.ID, err)
+				case len(answer.Replayed) != 1:
+					t.Fatalf("the replay of give-up %d answered %+v, want the one record replayed", given.ID, answer)
+				default:
+					out.replayed = answer.Replayed[0].Outcome
+				}
 				rig.deliver(t, "todo-under-another-id", moved)
 			}
 			out.got = readIssue(t, rig.w.pool, reconcileRunning)
@@ -588,14 +605,14 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 		{name: "a person's in_progress", changed: "status", edit: func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" }},
 		{name: "a person's backlog again", changed: "status", edit: backlog, stopsAgain: true},
 	} {
-		control := resume("the control: the todo and "+later.name+", with no read before them", later, 0, false)
+		control := resume("the control: the todo and "+later.name+", with no read before them", later, 0, false, false)
 		if (control.got.StoppedBy != "") != later.stopsAgain || control.got.Generation != control.stopped.Generation+1 {
 			t.Fatalf("control: the person's todo and %s delivered alone left %s generation %d stopped by %q, want generation %d stopped again: %t",
 				later.name, reconcileRunning, control.got.Generation, control.got.StoppedBy, control.stopped.Generation+1, later.stopsAgain)
 		}
 		for _, reads := range []int{1, 2} {
 			what := fmt.Sprintf("the todo and %s delivered after %d reads of the reconcile", later.name, reads)
-			got := resume(what, later, reads, false)
+			got := resume(what, later, reads, false, false)
 			if got.read.Generation != got.stopped.Generation+1 {
 				t.Errorf("%d reads of the reconcile left %s at generation %d stopped by %q, want generation %d: the read applies the person's todo on its own event",
 					reads, reconcileRunning, got.read.Generation, got.read.StoppedBy, got.stopped.Generation+1)
@@ -603,11 +620,20 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			same(t, what, got.got, control.got)
 		}
 		what := fmt.Sprintf("the todo's give-up, the give-up's reconcile, %s delivered, the todo's replay and its delivery under another id", later.name)
-		got := resume(what, later, 1, true)
+		got := resume(what, later, 1, true, false)
 		same(t, what, got.got, control.got)
 		if got.replayed != intake.ReplayAlreadyApplied {
 			t.Errorf("the replay of the todo's give-up after %s answered %s, want %s: the reconcile applied the todo under its own event id",
 				later.name, got.replayed, intake.ReplayAlreadyApplied)
+		}
+		what = fmt.Sprintf("later delivery before the give-up reconcile: the todo's give-up, %s delivered, the reconcile, the todo's replay and its delivery under another id",
+			later.name)
+		got = resume(what, later, 1, true, true)
+		same(t, what, got.got, control.got)
+		if got.closed != record.IntakeApplied {
+			t.Errorf("the replay of the todo's give-up after %s's delivery and the reconcile found it closed %q and answered %q; "+
+				"want it closed as applied before the replay: the delivery of the later event settles the given-up todo first",
+				later.name, got.closed, got.replayed)
 		}
 	}
 }
