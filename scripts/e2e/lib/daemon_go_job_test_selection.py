@@ -39,7 +39,7 @@ def selectors(graph, *, nats):
         if test.package not in affected:
             continue
         tags = set(graph.values(label, "tags"))
-        if "manual" in tags or test.tag is not None or test.build[0]:
+        if test.opt_in or "manual" in tags or test.tag is not None or test.build[0]:
             continue
         sources = [path_of(source) for source in test.sources if source.endswith("_test.go")]
         try:

@@ -502,6 +502,7 @@ filegroup(
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
+        "e2e/issue-page-option.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",
@@ -519,6 +520,7 @@ filegroup(
         "e2e/seed.ts",
         "e2e/session-ids.ts",
         "e2e/settled.ts",
+        "e2e/subject-matches.ts",
         "e2e/testdata/github-provider/graphql/private-not-visible-to-token.live.json",
         "e2e/testdata/github-provider/graphql/public-text-at-branch.live.json",
         "e2e/tools/dispatch-browser-built-inputs.sh",
@@ -632,7 +634,7 @@ filegroup(
         "web/tsconfig.test.json",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
-        "//packages/design:contrast_inputs",
+        "//packages/design:srcs",
         "//packages/envoy-client:srcs",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/proof-editor:srcs",
@@ -878,6 +880,10 @@ _BROWSER_BUILT_RUNFILES = {
     "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
 }
 
+_PG_TEMPLATE_RUNFILE = {
+    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
+}
+
 [
     bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
@@ -939,6 +945,7 @@ _BROWSER_BUILT_RUNFILES = {
         tools = ["node"] + ([
             "playwright_all",
             "postgresql_server",
+            "tar",
             "weed",
             "wget",
         ] if group["mode"] == "real" else ["playwright_chromium"]),
@@ -1060,12 +1067,6 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
-_PG_TEMPLATE_RUNFILE = {
-    "BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE": "$(rlocationpath :layout_postgres_template)",
-}
-
-_SEALED_TEMPLATE_RUNFILES = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE
-
 _SEALED_BROWSER_BEFORE = "date +'startup phase %s.%N workspace copied' >&2\n" + _HOST_BROWSER_BEFORE
 
 bun_script_test(
@@ -1098,7 +1099,7 @@ bun_script_test(
 bun_script_test(
     name = "e2e_chromium_bus",
     size = "small",
-    before = _HOST_BROWSER_BEFORE,
+    before = _SEALED_BROWSER_BEFORE,
     command = [
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "--web-dist",
@@ -1109,9 +1110,12 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
-    data = _SEALED_BROWSER_DATA + ["e2e/answer-parties.bus.e2e.ts"],
+    data = _SEALED_BROWSER_DATA + [
+        "e2e/answer-parties.bus.e2e.ts",
+        ":layout_postgres_template",
+    ],
     directory = "packages/dispatch",
-    env = _BROWSER_BUILT_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1120,7 +1124,7 @@ bun_script_test(
         "requires-userns",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = _HOST_BROWSER_TOOLS + ["tar"],
 )
 
 bun_script_test(
@@ -1139,7 +1143,7 @@ bun_script_test(
     ],
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS + [":layout_postgres_template"],
     directory = "packages/dispatch",
-    env = _SEALED_TEMPLATE_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1236,7 +1240,7 @@ bun_script_test(
         ":layout_postgres_template",
     ],
     directory = "packages/dispatch",
-    env = _SEALED_TEMPLATE_RUNFILES,
+    env = _BROWSER_BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
@@ -1351,8 +1355,11 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
-        [],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            "e2e/multiprocess-shard-weights.json",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     )
     for shard in range(
         1,
@@ -1604,7 +1611,7 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|saved edits \\(c-pages|saved edits \\(rollback\\):|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a document holding newer content|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
+_CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names|saved edits \\((c-text-404|hidden project|login)\\):|residual R-[12]:"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!returning tab:)"
 
@@ -1619,6 +1626,10 @@ _CROSS_BUILD_TRANSPORT = "works against the server"
 _CROSS_BUILD_STORE = "while a writer holds the document|safe delete: store across processes:"
 
 _CROSS_BUILD_RELOAD = "a kept write a page of|a tab of a retired build keeps its refused write"
+
+# This test needs this tree's build as both processes and skips itself beside an earlier one. The
+# dashboard phases above run it.
+_CROSS_BUILD_ONE_BUILD = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_MOVED = [
     (
@@ -1641,7 +1652,7 @@ _CROSS_BUILD_PHASES = [
     (
         "",
         "--grep-invert",
-        "|".join([pattern for _, pattern in _CROSS_BUILD_MOVED]),
+        "|".join([_CROSS_BUILD_ONE_BUILD] + [pattern for _, pattern in _CROSS_BUILD_MOVED]),
     ),
 ] + [(suffix, "--grep", pattern) for suffix, pattern in _CROSS_BUILD_MOVED]
 
@@ -1817,6 +1828,8 @@ _LAYOUT_SHARDS = 24
             "cpu:8",
             "e2e-lane:layout",
             "e2e-shard:%d" % shard,
+            # Bazel's cache lookups reserve no processor, so cpu:8 does not keep them away.
+            "exclusive-if-local",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
@@ -1898,7 +1911,6 @@ e2e_import_closure(
 
 exports_files(
     [
-        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
@@ -1934,6 +1946,7 @@ filegroup(
         "e2e/fake-envoy-publish.ts",
         "e2e/loopback-listener.ts",
         "e2e/playwright-argv.ts",
+        "e2e/subject-matches.ts",
         "package.json",
         ":pg_url",
     ],
