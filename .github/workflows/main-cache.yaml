@@ -275,6 +275,96 @@ jobs:
           PY
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
+      - name: Select affected targets with bazel-diff
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
+          base_tree=$scratch/base
+          # The runner discards this worktree and its output base after the job.
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # Bazel's graph does not see these, and a change to one changes how every target builds or
+          # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
+          # the step rather than selecting less.
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
+          if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
+            printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
+            printf '//...\n' > "$selected"
+          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
+            echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
+            printf '//...\n' > "$selected"
+          elif [[ "$shared" == '//...' ]]; then
+            echo 'Cannot follow the shared Bazel configuration; select all targets.'
+            printf '//...\n' > "$selected"
+          elif [[ -n "$shared" ]]; then
+            printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
+            printf '//...\n' > "$selected"
+          else
+            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
+            bazel_bin=${BAZEL:-$(command -v bazel)}
+            # The inventory check reads each answer in place of loading the tree again.
+            mapfile -t rule_flags < <(python3 -I -c 'import runpy, sys; print(*runpy.run_path(sys.argv[1])["RuleGraph"].FLAGS, sep="\n")' \
+              "$GITHUB_WORKSPACE/bazel/bazel_patterns.py")
+            (( ${#rule_flags[@]} > 0 ))
+            save_rules() { # <tree> <variable that names the answer> <startup flag>...
+              (cd "$1" && "$bazel_bin" "${@:3}" query --config=ci --output=streamed_jsonproto "${rule_flags[@]}" //...) > "$scratch/$2"
+              printf '%s=%s\n' "$2" "$scratch/$2" >> "$GITHUB_ENV"
+            }
+            base_startup=--output_base=$scratch/base-output
+            hash_base() {
+              bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
+                --bazelStartupOptions="$base_startup" \
+                --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
+            }
+            if hash_base; then
+              save_rules "$base_tree" LEGION_BASE_RULES "$base_startup"
+            else
+              # The change that repairs a base that does not load compares with that base as if the
+              # packages it repairs were empty there: all their targets, and all that need them, are affected.
+              tested_tree=$PWD
+              unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
+                empty-unloaded "$tested_tree" "$base_startup")
+              printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
+                "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
+              hash_base
+            fi
+            (cd "$base_tree" && "$bazel_bin" "$base_startup" shutdown)
+            save_rules "$PWD" LEGION_TESTED_RULES
+            bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
+              --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
+            bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
+              --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+            # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
+            # it: when the selection holds that program's rule, every test is affected.
+            run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
+            runner_match=1
+            if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
+              sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
+              runner_match=0
+              grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
+              if (( runner_match > 1 )); then exit "$runner_match"; fi
+            fi
+            if [[ "$run_under" == '//...' ]]; then
+              echo 'Cannot resolve the --run_under program; select all targets.'
+              printf '//...\n' > "$selected"
+            elif (( runner_match == 0 )); then
+              printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
+              printf '//...\n' > "$selected"
+            fi
+          fi
+          selected_count=$(wc -l < "$selected")
+          printf 'Selected %s affected target patterns.\n' "$selected_count"
+          # The build step accepts "no eligible tests" only for a selection this step completed.
+          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
+
+      # It reads the rule graphs that the selection saved, so the two steps load each tree once. Beside the
+      # selection it would also fetch at the same time, and two Bazel 8.9.0 servers that fill one repo
+      # contents cache at once can lose files of a repository (#13978): in RepositoryDelegatorFunction.java,
+      # the lookup in the remote cache (line 275) checks for a fetch in progress, and the one in the local
+      # cache (line 249) does not.
       - name: Check test inventory against the comparison base
         timeout-minutes: 6
         run: |
@@ -322,79 +412,6 @@ jobs:
             export BAZEL="$scratch/inventory-bazel"
             exec bash bazel/check-inventory.sh
           )
-
-      - name: Select affected targets with bazel-diff
-        run: |
-          set -euo pipefail
-          scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
-          base_tree=$scratch/base
-          # The runner discards this worktree and its output base after the job.
-          # A batch query needs no server cleanup before the head build can start.
-          selected="$RUNNER_TEMP/affected-targets.txt"
-          # Bazel's graph does not see these, and a change to one changes how every target builds or
-          # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
-          # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
-          if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
-            printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
-            printf '//...\n' > "$selected"
-          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
-             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
-            echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
-            printf '//...\n' > "$selected"
-          elif [[ "$shared" == '//...' ]]; then
-            echo 'Cannot follow the shared Bazel configuration; select all targets.'
-            printf '//...\n' > "$selected"
-          elif [[ -n "$shared" ]]; then
-            printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
-            printf '//...\n' > "$selected"
-          else
-            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
-            bazel_bin=${BAZEL:-$(command -v bazel)}
-            hash_base() {
-              bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
-                --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-                --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
-                --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
-            }
-            if ! hash_base; then
-              # The change that repairs a base that does not load compares with that base as if the
-              # packages it repairs were empty there: all their targets, and all that need them, are affected.
-              tested_tree=$PWD
-              unloaded=$(cd "$base_tree" && BAZEL="$bazel_bin" python3 "$GITHUB_WORKSPACE/bazel/bazel_patterns.py" \
-                empty-unloaded "$tested_tree" --batch --output_base="$scratch/base-output")
-              printf '::warning::The comparison base %s does not load %s; select every target there and all that need them.\n' \
-                "$LEGION_BASE_SHA" "$(paste -sd ' ' <<< "$unloaded")"
-              hash_base
-            fi
-            bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
-              --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
-              --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
-            bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
-              --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-            # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
-            # it: when the selection holds that program's rule, every test is affected.
-            run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")
-            runner_match=1
-            if [[ -n "$run_under" && "$run_under" != '//...' ]]; then
-              sed -E 's/^@@?//' "$selected" > "$scratch/normalized-targets.txt"
-              runner_match=0
-              grep -qxF -f /dev/stdin "$scratch/normalized-targets.txt" <<< "$run_under" || runner_match=$?
-              if (( runner_match > 1 )); then exit "$runner_match"; fi
-            fi
-            if [[ "$run_under" == '//...' ]]; then
-              echo 'Cannot resolve the --run_under program; select all targets.'
-              printf '//...\n' > "$selected"
-            elif (( runner_match == 0 )); then
-              printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
-              printf '//...\n' > "$selected"
-            fi
-          fi
-          selected_count=$(wc -l < "$selected")
-          printf 'Selected %s affected target patterns.\n' "$selected_count"
-          # The build step accepts "no eligible tests" only for a selection this step completed.
-          printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
 
       - name: Divide the selection into parts
         id: parts

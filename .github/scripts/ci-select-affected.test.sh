@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for the step of ci.yaml that selects the affected targets, where the comparison base has a
-# BUILD file that Bazel cannot load and the change repairs it.
+# Tests for the step of ci.yaml that selects the affected targets: the rule graphs that it saves for the
+# inventory check, and a comparison base with a BUILD file that Bazel cannot load and the change repairs.
 #
 # Each case runs the step of the real workflow in a miniature repository. bazel and bazel-diff are
 # stubs: bazel refuses a BUILD file with a repeated keyword argument, and bazel-diff hashes the
@@ -59,6 +59,7 @@ for file in $(git ls-files -- '*BUILD.bazel'); do
     exit 7
   fi
 done
+[[ " $* " != *' --output=streamed_jsonproto '* ]] || git rev-parse HEAD
 STUB
 
 cat > "$bin/bazel-diff" <<'STUB'
@@ -101,6 +102,8 @@ printf 'go_test(\n    name = "twice",\n    tools = ["go"],\n    tools = ["go"],\
 base=$(commit 'the base does not load')
 sed -i 4d "$root/broken/BUILD.bazel"
 repair=$(commit 'the change names the tools once')
+printf 'go_test(\n    name = "added",\n)\n' >> "$root/healthy/BUILD.bazel"
+later=$(commit 'a change on a base that loads')
 
 select_affected() {
   local case=$1
@@ -108,12 +111,29 @@ select_affected() {
   : > "$work/$case/env"
   status=0
   output=$(cd "$root" && PATH="$bin:$PATH" STUB_FAULT="${2:-}" BAZEL="$bin/bazel" GITHUB_WORKSPACE="$trusted" \
-    RUNNER_TEMP="$work/$case" GITHUB_ENV="$work/$case/env" LEGION_BASE_SHA="$base" TESTED_SHA="$repair" \
+    RUNNER_TEMP="$work/$case" GITHUB_ENV="$work/$case/env" LEGION_BASE_SHA="$from" TESTED_SHA="$to" \
     bash -e "$work/step.sh" 2>&1) || status=$?
   git -C "$root" worktree prune
 }
 
+saved_graph() {
+  local file
+  file=$(sed -n "s/^$1=//p" "$work/$2/env")
+  [[ -z $file ]] || cat "$file"
+}
+
+echo "case: the base loads"
+from=$repair to=$later
+select_affected loads
+check "the step passes" "$(is "$status" 0)"
+check "it selects the added target" "$(is "$(cat "$work/loads/affected-targets.txt" 2>/dev/null)" //healthy:added)"
+check "it saves the base's graph for the inventory check" "$(is "$(saved_graph LEGION_BASE_RULES loads)" "$repair")"
+check "it saves the tested tree's graph" "$(is "$(saved_graph LEGION_TESTED_RULES loads)" "$later")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
 echo "case: the change repairs a base that does not load"
+git -C "$root" checkout -q --detach "$repair"
+from=$base to=$repair
 select_affected repair
 check "the step passes" "$(is "$status" 0)"
 check "it selects every target of the repaired package and no other" \
@@ -121,6 +141,7 @@ check "it selects every target of the repaired package and no other" \
 check "a warning names the base and what it does not load" \
   "$(contains "$output" "::warning::The comparison base $base does not load //broken;")"
 check "the tested tree keeps its files" "$(is "$(git -C "$root" status --porcelain)" "")"
+check "it saves no graph of the emptied base" "$(is "$(saved_graph LEGION_BASE_RULES repair)" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 for fault in disk fetch; do

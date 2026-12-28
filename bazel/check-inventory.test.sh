@@ -220,6 +220,24 @@ check "no inventory runs" "$(is "$(grep -c '^::group::Test inventory on' <<< "$o
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
+echo "case: a change to no checker file, after the selection saved both graphs"
+git -C "$root" reset -q --hard "$base"
+printf 'text\n' > "$root/plain.txt"
+git -C "$root" add plain.txt
+git -C "$root" commit -q -m "change no checker"
+for graph in tested compared; do
+  printf '{"type":"RULE","rule":{"name":"//a:%s_test","ruleClass":"sh_test"}}\n' "$graph" > "$work/$graph.rules"
+done
+: > "$STUB_LOG"
+: > "$RULE_LOG"
+env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
+  LEGION_TESTED_RULES="$work/tested.rules" LEGION_BASE_RULES="$work/compared.rules" \
+  bash "$root/bazel/check-inventory.sh" > "$work/output" 2>&1 || true
+check "the checker reads each saved graph as its own tree's" \
+  "$(is "$(<"$RULE_LOG")" $'candidate\t//a:tested_test\t//a:compared_test')"
+check "no tree is queried again" "$(is "$(cut -f 2 "$STUB_LOG" | grep -c query || true)" 0)"
+[[ $FAIL == 0 ]] || cat "$work/output"
+
 echo "case: the base does not load, and the change that repairs it changes a checker"
 git -C "$root" reset -q --hard "$base"
 mkdir "$root/broken"
