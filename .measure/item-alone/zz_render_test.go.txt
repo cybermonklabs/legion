@@ -1,0 +1,77 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestZZRender(t *testing.T) {
+	files := os.DirFS(".")
+	put := func(path, text string) {
+		held, _ := os.ReadFile(path)
+		if string(held) == text {
+			return
+		}
+		t.Logf("CHANGED %s (%d -> %d bytes)", path, len(held), len(text))
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage := func(name string, migrations []RowSecurityMigration, err error, globs ...string) {
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		kept := map[string]bool{}
+		for _, migration := range migrations {
+			put("migrations/"+migration.Name+".up.sql", migration.Up)
+			kept[migration.Name] = true
+			if migration.Down != "" {
+				put("migrations/"+migration.Name+".down.sql", migration.Down)
+			}
+		}
+		for _, glob := range globs {
+			paths, _ := filepath.Glob("migrations/" + glob)
+			for _, path := range paths {
+				if name := strings.TrimSuffix(filepath.Base(path), ".up.sql"); !kept[name] {
+					t.Logf("STALE %s", path)
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+	}
+	graph, err := RowSecurityGraphMigrations()
+	stage("graph", graph, err, "*_graph_columns_*.up.sql", "*_graph_policy_*.up.sql")
+	keys, err := RowSecurityGraphKeyMigrations()
+	stage("graph keys", keys, err)
+	live, err := RowSecurityLiveMigrations()
+	stage("live", live, err, "202612252249*_live_columns_*.up.sql", "202612252251*_live_policy_*.up.sql")
+	settled, err := RowSecuritySettledDeliverySQL(deliveryMigrationRegistry)
+	stage("delivery", []RowSecurityMigration{{Name: "20261226065701_delivery_operational_row_security", Up: settled}}, err)
+	mapping, err := RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry)
+	stage("mapping", []RowSecurityMigration{{Name: "20261226065702_retained_repository_mapping_row_security", Up: mapping}}, err)
+	grants, err := RowSecurityReaderGrantsSQL(RowSecurityClasses, []string{"issue_resolved", "priority_nodes", "priority_tuples", "workflow_nodes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("migrations/20261226074005_graph_reader_grants.up.sql", "-- Existing read-role logins retain named access to graph, priority and workflow protection columns.\n"+grants)
+	catalogue, err := SharedCatalogueMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range catalogue {
+		put("migrations/"+migration.Name+".up.sql", migration.Up)
+		put("migrations/"+migration.Name+".down.sql", migration.Down)
+	}
+	joined, err := rowSecurityJoinedMigrations(files)
+	stage("joined", joined, err)
+	rows, err := rowSecurityRepositoryRowMigrations(files)
+	stage("rows", rows, err)
+	events, err := rowSecurityRepositoryEventMigrations(files)
+	stage("events", events, err)
+	tables, err := rowSecurityMainTableMigrations(files)
+	stage("main tables", tables, err)
+}

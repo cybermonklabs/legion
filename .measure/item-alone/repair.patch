@@ -1,0 +1,688 @@
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index 13bb235..4e5f8d0 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -259,7 +259,10 @@ The three share one module, which pins their dependency versions, and one image;
+   Unread own words require current coverage of every project, represented by a reserved target marker rather than an expanded project list.
+   Only authoritative grant resolution can give a viewer that coverage; ordinary project lists and temporary write holds cannot.
+   Protection-only item and head records retain those restrictions after the live head is deleted, without changing former-head lifecycle readers.
+-  The first settled write of a pull request records every commit that is stored for it, and the triggers record a commit that such a write replaces or deletes, because the key fill passes over a pull request whose claims are settled.
++  An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
++  Until there is an item, the triggers record a commit that a write replaces or deletes.
++  The first settled write of a stored pull request makes its item, because the key fill passes over a pull request whose claims are settled.
++  A repository that the head is read through holds every recorded commit too.
+   Removed unread words keep the item unread until a complete authenticated read of its present words.
+   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+   A new link, and an issue that the head row itself names, claim it at once.
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claim_marks_sql.go b/packages/envoy/internal/dispatch/delivery/item_claim_marks_sql.go
+index 10c5f7e..a98897f 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claim_marks_sql.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claim_marks_sql.go
+@@ -67,24 +67,19 @@ begin
+     perform 1 from public.pull_request_items i where i.repo = v_repo and i.number = p_number for no key update;
+     perform 1 from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number
+         order by d.repo for no key update;
+-    -- An item begins with every commit that is stored for it, since the fill passes over a pull request that has its claims.
+-    if not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number) then
+-        select v_writes || coalesce(jsonb_agg(stored.head), '[]'::jsonb) into v_writes from (
+-            select jsonb_build_object('head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) as head
+-            from public.pull_request_heads h
+-            where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
+-            union all
+-            select jsonb_build_object('head_sha', f.head_sha, 'read_via',
+-                (select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1))
+-            from public.pull_request_former_heads f
+-            where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number
+-        ) stored;
+-    end if;
+     -- A new item takes its claims with its first keys. A later update of them would stamp every row about the pull request.
++    -- A link or an issue can bring the first settlement. It gives the stored rows their claims, and the fill then passes
++    -- over them, so it makes their item too.
+     insert into public.pull_request_items (repo, number, item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread)
+     select v_repo, p_number, c.issue_keys, c.unread, c.own_claimed, c.words_unread
+     from public.pull_request_item_claims(v_repo, p_number) c
+-    where exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
++    where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
++            or exists (select from public.pull_request_heads h
++                where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
++            or exists (select from public.pull_request_former_heads f
++                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number)
++            or exists (select from public.delivery_pull_requests d
++                where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
+         and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)
+     on conflict do nothing;
+     insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
+@@ -93,6 +88,19 @@ begin
+     from jsonb_to_recordset(v_writes) w(head_sha text, head_ref text, read_via text)
+     where w.head_sha <> ''
+     on conflict do nothing;
++    -- The repository that a head is read through holds rows of its former commits too.
++    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
++    select distinct i.repo, i.number, i.head_sha, i.head_ref, through.read_via
++    from public.pull_request_item_heads i
++    cross join (
++        select distinct regexp_replace(lower(h.read_via), '\.git$', '') as read_via
++        from public.pull_request_heads h
++        where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number and h.read_via <> ''
++    ) through
++    where i.repo = v_repo and i.number = p_number
++        and not exists (select from public.pull_request_item_heads held
++            where held.repo = i.repo and held.number = i.number and held.head_sha = i.head_sha and held.read_via = through.read_via)
++    on conflict do nothing;
+     update public.pull_request_items i
+     set own_issue_keys = array(select distinct k.key from (
+             select unnest(i.own_issue_keys) as key
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go b/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
+index 34178d4..79963f4 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claim_marks_triggers.go
+@@ -93,7 +93,7 @@ begin
+             except
+             select ` + itemClaimHeadInputs + ` from old_rows
+             union all
+-            -- An item holds each commit that was stored since it was made. Without one, a replaced commit is known only here.
++            -- Without an item, a replaced commit is known only here.
+             select ` + itemClaimHeadInputs + ` from old_rows o
+             where o.head_sha <> '' and exists (select from new_rows n where n.repo = o.repo and n.number = o.number and n.head_sha <> o.head_sha)
+                 and not exists (select from public.pull_request_items i
+@@ -115,6 +115,29 @@ begin
+     return null;
+ end $$;
+ 
++-- An item holds every commit that was stored before it, whoever makes it, and each write adds its own. So where there is an
++-- item, no commit of the pull request is known only to a row that a push replaces or a close deletes.
++create or replace function public.pull_request_items_item_heads() returns trigger
++language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
++begin
++    insert into public.pull_request_item_heads (repo, number, head_sha, head_ref, read_via)
++    select distinct new.repo, new.number, lower(stored.head_sha), coalesce(stored.head_ref, ''),
++        regexp_replace(lower(coalesce(stored.read_via, '')), '\.git$', '')
++    from (
++        select h.head_sha, h.head_ref, h.read_via
++        from public.pull_request_heads h
++        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number
++        union all
++        select f.head_sha, null, (
++            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)
++        from public.pull_request_former_heads f
++        where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
++    ) stored
++    where stored.head_sha <> ''
++    on conflict do nothing;
++    return null;
++end $$;
++
+ create or replace function public.pull_request_former_heads_item_heads() returns trigger
+ language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+ declare
+@@ -323,11 +346,14 @@ func itemClaimMarksTriggerDDL() string {
+ 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
+ 		}
+ 	}
++	b.WriteString("create trigger pull_request_items_item_heads after insert on public.pull_request_items\n" +
++		"    for each row execute function public.pull_request_items_item_heads();\n")
+ 	return b.String()
+ }
+ 
+ func itemClaimMarksTriggerDownSQL() string {
+ 	var b strings.Builder
++	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n")
+ 	for _, trigger := range slices.Backward(itemClaimTriggers) {
+ 		for _, operation := range trigger.operations {
+ 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")
+diff --git a/packages/envoy/internal/dispatch/delivery/item_claims_sql.go b/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
+index 546fd5c..8f7e0cc 100644
+--- a/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
++++ b/packages/envoy/internal/dispatch/delivery/item_claims_sql.go
+@@ -184,6 +184,7 @@ revoke all on function
+     public.refresh_pull_request_item_claims(text, integer),
+     public.fill_pull_request_item_claims(text, integer),
+     public.pull_request_heads_item_claims(),
++    public.pull_request_items_item_heads(),
+     public.pull_request_former_heads_item_heads(),
+     public.delivery_pull_requests_item_claims(),
+     public.issue_external_links_item_claims(),
+@@ -208,6 +209,7 @@ drop function if exists public.refresh_issue_pull_request_item_claims(text[]);
+ drop function if exists public.issue_external_links_item_claims();
+ drop function if exists public.delivery_pull_requests_item_claims();
+ drop function if exists public.pull_request_former_heads_item_heads();
++drop function if exists public.pull_request_items_item_heads();
+ drop function if exists public.pull_request_heads_item_claims();
+ drop function if exists public.fill_pull_request_item_claims(text, integer);
+ drop function if exists public.pull_request_item_admission(text, integer);
+diff --git a/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go b/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
+index c233b07..80f779e 100644
+--- a/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
++++ b/packages/envoy/internal/dispatch/delivery/stored_keys_move_test.go
+@@ -12,6 +12,8 @@ import (
+ 	"testing"
+ 	"time"
+ 
++	"github.com/jackc/pgx/v5"
++
+ 	"github.com/sjawhar/envoy/internal/dispatch/events"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+@@ -447,9 +449,15 @@ func executing(sql string, args ...any) func(m *everyMove) {
+ }
+ 
+ var (
+-	closing    = executing(`update pull_request_heads set state = 'closed', event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)
+-	settling   = executing(`select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, keyedPullRequest)
+-	startFill  = executing(`insert into key_fills (table_name, started_at) values ('pull_request_heads_item_claims', now())`)
++	closing   = executing(`update pull_request_heads set state = 'closed', event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)
++	settling  = executing(`select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, keyedPullRequest)
++	startFill = executing(`insert into key_fills (table_name, started_at) values ('pull_request_heads_item_claims', now())`)
++	queueing  = func(m *everyMove) {
++		m.t.Helper()
++		if err := QueueObservedPullRequest(m.ctx, m.pool, gadgetsRepo, keyedPullRequest); err != nil {
++			m.t.Fatalf("queue the pull request for a read of its words: %v", err)
++		}
++	}
+ 	fillClaims = executing(`select fill_pull_request_item_claims(repo, number) from pull_request_heads where item_claim_issue_keys is null`)
+ )
+ 
+@@ -457,40 +465,80 @@ var (
+ type recordingPart struct{ function, condition string }
+ 
+ var (
+-	storedCommits = recordingPart{
+-		"settle_pull_request_item_claim_marks(text,integer,jsonb)", "not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number) then",
+-	}
++	storedCommits     = recordingPart{"pull_request_items_item_heads()", "stored.head_sha <> ''"}
++	forkedCommits     = recordingPart{"settle_pull_request_item_claim_marks(text,integer,jsonb)", "h.read_via <> ''"}
+ 	replacedHead      = recordingPart{"pull_request_heads_item_claims()", "o.head_sha <> ''"}
+ 	deletedFormerHead = recordingPart{"pull_request_former_heads_item_heads()", "f.head_sha <> '' and not exists"}
+ )
+ 
++const forkOfGadgets = "acme/gadgets-fork"
++
++// crossing pushes to the pull request and queues it for a read of its words in two transactions at once. The one that
++// comes second waits until the other has written and only has to commit.
++func crossing(queuedFirst bool) func(m *everyMove) {
++	return func(m *everyMove) {
++		m.t.Helper()
++		queue := crossingWriter{"the queued read", func(ctx context.Context, pool *store.Pool) error {
++			return QueueObservedPullRequest(ctx, pool, gadgetsRepo, keyedPullRequest)
++		}}
++		push := crossingWriter{"the push", func(ctx context.Context, pool *store.Pool) error {
++			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
++				if err := LockPullRequestHead(ctx, tx, gadgetsRepo, keyedPullRequest); err != nil {
++					return err
++				}
++				_, err := tx.Exec(ctx, `update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`,
++					gadgetsRepo, keyedPullRequest, pushedCommit)
++				return err
++			})
++		}}
++		committing := func(sql string, _ []any) bool { return sql == "commit" }
++		if queuedFirst {
++			runCrossing(m.t, m.pool, queue, committing, push)
++		} else {
++			runCrossing(m.t, m.pool, push, committing, queue)
++		}
++	}
++}
++
++// headItHad stands in firstWrites for the commit that the pull request had as its head.
++const headItHad = "the head"
++
+ // firstWrites are the ways in which a pull request of the release before is written first. Without the parts in needs, the
+-// write loses the commit lost, or the head that the pull request had where lost is empty.
++// write loses the commits lost.
+ var firstWrites = []struct {
+ 	name  string
+ 	run   func(m *everyMove)
+ 	needs []recordingPart
+-	lost  string
++	lost  []string
+ }{
+ 	{
+ 		"its delivery row", executing(`update delivery_pull_requests set url = url || '/files' where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
+-		[]recordingPart{storedCommits}, formerCommit,
++		[]recordingPart{storedCommits}, []string{formerCommit},
+ 	},
+-	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits, deletedFormerHead}, formerCommit},
++	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits}, []string{formerCommit}},
++	{"a queued read of its words", queueing, []recordingPart{storedCommits}, []string{formerCommit}},
++	{"a push while the queued read commits", crossing(true), []recordingPart{storedCommits}, []string{headItHad, formerCommit}},
++	{"a queued read while a push commits", crossing(false), []recordingPart{storedCommits}, []string{formerCommit}},
++	{"a fork that its head is read through later", func(m *everyMove) {
++		fillClaims(m)
++		executing(`update pull_request_heads set read_via = $3 where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, forkOfGadgets)(m)
++		executing(`update ci_check_runs set repo = $1`, forkOfGadgets)(m)
++		executing(`update ci_workflow_jobs set repo = $1`, forkOfGadgets)(m)
++	}, []recordingPart{forkedCommits}, []string{formerCommit}},
+ 	{
+ 		"the end of its head row after a rename", executing(`delete from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
+-		[]recordingPart{deletedFormerHead}, formerCommit,
++		[]recordingPart{deletedFormerHead}, []string{formerCommit},
+ 	},
+ 	{
+ 		"a push that no former head records", executing(`update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, pushedCommit),
+-		[]recordingPart{replacedHead}, "",
++		[]recordingPart{replacedHead}, []string{headItHad},
+ 	},
+-	{"its closing", closing, []recordingPart{deletedFormerHead}, formerCommit},
++	{"its closing", closing, []recordingPart{deletedFormerHead}, []string{formerCommit}},
+ }
+ 
+ // commitsAnOutsiderReads runs steps on a pull request of the release before, whose commits no item holds yet, closes it,
+-// and returns its head and former head, and which of the two have a check or a job that an outsider to a project that
+-// claims the pull request reads. A closed pull request keeps its former commits in its item alone.
++// and returns its first head, and which of its commits have a check or a job that an outsider to a project that claims the
++// pull request reads. A closed pull request keeps its former commits in its item alone.
+ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head string, read []string) {
+ 	t.Helper()
+ 	m, database, _ := newKeyedPullRequest(t, false, movedToProject)
+@@ -519,7 +567,11 @@ func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head str
+ 	if !reads("a commit of no pull request") {
+ 		t.Fatal("an outsider reads no row of a commit that no pull request names, so the reads show nothing")
+ 	}
+-	for _, commit := range []string{head, formerCommit} {
++	commits := []string{head, formerCommit}
++	if now := readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA; now != head {
++		commits = append(commits, now)
++	}
++	for _, commit := range commits {
+ 		if reads(commit) {
+ 			read = append(read, commit)
+ 		}
+@@ -554,12 +606,12 @@ func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
+ 				}
+ 			}
+ 			head, read := commitsAnOutsiderReads(t, without, write.run, settling, startFill, fillClaims)
+-			want := write.lost
+-			if want == "" {
+-				want = head
++			want := slices.Clone(write.lost)
++			if at := slices.Index(want, headItHad); at >= 0 {
++				want[at] = head
+ 			}
+-			if !slices.Equal(read, []string{want}) {
+-				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %s alone", read, want)
++			if !slices.Equal(read, want) {
++				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %v alone", read, want)
+ 			}
+ 		})
+ 	}
+diff --git a/packages/envoy/internal/dispatch/store/row_security_pull_request_items_test.go b/packages/envoy/internal/dispatch/store/row_security_pull_request_items_test.go
+new file mode 100644
+index 0000000..06cc0de
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/row_security_pull_request_items_test.go
+@@ -0,0 +1,193 @@
++package store
++
++import (
++	"fmt"
++	"regexp"
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5"
++)
++
++func TestARowAboutAPullRequestTakesItsKeysFromTheItemAlone(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	fromItems := 0
++	for name, table := range RowSecurityClasses {
++		for _, edge := range table.edges() {
++			if slices.Contains(pullRequestClaimRoots, edge.Table) {
++				t.Errorf("%s takes keys from %s, so a write of its pull request stamps it more than once: %s", name, edge.Table, edge.On)
++			}
++			if strings.HasPrefix(edge.Table, "pull_request_item") {
++				fromItems++
++			}
++		}
++	}
++	if fromItems == 0 {
++		t.Error("no table takes keys from the item of a pull request")
++	}
++	passing := func(tables ...string) (found []string) {
++		t.Helper()
++		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(tgrelid::regclass::text order by 1), '{}') from pg_trigger
++			where tgname = 'zz_row_security_propagate' and tgrelid::regclass::text = any($1)`, tables).Scan(&found); err != nil {
++			t.Fatal(err)
++		}
++		return found
++	}
++	if found := passing(pullRequestClaimRoots...); len(found) != 0 {
++		t.Errorf("a write of %v still passes keys on", found)
++	}
++	if found := passing("pull_request_item_heads", "pull_request_items"); len(found) != 2 {
++		t.Errorf("only %v pass keys on, want the items and their commits", found)
++	}
++}
++
++// asWriter runs statements as a writer of this build, which holds the mark of its item and so settles it, or as one of an
++// earlier build, whose mark another transaction settles.
++func asWriter(t *testing.T, tx pgx.Tx, earlier bool, number int, statements ...string) {
++	t.Helper()
++	held := fmt.Sprintf(`["acme/widgets#%d"]`, number)
++	if earlier {
++		held = "[]"
++	}
++	ownerExec(t, tx, `select set_config('dispatch.pull_request_item_writers', $1, true)`, held)
++	for _, statement := range statements {
++		ownerExec(t, tx, statement)
++	}
++	if earlier {
++		ownerExec(t, tx, `select public.settle_pull_request_item_claim_marks('acme/widgets', $1)`, number)
++	}
++}
++
++func runTargets(t *testing.T, tx pgx.Tx, run int) []string {
++	t.Helper()
++	held := itemTargetsOf(t, tx, `select 'run' as place, to_jsonb(t) as held from ci_workflow_runs t where t.run_id = $1`, run)["run"]
++	if len(held) != 1 || held[0] == nil {
++		t.Fatalf("run %d targets %v, want one row with keys", run, held)
++	}
++	return held[0]
++}
++
++func TestARunStoredBeforeItsCommitTakesThePullRequestThatBringsIt(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	seedContentProjects(t, database)
++	const number = 1
++	opened := func(commit string) string {
++		return fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source)
++			values ('acme/widgets', %d, '%s', 'work', 'open', 'KEYCASE-1', 'title_body')`, number, commit)
++	}
++	pushed := func(replaced, commit string) []string {
++		return []string{
++			fmt.Sprintf(`update pull_request_heads set head_sha = '%s', head_before_sha = '%s' where number = %d`, commit, replaced, number),
++			fmt.Sprintf(`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', %d, '%s')`, number, replaced),
++		}
++	}
++	const (
++		early     = `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub) values (7, 1, 'acme/widgets', 'early', now(), now(), 1, 1, 'early', true)`
++		delivered = `insert into delivery_pull_requests (repo, number, title, url, author, issue_key) values ('acme/widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', 'KEYCASE-1')`
++	)
++	for _, order := range []struct {
++		name          string
++		before, after []string
++	}{
++		{"the first commit of a new pull request", nil, []string{opened("early")}},
++		{"the first commit of a pull request known by its delivery row", []string{delivered}, []string{opened("early")}},
++		{"a pushed commit", []string{opened("first")}, pushed("first", "early")},
++		{"a commit that a push replaced before it was stored", []string{opened("first")}, pushed("early", "next")},
++		{"a commit that only an older push names, which arrives after a newer one", append([]string{opened("first")}, pushed("first", "next")...), pushed("early", "next")[1:]},
++	} {
++		for _, earlier := range []bool{false, true} {
++			for _, passes := range []bool{true, false} {
++				inRolledBack(t, database, func(tx pgx.Tx) {
++					asWriter(t, tx, earlier, number, order.before...)
++					ownerExec(t, tx, early)
++					if held := runTargets(t, tx, 7); len(held) != 0 {
++						t.Fatalf("%s: the run targets %v before its commit is known", order.name, held)
++					}
++					if !passes {
++						ownerExec(t, tx, `alter table pull_request_item_heads disable trigger zz_row_security_propagate`)
++					}
++					asWriter(t, tx, earlier, number, order.after...)
++					held := runTargets(t, tx, 7)
++					if takes := slices.Contains(held, "SEEDA"); takes != passes {
++						t.Errorf("%s, by an earlier build %t, where commits pass keys on %t: the run targets %v", order.name, earlier, passes, held)
++					}
++				})
++			}
++		}
++	}
++}
++
++// keepsStoredCommits is the part of the settlement that gives a new item each commit that is stored for it.
++var keepsStoredCommits = regexp.MustCompile(`(?s)\n    if not exists \(select from public\.pull_request_items i where i\.repo = v_repo and i\.number = p_number\) then.*?\n    end if;`)
++
++func TestAPushThatMakesTheItemKeepsTheFormerCommits(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	seedContentProjects(t, database)
++	seedItemHead(t, database, 1, "now", "KEYCASE-1", "title_body")
++	changeRow(t, database, `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'before')`)
++	seedItemRun(t, database, "acme/widgets", 7, "before")
++	settleItems(t, database)
++	var settles string
++	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.settle_pull_request_item_claim_marks(text, integer, jsonb)'::regprocedure)`).Scan(&settles); err != nil {
++		t.Fatal(err)
++	}
++	forgets := keepsStoredCommits.ReplaceAllString(settles, "")
++	if forgets == settles {
++		t.Fatal("the settlement has no part that keeps the stored commits")
++	}
++	for _, control := range []struct {
++		name, settles string
++		keeps         bool
++	}{{"as it is installed", settles, true}, {"without the stored commits", forgets, false}} {
++		inRolledBack(t, database, func(tx pgx.Tx) {
++			ownerExec(t, tx, control.settles)
++			// The rows as the fill leaves them where it reaches the run before the pull request.
++			ownerExec(t, tx, `set local session_replication_role = replica`)
++			ownerExec(t, tx, `delete from pull_request_item_heads`)
++			ownerExec(t, tx, `delete from pull_request_items`)
++			ownerExec(t, tx, `update pull_request_heads set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null,
++				target_project_keys = null, source_rule_required = null, words_unread = null`)
++			ownerExec(t, tx, `update ci_workflow_runs set target_project_keys = '{}'`)
++			ownerExec(t, tx, `set local session_replication_role = origin`)
++			asWriter(t, tx, false, 1, `update pull_request_heads set head_sha = 'next', head_before_sha = 'now' where number = 1`,
++				`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'now')`)
++			ownerExec(t, tx, `select public.fill_pull_request_item_claims('acme/widgets', 1)`)
++			if held := runTargets(t, tx, 7); slices.Contains(held, "SEEDA") != control.keeps {
++				t.Errorf("%s: after the push and the fill, the run of a former commit targets %v", control.name, held)
++			}
++		})
++	}
++}
++
++func TestANewItemLeavesRowsWithoutKeysToAFillToCome(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	seedContentProjects(t, database)
++	const unfill = `alter table ci_workflow_runs disable trigger user; update ci_workflow_runs set target_project_keys = null, source_rule_required = null, words_unread = null where run_id = 7; alter table ci_workflow_runs enable trigger user`
++	for _, control := range []struct {
++		name, before string
++		stamped      bool
++	}{
++		{"a row without keys, before its table's fill", unfill + `; delete from key_fills where table_name = 'ci_workflow_runs'`, false},
++		{"a row without keys, once its table's fill has started", unfill + `; insert into key_fills (table_name, started_at) values ('ci_workflow_runs', now()) on conflict (table_name) do update set started_at = now()`, true},
++		{"a row with keys, before its table's fill", `delete from key_fills where table_name = 'ci_workflow_runs'`, true},
++	} {
++		inRolledBack(t, database, func(tx pgx.Tx) {
++			ownerExec(t, tx, `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
++				values (7, 1, 'acme/widgets', 'early', now(), now(), 1, 1, 'early', true)`)
++			for _, statement := range strings.Split(control.before, "; ") {
++				ownerExec(t, tx, statement)
++			}
++			asWriter(t, tx, false, 1, `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source)
++				values ('acme/widgets', 1, 'early', 'work', 'open', 'KEYCASE-1', 'title_body')`)
++			held := itemTargetsOf(t, tx, `select 'run' as place, to_jsonb(t) as held from ci_workflow_runs t where t.run_id = 7`)["run"]
++			if len(held) != 1 || slices.Contains(held[0], "SEEDA") != control.stamped || !control.stamped && held[0] != nil {
++				t.Errorf("%s: the new item leaves the run with %v", control.name, held)
++			}
++		})
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/store/row_security_pull_request_ways_test.go b/packages/envoy/internal/dispatch/store/row_security_pull_request_ways_test.go
+new file mode 100644
+index 0000000..2d9e980
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/row_security_pull_request_ways_test.go
+@@ -0,0 +1,175 @@
++package store
++
++import (
++	"slices"
++	"strings"
++	"testing"
++
++	"github.com/jackc/pgx/v5"
++)
++
++// itemWay is a write that changes the keys of the rows about pull request 1, and the one thing that carries it to them.
++// Such a row takes its keys from the item alone, so a fresh stamp of the row cannot show that the write was missed.
++type itemWay struct {
++	name string
++	// without takes that one thing out. An empty one leaves out the settlement of the write's mark.
++	without string
++	before  []string
++	write   []string
++	// ofCommit reads the run of the commit early in place of the review of the number.
++	ofCommit bool
++	project  string
++	// held is whether the row holds project before the write, and holds whether it does after it.
++	held, holds bool
++}
++
++const (
++	wayRows = `insert into ci_workflow_runs (run_id, run_attempt, repo, head_sha, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery, stub)
++			values (7, 1, 'acme/widgets', 'early', now(), now(), 1, 1, 'early', true);
++		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) values ('acme/widgets', 1, 'carol', 1, 'APPROVED', 'first', now())`
++
++	openedFirst = `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source) values ('acme/widgets', 1, 'first', 'work', 'open', 'KEYCASE-1', 'title_body')`
++	openedEarly = `insert into pull_request_heads (repo, number, head_sha, head_ref, state, issue_key, attribution_source) values ('acme/widgets', 1, 'early', 'work', 'open', 'KEYCASE-1', 'title_body')`
++	pushedEarly = `update pull_request_heads set head_sha = 'early' where number = 1`
++	formerEarly = `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'early')`
++	formerOther = `insert into pull_request_former_heads (repo, number, head_sha) values ('acme/widgets', 1, 'other')`
++	linkedOther = `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/acme/widgets/pull/1', 'url')`
++	delivered   = `insert into delivery_pull_requests (repo, number, title, url, author, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
++			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo, attribution_inputs_stale)
++		values ('acme/widgets', 1, 'Work', 'https://github.com/acme/widgets/pull/1', 'carol', 'KEYCASE-1', '{KEYCASE-1}', '{}', '{}', '{}', '{}', '{}', '{}', 'acme/widgets', false)`
++	namesAnother = `update delivery_pull_requests set issue_key = null, attribution_title_keys = '{KEYCASE-9}' where number = 1`
++	citesAnother = `update delivery_pull_requests set issue_key = null, attribution_title_keys = '{}', attribution_cited_issues = '{https://github.com/acme/widgets/issues/60}' where number = 1`
++	linkedCited  = `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/acme/widgets/issues/60', 'url')`
++	// unstoredItem leaves the pull request as a release before the items stored it.
++	unstoredItem = `set local session_replication_role = replica; delete from pull_request_item_heads; delete from pull_request_items;
++		update pull_request_heads set item_claim_issue_keys = null, item_claims_unread = null, item_own_claimed = null, item_words_unread = null;
++		update ci_workflow_runs set target_project_keys = '{}'; set local session_replication_role = origin`
++	filledClaims = `select fill_pull_request_item_claims('acme/widgets', 1)`
++
++	withoutNewItems    = `create or replace trigger zz_row_security_propagate after update on pull_request_items for each row execute function pull_request_items_row_security_propagate()`
++	withoutItemChanges = `create or replace trigger zz_row_security_propagate after insert on pull_request_items for each row execute function pull_request_items_row_security_propagate()`
++	withoutNewCommits  = `create or replace trigger zz_row_security_propagate after update on pull_request_item_heads for each row execute function pull_request_item_heads_row_security_propagate()`
++	withoutHeadChanges = `create or replace trigger zz_row_security_propagate after insert on pull_request_item_heads for each row execute function pull_request_item_heads_row_security_propagate()`
++)
++
++func withoutTrigger(table, name string) string {
++	return "alter table " + table + " disable trigger " + name
++}
++
++var itemWays = []itemWay{
++	{name: "a new pull request", without: withoutTrigger("pull_request_heads", "pull_request_heads_item_claims_insert"), write: []string{openedEarly}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a pushed commit", without: withoutTrigger("pull_request_heads", "pull_request_heads_item_claims_update"), before: []string{openedFirst}, write: []string{pushedEarly}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a head that is gone keeps its claim", without: withoutTrigger("pull_request_heads", "pull_request_heads_item_claims_delete"), before: []string{openedFirst}, write: []string{`delete from pull_request_heads`, linkedOther}, project: "SEEDA", held: true, holds: true},
++	{name: "a commit that only an older push names", without: withoutTrigger("pull_request_former_heads", "pull_request_former_heads_item_heads_insert"), before: []string{openedFirst}, write: []string{formerEarly}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a former head that changes", without: withoutTrigger("pull_request_former_heads", "pull_request_former_heads_item_heads_update"), before: []string{openedFirst, formerOther}, write: []string{`update pull_request_former_heads set head_sha = 'early'`}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a former head that goes before its item is stored", without: withoutTrigger("pull_request_former_heads", "pull_request_former_heads_item_heads_delete"), before: []string{openedFirst, formerEarly, unstoredItem}, write: []string{`delete from pull_request_former_heads`, filledClaims}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a delivery row", without: withoutTrigger("delivery_pull_requests", "delivery_pull_requests_item_claims_insert"), write: []string{delivered}, project: "SEEDA", holds: true},
++	{name: "a delivery row that names another issue", without: withoutTrigger("delivery_pull_requests", "delivery_pull_requests_item_claims_update"), before: []string{delivered}, write: []string{`update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}'`}, project: "SEEDB", holds: true},
++	{name: "a delivery row that is gone keeps its claim", without: withoutTrigger("delivery_pull_requests", "delivery_pull_requests_item_claims_delete"), before: []string{delivered}, write: []string{`delete from delivery_pull_requests`, linkedOther}, project: "SEEDA", held: true, holds: true},
++	{name: "a link that joins", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_insert"), before: []string{openedFirst}, write: []string{linkedOther}, project: "SEEDB", holds: true},
++	{name: "a link that moves to another issue", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_update"), before: []string{openedFirst, linkedOther}, write: []string{`update issue_external_links set issue_key = 'KEYCASE-3' where issue_key = 'KEYCASE-2'`}, project: "GAMMA", holds: true},
++	{name: "a link that goes", without: withoutTrigger("issue_external_links", "issue_external_links_item_claims_delete"), before: []string{openedFirst, linkedOther}, write: []string{`delete from issue_external_links where issue_key = 'KEYCASE-2'`}, project: "SEEDB", held: true},
++	{name: "an issue that is named before it is stored", without: withoutTrigger("issues", "issues_item_claims_insert"), before: []string{delivered, namesAnother}, write: []string{`insert into issues (key, project_key, number, title, rank, created_by) values ('KEYCASE-9', 'SEEDB', 9, 'named early', '00000000000000000009', '{"kind":"user","id":"carol"}')`}, project: "SEEDB", holds: true},
++	{name: "a cited issue that moves into the repository", without: withoutTrigger("issues", "issues_item_claims_update"), before: []string{delivered, linkedCited, citesAnother}, write: []string{`update issues set repo = 'acme/widgets' where key = 'KEYCASE-2'`}, project: "SEEDB", holds: true},
++	{name: "a cited issue whose project moves into the repository", without: withoutTrigger("projects", "projects_item_claims_update"), before: []string{delivered, linkedCited, citesAnother}, write: []string{`update projects set default_repo = 'acme/widgets' where key = 'SEEDB'`}, project: "SEEDB", holds: true},
++	{name: "a new item passes its keys on", without: withoutNewItems, write: []string{openedFirst}, project: "SEEDA", holds: true},
++	{name: "a changed item passes its keys on", without: withoutItemChanges, before: []string{openedFirst}, write: []string{linkedOther}, project: "SEEDB", holds: true},
++	{name: "a new commit of an item passes its keys on", without: withoutNewCommits, before: []string{openedFirst}, write: []string{formerEarly}, ofCommit: true, project: "SEEDA", holds: true},
++	{name: "a changed commit of an item passes its keys on", without: withoutHeadChanges, before: []string{openedEarly}, write: []string{linkedOther}, ofCommit: true, project: "SEEDB", holds: true},
++	{name: "the settled mark of an earlier build", before: []string{openedFirst}, write: []string{formerEarly}, ofCommit: true, project: "SEEDA", holds: true},
++}
++
++func TestEachWayIntoARowAboutAPullRequestIsTheOnlyOne(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	seedContentProjects(t, database)
++	seedMoveIssues(t, database)
++	holds := func(tx pgx.Tx, way itemWay) bool {
++		t.Helper()
++		row := `select 'row' as place, to_jsonb(t) as held from pull_request_reviews t where t.number = 1`
++		if way.ofCommit {
++			row = `select 'row' as place, to_jsonb(t) as held from ci_workflow_runs t where t.run_id = 7`
++		}
++		held := itemTargetsOf(t, tx, row)["row"]
++		if len(held) != 1 || held[0] == nil {
++			t.Fatalf("%s: the row targets %v, want one row with keys", way.name, held)
++		}
++		return slices.Contains(held[0], way.project)
++	}
++	for _, way := range itemWays {
++		for _, taken := range []bool{false, true} {
++			inRolledBack(t, database, func(tx pgx.Tx) {
++				asWriter(t, tx, false, 1, append([]string{wayRows}, way.before...)...)
++				ownerExec(t, tx, `select settle_pull_request_item_claim_marks('acme/widgets', 1)`)
++				if held := holds(tx, way); held != way.held {
++					t.Fatalf("%s: before the write the row holds %s: %t, want %t", way.name, way.project, held, way.held)
++				}
++				settles := true
++				if taken && way.without == "" {
++					settles = false
++				} else if taken {
++					ownerExec(t, tx, `set constraints all immediate`)
++					ownerExec(t, tx, way.without)
++				}
++				ownerExec(t, tx, `select set_config('dispatch.pull_request_item_writers', $1, true)`, map[bool]string{true: "[]", false: `["acme/widgets#1"]`}[way.without == ""])
++				for _, statement := range way.write {
++					ownerExec(t, tx, statement)
++				}
++				if settles {
++					ownerExec(t, tx, `select settle_pull_request_item_claim_marks('acme/widgets', 1)`)
++				}
++				if held := holds(tx, way); held != (way.holds != taken) {
++					t.Errorf("%s, with its one way in taken out: %t: the row holds %s: %t", way.name, taken, way.project, held)
++				}
++			})
++		}
++	}
++
++	var installed []string
++	if err := database.Pool.QueryRow(t.Context(), `select array_agg(format('alter table %s disable trigger %s', tgrelid::regclass, tgname)) from pg_trigger t join pg_proc p on p.oid = t.tgfoid
++		where not t.tgisinternal and p.prosrc ~ '(maintain|refresh_issue)_pull_request_item_claims'`).Scan(&installed); err != nil {
++		t.Fatal(err)
++	}
++	var covered []string
++	for _, way := range itemWays {
++		if strings.HasPrefix(way.without, "alter table ") {
++			covered = append(covered, way.without)
++		}
++	}
++	slices.Sort(installed)
++	slices.Sort(covered)
++	if !slices.Equal(covered, installed) {
++		t.Errorf("the ways take out %v, and the triggers that write an item are %v", covered, installed)
++	}
++}
++
++func TestTheCheckOfTheItemsFindsAWriteThatNoItemTook(t *testing.T) {
++	t.Parallel()
++	database := openTestStore(t)
++	seedContentProjects(t, database)
++	seedItemHead(t, database, 1, "first", "KEYCASE-1", "title_body")
++	apart := func(want ...string) {
++		t.Helper()
++		found, err := database.ItemsApartFromTheirSourcesForTest(t.Context())
++		if err != nil || !slices.Equal(found, want) {
++			t.Errorf("the check finds %q (%v), want %q", found, err, want)
++		}
++	}
++	missed := func(table, trigger, write string) {
++		t.Helper()
++		changeRow(t, database, withoutTrigger(table, trigger))
++		changeRow(t, database, write)
++		changeRow(t, database, "alter table "+table+" enable trigger "+trigger)
++	}
++	settleItems(t, database)
++	apart()
++	changeRow(t, database, linkedOther)
++	apart()
++	settleItems(t, database)
++	apart()
++	missed("pull_request_former_heads", "pull_request_former_heads_item_heads_insert", formerEarly)
++	commit := "the item of acme/widgets#1 holds no commit early, which pull_request_former_heads names"
++	apart(commit)
++	missed("issue_external_links", "issue_external_links_item_claims_delete", `delete from issue_external_links where issue_key = 'KEYCASE-2'`)
++	apart(commit, "the item of acme/widgets#1 holds the claims {KEYCASE-1,KEYCASE-2} f t t, and its sources give {KEYCASE-1} f t t")
++}
