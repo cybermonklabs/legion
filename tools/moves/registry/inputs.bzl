@@ -1,7 +1,8 @@
 """The registry test's inputs.
 
 registry_inputs holds the comparison, projected from the selected Git commits with pinned Git on
-Linux and keyed on CI's selection, not the checkout tree.
+Linux and keyed on CI's selection, not the checkout tree. Bazel also fetches it again when this file
+or the list of the head's packages that it loads changes.
 registry_head_bazel holds the sealed nested Bazel that a bazel_format map runs, made from the
 checkout's own pins, and the tree of the head's files that the bazel_format fixture runs it in.
 """
@@ -181,8 +182,8 @@ def _glob_placeholders(build):
                 placeholders.append(directory + "/" + ("placeholder" + last if last.startswith("*") else last).replace("*", ""))
     return placeholders
 
-def _bazelrc_files(workspace, text):
-    """The workspace files that an option value or an import of a .bazelrc names by its path."""
+def _bazelrc_files(text):
+    """The paths under the workspace that an option value or an import of a .bazelrc can name."""
     paths = []
     for line in text.splitlines():
         words = [word for word in line.split("#")[0].replace("\t", " ").split(" ") if word]
@@ -194,11 +195,11 @@ def _bazelrc_files(workspace, text):
             values = [word.partition("=")[2] for word in words[1:] if word.startswith("--")]
         for path in values:
             path = path.removeprefix("%workspace%/")
-            if path and not path.startswith(("/", "@", "-")) and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
+            if path and not path.startswith(("/", "@", "-")):
                 paths.append(path)
     return paths
 
-def _patch_build_files(text):
+def patch_build_files(text):
     """The BUILD.bazel of each package of this repository that a line the patch adds names by a label with @@// or @//."""
     paths = []
     for line in text.splitlines():
@@ -240,9 +241,9 @@ def _registry_head_tree(rctx, workspace, head):
                 if part.startswith('"'):
                     found.append(_label(name, part[1:].split('"', 1)[0]))
         elif name.endswith(".patch"):
-            found = _patch_build_files(text)
+            found = patch_build_files(text)
         elif name.endswith("bazelrc"):
-            found = _bazelrc_files(workspace, text)
+            found = _bazelrc_files(text)
         for path in found:
             if path and path not in tree and path not in queue and workspace.get_child(path).exists and not workspace.get_child(path).is_dir:
                 queue.append(path)
@@ -356,8 +357,8 @@ registry_gazelle_cache = rule(
         "tree": attr.label(mandatory = True, allow_single_file = True, doc = "@registry_head_bazel//:tree.tar."),
         "_fill": attr.label(default = "//tools/moves/internal/gazellefill", executable = True, cfg = "exec"),
     },
-    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, and a vendor directory of the zig_config repository, whose fetch compiles its Zig launcher (tools/moves/internal/gazellefill), " +
-          "so that registry_format_test's nested Bazel builds no Gazelle binary and compiles no Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
+    doc = "The disk cache of one build of //:gazelle by the sealed nested Bazel of @registry_head_bazel, on the tree of the head's files, and a vendor directory of the repositories whose fetch compiles a program, zig_config and bazel_gazelle_go_repository_tools (tools/moves/internal/gazellefill), " +
+          "so that registry_format_test's nested Bazel compiles neither the Gazelle binary, Gazelle's own tools nor the Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
 )
 
 def _registry_test_files_impl(ctx):

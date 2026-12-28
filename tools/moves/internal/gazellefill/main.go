@@ -1,6 +1,8 @@
 // Command gazellefill fills, for one tree's //:gazelle built by the sealed nested Bazel of its module
-// graph, a Bazel disk cache and a vendor directory of hermetic_cc_toolchain's zig_config, whose fetch
-// compiles its Zig launcher. It is the action of //tools/moves/registry:gazelle_cache.
+// graph, a Bazel disk cache and a vendor directory of the two repositories whose fetch compiles a
+// program: hermetic_cc_toolchain's zig_config, its Zig launcher, and Gazelle's
+// bazel_gazelle_go_repository_tools, its fetch_repo and gazelle. The vendor directory pins both, so a
+// Bazel given it uses them as they are. It is the action of //tools/moves/registry:gazelle_cache.
 //
 // Usage: gazellefill <tree.tar> <bazel> <repository-cache listing> <Go module tree> <disk cache> <vendor>
 package main
@@ -16,6 +18,11 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
 )
+
+var compiled = []string{
+	"@@hermetic_cc_toolchain++toolchains+zig_config",
+	"@@gazelle++non_module_deps+bazel_gazelle_go_repository_tools",
+}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -50,9 +57,15 @@ func run(args []string) (err error) {
 		return err
 	}
 	base := filepath.Join(work, "output-base")
+	vendoring := []string{"vendor", "--vendor_dir=" + vendor}
+	var pins strings.Builder
+	for _, repository := range compiled {
+		vendoring = append(vendoring, "--repo="+repository)
+		fmt.Fprintf(&pins, "pin(%q)\n", repository)
+	}
 	for _, command := range [][]string{
 		{"build", "--disk_cache=" + disk, "//:gazelle"},
-		{"vendor", "--vendor_dir=" + vendor, "--repo=@@hermetic_cc_toolchain++toolchains+zig_config"},
+		vendoring,
 		{"clean", "--expunge"},
 	} {
 		cmd := exec.Command(bazel, append([]string{"--output_base=" + base}, command...)...)
@@ -64,6 +77,9 @@ func run(args []string) (err error) {
 		}
 	}
 	if err := os.Remove(filepath.Join(vendor, "bazel-external")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(vendor, "VENDOR.bazel"), []byte(pins.String()), 0o644); err != nil {
 		return err
 	}
 	return relink(vendor)

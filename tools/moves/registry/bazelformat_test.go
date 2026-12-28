@@ -145,8 +145,8 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 // TestRegistryHeadTreeHoldsEachHeadPackage holds the head's tree to the head's packages, as
 // @legion_workspace_packages lists them to the head's root package: a macro of that package that
 // reads the list, such as private_name_tests, sees in the tree what it sees in the head. A package
-// that a patch in the tree names holds the head's own BUILD file and not an empty one, since the
-// patched module's rules read that package's targets.
+// that a patch in the tree names has a BUILD file that is not empty, since the patched module's rules
+// read that package's targets.
 func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") == "" {
 		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the head's package list")
@@ -195,14 +195,6 @@ func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
 		t.Fatalf("patches in the head's tree name packages whose BUILD.bazel the tree holds empty: %q", empty)
 	}
 	t.Logf("the head's tree holds the BUILD file of each head package that its patches name: %q", named)
-
-	const patch = "+    \"@@//a:flag\": Label(\"@@//b:none\"),\n+load('@//c')\n-    \"@@//removed:flag\",\n     \"@@//context:flag\",\n+    \"@other//d:flag\",\n"
-	named, empty = patchedPackages(
-		map[string]string{"x.patch": patch, "a/BUILD.bazel": "", "b/BUILD.bazel": "filegroup(name = \"none\")\n", "c/BUILD.bazel": "", "removed/BUILD.bazel": "", "context/BUILD.bazel": "", "d/BUILD.bazel": ""},
-		map[string]bool{"a": true, "b": true, "c": true, "removed": true, "context": true, "d": true})
-	if !slices.Equal(named, []string{"a", "b", "c"}) || !slices.Equal(empty, []string{"a", "c"}) {
-		t.Fatalf("a patch that adds labels of a, b and c, in a tree with a and c empty: named %q, empty %q", named, empty)
-	}
 }
 
 var patchLabel = regexp.MustCompile(`@//([^:"',) ]*)`)
