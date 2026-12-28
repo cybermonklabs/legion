@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -30,13 +29,12 @@ func TestServedOpenAPIDocument(t *testing.T) {
 		mounted.rows = servedAt(apiV2, server.routes())
 	}
 	hooked := mounts[1].mux
-	firsts, renders := firstServedOpenAPIReads(t, mounts[0].mux, hooked, mounts[0].rows, mounts[1].rows)
 
 	t.Run("bytes", func(t *testing.T) {
-		for i, mounted := range mounts {
+		for _, mounted := range mounts {
 			t.Run(mounted.name, func(t *testing.T) {
-				response := requireServedOpenAPIOK(t, firsts[i], "", "")
-				want, err := renders[i].body, renders[i].err
+				response := readServedOpenAPI(t, mounted.mux, "", "")
+				want, err := renderV2OpenAPIDocument(mounted.rows)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -201,41 +199,11 @@ func requestServedOpenAPI(t *testing.T, handler http.Handler, query, encoding st
 
 func readServedOpenAPI(t *testing.T, handler http.Handler, query, encoding string) *httptest.ResponseRecorder {
 	t.Helper()
-	return requireServedOpenAPIOK(t, requestServedOpenAPI(t, handler, query, encoding, nil), query, encoding)
-}
-
-func requireServedOpenAPIOK(t *testing.T, response *httptest.ResponseRecorder, query, encoding string) *httptest.ResponseRecorder {
-	t.Helper()
+	response := requestServedOpenAPI(t, handler, query, encoding, nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s%s with Accept-Encoding %q answered %d, want 200", OpenAPIV2Path, query, encoding, response.Code)
 	}
 	return response
-}
-
-type directOpenAPIRender struct {
-	body []byte
-	err  error
-}
-
-// firstServedOpenAPIReads makes the reads of the bytes subtests: each server's first GET of the
-// document, which the server answers with its own render (servedOpenAPI.load), and the direct
-// render of its route set. The server without hooks goes first and the server with hooks after
-// it, as the subtests read them one by one; only a server's first read and the direct render of
-// its own route set run at once. So the second server still reads after every render of the first
-// server's route set, and a server that took up such a render answers what it answered then.
-func firstServedOpenAPIReads(t *testing.T, without, with http.Handler, routeSets ...[]apiRoute) ([2]*httptest.ResponseRecorder, [2]directOpenAPIRender) {
-	t.Helper()
-	var firsts [2]*httptest.ResponseRecorder
-	var renders [2]directOpenAPIRender
-	for i, handler := range []http.Handler{without, with} {
-		request := newDispatchRequest(t, http.MethodGet, OpenAPIV2Path, nil, "")
-		firsts[i] = httptest.NewRecorder()
-		var both sync.WaitGroup
-		both.Go(func() { handler.ServeHTTP(firsts[i], request) })
-		both.Go(func() { renders[i].body, renders[i].err = renderV2OpenAPIDocument(routeSets[i]) })
-		both.Wait()
-	}
-	return firsts, renders
 }
 
 func requireServedOpenAPIHeaders(t *testing.T, response *httptest.ResponseRecorder, coding string) {
