@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,7 +47,7 @@ func backfillBlockRefs(ctx context.Context, database *store.Store) (KindBackfill
 			writable = append(writable, row)
 		}
 		if len(writable) > 0 {
-			written, err := writeBlockRefBatch(ctx, database, writable)
+			written, err := retryBlockRefBatch(ctx, database, writable)
 			if err != nil {
 				return done, err
 			}
@@ -106,6 +109,30 @@ func blockNodeStands(alias string) string {
 	return `coalesce((select true from graph_nodes block
 		where block.kind = '` + refs.BlockNodeKind + `' and block.id = ` + alias + `.from_node
 			and block.state <> '` + graphstore.StateGone + `' limit 1), false)`
+}
+
+const blockRefBatchTries = 5
+
+var blockRefBatchBackoff = retry.Backoff{Base: 100 * time.Millisecond, Cap: time.Second}
+
+// retryBlockRefBatch tries a batch that deadlocked again. A session that is placed in a project, and a conversation's file
+// with a new version, gives its new keys to the references that name it in no order, so no order in which a batch takes
+// them excludes a deadlock between the two.
+func retryBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
+	for try := 1; ; try++ {
+		written, err := writeBlockRefBatch(ctx, database, batch)
+		if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			return written, err
+		}
+		if try == blockRefBatchTries {
+			first := batch[0]
+			return 0, fmt.Errorf("the batch from reference %q of block %s to %s %s on deadlocked %d times; every batch before it is written, and another run goes on from it: %w",
+				first.kind, first.address, first.toKind, first.toID, try, err)
+		}
+		if err := clock.Real().Sleep(ctx, blockRefBatchBackoff.Ceiling(try)); err != nil {
+			return 0, fmt.Errorf("wait before a deadlocked block reference batch is tried again: %w", err)
+		}
+	}
 }
 
 func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {

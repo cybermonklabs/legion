@@ -39,9 +39,11 @@ func MessagePartiesSQL(idExpr string) string {
 		where clause_message_parties.id = (` + idExpr + `)::uuid)::text[]`
 }
 
+// MessageClause passes a message on an issue by the issue's project, and any other by the project that its row stores.
+// A row that stores none is its parties'.
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
-		else `+PartyClause(MessagePartiesSQL(alias+`.id`), viewerParam)+` end)`)
+		else `+OwnedRowClause(alias+`.project_key`, MessagePartiesSQL(alias+`.id`), viewerParam)+` end)`)
 }
 
 // ResultClause passes a check result, the check_results row resultExpr names, when the viewer sees

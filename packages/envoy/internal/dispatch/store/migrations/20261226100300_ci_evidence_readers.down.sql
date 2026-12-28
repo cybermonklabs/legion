@@ -1,4 +1,4 @@
-create or replace view public.merge_window_current_file_lists with (security_invoker = true) as
+create or replace view public.merge_window_current_file_lists with (security_invoker = on) as
     select f.repo, f.number, f.head_sha, f.base_ref, f.files, f.unread
     from public.pull_request_window_files f
     left join public.merge_window_base_force_pushes p on p.repo = f.repo and p.base_ref = f.base_ref

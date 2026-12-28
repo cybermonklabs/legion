@@ -1,5 +1,7 @@
 set local lock_timeout = '500ms';
-create or replace function public.user_agent_thread_dismissed_clear() returns trigger language plpgsql
+do $restore$
+begin
+  execute $function$create or replace function public.user_agent_thread_dismissed_clear() returns trigger language plpgsql
   security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_root uuid := new.id;
@@ -20,4 +22,5 @@ begin
   delete from user_agent_thread_dismissed where message_id = v_root;
   return null;
 end;
-$$;
+$$$function$;
+end $restore$;

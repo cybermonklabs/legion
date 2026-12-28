@@ -218,9 +218,9 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 					now(), now()`+revisionValue+`, $2::text`+reachValue+`)`, id, block.block, blockID, address, block.removed); err != nil {
 				return fmt.Errorf("seed the block of %s with %s: %w", kind, block.name, err)
 			}
-			if _, err := tx.Exec(ctx, `insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, project_key, parties, target_project_key,
+			if _, err := tx.Exec(ctx, `insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, project_key, target_project_keys,
 					target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
-				values ($1::uuid, $2::text, $3::text, 'issue', $4::text, 'mentions', 'BSEEN', '{}', 'BSEEN', false, '{}', '{}', false, '{}')`,
+				values ($1::uuid, $2::text, $3::text, 'issue', $4::text, 'mentions', 'BSEEN', '{BSEEN}', false, '{}', '{}', false, '{}')`,
 				id, blockID, address, block.name); err != nil {
 				return fmt.Errorf("seed the link of %s with %s: %w", kind, block.name, err)
 			}

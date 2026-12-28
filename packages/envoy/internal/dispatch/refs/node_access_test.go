@@ -151,10 +151,6 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('interaction', '` + accessReservedInteraction + `', 'interaction', 'author', 'live', now(), ` + alice + `, 0, null, null),
 			('message', '` + accessDirectMessage + `', 'message', 'project', 'live', now(), ` + alice + `, 0, null,
 				array['person:alice', 'session:` + accessPrivateSession + `'])`},
-		{"place the sessions in their projects", `insert into session_projects (session_id, project_key) values
-			('` + accessPrivateSession + `', 'PRIV'), ('` + accessPublicSession + `', 'PUB')`},
-		{"tie the session of PRIV to alice", `insert into session_owners (session_id, login) values ('` + accessPrivateSession + `', 'alice')`},
-		{"mark the session pairs filled", `insert into session_projects_filled default values`},
 	})
 }
 
@@ -173,18 +169,20 @@ func nodeAccessCases() []nodeAccessCase {
 		{kind: "issue", hidden: []string{"PRIV-1"}, readable: []string{accessIssue}},
 		{kind: "artifact", byRefKey: true, hidden: []string{"PRIV-1/secret", "agent/" + accessPrivateSession + "/notes"}, readable: []string{"PUB-1/open"}},
 		{kind: "artifact", hidden: []string{accessPrivateDocument, accessConversationFile}, readable: []string{accessPublicDocument}},
+		{kind: "artifact", underPolicies: true, hidden: []string{accessPrivateDocument, accessConversationFile}, readable: []string{accessPublicDocument}},
 		{kind: "block", hidden: []string{"PRIV-1/secret#b1"}, readable: []string{"PUB-1/open#b1"}},
 		{kind: "ask", hidden: []string{accessPrivateAsk}, readable: []string{accessPublicAsk}},
 		{kind: "ask_block", hidden: []string{itemBlock("ask", accessPrivateAsk)}, readable: []string{itemBlock("ask", accessPublicAsk)}},
 		{kind: "comment", hidden: []string{accessPrivateComment}, readable: []string{accessPublicComment}},
 		{kind: "comment_block", hidden: []string{itemBlock("comment", accessPrivateComment)}, readable: []string{itemBlock("comment", accessPublicComment)}},
-		{kind: "message", hidden: []string{accessPrivateMessage}, readable: []string{accessPublicMessage}},
+		{kind: "message", hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
 		{kind: "message", underPolicies: true, hidden: []string{accessPrivateMessage, accessDirectMessage}, readable: []string{accessPublicMessage}},
 		{kind: "message_block", hidden: []string{itemBlock("message", accessPrivateMessage)}, readable: []string{itemBlock("message", accessPublicMessage)}},
 		{kind: "component", hidden: []string{"PRIV/vault"}, readable: []string{"PUB/gate"}},
 		{kind: ResultNodeKind, hidden: []string{accessResultOnPrivate, accessResultOfPrivate}, readable: []string{accessPublicResult}},
 		{kind: graphstore.KindPerson, hidden: []string{"carol"}, readable: []string{"dave"}, outsider: restrictedOutsider, insider: restrictedInsider},
 		{kind: graphstore.KindSession, hidden: []string{accessPrivateSession}, readable: []string{accessPublicSession}},
+		{kind: graphstore.KindSession, underPolicies: true, hidden: []string{accessPrivateSession}, readable: []string{accessPublicSession}},
 		{kind: graphstore.KindRole, hidden: []string{accessPrivateRole}, readable: []string{accessPublicRole}},
 		{kind: graphstore.KindPage, hidden: []string{graphstore.RolePageID(accessPrivateRole)}, readable: []string{graphstore.RolePageID(accessPublicRole)}},
 		{kind: graphstore.KindLensKind, readable: []string{"best-practice", "botec"}},
