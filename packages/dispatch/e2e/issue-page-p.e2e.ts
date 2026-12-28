@@ -2654,12 +2654,22 @@ test("Approve by Enter on the header's chip leaves the focus on the approved chi
       `while the review was written the focus was on ${written.what}, not on Approve`
     ).toBeFocused();
 
+    const gone = Promise.withResolvers<void>();
+    let heldAsks = 0;
+    await page.route(/\/issues\/[^/]+\/asks\?.*state=open/, async (route) => {
+      heldAsks += 1;
+      await gone.promise;
+      await route.continue().catch(() => {});
+    });
     review.release();
     await expect
       .poll(async () => (await getArtifact(seeded.specArtifactId)).approval?.state, {
         message: "Approve by Enter recorded no approval",
       })
       .toBe("approved");
+    await expect(approve).toHaveCount(0);
+    console.log(`HELD ${heldAsks} asks reads; ${await reviewActions(header).count()} actions still drawn`);
+    gone.resolve();
     await expect(reviewActions(header), "the header still draws an action").toHaveCount(0);
     await framesDrawn(page, 2);
     const focus = await focusNow(page);
