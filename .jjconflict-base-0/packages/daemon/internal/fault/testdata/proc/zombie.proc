@@ -1,0 +1,6 @@
+# Captured on 4.19.0-gvisor. waitid(WEXITED | WNOWAIT) left the child unreaped.
+# cat /proc/9366/stat; readlink -v /proc/9366/exe; ls /proc/9366/fd
+9366 (fault-zombie) Z 9365 9365 9365 0 0 0 0 0 0 0 0 0 0 0 20 0 1 0 7911614 0 0 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+# exe:
+readlink: /proc/9366/exe: Permission denied
+# fd:
