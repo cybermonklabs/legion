@@ -99,6 +99,18 @@ The three share one module, which pins their dependency versions, and one image;
   A proven worker session may submit its bound report while its daemon is unavailable.
   Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
 
+- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
+  It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
+  The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
+  NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
+  The client therefore probes the prefix on each new connection before a request goes out, and fails each request while the server refuses the probe.
+  It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
+  It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
+  It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  A request that meets a reconnect can still go out before the new connection's probe, and then reads as one that the service can have taken.
+  Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
+  NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
@@ -270,6 +282,10 @@ The three share one module, which pins their dependency versions, and one image;
   Armed callers can also end their own wait for another trade or token invalidation; one caller's cancellation never ends the trade another caller owns.
   An inactive-token refusal still invalidates the matching cached token when that wait is canceled, without clearing a replacement.
 
+- No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
+  A first start with the sequence ahead of its clock is outside this limit.
+  Each starting process raises the sequence to the database clock in milliseconds when it stands more than sixty seconds behind.
+
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.
 
@@ -290,6 +306,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.
+
+- The two readers of the kept lanes, `NextKeptMessage` and `NewestKeptPosition`, answer by the rule of the notification stream's end readers: not found or zero only where the leader lists no such message, and `bus.ErrUnreadableSubject` for a listed one that cannot be read twice.
+  `NextKeptMessage` steps from one kept message of any role to the next, because a search by one role's subject holds the stream's publishes back for as long as the gap between two of its messages.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and the listener's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   A follow that covers another session's form keeps every other event it covers, and the relay withholds the copy, judged by the stored subject.
@@ -390,6 +409,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
+
+- `internal/rolemailruns` plays the shared fault runs for role mail (`packages/contracts/fixtures/envoy-native/role-mail-runs.json`) on any client that implements its `Client`, against a model of the role service and of the host, on a virtual clock.
+  Its own tests play them on a sample client.
+  They also give the sample one defect at a time, and the judge has to find each by the check that is for it, so a judge that sees nothing fails too.
+  Two more right clients, the sample at a quicker and at a slower speed, play a part of the list each, so a judge that asks for the sample's own timing fails too.
+  The ordinary tests play the calls that the file names, and the test argument `-every` plays each fault at every call that goes out.
 
 - `publish` stores the daemon's state lane and agent-input family in the notification stream, over the daemon's own connection and grant.
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
