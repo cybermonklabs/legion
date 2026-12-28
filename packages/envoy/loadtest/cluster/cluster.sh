@@ -30,16 +30,20 @@
 #       -person flag (below), a loadgen that does not build or whose oidc-mint -h lists no
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
-#       --pg-volume that is not a whole number of Gi
-#       or is above the 6939Gi the namespace's quota (requests.storage 7032Gi) leaves beside
-#       the hub's three claims (31Gi each, or tenfold's sized from its run), a claim of
-#       --source-size-gib and --claim-multiple above it too (tenfold's default, 6426Gi, fits
-#       beside the default hub claims),
+#       --pg-volume that is not a whole number of Gi,
 #       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
 #       name, a --dispatch-cpu that is not whole cores from 1 to 99 or millicores, a --dispatch-memory
 #       or --runner-memory that is not a whole number of Gi from 1 to 96, a --runner-cpu that is
 #       not a whole number from 1 to 99, and a session id
 #       that is no Kubernetes label value (The session label, below).
+#       Last before it takes the lock, it reads the namespace's claims and ResourceQuotas: the
+#       run's claims not in the namespace yet (data-postgres-0, the Postgres claim; the hub's
+#       nats-js-nats-0 to -2; tenfold's restore Job's stage claim), whose sum is above the room
+#       (hard less used) of a quota that sets requests.storage or
+#       <storage class>.storageclass.storage.k8s.io/requests.storage, are refused, naming each
+#       claim, its size and that quota's hard, used and free; a claim already in the namespace is
+#       in used and not counted again. With no such quota up says so and goes on; a namespace
+#       whose claims or ResourceQuotas it cannot list is refused.
 #       Refuses with exit 2 while the lock ConfigMap
 #       dispatch-loadtest-lock exists. Then takes the lock, mints the copy's own token issuer
 #       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres at
@@ -363,9 +367,9 @@
 #       loadgen restore -stage /stage copies each part there in 24 byte ranges at once, refusing
 #       parts above its free space, then checks each part's size and SHA-256 and loads from it.
 #       The claim goes with the Job, which restore deletes, its stage claim by its labels too,
-#       when the restore fails as well. N that is not a whole number, or is above what the
-#       namespace's quota leaves beside the Postgres and hub claims, is refused before anything is
-#       created. state.json's restore.stages and each step's copy-meta.json (restore_stages) give
+#       when the restore fails as well. N that is not a whole number, or above the room the
+#       namespace's ResourceQuotas leave (read as up reads them, above), is refused before anything
+#       is created. state.json's restore.stages and each step's copy-meta.json (restore_stages) give
 #       stage-copy, checksum and load, each with its start, end and bytes, which the log names.
 #   cluster.sh copy --namespace NS --private-projects KEYS|none
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
@@ -855,7 +859,9 @@
 #       without it schedule-check, which leaves a --mix-hour peak to the check on the new copy's
 #       record. Each hub claim holds this run's writes, sized from
 #       --phase-duration, --duration and the two multiples before up makes it (The hub's data
-#       volumes, below). On the pod, the claim defaults to the copy of
+#       volumes, below); up holds the hub's claims, the Postgres claim and the restore Job's stage
+#       claim (--dump-stage-gib) together to the namespace's ResourceQuotas (up, above). On the pod,
+#       the claim defaults to the copy of
 #       production's 642.6 GiB at multiple 7 with 30% free (--source-size-gib 642.6
 #       --claim-multiple 7, about 6426Gi; --pg-volume or either flag overrides it), and the
 #       --baseline-* counts default to the read of production's (documents 130089, comments
@@ -1185,7 +1191,7 @@
 # before anything starts, a run whose inputs need more than the copy's claims, naming T, the
 # window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
 # waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
-# sum of claims, since a namespace quota below them (which the runner cannot read) refuses them and
+# sum of claims, since a quota that other claims took after up read it refuses them and
 # the hub's rollout would wait its 15 minutes. JetStream's max_file_store (1510Gi, production's rule
 # applied to the topology's streams) is above the claim, so a pod's disk can fill before any
 # stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
@@ -1453,6 +1459,7 @@
 #   pods/log: get
 #   jobs.batch: create, get, list, delete
 #   persistentvolumeclaims: get, list, delete
+#   resourcequotas: list
 #   replicasets.apps: get, list
 #   endpointslices.discovery.k8s.io: list
 # down names these kinds one by one (never `kubectl get all`, which requires listing kinds such as
@@ -1574,8 +1581,6 @@ HUB_CLAIM_WAIT_SECONDS=120
 HUB_CLAIM_POLL_SECONDS=10
 PG_DATA_MOUNT=/var/lib/postgresql/copy
 PG_VOLUME_DEFAULT=100Gi
-PG_QUOTA_STORAGE_GI=7032
-PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - ${#HUB_PODS[@]} * HUB_CLAIM_DEFAULT_GI))
 PG_CPU_DEFAULT=32
 PG_MEMORY_DEFAULT=208Gi
 PG_COMPUTE_CLASS_DEFAULT=dispatch-scratch-db
@@ -3068,10 +3073,10 @@ pg_disk_low() {
 pg_disk_gib() { awk -v b="$1" 'BEGIN { printf "%.1f GiB", b / 1073741824 }'; }
 
 pg_disk_detail() {
-  printf '%s is %s, %s used, %s free (%s%% of it), under the %s%% (%s) a step needs; up --pg-volume SIZE gives a bigger volume (default %s, at most %sGi)' \
+  printf '%s is %s, %s used, %s free (%s%% of it), under the %s%% (%s) a step needs; up --pg-volume SIZE gives a bigger volume (default %s), within the storage quota of the namespace' \
     "$PG_DATA_MOUNT" "$(pg_disk_gib "$PG_DISK_SIZE")" "$(pg_disk_gib "$PG_DISK_USED")" "$(pg_disk_gib "$PG_DISK_FREE")" \
     "$((PG_DISK_FREE * 100 / PG_DISK_SIZE))" "$PG_DISK_MIN_FREE_PCT" "$(pg_disk_gib $((PG_DISK_SIZE * PG_DISK_MIN_FREE_PCT / 100)))" \
-    "$PG_VOLUME_DEFAULT" "$PG_VOLUME_MAX_GI"
+    "$PG_VOLUME_DEFAULT"
 }
 
 pg_disk_write() {
@@ -3284,7 +3289,7 @@ hub_claims_wait() {
   done
   local hub_gi=$((${#HUB_PODS[@]} * HUB_CLAIM_GI)) pg_words=""
   ((pg_gi == 0)) || pg_words="the Postgres claim of ${pg_gi}Gi and "
-  die "up: the hub's claims $missing (${HUB_CLAIM_GI}Gi each) did not exist within $HUB_CLAIM_WAIT_SECONDS s of its apply; the run's claims sum to $((pg_gi + hub_gi))Gi (${pg_words}the hub's ${#HUB_PODS[@]} × ${HUB_CLAIM_GI}Gi), and a namespace quota below them (requests.storage, which the runner cannot read) is the usual cause${HUB_CLAIM_WHY}"
+  die "up: the hub's claims $missing (${HUB_CLAIM_GI}Gi each) did not exist within $HUB_CLAIM_WAIT_SECONDS s of its apply; the run's claims sum to $((pg_gi + hub_gi))Gi (${pg_words}the hub's ${#HUB_PODS[@]} × ${HUB_CLAIM_GI}Gi), and a namespace quota (requests.storage) that other claims have taken since up read it is the likely cause${HUB_CLAIM_WHY}"
 }
 
 nats_box() {
@@ -6437,10 +6442,6 @@ up_run() {
   done
   [ -n "$sc" ] || die "up: --storage-class is required (for GKE: premium-rwo)"
   valid storage_class "$sc" || die "up: --storage-class '$sc' is not a storage class name"
-  local hub_claims=$((${#HUB_PODS[@]} * HUB_CLAIM_GI))
-  PG_VOLUME_MAX_GI=$((PG_QUOTA_STORAGE_GI - hub_claims))
-  ((PG_VOLUME_MAX_GI > 0)) ||
-    die "up: the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi, ${hub_claims}Gi, leave nothing of the namespace's quota (requests.storage ${PG_QUOTA_STORAGE_GI}Gi)${HUB_CLAIM_WHY}"
   UP_CLAIM_MULTIPLE=""
   if [ -n "${OPT[source-size-gib]:-}${OPT[claim-multiple]:-}" ]; then
     [ -z "${OPT[pg-volume]:-}" ] || die "up: --pg-volume and --source-size-gib/--claim-multiple both size the Postgres claim; give one or the other"
@@ -6451,15 +6452,14 @@ up_run() {
     UP_CLAIM_MULTIPLE=${OPT[claim-multiple]}
     pg_volume=$(awk -v s="${OPT[source-size-gib]}" -v m="$UP_CLAIM_MULTIPLE" -v f="$PG_CLAIM_FILL" \
       'BEGIN { v = s * m / f; c = int(v); if (c < v) c++; printf "%dGi", c }')
-    ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
-      die "up: the claim for a ${OPT[source-size-gib]} GiB source at multiple $UP_CLAIM_MULTIPLE with 30% free is $pg_volume, more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi take ${hub_claims}Gi)${HUB_CLAIM_WHY}"
+  else
+    valid volume "$pg_volume" ||
+      die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
   fi
-  [ -z "${OPT[from-snapshot]:-}" ] || pg_volume=$(snapshot_volume "${OPT[from-snapshot]}") || exit 1
-  valid volume "$pg_volume" ||
-    die "up: --pg-volume '$pg_volume' is not a whole number of Gi (for example $PG_VOLUME_DEFAULT)"
-  ((${pg_volume%Gi} <= PG_VOLUME_MAX_GI)) ||
-    die "up: --pg-volume $pg_volume is more than the ${PG_VOLUME_MAX_GI}Gi the namespace's quota leaves for the Postgres claim (requests.storage ${PG_QUOTA_STORAGE_GI}Gi, of which the hub's ${#HUB_PODS[@]} claims of ${HUB_CLAIM_GI}Gi take ${hub_claims}Gi)${HUB_CLAIM_WHY}"
-  [ -z "${OPT[dump-stage-gib]:-}" ] || dump_stage_room "$CMD" "${OPT[dump-stage-gib]}" "$pg_volume" "$HUB_CLAIM_GI"
+  if [ -n "${OPT[from-snapshot]:-}" ]; then
+    pg_volume=$(snapshot_volume "${OPT[from-snapshot]}") || exit 1
+    valid volume "$pg_volume" || die "up: the size '$pg_volume' of VolumeSnapshot ${OPT[from-snapshot]} is not a whole number of Gi"
+  fi
   valid cpu "$pg_cpu" || die "up: --pg-cpu '$pg_cpu' is not a whole number of CPUs from 1 to 99 (default $PG_CPU_DEFAULT): the Postgres pod's tier"
   valid memory "$pg_memory" || die "up: --pg-memory '$pg_memory' is not a whole number of Gi (default $PG_MEMORY_DEFAULT): the Postgres pod's tier"
   [ -z "$pg_class" ] || valid label_value "$pg_class" ||
@@ -6597,6 +6597,12 @@ up_run() {
     [ "$(jq '.seed == null' "$CHECKER_TMP/replay-default.json")" = true ] || [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
       die "all: LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   fi
+
+  local claims=() hub_pod
+  [ "$DATABASE" = cloudsql ] || claims+=("data-postgres-0 ${pg_volume%Gi}")
+  for hub_pod in "${HUB_PODS[@]}"; do claims+=("nats-js-$hub_pod $HUB_CLAIM_GI"); done
+  [ -z "${OPT[dump-stage-gib]:-}" ] || claims+=("the restore Job's stage ${OPT[dump-stage-gib]}")
+  claims_fit up "$sc" "$HUB_CLAIM_WHY" "${claims[@]}"
 
   set_run "lt-$(date -u +%Y%m%dt%H%M%S)-$(random_hex 2)"
   kube_lock_take
@@ -7151,11 +7157,42 @@ dump_stage_check() {
   valid dump_stage_gib "$stage" || die "$cmd: --dump-stage-gib '$stage' is not a whole number of GiB from 1 to 99999"
 }
 
-dump_stage_room() {
-  local cmd=$1 stage=$2 pg=${3%Gi} hub=$4 room
-  room=$((PG_QUOTA_STORAGE_GI - pg - ${#HUB_PODS[@]} * hub))
-  ((stage <= room)) ||
-    die "$cmd: --dump-stage-gib $stage is more than the ${room}Gi the namespace's quota (requests.storage ${PG_QUOTA_STORAGE_GI}Gi) leaves beside the Postgres claim (${pg}Gi) and the hub's ${#HUB_PODS[@]} claims of ${hub}Gi; nothing was created"
+claims_fit() {
+  local cmd=$1 sc=$2 why=$3 have quotas text lines=() entry claims="" known="" sum=0
+  shift 3
+  have=$(kube_read get pvc -o name) ||
+    die "$cmd: kubectl could not list the claims of $NS, so which of the run's claims are there already is unknown; nothing was created"
+  for entry; do
+    if grep -qxF "persistentvolumeclaim/${entry% *}" <<<"$have"; then
+      known+="${known:+, }${entry% *}"
+    else
+      claims+="${claims:+, }${entry}Gi"
+      sum=$((sum + ${entry##* }))
+    fi
+  done
+  claims="the run's claims ($claims: ${sum}Gi${known:+; already in $NS and so in used: $known})"
+  quotas=$(kube_read get resourcequota -o json) ||
+    die "$cmd: kubectl could not list the ResourceQuotas of $NS (resourcequotas: list), so $claims are unchecked against its storage quota; nothing was created"
+  # shellcheck disable=SC2016 # $sc, $need and the rest are jq's variables
+  text=$(jq -r --arg sc "$sc" --argjson need $((sum * 1073741824)) '
+    def bytes: (capture("^(?<n>[0-9]+(\\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$") // error("\(.) is no Kubernetes quantity"))
+      | (.n | tonumber) * {"": 1, k: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15, E: 1e18, Ki: 1024, Mi: 1048576, Gi: 1073741824,
+        Ti: 1099511627776, Pi: 1125899906842624, Ei: 1152921504606846976}[.u // ""];
+    def gi: . / 1073741824 * 10 | floor | . / 10 | tostring | sub("\\.0$"; "") + "Gi";
+    [.items[] | .metadata.name as $q | .status as $s | ($s.hard // {} | keys[])
+      | select(. == "requests.storage" or . == $sc + ".storageclass.storage.k8s.io/requests.storage") as $k
+      | ($s.hard[$k] | bytes) as $h | ($s.used[$k] // "0" | bytes) as $u
+      | {short: ($h - $u < $need), words: "quota \($q)\u0027s \($k): \($h | gi) hard, \($u | gi) used, \($h - $u | gi) free"}]
+    | (map(.words) | join("; ")), (map(select(.short) | .words) | join("; "))' <<<"$quotas") ||
+    die "$cmd: a ResourceQuota of $NS holds a storage amount that is no Kubernetes quantity (above); nothing was created"
+  mapfile -t lines <<<"$text"
+  if [ -z "${lines[0]}" ]; then
+    note "$cmd: no ResourceQuota of $NS sets requests.storage or $sc.storageclass.storage.k8s.io/requests.storage, so $claims meet no storage limit"
+  elif [ -n "${lines[1]:-}" ]; then
+    die "$cmd: $claims do not fit ${lines[1]}; nothing was created$why"
+  else
+    note "$cmd: $claims fit ${lines[0]}"
+  fi
 }
 
 cmd_restore() {
@@ -7181,7 +7218,7 @@ cmd_restore() {
   require_own_issuer
   [ "$(state '.database // "incluster"')" = incluster ] ||
     die "restore: run $RUN's database is outside the pod (--database cloudsql); restore loads the copy's Postgres pod only"
-  dump_stage_room restore "$stage" "$(state .postgres.volume)" "$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI")"
+  claims_fit restore "$(state .storage_class)" "" "the restore Job's stage $stage"
   restore_load "$bucket" "$prefix" "$sa" "$jobs" "$stage" "${OPT[dump-claim]:-}"
   restore_finish
 }

@@ -589,6 +589,19 @@ case $verb in
           jq -j '.data.run // ""' "$FAKE_DIR/lock.json"
         fi
         ;;
+      # claims_fit's reads: the namespace's ResourceQuotas, FAKE_QUOTA_JSON's file or none, refused
+      # where FAKE_QUOTA_FORBIDDEN is set as a Role without their rule refuses them, and its claims,
+      # one for each name FAKE_PVCS holds.
+      *" get resourcequota -o json")
+        if [ -n "${FAKE_QUOTA_FORBIDDEN:-}" ]; then
+          echo "Error from server (Forbidden): resourcequotas is forbidden: User \"system:serviceaccount:$FAKE_NS:dispatch-scratch-runner\" cannot list resource \"resourcequotas\" in API group \"\" in the namespace \"$FAKE_NS\"" >&2
+          exit 1
+        fi
+        if [ -n "${FAKE_QUOTA_JSON:-}" ]; then print_json_file "$FAKE_QUOTA_JSON"; else echo '{"apiVersion": "v1", "items": [], "kind": "List"}'; fi
+        ;;
+      *" get pvc -o name")
+        for p in ${FAKE_PVCS:-}; do echo "persistentvolumeclaim/$p"; done
+        ;;
       *jsonpath*)
         # Before "-o json", since "-o jsonpath" holds "-o json" as a substring.
         # get pod -l job-name=runner -o jsonpath: the runner Job's pod name(s), from the file
@@ -2448,7 +2461,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_MIGRATE_LOG FAKE_NO_FINAL_METRICS_IMAGE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
-  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
+  FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_PVCS FAKE_QUOTA_JSON FAKE_QUOTA_FORBIDDEN FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
@@ -3839,30 +3852,6 @@ pass "the sampler stops once no heartbeat of its run is alive, with the kubectl 
 )
 pass "stop_daemon stops the daemon that its one read of the pidfile names, writes nothing and exits 0 when the daemon's pidfile goes right after that read"
 
-reset_fake
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6940Gi
-{ ((RC != 0)) && grep -q -- '--pg-volume 6940Gi is more than the 6939Gi the namespace.s quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub.s 3 claims of 31Gi take 93Gi)' "$tmp/out"; } ||
-  fail "up accepted --pg-volume 6940Gi, a Gi past what the quota leaves beside the hub's claims: $(cat "$tmp/out")"
-no_create || fail "up created something before refusing --pg-volume 6940Gi"
-(
-  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
-  source "$cluster"
-  tenfold_claim=$(awk -v s="$SOURCE_SIZE_GIB_DEFAULT" -v m="$TENFOLD_CLAIM_MULTIPLE" -v f="$PG_CLAIM_FILL" 'BEGIN { v = s * m / f; c = int(v); if (c < v) c++; print c }')
-  ((tenfold_claim == 6426 && tenfold_claim <= PG_VOLUME_MAX_GI)) ||
-    fail "tenfold's default Postgres claim is ${tenfold_claim}Gi, which does not fit in the ${PG_VOLUME_MAX_GI}Gi the quota leaves beside the hub's claims"
-)
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
-{ ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6939Gi' "$tmp/out"; } ||
-  fail "up accepted a claim of 10000Gi for a 1000 GiB source at multiple 7: $(cat "$tmp/out")"
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 642.6
-{ ((RC != 0)) && grep -q -- '--source-size-gib and --claim-multiple size the claim together' "$tmp/out"; } ||
-  fail "up accepted --source-size-gib without --claim-multiple: $(cat "$tmp/out")"
-run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 150Gi --source-size-gib 10 --claim-multiple 7
-{ ((RC != 0)) && grep -q -- '--pg-volume and --source-size-gib/--claim-multiple both size the Postgres claim' "$tmp/out"; } ||
-  fail "up accepted --pg-volume beside --source-size-gib and --claim-multiple: $(cat "$tmp/out")"
-no_create || fail "up created something before refusing the claim's flags"
-pass "up refuses a Postgres claim past what the quota leaves beside the hub's claims, and either claim flag alone or beside --pg-volume, before it creates anything"
-
 }
 part_waits() {
 
@@ -4900,20 +4889,22 @@ listener_lines() {
 
 part_restore_stage() {
 
-local case_ value want mark writes job create delete claim
+local case_ value want mark writes job create delete claim quota=$tmp/quota-restore.json
 pod_up "$tmp/root-restore-stage" --source-size-gib 1 --claim-multiple 7
+jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "dispatch-scratch"},
+  status: {hard: {"requests.storage": "7032Gi"}, used: {"requests.storage": "103Gi"}}}]}' >"$quota"
 mark=$(own_calls_mark)
 for case_ in "|--dump-stage-gib N is required" "5.5|--dump-stage-gib '5.5' is not a whole number of GiB" "0|--dump-stage-gib '0' is not a whole number of GiB" \
-  "6930|--dump-stage-gib 6930 is more than the 6929Gi the namespace's quota (requests.storage 7032Gi) leaves beside the Postgres claim (10Gi) and the hub's 3 claims of 31Gi; nothing was created"; do
+  "6930|the run's claims (the restore Job's stage 6930Gi: 6930Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 103Gi used, 6929Gi free; nothing was created"; do
   value=${case_%%|*} want=${case_#*|}
-  run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" ${value:+--dump-stage-gib "$value"}
+  FAKE_QUOTA_JSON=$quota run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" ${value:+--dump-stage-gib "$value"}
   { ((RC != 0)) && grep -qF -- "restore: $want" "$tmp/out"; } || fail "restore took --dump-stage-gib '$value', or did not say why: $(tail -n 3 "$tmp/out")"
 done
 writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delete|exec) " || true)
 [ -z "$writes" ] || fail "a refused --dump-stage-gib changed the copy: $writes"
 pass "restore refuses a missing --dump-stage-gib, one that is no whole number and one above the quota's room beside the run's claims, before anything is created"
 
-FAKE_RESTORED_BYTES=1073741824 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 6929
+FAKE_QUOTA_JSON=$quota FAKE_RESTORED_BYTES=1073741824 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 6929
 ((RC == 0)) || fail "restore --dump-stage-gib 6929 exited $RC: $(tail -n 5 "$tmp/out")"
 job=$(doc_of Job restore "$fake/created.yaml")
 for want in '                storageClassName: premium-rwo' '                    storage: 6929Gi' '              mountPath: /stage' \
@@ -6156,10 +6147,12 @@ run_cluster tenfold "${up_args[@]/$legion_sample/$tmp/tenfold-legion-utc.json}" 
 no_create || fail "tenfold created something before refusing a sample of another day than the mix's"
 
 local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 14h --probe both --name tf "${embed_args[@]}")
-run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
+jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "dispatch-scratch"},
+  status: {hard: {"requests.storage": "7032Gi"}, used: {"requests.storage": "0"}}}]}' >"$tmp/quota-tenfold.json"
+FAKE_QUOTA_JSON=$tmp/quota-tenfold.json run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
   --private-projects ACME,BETA "${fake_args[@]}" "${big_args[@]}"
-{ ((RC != 0)) && grep -qF "is 6426Gi, more than the 6390Gi the namespace's quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub's 3 claims of 214Gi take 642Gi); its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
-  fail "tenfold took hub claims for a 14 h window that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF "up: the run's claims (data-postgres-0 6426Gi, nats-js-nats-0 214Gi, nats-js-nats-1 214Gi, nats-js-nats-2 214Gi, the restore Job's stage 20Gi: 7088Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 0Gi used, 7032Gi free; nothing was created; its window of 30 + 50400 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 364140 B/s × (10 × (30 + 50400) + 0 × 0) = 183635802000 B (171.0 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 214Gi" "$tmp/out"; } ||
+  fail "tenfold took hub claims for a 14 h window and its restore's stage that the quota cannot hold beside its Postgres claim: $(cat "$tmp/out")"
 no_create || fail "tenfold created something before refusing hub claims the quota cannot hold"
 export FAKE_LOADGEN_FAIL=schedule-check
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --dump-stage-gib 20 \
@@ -8338,7 +8331,7 @@ reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-hub-claims FAKE_FAST_SLEEP=10 FAKE_HUB_PVCS=nats-0
 run_cluster_fake_clock up "${up_args[@]}" --dispatch-commit "$commit_ok"
 claims_run=$(jq -r .data.run "$fake/lock.json")
-{ ((RC == 1)) && grep -qF "up: the hub's claims nats-js-nats-1, nats-js-nats-2 (31Gi each) did not exist within 120 s of its apply; the run's claims sum to 193Gi (the Postgres claim of 100Gi and the hub's 3 × 31Gi), and a namespace quota below them (requests.storage, which the runner cannot read) is the usual cause" "$tmp/out"; } ||
+{ ((RC == 1)) && grep -qF "up: the hub's claims nats-js-nats-1, nats-js-nats-2 (31Gi each) did not exist within 120 s of its apply; the run's claims sum to 193Gi (the Postgres claim of 100Gi and the hub's 3 × 31Gi), and a namespace quota (requests.storage) that other claims have taken since up read it is the likely cause" "$tmp/out"; } ||
   fail "up with the claims of nats-1 and nats-2 missing did not die naming them, their size, the run's sum of claims and the quota (exit $RC): $(cat "$tmp/out")"
 ! grep -q ' rollout status ' "$fake/kubectl.log" || fail "up waited on a rollout with the hub's claims missing: $(grep ' rollout status ' "$fake/kubectl.log")"
 [ "$(grep -cF -- "-n $ns get pvc -l dispatch-loadtest/run=$claims_run -o name" "$fake/kubectl.log")" = 13 ] && [ "$(grep -cx 10 "$fake/sleep.log")" = 12 ] ||
@@ -8354,6 +8347,62 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
 pass "up reads the run's hub claims after its applies and, with any missing after 120 s, dies naming them, their size and the run's sum of claims before any rollout wait; with every claim there it reads them once and goes on"
+}
+
+part_claims_quota() {
+
+local quota=$tmp/quota.json class_quota=$tmp/quota-class.json
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-claims-quota
+jq -n '{apiVersion: "v1", kind: "List", items: [
+  {metadata: {name: "pods"}, status: {hard: {pods: "50"}, used: {pods: "9"}}},
+  {metadata: {name: "dispatch-scratch"}, status: {hard: {"requests.storage": "7032Gi", persistentvolumeclaims: "20"},
+    used: {"requests.storage": "2265595248640", persistentvolumeclaims: "3"}}}]}' >"$quota"
+jq -n '{apiVersion: "v1", kind: "List", items: [{metadata: {name: "ssd"}, status: {
+  hard: {"premium-rwo.storageclass.storage.k8s.io/requests.storage": "1Ti", "standard.storageclass.storage.k8s.io/requests.storage": "1Gi"},
+  used: {"premium-rwo.storageclass.storage.k8s.io/requests.storage": "832Gi"}}}]}' >"$class_quota"
+FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 4830Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4923Gi) do not fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free; nothing was created" "$tmp/out"; } ||
+  fail "up took claims a Gi past the quota's room, or did not name each claim and the quota's hard, used and free (exit $RC): $(cat "$tmp/out")"
+FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 10000Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 10093Gi) do not fit quota dispatch-scratch's" "$tmp/out"; } ||
+  fail "up took a claim of 10000Gi for a 1000 GiB source at multiple 7 beside a quota with 4922Gi free (exit $RC): $(cat "$tmp/out")"
+FAKE_QUOTA_JSON=$class_quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC == 1)) && grep -qF "up: the run's claims (data-postgres-0 100Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 193Gi) do not fit quota ssd's premium-rwo.storageclass.storage.k8s.io/requests.storage: 1024Gi hard, 832Gi used, 192Gi free; nothing was created" "$tmp/out" &&
+  ! grep -qF standard.storageclass "$tmp/out"; } ||
+  fail "up did not hold the run's claims to its storage class's quota alone (exit $RC): $(cat "$tmp/out")"
+FAKE_QUOTA_FORBIDDEN=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC == 1)) && grep -qF "up: kubectl could not list the ResourceQuotas of $ns" "$tmp/out"; } ||
+  fail "up went on past a refused read of the namespace's quotas (exit $RC): $(cat "$tmp/out")"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 642.6
+{ ((RC != 0)) && grep -q -- '--source-size-gib and --claim-multiple size the claim together' "$tmp/out"; } ||
+  fail "up accepted --source-size-gib without --claim-multiple: $(cat "$tmp/out")"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 150Gi --source-size-gib 10 --claim-multiple 7
+{ ((RC != 0)) && grep -q -- '--pg-volume and --source-size-gib/--claim-multiple both size the Postgres claim' "$tmp/out"; } ||
+  fail "up accepted --pg-volume beside --source-size-gib and --claim-multiple: $(cat "$tmp/out")"
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "up created something or took the lock before refusing the run's claims"
+pass "up refuses, before it creates anything, claims whose sum is above the room left by a quota on requests.storage or on its storage class's, naming each claim, its size and the quota's hard, used and free; a namespace whose quotas it cannot read; and either claim flag alone or beside --pg-volume"
+
+FAKE_QUOTA_JSON=$quota run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4829Gi
+{ ((RC == 0)) && grep -qF "up: the run's claims (data-postgres-0 4829Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 4922Gi) fit quota dispatch-scratch's requests.storage: 7032Gi hard, 2110Gi used, 4922Gi free" "$tmp/out" &&
+  grep -q '^ *storage: 4829Gi$' "$fake/applied.yaml"; } ||
+  fail "up did not go on with claims whose sum is the quota's room (exit $RC): $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
+reset_fake
+FAKE_QUOTA_JSON=$quota FAKE_PVCS=data-postgres-0 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 4830Gi
+{ ((RC == 0)) && grep -qF "up: the run's claims (nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 93Gi; already in $ns and so in used: data-postgres-0) fit quota dispatch-scratch's" "$tmp/out"; } ||
+  fail "up counted the Postgres claim already in the namespace against the quota again (exit $RC): $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
+reset_fake
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC == 0)) && [ "$(grep -cF 'up: no ResourceQuota' "$tmp/out")" = 1 ] &&
+  grep -qF "up: no ResourceQuota of $ns sets requests.storage or premium-rwo.storageclass.storage.k8s.io/requests.storage, so the run's claims (data-postgres-0 100Gi, nats-js-nats-0 31Gi, nats-js-nats-1 31Gi, nats-js-nats-2 31Gi: 193Gi) meet no storage limit" "$tmp/out"; } ||
+  fail "up in a namespace with no storage quota did not say so once and go on (exit $RC): $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
+pass "up goes on with claims whose sum fits the quota's room, does not count again a claim already in the namespace, and in a namespace with no storage quota says so once and goes on"
 }
 
 part_bus_allow_batched() {

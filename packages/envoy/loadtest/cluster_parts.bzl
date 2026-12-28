@@ -47,6 +47,7 @@ CLUSTER_TEST_PARTS = [
     "all-flags",
     "hub-store",
     "hub-claims",
+    "claims-quota",
     "bus-allow-batched",
     "outbox-prewindow",
     "outbox-dump",
