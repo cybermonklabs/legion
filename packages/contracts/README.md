@@ -138,6 +138,21 @@ Its Go twin is `SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint
 An absent or empty message id selects the position with no refusal; invalid UTF-8 selects the position with the refusal flag set for `msg_id_refused`.
 TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone-surrogate strings instead of replacing their bytes.
 
+`decodeHeartbeatRequest` and `decodeHeartbeatAnswer` read a session's heartbeat to the read service, on the subject that `sessionServiceSubject` builds with `ENVOY_HEARTBEAT_VERB`, and its answer.
+Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts` writes the words into `heartbeat_generated.go` beside it.
+A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
+A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
+An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
+`unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
+`bad_request` means that the request itself is wrong: the session does not repeat it, and its next regular heartbeat goes all the same.
+A decoder keeps a code that this release does not know, since a service deployed later can answer one, and the session treats it as `bad_request`; an encoder refuses it.
+Go's `DecodeHeartbeatRequest` gives the request's id beside a refusal, since the service names it in the answer.
+
+`decodeReadServiceRecord` reads the record that the read service writes of itself at `ENVOY_READ_SERVICE_KEY` of the presence bucket, a key of one part, which a read of all presences by `*.*` does not meet.
+`since` is the time from which the service writes the presences without a break, and `previous` the time at which the server stored the record that this one rests on; a record carries both, or neither where it rests on none.
+`since` counts only if the server stored the record at most 90 seconds after `previous`, and not before it.
+Otherwise there was a break between the two, and the record counts from its own stored time.
+
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
 A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
@@ -152,7 +167,7 @@ A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role lease reads, the calls of a role holder, the catch-up forms, the role service's chain request and answer, a role send's request, answer and authority, a token's authority, and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
 Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
-The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
+The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal, or stands anywhere in it where the file's description says that the refusals hold it.
 
 ## Browser snippet authority and accounts
 
