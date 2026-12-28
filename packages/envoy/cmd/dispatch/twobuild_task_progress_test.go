@@ -1,4 +1,4 @@
-//go:build taskprogressroll
+//go:build taskprogressroll && testhooks
 
 package main
 
