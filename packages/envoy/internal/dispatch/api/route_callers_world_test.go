@@ -480,7 +480,7 @@ func callerWritesGitHub(t *testing.T, tour *tourGitHub) string {
 	mux.Handle("/repos/"+callerArchRepo, arch)
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.serve)
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: tour.counted(mux.ServeHTTP)})
 }
 
 func callerAppKey(t *testing.T) string {

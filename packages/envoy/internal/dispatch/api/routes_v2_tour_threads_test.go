@@ -236,6 +236,19 @@ func threadsTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Name: "a stop that withdraws a message", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				message := sendWithdrawalMessage(t, tour.handler, "", tourRecipient)
+				seedExec(t, tour.database, "the session the message reached", `update message_deliveries set session_id = $2 where message_id = $1::uuid`,
+					message.ID, otherInterruptTestSession)
+				setStopped(t, tour.agentStream, otherInterruptTestSession, message.ID)
+				return tourRequest{
+					Path: map[string]string{"session_id": otherInterruptTestSession},
+					Body: map[string]any{"turn_id": "turn-the-tour-stops"}, As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.broadcast(t)
