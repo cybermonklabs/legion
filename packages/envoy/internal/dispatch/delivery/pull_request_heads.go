@@ -313,10 +313,12 @@ func markHeadNotStored(err error) error {
 // the row's unread_marks, on a row that is unread already too. A read of GitHub takes the
 // sequence's newest number before it asks (unreadMarksMade), and its write leaves unread a row that
 // holds a higher one (headLaidRules), as its stamp does (MarkPullRequestHeadChecked): GitHub can
-// have answered before the change that the mark tells of. An event's own write is not held back.
-// A write that a mark holds back owes the merge window a read of the pull request, since the window
-// judges no unread row and a link's mark often lands during the window's own read of the link. Where
-// a write drops a second row of the pull request, the mark goes to the row that stays
+// have answered before the change that the mark tells of. An event takes no number, and a mark holds
+// it back only where it says open and the row is still unread: it can be an edit from before a merge
+// whose closed event never comes, and the read that the mark causes is then all that learns of the
+// merge. A write that a mark holds back owes the merge window a read of the pull request, since the
+// window judges no unread row and a link's mark often lands during the window's own read of the
+// link. Where a write drops a second row of the pull request, the mark goes to the row that stays
 // (rekeyAndDropHead).
 //
 // The reconcile's refresh (RefreshPullRequestHead) stamps every other read it makes, one whose
@@ -887,7 +889,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, mark
 		state = "case when " + unordered + " then 'open' else excluded.state end"
 		moved := "(" + noNewer + " and " + headDiffers + ")"
 		baseConflict := headEventBaseConflict(fromEvent)
-		marked := "(" + isRead + " and stored.unread_marks > " + marksRead + ")"
+		marked := "(stored.unread_marks > " + marksRead + " and (" + isRead + " or stored.checked_at is null and " + writeState + " = 'open'))"
 		unread := unordered + " or " + moved + " or " + baseConflict + " or " + readConflict + " or " + marked
 		checked = "case when " + unread + " then null when " + noNewer + " then stored.checked_at else excluded.checked_at end"
 		facts = "case when " + unread + " or " + noNewer + " then stored.facts_at else excluded.checked_at end"
@@ -1063,7 +1065,7 @@ var upsertHeadQuery = `
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
 	where ` + upsertHeadGuard + `
-	returning $12::timestamptz is not null and not $17::boolean and stored.unread_marks > $26::bigint as marked)
+	returning $12::timestamptz is not null and stored.checked_at is null and stored.unread_marks > $26::bigint as marked)
 	select exists (select from written), coalesce((select marked from written), false)`
 
 func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (applied, marked bool, err error) {
