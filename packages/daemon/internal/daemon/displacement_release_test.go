@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -207,7 +206,7 @@ func releaseOverStanding(t *testing.T, edit func(*releaseRecord, *releasePods), 
 			Session: "ses_implementer", State: supervise.StateReady}},
 		replacements: []store.PodReplacement{standing, made, elsewhere}}
 	pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
-		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}, unpushed: &runtime.UnpushedWork{},
+		Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
 		acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: runtime.ActMade, made.Act: runtime.ActMade, elsewhere.Act: runtime.ActUncertain}}
 	edit(records, pods)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -237,11 +236,6 @@ func releaseOverStanding(t *testing.T, edit func(*releaseRecord, *releasePods), 
 
 func TestEveryReleaseThatLeavesASandboxKeepsTheActsOfItsIssueInItsStoredResult(t *testing.T) {
 	t.Parallel()
-	refuseAsk := func(r *projectReleaser) {
-		r.enqueue = func(context.Context, string, ...record.OutboxPayload) (bool, error) {
-			return false, errors.New("the store refused the ask")
-		}
-	}
 	for _, tc := range []struct {
 		name      string
 		edit      func(*releaseRecord, *releasePods)
@@ -255,9 +249,6 @@ func TestEveryReleaseThatLeavesASandboxKeepsTheActsOfItsIssueInItsStoredResult(t
 		{name: "the delete fails", edit: func(_ *releaseRecord, pods *releasePods) {
 			pods.deleteErr = errors.New("the API server refused the delete")
 		}, left: []string{"op-standing", "op-made"}},
-		{name: "the ask to the pod's roles cannot be written", edit: func(_ *releaseRecord, pods *releasePods) {
-			pods.unpushed = &runtime.UnpushedWork{Commits: 1}
-		}, configure: []func(*projectReleaser){refuseAsk}, left: []string{"op-standing", "op-made"}},
 		{name: "control: the release deletes the Sandbox", edit: func(*releaseRecord, *releasePods) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

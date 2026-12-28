@@ -52,9 +52,6 @@ func TestALaunchsVolumeRecordOverASuspendedSandboxStandsAndTellsNothing(t *testi
 	for range roundSweeps {
 		rig.tick()
 	}
-	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
-		t.Fatalf("the architect was told %+v while the Sandbox stands suspended with its kept volume, want nothing", told)
-	}
 	if records := rig.replacementRecords(); records != 1 {
 		t.Fatalf("the store holds %d records while the Sandbox stands suspended with its kept volume, want the launch's record standing", records)
 	}

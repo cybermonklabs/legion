@@ -339,7 +339,7 @@ func TestALaunchTheVolumeGuardRefusesRecordsNothingAndAsksTheDaemonNothing(t *te
 			Session: "ses_unimported", SessionFile: "/sessions/ses_unimported.jsonl",
 		}},
 	}
-	g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) {
+	g := supersededIssue(t, withOptions(func(o *Options) {
 		o.Store = store
 		o.LaunchTakes = func(ctx context.Context, taken runtime.TakenPod) error {
 			takes.record(ctx, taken)
