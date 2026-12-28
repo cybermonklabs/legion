@@ -22,3 +22,12 @@
 -- replay by its own rules. Rolling back past this migration is an image rollback alone; the
 -- column left behind is read by nothing.
 alter table request_keys add column charged_session text;
+
+-- The read role reads it with the key's other columns: a session id is no credential.
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (charged_session) on public.request_keys to dispatch_reader;
+  end if;
+end
+$$;
