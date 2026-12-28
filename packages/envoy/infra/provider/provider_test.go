@@ -51,6 +51,7 @@ type schema struct {
 			ImportBasePath string `json:"importBasePath"`
 		} `json:"go"`
 	} `json:"language"`
+	Functions map[string]json.RawMessage `json:"functions"`
 	Resources map[string]struct {
 		IsComponent     bool                      `json:"isComponent"`
 		InputProperties map[string]schemaProperty `json:"inputProperties"`
@@ -102,6 +103,66 @@ func TestSchemaTypes(t *testing.T) {
 	for _, component := range []string{"envoy-infra:aws:NatsService", "envoy-infra:aws:WebhookListener"} {
 		require.Equal(t, "#/types/envoy-infra:aws:TaskClient", s.Resources[component].InputProperties["clients"].Items.Ref)
 	}
+}
+
+func TestSchemaStillServesEveryNameAReleaseServed(t *testing.T) {
+	s := servedSchema(t)
+	require.Subset(t, slices.Collect(maps.Keys(s.Functions)), []string{"envoy-infra:index:declaredGraphDigest"})
+	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
+		"envoy-infra:aws:Dispatch",
+		"envoy-infra:aws:EventStore",
+		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:SecretsBroker",
+		"envoy-infra:aws:WebhookListener",
+		"envoy-infra:gcp:ClusteredNatsHub",
+		"envoy-infra:gcp:Dispatch",
+		"envoy-infra:gcp:EventStore",
+		"envoy-infra:gcp:NatsHub",
+		"envoy-infra:host:Listener",
+		"envoy-infra:index:CensusGate",
+	})
+	require.Subset(t, slices.Collect(maps.Keys(s.Types)), []string{
+		"envoy-infra:aws:Authorization",
+		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:DispatchDatabaseServer",
+		"envoy-infra:aws:DispatchEventStore",
+		"envoy-infra:aws:DispatchListener",
+		"envoy-infra:aws:DispatchPeer",
+		"envoy-infra:aws:DispatchPrivateDns",
+		"envoy-infra:aws:DispatchSignIn",
+		"envoy-infra:aws:DispatchTailnet",
+		"envoy-infra:aws:SecretsBrokerAccessLogs",
+		"envoy-infra:aws:SecretsBrokerAccessTag",
+		"envoy-infra:aws:SecretsBrokerDatabase",
+		"envoy-infra:aws:SecretsBrokerPrivateDns",
+		"envoy-infra:aws:SecretsBrokerTailnet",
+		"envoy-infra:aws:TaskClient",
+		"envoy-infra:aws:User",
+		"envoy-infra:gcp:ClusteredHubListener",
+		"envoy-infra:gcp:ClusteredHubRouteAuthorization",
+		"envoy-infra:gcp:ClusteredHubTailnet",
+		"envoy-infra:gcp:ClusteredHubWebsocket",
+		"envoy-infra:gcp:DispatchAutoscaler",
+		"envoy-infra:gcp:DispatchCluster",
+		"envoy-infra:gcp:DispatchConnectionBudget",
+		"envoy-infra:gcp:DispatchEventStore",
+		"envoy-infra:gcp:DispatchLegionStateToken",
+		"envoy-infra:gcp:DispatchPoolSizes",
+		"envoy-infra:gcp:DispatchProcess",
+		"envoy-infra:gcp:DispatchRole",
+		"envoy-infra:gcp:EventStoreBackup",
+		"envoy-infra:gcp:HubListener",
+		"envoy-infra:gcp:NatsUser",
+		"envoy-infra:gcp:Permissions",
+		"envoy-infra:gcp:ProtectedConsumers",
+		"envoy-infra:gcp:SessionUser",
+		"envoy-infra:gcp:TailnetIdentity",
+		"envoy-infra:host:Adopt",
+		"envoy-infra:host:Watchdog",
+		"envoy-infra:index:CensusLive",
+		"envoy-infra:nats:AuthCallout",
+		"envoy-infra:nats:Rules",
+	})
 }
 
 func TestSchemaServesTheListenerComponentWithASecretSeed(t *testing.T) {
