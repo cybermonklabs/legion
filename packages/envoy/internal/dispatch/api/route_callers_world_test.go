@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -278,22 +280,6 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	}
 	world.equip(t, service, iap)
 	return world
-}
-
-func stoppedGoingRun(t *testing.T, handler http.Handler, token string) string {
-	t.Helper()
-	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
-		t.Helper()
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+token, ""))
-		if response.Code != want {
-			t.Fatalf("seed %s %s with the personal token: status=%d body=%s, want %d", method, target, response.Code, cutBody(response.Body.String()), want)
-		}
-		return response
-	}
-	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
-	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
-	return run
 }
 
 func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIssuer, iap *callerIAP) *callerWorld {
@@ -648,23 +634,4 @@ func (w *callerWorld) projectsOf(t *testing.T) []string {
 		return nil
 	}
 	return slices.DeleteFunc(w.strings(t, `select key from projects order by key`), func(key string) bool { return key == callerOtherProject })
-}
-
-func seedGoingPlan(t *testing.T, database *store.Store, run, issue string) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		with saved as (
-			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
-			values ($1::uuid, 1, 1, 'waiting', 'A seeded plan', 'seeded', '{}')
-			returning run_id, plan
-		)
-		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
-		select run_id, plan, 0,
-			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
-				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
-			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
-		from saved`, run, issue)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("seed a plan of the run %s: %v (%v)", run, tag, err)
-	}
 }
