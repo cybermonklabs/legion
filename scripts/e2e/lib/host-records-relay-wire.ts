@@ -224,7 +224,7 @@ export class Relay {
     const issue = await this.post(
       this.rig.dispatch,
       "/api/v1/issues",
-      { project: projectKey, title },
+      { project: projectKey, title, force: true },
       true
     );
     return issue.key;
