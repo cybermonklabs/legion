@@ -111,7 +111,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 			return len(textLines(logs.String(), startEndedLine)) > 0
 		})
 	}
-	result := agentEvictionResult{status: response.Code, body: response.Body.String(), log: withoutLines(requestLog, startEndedLine),
+	result := agentEvictionResult{status: response.Code, body: response.Body.String(), log: requestLog,
 		ended: textLines(logs.String(), startEndedLine), state: stored.State, session: stored.Session, failure: stored.Failure}
 	if machine, ok := sup.Machine(token); ok {
 		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
@@ -130,16 +130,6 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 }
 
 const startEndedLine = "api: a start answered while it ran ended"
-
-func withoutLines(logged, text string) string {
-	var kept strings.Builder
-	for line := range strings.Lines(logged) {
-		if !strings.Contains(line, text) {
-			kept.WriteString(line)
-		}
-	}
-	return kept.String()
-}
 
 func TestControllerAgentActionsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
