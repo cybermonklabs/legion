@@ -26,12 +26,18 @@ type cachedRecord struct {
 	VerifyDeferredUntil int64
 	ready               bool
 	waiting             bool
+	rerun               bool
 	stopped             bool
 	snapshot            [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	snapshot := st.snapshot()
+	ready := readyButSuites(st)
+	var gaps []suiteGap
+	if ready {
+		gaps = suiteGaps(st, verdictApp)
+	}
 	return cachedRecord{
 		CIHead:              st.head(),
 		Revision:            revision,
@@ -47,8 +53,9 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		VerifyHeldStream:    st.VerifyHeldStream,
 		VerifyHeldAt:        st.VerifyHeldAt,
 		VerifyDeferredUntil: st.VerifyDeferredUntil,
-		ready:               settlementReady(st, verdictApp),
+		ready:               ready && len(gaps) == 0,
 		waiting:             waitsOnAnEnd(st) && st.Webhook,
+		rerun:               len(shortReruns(gaps)) > 0 && st.Webhook,
 		stopped:             st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
 		snapshot:            snapshot,
 	}
