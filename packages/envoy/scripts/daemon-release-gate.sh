@@ -824,8 +824,8 @@ running_images() {
     running_error="cannot read the Deployment: $(first_line "$work/err")"
     return 1
   fi
-  if ! selector=$(jq -er '.spec.selector | select((.matchExpressions // []) == []) | .matchLabels | to_entries
-      | select(length > 0) | map("\(.key)=\(.value)") | join(",")' "$work/deployment.json" 2>"$work/err"); then
+  if ! selector=$(jq -r '.spec.selector | select((.matchExpressions // []) == []) | .matchLabels | to_entries
+      | select(length > 0) | map("\(.key)=\(.value)") | join(",")' "$work/deployment.json" 2>"$work/err") || [ -z "$selector" ]; then
     running_error="its Deployment selects its pods by no plain list of labels"
     return 1
   fi
@@ -833,7 +833,7 @@ running_images() {
     running_error="cannot list its pods: $(first_line "$work/err")"
     return 1
   fi
-  if ! jq -er --arg reference "$image_reference" '
+  if ! jq -r --arg reference "$image_reference" '
       [.items[] | select(.status.phase != "Succeeded" and .status.phase != "Failed")]
       | if length == 0 then "UNREAD\tno pod of it runs" else .[]
         | .metadata.name as $pod | (.status.containerStatuses // []) as $containers
@@ -841,7 +841,7 @@ running_images() {
           elif ($containers | length) != 1 or $containers[0].ready != true or $containers[0].state.running == null then "UNREAD\tits pod \($pod) is not ready"
           elif $containers[0].imageID | test($reference) and test("@sha256:[0-9a-f]{64}$") then "IMAGE\t\($containers[0].imageID)"
           else "UNREAD\tits pod \($pod) names no image digest" end
-        end' "$work/pods.json" >"$work/running" 2>"$work/err"; then
+        end' "$work/pods.json" >"$work/running" 2>"$work/err" || [ ! -s "$work/running" ]; then
     running_error="cannot read its pods: $([ -s "$work/err" ] && first_line "$work/err" || printf 'kubectl listed nothing')"
     return 1
   fi

@@ -211,7 +211,7 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 		return fmt.Errorf("open the %s durable consumer: %w", config.Durable, err)
 	}
 	c.lanes = append(c.lanes, intakeLane{
-		consumer: consumer, progress: newConsumerProgress(config.Durable, time.Time{}), dispatch: dispatch,
+		consumer: consumer, progress: newConsumerProgress(config.Durable), dispatch: dispatch,
 	})
 	return nil
 }
@@ -793,8 +793,8 @@ type consumerProgress struct {
 	held    map[uint64]time.Time
 }
 
-func newConsumerProgress(name string, opened time.Time) *consumerProgress {
-	return &consumerProgress{name: name, opened: opened, held: map[uint64]time.Time{}}
+func newConsumerProgress(name string) *consumerProgress {
+	return &consumerProgress{name: name, held: map[uint64]time.Time{}}
 }
 
 func (p *consumerProgress) hold(metadata *jetstream.MsgMetadata) {
@@ -846,8 +846,8 @@ func (p *consumerProgress) lastHandled() time.Time {
 // after the consumer's ack floor, if a filter takes it: JetStream keeps the floor just below the
 // oldest message it delivered and has not settled, or at the last it delivered once all are settled.
 // If no filter takes it, the floor dates from before a quiet time and that message's time says
-// nothing. A scoped daemon's grant holds no read of a stored message, so there only a message that
-// this process holds has an age.
+// nothing. A scoped daemon's grant holds no STREAM.MSG.GET, and it opens no probe for the age, so
+// there only a message that this process holds has an age.
 func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 	lags := make([]ConsumerLag, len(c.lanes))
 	var reads sync.WaitGroup
@@ -1019,17 +1019,13 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		subject := message.Subject()
 		inFilter := !c.spec.Scoped || metadata == nil || metadata.NumDelivered < 2 || filterTakes(filter, subject)
 		repositories, wanted := c.deliveryScope(subject)
-		if !inFilter || !wanted {
-			if err := message.Ack(); err != nil {
-				c.spec.Logger.Warn("intake: acknowledge a message outside the configured interests", "consumer", progress.name, "error", err)
-				return
-			}
-			progress.settle(metadata, c.spec.Clock.Now())
-			return
-		}
 		run := consumerRun{spec: c.spec, repositories: repositories, links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
-		if consumeMessage(ctx, message, metadata, run, handlers) {
+		handle := consumeMessage
+		if !inFilter || !wanted {
+			handle = skipMessage
+		}
+		if handle(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
@@ -1174,6 +1170,18 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 	l.logger.Warn("intake: a durable consumer is behind its stream; every event it has not reached yet waits for it",
 		"consumer", l.consumer, "behindSeconds", int64(behind/time.Second), "pending", metadata.NumPending, "delivered", metadata.NumDelivered,
 		"subject", message.Subject(), "stream_seq", metadata.Sequence.Stream, "published_at", metadata.Timestamp.UTC().Format(time.RFC3339))
+}
+
+func skipMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, _ []Handler) bool {
+	mayHaveFailed := run.mayHaveFailed(metadata)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), run.spec.HandlerLimit)
+	defer cancel()
+	if err := run.position(metadata, mayHaveFailed).clearFailure(work, run.pool); err != nil {
+		nakResolve(run.spec, message, deliveredCount(metadata), "",
+			nakOutcome("delete the open failure of a message the intake no longer follows", "nak a message the intake no longer follows", err))
+		return false
+	}
+	return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 }
 
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {

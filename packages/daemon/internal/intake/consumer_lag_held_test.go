@@ -403,7 +403,7 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 				read = append(read, seq)
 				return &jetstream.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}
 			}}}
-			progress := newConsumerProgress("the consumer", time.Now())
+			progress := newConsumerProgress("the consumer")
 			for _, seq := range row.held {
 				progress.hold(&jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: seq}, Timestamp: storedAt(seq)})
 			}

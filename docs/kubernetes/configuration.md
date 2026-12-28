@@ -611,7 +611,7 @@ the daemon's permission test (`internal/daemon/nats_permissions_test.go`) create
 The same get confirms the Dispatch consumer idle before admission releases the roots it holds for that consumer to catch up: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits, and the daemon reads the stream for the first message after the consumer's delivered sequence instead.
 When that get does not answer within its bound, because the NATS server is loaded or because the daemon's user lacks the grant (NATS refuses by not answering), a boot's or a recovery's reconcile reads the consumer as not idle and holds the roots its listing shows behind their log, and the hold poller, which reads again on its ticker, takes the consumer's own count, so holds are still released; each logs a WARN line naming both causes.
 With `scoped_nats_intake` the daemon reads through a short-lived probe consumer instead, and while a probe does not answer, the hold poller too reads the consumer as not idle and holds the roots until a later read succeeds.
-Its state names the age of a consumer's oldest waiting message only where the daemon holds that message: the scoped grant has no read of a stored one, and the daemon sends none.
+Its state names the age of a consumer's oldest waiting message only where the daemon holds that message: the scoped grant holds no `STREAM.MSG.GET`, and the daemon opens no probe for the age.
 The stored-message get reaches a deployment with the envoy-infra release that carries it:
 until then the daemon runs as before, except that a reconcile's holds wait for the poller, and the lag's oldest message is `unavailable` where the daemon does not hold it.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
@@ -699,7 +699,7 @@ Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowled
 The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.
 Boot then updates the Dispatch and GitHub filters without changing their positions.
-For waiting-message metadata, the daemon opens a short-lived, bounded probe on the consumer's own filter.
+To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
 It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.

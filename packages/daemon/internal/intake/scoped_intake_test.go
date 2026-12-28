@@ -811,3 +811,53 @@ func TestTheRankLanesReadTheSubjectsThatIntakeDecodes(t *testing.T) {
 		t.Errorf("the rank lanes read %q, and intake decodes %q", filters, want)
 	}
 }
+
+func TestAScopedDaemonClearsAMovedFailureBeforeItAcknowledgesAnUnwatchedProject(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	pool := migratedPool(t)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	subject, event := capturedProjectEnvelope(t)
+	var envelope envoyEnvelope
+	if err := json.Unmarshal(event, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.ReadDispatchProjectEvent = func(context.Context, string, int64) (json.RawMessage, bool, error) {
+		return json.RawMessage(envelope.Payload), true, nil
+	}
+	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
+	before := openIntake(t, js, pool, spec)
+	if err := before.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+		t.Fatal(err)
+	}
+	stop := runConsumers(t, before, fails)
+	sent := publish(t, js, subject, event)
+	waitOpenFailures(t, pool, dispatchConsumerName(spec.Project), sent.Sequence)
+	stop()
+
+	for _, statement := range []string{
+		`create function refuse_clear() returns trigger language plpgsql as $$ begin raise exception 'the store refuses the delete'; end $$`,
+		`create trigger refuse_clear before delete on intake_failures for each row execute function refuse_clear()`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec.Scoped = true
+	runConsumers(t, openIntake(t, js, pool, spec), fails)
+	lane := consumernames.DaemonConsumerName(spec.Project, consumernames.DaemonProject)
+	testwait.Eventually(t, "a refused delete", func() bool { return strings.Contains(logs.String(), "the store refuses the delete") })
+	if info := consumerInfo(t, stream, lane); info.AckFloor.Stream >= sent.Sequence {
+		t.Fatalf("the consumer passed message %d while its open failure stands: %+v", sent.Sequence, info)
+	}
+	if _, err := pool.Exec(ctx, `drop trigger refuse_clear on intake_failures`); err != nil {
+		t.Fatal(err)
+	}
+	assertAcknowledgedThrough(t, stream, lane, sent)
+	if failure, found := intakeRecordOf(t, pool, lane, sent.Sequence); found {
+		t.Fatalf("the acknowledged message leaves %+v", failure)
+	}
+}

@@ -75,18 +75,11 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read after %d: %v", tc.after, err)
 			}
-			if tc.want == 0 {
-				if got != nil {
-					t.Fatalf("read after %d: got %+v, want no message", tc.after, got)
-				}
-			} else {
-				stored, err := stream.GetMsg(ctx, tc.want)
-				if err != nil {
-					t.Fatalf("read fixture message %d: %v", tc.want, err)
-				}
-				if got == nil || got.Sequence != tc.want || !got.Time.Equal(stored.Time) || len(got.Data) != 0 {
-					t.Fatalf("read after %d: got %+v, want sequence %d stored at %s and no payload", tc.after, got, tc.want, stored.Time)
-				}
+			if tc.want == 0 && got != nil {
+				t.Fatalf("read after %d: got %+v, want no message", tc.after, got)
+			}
+			if tc.want != 0 && (got == nil || got.Sequence != tc.want || len(got.Data) != 0) {
+				t.Fatalf("read after %d: got %+v, want sequence %d and no payload", tc.after, got, tc.want)
 			}
 		})
 	}

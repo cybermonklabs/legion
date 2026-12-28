@@ -474,12 +474,13 @@ cat "$(dirname "$0")/$answer.json"
                 self.assertIn("PASS: EXAMPLE pins abcdef0", result.stdout)
                 self.assertIn("UNKNOWN: EXAMPLE (example/example-daemon in example-cluster): ", result.stdout)
 
-        with self.subTest(name="an empty answer"):
-            self.running(IMAGE)
-            (self.scratch / "pods.json").write_text("", encoding="utf-8")
-            result = self.run_project()
-            self.verdict(result, 3, "UNKNOWN")
-            self.assertIn("cannot read its pods", result.stdout)
+        for answer, error in (("deployment", "selects its pods by no plain list of labels"), ("pods", "cannot read its pods")):
+            with self.subTest(empty_answer=answer):
+                self.running(IMAGE)
+                (self.scratch / f"{answer}.json").write_text("", encoding="utf-8")
+                result = self.run_project()
+                self.verdict(result, 3, "UNKNOWN")
+                self.assertIn(error, result.stdout)
 
     def test_a_project_is_unknown_without_an_entry_of_its_own(self):
         self.running(IMAGE)

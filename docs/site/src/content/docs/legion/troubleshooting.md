@@ -2585,7 +2585,8 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   listing shows behind their log, and the hold poller releases them on the consumer's own count
   (WARN lines `the Dispatch consumer's next stored message could not be read` say which, naming
   both causes). That count can miss a message the server has stored and not yet counted, so a held
-  root can be released a moment early.
+  root can be released a moment early. With `scoped_nats_intake` on, the hold poller keeps the roots
+  held until a read answers.
 
 While a GitHub event waits, or was lost on its way, nothing comes round to make up for it on a
 timer. The daemon's read of an issue's pull request

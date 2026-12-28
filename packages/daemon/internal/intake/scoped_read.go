@@ -126,7 +126,7 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	if meta.Stream != info.Stream || meta.Consumer != name || meta.Sequence.Stream <= after {
 		return nil, fmt.Errorf("unexpected message metadata for probe %s: %s/%s at sequence %d after %d", name, meta.Stream, meta.Consumer, meta.Sequence.Stream, after)
 	}
-	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream, Time: meta.Timestamp}, nil
+	return &jetstream.RawStreamMsg{Sequence: meta.Sequence.Stream}, nil
 }
 
 func (p *scopedReads) lastStored(ctx context.Context, js jetstream.JetStream, info *jetstream.ConsumerInfo) (uint64, error) {
