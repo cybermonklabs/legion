@@ -290,20 +290,26 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 }
 
 // A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
-// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was. The control:
-// the whole 429 publishes one answer of the token phase with GitHub's status.
+// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
+// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
+// of the token phase with GitHub's status.
 func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		cutOff bool
+		framed bool
 	}{
-		{"cut off", true},
-		{"whole", false},
+		{"cut off", true, false},
+		{"unfinished JSON at a clean end of the transfer", true, true},
+		{"whole", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			const body = `{"message":"Too Many Requests"}`
+			body := `{"message":"Too Many Requests"}`
+			if row.framed {
+				body = `{"message":`
+			}
 			rig := newRepairRig(t, nil, func(w http.ResponseWriter, _ *http.Request) {
-				if row.cutOff {
+				if row.cutOff && !row.framed {
 					w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
 				}
 				w.Header().Set("Retry-After", "30")

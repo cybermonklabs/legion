@@ -534,9 +534,10 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 // A read GitHub refuses with a rate limit whose body it cut off is the *RateLimitError with no
 // partial response, as every cut-off read has none, and the client holds the token's installation
 // for the refusal's wait: a 429 with a Retry-After, a 403 with no requests remaining, and a 429
-// whose cut-off bytes happen to parse as JSON. The limit is marked incomplete, its text names how
-// many bytes arrived, and neither its text nor its Message reads those bytes as GitHub's refusal.
-// The controls: the whole 429 is GitHub's status and body to the read, with the same hold, and a
+// whose cut-off bytes happen to parse as JSON. A 429 whose JSON ends early at a clean end of the
+// transfer is cut off too. The limit is marked incomplete, its text names how many bytes
+// arrived, and neither its text nor its Message reads those bytes as GitHub's refusal. The
+// controls: the whole 429 is GitHub's status and body to the read, with the same hold, and a
 // cut-off 403 whose status and headers name no limit stays the read error, with no hold.
 func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
@@ -547,21 +548,24 @@ func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
 		body    string
 		cut     bool
 		limited bool
+		framed  bool
 	}{
-		{"a 429 with a wait, cut off", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":`, true, true},
+		{"a 429 with a wait, cut off", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":`, true, true, false},
 		{"a 403 with no requests remaining, cut off", http.StatusForbidden,
-			map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, `{"message":"API rate limit`, true, true},
-		{"a 429 with a wait, whole", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":"Too Many Requests"}`, false, true},
+			map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, `{"message":"API rate limit`, true, true, false},
+		{"a 429 with a wait, whole", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":"Too Many Requests"}`, false, true, false},
 		{"a 429 whose cut-off bytes parse as JSON", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"},
-			`{"message":"API rate limit exceeded"}`, true, true},
-		{"a 403 naming no limit, cut off", http.StatusForbidden, nil, `{"message":"Resource not`, true, false},
+			`{"message":"API rate limit exceeded"}`, true, true, false},
+		{"a 429 whose JSON ends early at a clean end of the transfer", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"},
+			`{"message":`, true, true, true},
+		{"a 403 naming no limit, cut off", http.StatusForbidden, nil, `{"message":"Resource not`, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 				for key, value := range tc.header {
 					w.Header().Set(key, value)
 				}
-				if tc.cut {
+				if tc.cut && !tc.framed {
 					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+100))
 				}
 				w.WriteHeader(tc.status)

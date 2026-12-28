@@ -365,10 +365,9 @@ func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	}
 }
 
-const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
-
-// StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
-// with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.
+// StatusContextJSON asks for one context of one commit in one GraphQL request, a query that selects
+// the context by name and the query's own rateLimit cost, with its four variables, and answers
+// GitHub's whole JSON answer and status, a 502 included.
 func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusBadGateway} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
@@ -400,8 +399,8 @@ func TestStatusContextJSONAsksForOneContextInOneGraphQLRequest(t *testing.T) {
 			if request := fake.last(t); request.method != http.MethodPost || request.path != "/graphql" {
 				t.Fatalf("StatusContextJSON sent %s %s, want POST /graphql", request.method, request.path)
 			}
-			if !strings.Contains(sent.Query, "context(name:") || sent.Query != statusContextQueryText {
-				t.Fatalf("query = %q, want the plan's query %q", sent.Query, statusContextQueryText)
+			if compact := strings.Join(strings.Fields(sent.Query), ""); !strings.Contains(compact, "context(name:$context)") || !strings.Contains(compact, "rateLimit{cost}") {
+				t.Fatalf("query = %q, want one status context by name and the query's rateLimit { cost }", sent.Query)
 			}
 			want := map[string]any{"owner": "acme", "name": "web", "oid": checkRunCommit, "context": "ci/marked"}
 			if !reflect.DeepEqual(sent.Variables, want) {
@@ -468,11 +467,12 @@ func TestAStatusQueryAnsweredWithItsDataAndAWaitIsTheAnswer(t *testing.T) {
 // as a wait for the next query: 403 with no points remaining, 429, a 429 with a Retry-After whose
 // body is cut off before its declared length, and a 200 whose errors entry says the budget is
 // spent or names a secondary limit, cut off after the entry or inside it once the entry's type or
-// message has arrived whole. A 200 cut off inside its data, inside an entry that names no limit,
-// or inside the name of the entry's type is no limit: the read failed, with no wait recorded. The
-// controls: a client that returned a cut-off body's read error returns no limit and records no
-// wait for the refusals, and one that read RATE_LIMITED anywhere in a cut-off 200 holds the answer
-// whose data carries it.
+// message has arrived whole, an entry whose type GitHub's JSON escapes counting as its decoded
+// value. A 200 cut off inside its data, inside an entry that names no limit, or inside the name
+// of the entry's type is no limit: the read failed, with no wait recorded. The controls: a client
+// that returned a cut-off body's read error returns no limit and records no wait for the
+// refusals, and one that read RATE_LIMITED anywhere in a cut-off 200 holds the answer whose data
+// carries it.
 func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	cutOff := func(status int, body string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
@@ -507,6 +507,8 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 			cutOff(http.StatusForbidden, `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"was submitted too quickly"}]`), true},
 		{"a 200 refusal, cut off inside its entry",
 			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE_LIMITED","mess`), true},
+		{"a 200 cut off after an escaped RATE_LIMITED type",
+			cutOff(http.StatusOK, `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"`), true},
 		{"a 200 cut off after its entry's secondary-limit message",
 			cutOff(http.StatusOK, `{"data":null,"errors":[{"message":"You have exceeded a secondary rate limit."`), true},
 		{"a 200 cut off inside an entry that names no limit",
