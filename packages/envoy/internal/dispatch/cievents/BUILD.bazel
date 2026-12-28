@@ -70,6 +70,7 @@ go_test(
         "repair_loss_test.go",
         "repair_needs_test.go",
         "repair_plan_test.go",
+        "repair_quota_test.go",
         "repair_readers_test.go",
         "repair_seed_test.go",
         "repair_view_reference_test.go",

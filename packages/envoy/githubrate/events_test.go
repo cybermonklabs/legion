@@ -102,6 +102,30 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	}
 }
 
+// A window never names a lower count than an answer GitHub gave for it. Installation 7's REST
+// window is at 8,900 with a reset 20 minutes off; an answer of 9,000 whose reset is 40 minutes off,
+// which the window does not take for the conflicting reset, raises the count the window names to
+// 9,000 at the window's own reset. Named is when the last answer the window took named it: the
+// conflicting answer does not move it. The control: a window that drops the conflicting answer
+// names 8,900.
+func TestAConflictingAnswerNeverLowersTheCountAWindowNames(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	at := now
+	counter := NewCounterWithClock(func() time.Time { return at })
+	reset := now.Add(20 * time.Minute)
+	if _, err := counter.Observe("7", Core, Bucket{Used: 8900, Limit: 15000, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	at = now.Add(time.Minute)
+	if _, err := counter.Observe("7", Core, Bucket{Used: 9000, Limit: 15000, Reset: now.Add(40 * time.Minute)}); err == nil {
+		t.Fatal("an answer whose reset is 20 minutes from the window's was taken, want a conflict")
+	}
+	want := []Window{{Resource: Core, Limit: 15000, Remaining: 15000 - 9000, Used: 9000, Reset: reset}}
+	if got := counter.Windows("7"); !reflect.DeepEqual(got, want) {
+		t.Errorf("after a conflicting answer of 9,000 the windows are %+v, want %+v", got, want)
+	}
+}
+
 func TestASecondaryLimitIsAHoldWithItsCause(t *testing.T) {
 	now := time.Date(2026, 12, 19, 3, 41, 30, 0, time.UTC)
 	limited := refusingServer(t, http.StatusForbidden, http.Header{"Retry-After": {"330"}, "X-Ratelimit-Remaining": {"100"}},
