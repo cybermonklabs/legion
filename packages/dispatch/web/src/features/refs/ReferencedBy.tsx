@@ -21,7 +21,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -301,6 +300,7 @@ interface ReferencedByProps {
     readonly drawn: number;
     readonly more: (count: number, options: { readonly entry: RowAt }) => ListMoreValue | null;
     readonly reveal: (count: number) => void;
+    readonly words: ListMoreValue["words"];
   };
   reference: string;
   retried?: RefObject<boolean>;
@@ -386,7 +386,7 @@ function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByP
             more:
               footer === undefined
                 ? null
-                : { held: footer.disabled, left: footer.left, onMore, words: LIST_MORE_WORDS },
+                : { held: footer.disabled, left: footer.left, onMore, words: paged.words },
           };
         }
         return {

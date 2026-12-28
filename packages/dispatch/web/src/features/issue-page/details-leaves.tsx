@@ -58,6 +58,7 @@ export interface ListPages<E extends Element> {
   readonly list: RefObject<E | null>;
   readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
   readonly reveal: (count: number) => void;
+  readonly words: ListMoreValue["words"];
 }
 
 export interface ListMore {
@@ -73,6 +74,7 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
     drawn,
     list,
     reveal,
+    words: LIST_MORE_WORDS,
     more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
       if (count <= drawn) return null;
       return {
