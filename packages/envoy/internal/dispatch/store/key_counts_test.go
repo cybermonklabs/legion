@@ -17,14 +17,39 @@ var writeKeyCounts = flag.String("write-key-counts", "", "write the statements t
 // storeNoKeys are the tables of the registry that no count reads, because they store no key of a project.
 var storeNoKeys = []string{"delivery_session_group_members", "delivery_session_groups", "merge_bot_groups", "merge_bot_queue_reads"}
 
-// notStampedAgain are the tables whose wrong rows are listed and get no statement: a row written under the name of a
-// project that did not exist is rightly held to none, and a fresh stamp would give it to the project of that name.
-var notStampedAgain = []string{"going_requests", "going_runs"}
+const absentProject = "a row under the name of a project that did not exist is rightly held to none, and fresh keys would give it to the project of that name"
+
+// notStampedAgain are the tables whose wrong rows are listed and get no statement, each with the reason.
+var notStampedAgain = map[string]string{
+	"going_requests": absentProject,
+	"going_runs":     absentProject,
+	"graph_tuples":   "a row that holds a value keeps a wrong owner, and can lose the marker that hides it. The README of the store has the repair of one row by its seq",
+}
+
+// judgedByItem says, by table, which rows t that copied their keys from an item are compared with the item, once it exists,
+// and not with their own copy. A row that found no item carries a marker, which is right only while the item is missing.
+// A value keeps a wrong owner however often it is stamped.
+var judgedByItem = map[string]string{"graph_tuples": "t.to_kind = 'value' or '" + EveryProjectTarget + "' = any(t.target_project_keys)"}
+
+// commentKeyCopies holds, for the marks of a comment list, the keys that each comment had last. It outlives the comment.
+const commentKeyCopies = "comment_list_mark_sources"
+
+var notWriterPlaced = RowSecurityPlacement{RowProject: "null::text", WriterDecides: "false", WriterProject: "null::text", WriterProjectKnown: "true", WriterOrigin: "'parent'"}
 
 // keyCountMetadata is what the count compares in a table. A row about a repository stores no key of its own, so its
-// targets and flags are all that it is judged by.
+// targets and flags are all that it is judged by. The class of commentKeyCopies says nothing of its keys, since only the
+// server reads them.
 func keyCountMetadata(t *testing.T, name string) RowSecurityMetadata {
 	t.Helper()
+	if name == commentKeyCopies {
+		metadata := RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, "comments"), Complete: "true", Placement: notWriterPlaced}
+		var keys []string
+		for _, column := range metadata.Columns {
+			keys = append(keys, "comment."+column.Name+" as key_"+column.Name)
+		}
+		metadata.ExpectedKeys = "select " + strings.Join(keys, ", ") + " from public.comments comment where " + commentOfCopy("t", "comment")
+		return metadata
+	}
 	if !RowSecurityClasses[name].TargetOnly {
 		return rowSecurityMetadataOf(t, name)
 	}
@@ -36,19 +61,47 @@ func keyCountMetadata(t *testing.T, name string) RowSecurityMetadata {
 		Columns:      RowSecurityColumns(RowSecurityClasses, name),
 		Complete:     "not (" + RowSecurityClasses.unfilledRow(name, "t") + ")",
 		ExpectedKeys: expected,
-		Placement:    RowSecurityPlacement{RowProject: "null::text", WriterDecides: "false", WriterProject: "null::text", WriterProjectKnown: "true"},
+		Placement:    notWriterPlaced,
 	}
+}
+
+func commentOfCopy(copied, comment string) string {
+	return fmt.Sprintf("%[2]s.id = %[1]s.comment_id and (%[2]s.issue_key = %[1]s.issue_key or %[2]s.issue_key is null and %[2]s.artifact_id = %[1]s.artifact_id)", copied, comment)
+}
+
+// expectedOfItem renders the expected keys of a table so that the rows of the condition are taken as if they held no key and
+// no copy of one yet.
+func expectedOfItem(name, condition, expected string) string {
+	table := RowSecurityClasses[name]
+	var stored, items []string
+	for _, column := range rowSecurityStoredNames(name) {
+		stored = append(stored, `"`+column+`": null`)
+	}
+	for _, edge := range table.edges() {
+		if edge.Copy {
+			items = append(items, "exists (select from public."+edge.Table+" p where "+edge.On+")")
+		}
+	}
+	return fmt.Sprintf(`select k.* from (select case when (%s) and (%s) then jsonb_populate_record(t, '{%s}') else t end as held offset 0) judged
+	cross join lateral (select (judged.held).* offset 0) t
+	cross join lateral (%s) k`, condition, strings.Join(items, " or "), strings.Join(stored, ", "), expected)
 }
 
 // keyCount is one table of the count.
 type keyCount struct {
 	table    string
 	metadata RowSecurityMetadata
+	// rows are those that the count reads, as t, and expected the keys that such a row should hold.
+	rows, expected string
+	// home are the columns that say where a row belongs: its project, and where it can have an owner the owner and people.
+	home []string
 	// names are the columns that name a row: those of the primary key, or all that the server does not stamp where the
 	// table has none.
 	names []rowName
 	// stamps are the triggers that stamp a row of the table.
 	stamps []string
+	// undecided are the conditions under which row t takes a key from a row that is listed and that no statement puts right.
+	undecided []string
 }
 
 type rowName struct {
@@ -106,44 +159,124 @@ func keyCounts(t *testing.T, q Queryer) []keyCount {
 	seen := map[string]bool{}
 	for _, name := range append(order, slices.Sorted(maps.Keys(RowSecurityClasses))...) {
 		table, found := RowSecurityClasses[name]
-		if !found || seen[name] || !table.installed() || slices.Contains(storeNoKeys, name) {
+		if !found || seen[name] || !table.installed() && name != commentKeyCopies || slices.Contains(storeNoKeys, name) {
 			continue
 		}
 		seen[name] = true
 		count := keyCount{table: name, metadata: keyCountMetadata(t, name), names: names[name], stamps: stamps[name]}
+		count.rows, count.expected = count.relation()+" t", count.metadata.ExpectedKeys
+		if condition := judgedByItem[name]; condition != "" {
+			count.expected = expectedOfItem(name, condition, count.expected)
+		}
+		switch {
+		case name == commentKeyCopies:
+			count.rows = "(select copied.* from " + count.relation() + " copied where exists (select from public.comments comment where " + commentOfCopy("copied", "comment") + ")) t"
+			count.home = []string{"project_key", "owner", "parties"}
+			count.names = slices.DeleteFunc(count.names, func(name rowName) bool {
+				return slices.ContainsFunc(count.metadata.Columns, func(column RowSecurityColumn) bool { return column.Name == name.Column })
+			})
+		case table.TargetOnly || len(table.CustomKeyColumns) != 0:
+		case RowSecurityClasses.HoldsOwner(name):
+			count.home = []string{table.KeyColumn(), "owner", table.PartiesColumn()}
+		default:
+			count.home = []string{table.KeyColumn()}
+		}
 		if len(count.names) == 0 || count.keepsOldKey() && len(count.stamps) == 0 {
 			t.Fatalf("%s: a row is named by %v and stamped by %q", name, count.names, count.stamps)
 		}
 		counts = append(counts, count)
 	}
+	for index := range counts {
+		edges := RowSecurityClasses[counts[index].table].edges()
+		if counts[index].table == commentKeyCopies {
+			edges = []RowSecurityParent{{Table: "comments", On: commentOfCopy("t", "p")}}
+		}
+		for _, edge := range edges {
+			above := slices.IndexFunc(counts, func(count keyCount) bool { return count.table == edge.Table })
+			if above < 0 {
+				continue
+			}
+			kept := " and (up.misplaced or up.unjudged)"
+			if notStampedAgain[edge.Table] != "" {
+				kept = ""
+			}
+			counts[index].undecided = append(counts[index].undecided, fmt.Sprintf("exists (select from public.%[1]s p where (%[2]s) and exists (select from wrong_keys up where up.relation = '%[1]s' and up.id = %[3]s%[4]s))",
+				edge.Table, edge.On, counts[above].id("p"), kept))
+		}
+	}
 	return counts
 }
 
-// rowsSQL lists three kinds of rows by the columns that name them: stale ones, which hold other keys than their parents give them or
-// which the table's key check refuses; misplaced ones, which their last writer placed, and in another project than the one
-// that the writer names; and unjudged ones, whose writer cannot be judged. No table is to have any.
+// id names a row of the table, as the list does.
+func (c keyCount) id(row string) string {
+	parts := make([]string, len(c.names))
+	for index, name := range c.names {
+		parts[index] = "'" + name.Column + "', " + row + "." + pgx.Identifier{name.Column}.Sanitize()
+	}
+	return "jsonb_build_object(" + strings.Join(parts, ", ") + ")"
+}
+
+func expectedKey(column string) string { return "k." + pgx.Identifier{"key_" + column}.Sanitize() }
+
+// differs says whether row t holds another value than right gives in one of the columns that chosen takes. The order of a
+// list says nothing.
+func (c keyCount) differs(chosen func(column string) bool, right func(column string) string) string {
+	differs := []string{"false"}
+	for _, column := range c.metadata.Columns {
+		if !chosen(column.Name) {
+			continue
+		}
+		stored, right := "t."+pgx.Identifier{column.Name}.Sanitize(), right(column.Name)
+		if column.Type == "text[]" {
+			differs = append(differs, fmt.Sprintf("(%[1]s is null) <> (%[2]s is null) or not coalesce(%[1]s @> %[2]s and %[1]s <@ %[2]s, true)", stored, right))
+		} else {
+			differs = append(differs, stored+" is distinct from "+right)
+		}
+	}
+	return "(" + strings.Join(differs, " or ") + ")"
+}
+
+func (c keyCount) isHome(column string) bool { return slices.Contains(c.home, column) }
+
+// placed says whether row t belongs somewhere: to one project, or to one owner with the people beside it.
+func (c keyCount) placed() string {
+	switch len(c.home) {
+	case 0:
+		return "true"
+	case 1:
+		return "coalesce(t." + c.home[0] + ", '') <> ''"
+	}
+	return fmt.Sprintf("(num_nonnulls(t.%[1]s, t.%[2]s) = 1 and coalesce(t.%[1]s, t.%[2]s) <> '' and (t.%[2]s is null) = (t.%[3]s is null))", c.home[0], c.home[1], c.home[2])
+}
+
+// rowsSQL lists three kinds of rows by the columns that name them. A stale row lacks a key, or holds others than its
+// parents, its targets and its readers give it. A misplaced one belongs elsewhere than its last writer, who placed it, says.
+// An unjudged one has a writer who cannot be judged. No table is to have any.
 func (c keyCount) rowsSQL(t *testing.T) string {
 	t.Helper()
 	placement := c.metadata.Placement
-	for _, part := range []string{c.metadata.Complete, c.metadata.ExpectedKeys, placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.RowProject} {
+	for _, part := range []string{c.metadata.Complete, c.expected, placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.WriterOrigin, placement.RowProject} {
 		if strings.TrimSpace(part) == "" {
 			t.Fatalf("the keys of %s cannot be counted: %+v", c.table, c.metadata)
 		}
 	}
-	id := make([]string, len(c.names))
-	for index, name := range c.names {
-		id[index] = "'" + name.Column + "', t." + pgx.Identifier{name.Column}.Sanitize()
+	otherOwner := "false"
+	if len(c.home) == 3 {
+		otherOwner = "source.row_project is null and " + expectedKey(c.home[0]) + " is null and " + c.differs(func(column string) bool { return c.isHome(column) && column != c.home[0] }, expectedKey)
 	}
-	return fmt.Sprintf(`select '%s', jsonb_build_object(%s), judged.stale, judged.misplaced, judged.unjudged
-from %s t
-cross join lateral (select (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::boolean as writer_known, (%s)::text as row_project offset 0) source
-cross join lateral (select (%s) is not true or coalesce(source.writer_decides is false and %s, false) as stale,
-	coalesce(source.writer_decides and source.writer_known and source.writer_project is not null and source.row_project is distinct from source.writer_project, false) as misplaced,
+	return fmt.Sprintf(`select '%s', %s, judged.stale, judged.misplaced, judged.unjudged
+from %s
+left join lateral (select * from (%s) k offset 0) k on true
+cross join lateral (select (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::boolean as writer_known, (%s)::text as writer_origin, (%s)::text as row_project offset 0) source
+cross join lateral (select (%s) is not true or %s or coalesce(source.writer_decides is false and %s, false) as stale,
+	coalesce(%s and source.writer_decides and source.writer_known and (source.writer_project is not null and source.row_project is distinct from source.writer_project
+		or source.writer_origin = 'owner' and source.row_project is not null or %s), false) as misplaced,
 	source.writer_decides is null or coalesce(source.writer_decides and source.writer_known is not true, false) as unjudged offset 0) judged
 where judged.stale or judged.misplaced or judged.unjudged`,
-		c.table, strings.Join(id, ", "), c.relation(),
-		placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.RowProject,
-		c.metadata.Complete, rowSecurityExpectedKeyDifferenceSQL(c.metadata))
+		c.table, c.id("t"), c.rows, c.expected,
+		placement.WriterDecides, placement.WriterProject, placement.WriterProjectKnown, placement.WriterOrigin, placement.RowProject,
+		c.metadata.Complete, c.differs(func(column string) bool { return !c.isHome(column) }, expectedKey), c.differs(c.isHome, expectedKey),
+		c.placed(), otherOwner)
 }
 
 const (
@@ -158,11 +291,19 @@ func (c keyCount) keepsOldKey() bool {
 	return !table.TargetOnly && (table.Writer || slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }))
 }
 
-// stampAgainSQL writes into the listed rows of the table the keys that they should hold, and leaves out a row that holds them
-// by now or whose writer decides. Where the stamp would put the old key back, it is switched off for the one transaction,
-// under a lock that lets no other session write the table, so that no write passes unstamped. No constraint may wait for
-// the end of that transaction, since a table with such a check still to run cannot have its trigger switched on again.
+// stampAgainSQL gives the listed rows of the table the keys that they should hold, and leaves out a row that holds them by
+// now. A row that its writer placed stays where it is, and one without a place gets what its recorded writer gives it. A
+// row below one that a person has to decide on waits for that, since it would take a key that can be wrong. Where the
+// stamp would put the old key back, it is switched off for the one transaction, under a lock that lets no other session
+// write the table, so that no write passes unstamped. No constraint may wait for the end of that transaction, since a
+// table with such a check still to run cannot have its trigger switched on again. A copy of a comment's keys comes from
+// the comment, whose own trigger writes it and then stamps the marks that read it.
 func (c keyCount) stampAgainSQL() string {
+	listed := "from jsonb_populate_recordset(null::" + c.relation() + ", " + listedRows + ") listed\n"
+	waits := "\nand not (" + strings.Join(append([]string{"false"}, c.undecided...), " or ") + ")"
+	if c.table == commentKeyCopies {
+		return "update public.comments comment set project_key = comment.project_key\n" + strings.Replace(listed, ") listed", ") t", 1) + "where " + commentOfCopy("t", "comment") + waits
+	}
 	matched := make([]string, len(c.names))
 	for index, name := range c.names {
 		column, equal := pgx.Identifier{name.Column}.Sanitize(), " = "
@@ -171,13 +312,20 @@ func (c keyCount) stampAgainSQL() string {
 		}
 		matched[index] = "t." + column + equal + "listed." + column
 	}
+	right := func(column string) string {
+		if !c.isHome(column) {
+			return expectedKey(column)
+		}
+		return "case when (" + c.metadata.Placement.WriterDecides + ") and " + c.placed() + " then t." + pgx.Identifier{column}.Sanitize() + " else " + expectedKey(column) + " end"
+	}
 	var set, keys []string
 	for _, column := range c.metadata.Columns {
-		set, keys = append(set, pgx.Identifier{column.Name}.Sanitize()), append(keys, "k."+pgx.Identifier{"key_" + column.Name}.Sanitize())
+		set, keys = append(set, pgx.Identifier{column.Name}.Sanitize()), append(keys, right(column.Name))
 	}
-	update := "update " + c.relation() + " t set (" + strings.Join(set, ", ") + ") = (select " + strings.Join(keys, ", ") + " from (" + c.metadata.ExpectedKeys + ") k)\n" +
-		"from jsonb_populate_recordset(null::" + c.relation() + ", " + listedRows + ") listed\n" +
-		"where " + strings.Join(matched, " and ") + " and (" + c.metadata.Placement.WriterDecides + ") is false and " + rowSecurityExpectedKeyDifferenceSQL(c.metadata)
+	expected := "(values (0)) one left join lateral (select * from (" + c.expected + ") k offset 0) k on true"
+	update := "update " + c.relation() + " t set (" + strings.Join(set, ", ") + ") = (select " + strings.Join(keys, ", ") + " from " + expected + ")\n" + listed +
+		"where " + strings.Join(matched, " and ") + " and (" + c.metadata.Placement.WriterDecides + ") is not null\n" +
+		"and exists (select from " + expected + " where " + c.differs(func(string) bool { return true }, right) + ")" + waits
 	if !c.keepsOldKey() {
 		return update
 	}
@@ -212,8 +360,8 @@ select * from wrong_keys order by relation, id;
 	script.WriteString("\\set ON_ERROR_STOP on\n\\timing on\nset statement_timeout = 0;\n" + wrongKeysTable + ";\n" + list.String())
 	script.WriteString("\\if :{?stamp}\n\\set ON_ERROR_STOP off\nset lock_timeout = '500ms';\nset statement_timeout = '5s';\n")
 	for _, count := range counts {
-		if slices.Contains(notStampedAgain, count.table) {
-			fmt.Fprintf(&script, "\\echo %s is not stamped again: a row under the name of a project that did not exist is rightly held to none\n", count.table)
+		if reason, kept := notStampedAgain[count.table]; kept {
+			fmt.Fprintf(&script, "\\echo %s is not stamped again: %s\n", count.table, reason)
 			continue
 		}
 		fmt.Fprintf(&script, "\\echo stamp %s\n%s \\gexec\n", count.table, count.stepsSQL())
@@ -303,14 +451,16 @@ func TestAWrongValueInEachStoredKeyIsCountedAndStampedAgain(t *testing.T) {
 	tx := readerTx(t, database)
 	readerExec(t, tx, wrongKeysTable)
 	counts := keyCounts(t, tx)
-	if found := listWrongKeys(t, tx, counts); len(found) != 0 {
-		t.Errorf("the count finds %v in rows that the server stamped", found)
+	// One title was stored without its writer.
+	if found, want := listWrongKeys(t, tx, counts), (map[string][3]int64{"session_titles": {0, 0, 1}}); !maps.Equal(found, want) {
+		t.Errorf("the count finds %v in rows that the server stamped, want %v", found, want)
 	}
+	readerExec(t, tx, `delete from session_titles t using wrong_keys w where to_jsonb(t) @> w.id`)
 	flags, planted := 0, 0
-	var keeping, sources []string
+	var keeping, sources, misplaced []string
 	for _, count := range counts {
 		alone := []keyCount{count}
-		stamped := !slices.Contains(notStampedAgain, count.table)
+		stamped := notStampedAgain[count.table] == ""
 		right := count.contents(t, tx)
 		if stamped {
 			readerExec(t, tx, `savepoint right_rows; truncate wrong_keys;
@@ -348,18 +498,21 @@ func TestAWrongValueInEachStoredKeyIsCountedAndStampedAgain(t *testing.T) {
 					t.Errorf("control: without the flags the count still finds %v with a wrong %s", found, column.Name)
 				}
 			}
-			found := listWrongKeys(t, tx, alone)
-			if len(found) == 0 {
+			found := listWrongKeys(t, tx, alone)[count.table]
+			if found == ([3]int64{}) {
 				t.Errorf("the count does not find a wrong %s in %s", column.Name, count.table)
 			}
-			if stamped && found[count.table][0] > 0 {
+			if stamped && found[0] > 0 {
 				if err := count.stampAgain(t, tx); err != nil {
 					t.Errorf("stamp the rows of %s with a wrong %s again: %v", count.table, column.Name, err)
-				} else if left := listWrongKeys(t, tx, alone); len(left) != 0 {
-					t.Errorf("a wrong %s stays in %s after the statement: %v", column.Name, count.table, left)
-				} else if after := count.contents(t, tx); !slices.Equal(after, right) {
+				} else if left := listWrongKeys(t, tx, alone)[count.table]; left != ([3]int64{0, found[1], 0}) {
+					t.Errorf("with a wrong %s in %s the count finds %v, and after the statement %v", column.Name, count.table, found, left)
+				} else if after := count.contents(t, tx); found[1] == 0 && !slices.Equal(after, right) {
 					t.Errorf("with a wrong %s stamped again the rows of %s are\n%s\nwant\n%s", column.Name, count.table, strings.Join(after, "\n"), strings.Join(right, "\n"))
 				}
+			}
+			if found[1] > 0 {
+				misplaced = append(misplaced, count.table+"."+column.Name)
 			}
 			readerExec(t, tx, `rollback to savepoint fault; release savepoint fault`)
 		}
@@ -367,6 +520,7 @@ func TestAWrongValueInEachStoredKeyIsCountedAndStampedAgain(t *testing.T) {
 	slices.Sort(keeping)
 	slices.Sort(sources)
 	t.Logf("no value is wrong in a column that itself says where the row belongs: %s", strings.Join(sources, " "))
+	t.Logf("a row that its writer placed is only listed with a wrong value in: %s", strings.Join(misplaced, " "))
 	t.Logf("planted a wrong value in %d columns of %d tables, %d of them flags; in %d tables the statement switches the stamp off: %s", planted, len(counts), flags, len(keeping), strings.Join(keeping, " "))
 }
 
@@ -421,7 +575,7 @@ func TestTwoOverlappingWritesLeaveWrongKeysThatTheStatementsPutRight(t *testing.
 	}
 	right := rightRows()
 	for _, count := range counts {
-		if slices.Contains(notStampedAgain, count.table) {
+		if notStampedAgain[count.table] != "" {
 			continue
 		}
 		if err := count.stampAgain(t, tx); err != nil {
@@ -443,7 +597,7 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 	t.Parallel()
 	const file = "50000000-0000-4000-8000-000000000001"
 	// The rows that copied the right key from the comment differ from it once it holds a wrong one.
-	copiesOfAComment := []string{"comment_block_state", "comment_list_marks", "user_threads"}
+	copiesOfAComment, copiesOfAMessage := []string{"comment_block_state", "comment_list_marks", "user_threads"}, []string{"message_block_state"}
 	database := openTestStore(t)
 	counts := keyCounts(t, database.Pool)
 	if *writeKeyCounts != "" {
@@ -456,6 +610,10 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 		`insert into comments (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'counted')`,
 		`insert into issue_links (issue_key, target_key, kind) values ('KEYCASE-1', 'KEYCASE-2', 'blocked_by')`,
 		`insert into artifacts (id, session_id, slug, name, kind, created_by) values ('` + file + `', 'ses', 'notes', 'notes.md', 'doc', '{"kind":"session","id":"ses"}')`,
+		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('issue', 'KEYCASE-1', 'mentions', 'issue', 'KEYCASE-2')`,
+		`insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'counted', 'session:ses')`,
+		`insert into agent_sessions (id, project_key, placed_by_broker) values ('mover', 'SEEDA', true)`,
+		`insert into messages (author, body, target) values ('{"kind":"session","id":"mover"}', 'counted', 'session:ses')`,
 		`insert into artifact_versions (artifact_id, number, markdown, authors) values ('` + file + `', 1, '# Notes', '[{"kind":"session","id":"ses","project":"SEEDB"}]')`,
 	} {
 		contentExec(t, database, statement)
@@ -466,13 +624,26 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 		copies              []string
 		// left are the kinds of rows that no statement puts right.
 		left map[string][3]int64
+		// holds is what the statements leave as it is, where the fault does not say so by itself.
+		holds string
 	}{
 		{name: "no fault"},
-		{"another project than the parent's", "comments", `update comments set project_key = 'SEEDB'`, [3]int64{1, 0, 0}, copiesOfAComment, nil},
-		{"no key", "comments", `update comments set project_key = null`, [3]int64{1, 0, 0}, copiesOfAComment, nil},
-		{"another second project than the target's", "issue_links", `update issue_links set target_project_key = 'ALPHA'`, [3]int64{1, 0, 0}, nil, nil},
-		{"another project than its last writer names", "artifact_versions", `update artifact_versions set project_key = 'SEEDA'`, [3]int64{0, 1, 0}, []string{"artifacts"},
-			map[string][3]int64{"artifact_versions": {0, 1, 0}}},
+		{name: "another project than the parent's", table: "comments", change: `update comments set project_key = 'SEEDB'`, want: [3]int64{1, 0, 0}, copies: copiesOfAComment},
+		{name: "no key", table: "comments", change: `update comments set project_key = null`, want: [3]int64{1, 0, 0}, copies: copiesOfAComment},
+		{name: "another project in the copy of a comment's keys", table: "comment_list_mark_sources", change: `update comment_list_mark_sources set project_key = 'SEEDB'`,
+			want: [3]int64{1, 0, 0}, copies: []string{"comment_list_marks"}},
+		{name: "another second project than the target's", table: "issue_links", change: `update issue_links set target_project_key = 'ALPHA'`, want: [3]int64{1, 0, 0}},
+		{name: "the target's project twice", table: "refs", change: `update refs set target_project_keys = '{SEEDB,SEEDB}'`},
+		{name: "another project than its last writer names", table: "artifact_versions", change: `update artifact_versions set project_key = 'SEEDA'`, want: [3]int64{0, 1, 0},
+			copies: []string{"artifacts"}, left: map[string][3]int64{"artifact_versions": {0, 1, 0}, "artifacts": {1, 0, 0}}},
+		{name: "a project although its last writer names none", table: "messages", change: `update messages set project_key = 'SEEDA', owner = null, parties = null where owner is not null`,
+			want: [3]int64{0, 1, 0}, copies: copiesOfAMessage, left: map[string][3]int64{"messages": {0, 1, 0}, "message_block_state": {1, 0, 0}}},
+		{name: "another owner than its last writer", table: "messages", change: `update messages set owner = 'person:mallory' where owner is not null`,
+			want: [3]int64{0, 1, 0}, copies: copiesOfAMessage, left: map[string][3]int64{"messages": {0, 1, 0}, "message_block_state": {1, 0, 0}}},
+		{name: "no key, and a last writer", table: "messages", change: `update messages set owner = null, parties = null where owner is not null`, want: [3]int64{1, 0, 0}, copies: copiesOfAMessage},
+		{name: "another target, and a writer whose session has moved since", table: "messages",
+			change: `update agent_sessions set project_key = 'SEEDB' where id = 'mover'; update messages set target_project_keys = '{ALPHA}' where project_key = 'SEEDA'`,
+			want:   [3]int64{1, 0, 0}, copies: copiesOfAMessage, holds: `select count(*) = 1 from messages where project_key = 'SEEDA'`},
 	} {
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
@@ -481,7 +652,9 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 		readerExec(t, tx, wrongKeysTable)
 		want := map[string][3]int64{}
 		if fault.table != "" {
-			want[fault.table] = fault.want
+			if fault.want != ([3]int64{}) {
+				want[fault.table] = fault.want
+			}
 			for _, table := range fault.copies {
 				want[table] = [3]int64{1, 0, 0}
 			}
@@ -499,8 +672,81 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 		if found := listWrongKeys(t, tx, counts); !maps.Equal(found, fault.left) {
 			t.Errorf("%s: after the statements the counts find %v, want %v", fault.name, found, fault.left)
 		}
+		if fault.holds != "" {
+			var holds bool
+			if err := tx.QueryRow(t.Context(), fault.holds).Scan(&holds); err != nil || !holds {
+				t.Errorf("%s: after the statements %s is %t (%v)", fault.name, fault.holds, holds, err)
+			}
+		}
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestTheKeyCountJudgesAValueByItsItem has a value of an issue that exists and one of an issue that does not, and gives both
+// the same wrong keys. It runs the repair that the README gives for one row.
+func TestTheKeyCountJudgesAValueByItsItem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		values ('issue', 'KEYCASE-1', 'issue', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0) on conflict (kind, id) do nothing`)
+	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('issue', 'KEYCASE-1', 'role', 'value', 'of an issue', now(), '{"kind":"user","id":"carol"}', 0),
+			('issue', 'KEYCASE-9', 'role', 'value', 'of a missing issue', now(), '{"kind":"user","id":"carol"}', 0)`)
+	tx := readerTx(t, database)
+	readerExec(t, tx, wrongKeysTable)
+	counts := keyCounts(t, tx)
+	index := slices.IndexFunc(counts, func(count keyCount) bool { return count.table == "graph_tuples" })
+	alone := counts[index : index+1]
+	byItself := alone[0]
+	byItself.expected = byItself.metadata.ExpectedKeys
+	if found := listWrongKeys(t, tx, alone); len(found) != 0 {
+		t.Fatalf("before the fault the count finds %v", found)
+	}
+	readme, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, repair, _ := strings.Cut(string(readme), "begin;\nupdate public.graph_tuples ")
+	repair, _, found := strings.Cut("update public.graph_tuples "+repair, "commit;")
+	if !found || strings.Count(repair, "seq = :seq") != 2 {
+		t.Fatalf("the README holds no repair of one row of graph_tuples: %q", repair)
+	}
+	value := func() []string {
+		return readerStrings(t, tx, `select to_jsonb(t)::text from graph_tuples t where to_id = 'of an issue'`)
+	}
+	right := value()
+	for name, wrong := range map[string]string{
+		"a marker and another owner": `target_project_keys = '{` + EveryProjectTarget + `}', copied_project_keys = '{` + EveryProjectTarget + `}', project_key = null, owner = 'session:other', parties = '{}'`,
+		"another owner":              `project_key = null, owner = 'session:other', parties = '{}'`,
+		"another project":            `project_key = 'SEEDB', owner = null, parties = null`,
+	} {
+		readerExec(t, tx, `savepoint fault; set local session_replication_role = replica; update graph_tuples set `+wrong+` where to_id in ('of an issue', 'of a missing issue'); set local session_replication_role = origin`)
+		if found, want := listWrongKeys(t, tx, alone), (map[string][3]int64{"graph_tuples": {1, 0, 0}}); !maps.Equal(found, want) {
+			t.Errorf("%s: the count finds %v, want %v", name, found, want)
+		}
+		if named := readerStrings(t, tx, `select t.to_id from wrong_keys w join graph_tuples t on t.seq = (w.id ->> 'seq')::bigint`); !slices.Equal(named, []string{"of an issue"}) {
+			t.Errorf("%s: the count names the values %q, want that of the issue that exists", name, named)
+		}
+		if found := listWrongKeys(t, tx, []keyCount{byItself}); len(found) != 0 {
+			t.Errorf("control: %s: compared with its own copy the value is found all the same: %v", name, found)
+		}
+		if !strings.Contains(name, "marker") {
+			seq := readerStrings(t, tx, `select seq::text from graph_tuples where to_id = 'of an issue'`)
+			readerExec(t, tx, `update graph_tuples set project_key = project_key where seq = `+seq[0])
+			if found := listWrongKeys(t, tx, alone); found["graph_tuples"] != ([3]int64{1, 0, 0}) {
+				t.Errorf("control: %s: after a plain second stamp the count finds %v", name, found)
+			}
+			readerExec(t, tx, strings.ReplaceAll(repair, ":seq", seq[0]))
+			if found := listWrongKeys(t, tx, alone); len(found) != 0 {
+				t.Errorf("%s: after the repair the count finds %v", name, found)
+			}
+			if after := value(); !slices.Equal(after, right) {
+				t.Errorf("%s: after the repair the value is %q, before the fault %q", name, after, right)
+			}
+		}
+		readerExec(t, tx, `rollback to savepoint fault; release savepoint fault`)
 	}
 }

@@ -902,11 +902,44 @@ The fill passes such a row by, because its keys are not empty.
 
 1. `psql -X -f <script>` reads every table that stores keys, and lists each wrong row by its primary key.
    It writes to a temporary table alone.
-   A row is `stale` where its keys are not those of its parents, `misplaced` where its last writer placed it in another project than the writer names, and `unjudged` where that writer cannot be judged.
+   A row is `stale` where it lacks a key, or its keys are not those that its parents, targets and readers give it.
+   It is `misplaced` where its last writer placed it, and in another project or under another owner than that writer gives it.
+   It is `unjudged` where that writer cannot be judged.
 2. `psql -X -v stamp=1 -f <script>` does the same, then gives the stale rows their keys again, 100 to a transaction, and lists once more.
    A step that waits 500 ms for a lock, or runs for 5 s, changes nothing. Run the script again for its rows.
 
-No statement changes a misplaced or an unjudged row, or a row of `going_requests` and `going_runs`: a person decides on each of these.
+No statement changes a misplaced or an unjudged row, or a row of a table in `notStampedAgain` (`key_counts_test.go`): a person decides on each of these.
+A row that takes a key from one of them stays listed until that is done, since it can be the one with the right key.
+
+A row of `graph_tuples` that holds a value keeps a wrong owner through every new stamp, so the list gives each wrong row of that table by its `seq`, for a repair of that row alone.
+Leave a row that carries the marker `*` as it is.
+For any other, first read where its source node is and where the history puts it:
+
+```sql
+select t.seq, n.subject_project as now_in,
+  (select v.to_id from public.graph_tuples v
+   where v.from_kind = t.from_kind and v.from_id = t.from_id and v.kind = 'project'
+     and v.to_kind = 'value' and v.asserted and v.seq <= t.seq
+   order by v.seq desc limit 1) as written_in
+from public.graph_tuples t
+join public.graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+where t.seq = :seq;
+```
+
+Stop where the two projects differ: something other than the server has moved the node.
+An empty `written_in` says that the history does not tell.
+Then run the repair in `psql` with `-v seq=<seq>`, which gives the row the keys of its node:
+
+```sql
+begin;
+update public.graph_tuples set who = who || '{"stamped_again": true}' where seq = :seq;
+update public.graph_tuples set who = who - 'stamped_again',
+  copied_project_keys = null, copied_owner_required = null, copied_parties = null
+where seq = :seq;
+commit;
+```
+A row that copied its keys once from an item is compared with its own copy, because the item can have moved since.
+`judgedByItem` says which rows are compared with the item itself: those that carry the marker of a missing item although it exists now, and the values in `graph_tuples`.
 
 **A release that needs the keys of the release before.**
 `20261229095900_key_fills_ended` refuses a database that holds work while a key fill of the release before has not ended, and names the table.

@@ -120,6 +120,7 @@ go_test(
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/store_test.tsv",
     data = glob([
+        "README.md",
         "testdata/**",
         "migrations/**",
     ]) + [
