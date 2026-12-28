@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package main
 
 import (
@@ -77,6 +78,7 @@ type bootConfig struct {
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline
+	StoreDeliveryLimit            time.Duration
 	RouteRosterTTL                time.Duration
 	CredentialCheck               time.Duration
 	ListenerTakeoverWindow        time.Duration

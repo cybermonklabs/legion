@@ -68,10 +68,6 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		return nil, err
 	}
 	who.Viewer = &viewer
-	hidden, err := s.hiddenDocumentRefs(ctx, parsed)
-	if err != nil {
-		return nil, err
-	}
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
 		return nil, err
@@ -80,9 +76,6 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	named := make([]refs.Target, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
-		if hidden != nil && hidden[index] {
-			continue
-		}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue

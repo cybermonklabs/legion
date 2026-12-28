@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -419,7 +420,7 @@ func seededServer(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build the server: %v", err)
 	}
-	handler, background := routes.New(app, roles.All)
+	handler, background := routes.New(app, dispatchapp.MountAPI, roles.All)
 	t.Cleanup(background.Wait)
 	return handler
 }

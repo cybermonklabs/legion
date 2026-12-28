@@ -4,7 +4,7 @@ Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //bazel/go:go_name_lists_test                            # one shell harness, in its six parts
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -22,8 +22,11 @@ Bazel reuses results where every declared input matches.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
-Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
+Final Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
+The PostgreSQL query parser and the 1Password SDK bridge also omit that runtime from their Linux cgo import probes, which link only C code.
+The WebAssembly parser uses the PostgreSQL protocol buffer types without linking the native parser.
+The daemon's SQL checker imports the native parser directly.
 
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
@@ -34,16 +37,13 @@ An external test can inherit the caller's `PATH`, since Bazel does not reuse its
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
-The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
-`//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
-Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
-An uncached test run does not recompile Go packages to read their type information.
+`//packages/daemon/internal/platform/pg/gatewalk:gatewalk_test` reads the daemon's non-test source by syntax and fails on each use that opens the database, or writes past the leader gate, and that its list does not hold.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:go_vet_linux_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
+`//packages/envoy:go_vet_linux_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
-Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
+Every package calls `all_files()` in `bazel/go/all_files.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
 The group joins only the per-package filegroups for the files it reads.
@@ -111,6 +111,8 @@ A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subt
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
 The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
+An ordinary Go test writes `casecap/go-cases.jsonl` under its own undeclared outputs.
+Runs through the native Go adapter write `casecap/go-<pid>.jsonl` so several runs can report into one output directory without overwriting each other.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.

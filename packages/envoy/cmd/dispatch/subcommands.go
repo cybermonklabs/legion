@@ -17,6 +17,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -176,7 +177,7 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes: --version %d: the API's versions are 1 and 2\n", *version)
 		return 2
 	}
-	if err := api.WriteRouteIndex(stdout, *version); err != nil {
+	if err := app.WriteRouteIndex(stdout, *version); err != nil {
 		fmt.Fprintf(stderr, "routes: %v\n", err)
 		return 1
 	}
@@ -301,6 +302,11 @@ func committedOpenAPIPath(relative string) (string, error) {
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
 	if !ok {
+		return nil, false
+	}
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: raise event ids: %v\n", label, err)
+		database.Pool.Close()
 		return nil, false
 	}
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {

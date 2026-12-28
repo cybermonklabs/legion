@@ -1053,8 +1053,9 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 }
 
 type liveCommitRow struct {
-	name string
-	run  func(t *testing.T) classifiedRow
+	name      string
+	exercises []string
+	run       func(t *testing.T) classifiedRow
 }
 
 var (
@@ -1074,6 +1075,10 @@ const (
 	originLanding    = "*crdt.GuardedLanding"
 	directPeerOrigin = "peer"
 )
+
+var publishedWriteRows = []string{"Service.publishLiveWrite", "Service.publishLiveUpdate", "Service.applyCaptured"}
+
+var repairRows = []string{"Service.applySuppressed", "Service.applyCaptured", "rewriteLiveWith"}
 
 func liveCommitRows() []liveCommitRow {
 	return []liveCommitRow{
@@ -1115,7 +1120,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the apply of a published agent edit", run: func(t *testing.T) classifiedRow {
+		{name: "the apply of a published agent edit", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
@@ -1129,7 +1134,7 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originLiveWrite) }}
 		}},
-		{name: "the apply of a published margin write", run: func(t *testing.T) classifiedRow {
+		{name: "the apply of a published margin write", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
@@ -1158,7 +1163,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "an anchored comment that leaves the markdown as it was in a room that holds an ask block", run: func(t *testing.T) classifiedRow {
+		{name: "an anchored comment that leaves the markdown as it was in a room that holds an ask block", exercises: publishedWriteRows, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+classifiedAsk)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1238,7 +1243,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the catch-up", run: func(t *testing.T) classifiedRow {
+		{name: "the catch-up", exercises: []string{"Service.catchUpRoom", "Service.applyRemoteBatch"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			database := storetest.Open(t)
 			artifactID := createDocument(t, database, "# First")
@@ -1261,7 +1266,7 @@ func liveCommitRows() []liveCommitRow {
 				touched: [][]touchedJSON{{{ID: ids[2], Kind: "changed"}}},
 				both:    func(t *testing.T) { room.stream.requireOrigins(t, from, originRemote) }}
 		}},
-		{name: "the marks sweep", run: func(t *testing.T) classifiedRow {
+		{name: "the marks sweep", exercises: []string{"Service.unmarkExpired"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			ids := topBlockIDs(fixture)
 			fixture.Children[4].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c-stray"), By: pmdoc.Some("user:ghost")}}}}
@@ -1289,7 +1294,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "settlement's id stamping", run: func(t *testing.T) classifiedRow {
+		{name: "settlement's id stamping", exercises: append([]string{"settlement.applyStamp", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse+"\n"+
 				":::ask{#dup urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n\n"+
 				":::ask{#twin urgency=\"med\" multiple=\"false\"}\nWhich zone?\n:::\n")
@@ -1347,7 +1352,7 @@ func liveCommitRows() []liveCommitRow {
 					})
 				}}
 		}},
-		{name: "settlement's typed-block repair", run: func(t *testing.T) classifiedRow {
+		{name: "settlement's typed-block repair", exercises: append([]string{"settlement.commitRepairs", "settlementReconciliation.writeLive", "rewriteLive"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich cache TTL?\n\n- Short: 60 seconds\n- Long: one hour\n:::\n")
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)
@@ -1372,7 +1377,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "the id backfill", run: func(t *testing.T) classifiedRow {
+		{name: "the id backfill", exercises: append([]string{"Service.backfillBlockIDs", "stampBlockIDs"}, repairRows...), run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, classifiedProse)
 			fixture.Children[2].Attrs.BlockID = pmdoc.Attr[string]{}
 			room := newClassifiedRoom(t, fixture)
@@ -1492,7 +1497,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the restore of a stored guarded part at the room's load", run: func(t *testing.T) classifiedRow {
+		{name: "the restore of a stored guarded part at the room's load", exercises: []string{"Service.onRoomReady"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			ctx := context.Background()
 			fixture, err := room.service.persistence.Load(ctx, room.artifactID)
@@ -1576,7 +1581,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "InjectSchemaInvalidForTest", run: func(t *testing.T) classifiedRow {
+		{name: "InjectSchemaInvalidForTest", exercises: []string{"Service.InjectSchemaInvalidForTest"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -1594,7 +1599,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "InjectUnknownElementForTest", run: func(t *testing.T) classifiedRow {
+		{name: "InjectUnknownElementForTest", exercises: []string{"Service.InjectUnknownElementForTest"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, touchesFrom := room.marks(t)
@@ -1612,7 +1617,7 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "InjectEmptiedTaskForTest", run: func(t *testing.T) classifiedRow {
+		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			from, _ := room.marks(t)
@@ -1636,7 +1641,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "SeedStoredVersionForTest", run: func(t *testing.T) classifiedRow {
+		{name: "SeedStoredVersionForTest", exercises: []string{"Service.seedLiveTree"}, run: func(t *testing.T) classifiedRow {
 			empty := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("blk-empty")}}}}
 			room := newClassifiedRoom(t, empty)
 			room.load(t)
@@ -1664,13 +1669,13 @@ func liveCommitRows() []liveCommitRow {
 					}
 				}}
 		}},
-		{name: "the bootstrap from the store", run: func(t *testing.T) classifiedRow {
+		{name: "the bootstrap from the store", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			return bootstrapRow(t, room, ids, nil)
 		}},
-		{name: "the bootstrap from a socket admission's preload", run: func(t *testing.T) classifiedRow {
+		{name: "the bootstrap from a socket admission's preload", exercises: []string{"decodeStoredState", "Service.onLoadDocument"}, run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			var renders atomic.Int64
@@ -1725,7 +1730,7 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}}
 		}},
-		{name: "a write into a private fork", run: func(t *testing.T) classifiedRow {
+		{name: "a write into a private fork", exercises: []string{"Service.writeDocumentAskStates", "rewriteLive", "rewriteLiveWith"}, run: func(t *testing.T) classifiedRow {
 			fixture := identifiedFixture(t, "Context\n\n"+regionBlock)
 			ids := topBlockIDs(fixture)
 			room := newClassifiedRoom(t, fixture)

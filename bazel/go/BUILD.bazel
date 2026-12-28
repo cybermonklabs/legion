@@ -9,6 +9,11 @@ load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test")
 
 all_files()
 
+exports_files(
+    ["by-hand.sh"],
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
+)
+
 # keep
 exports_files(
     ["contract-order-status.sh"],
@@ -47,6 +52,14 @@ _GO_NAME_LISTS_PARTS = [
 ]
 
 # keep
+harness_test(
+    name = "vet_tag_matrix_test",
+    size = "small",
+    src = "vet-tag-matrix.test.sh",
+    data = ["vet_tag_matrix.py"],
+)
+
+# keep
 [
     tool_harness_test(
         name = "go_name_lists_" + part.replace("-", "_") + "_test",
@@ -80,10 +93,7 @@ test_suite(
 nogo(
     name = "nogo",
     visibility = ["//visibility:public"],
-    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
-        "//packages/daemon/internal/daemon/barriercensus",
-        "//packages/daemon/internal/platform/pg/gatewalk",
-    ],
+    deps = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS],
 )
 
 go_vet_suite_test(
