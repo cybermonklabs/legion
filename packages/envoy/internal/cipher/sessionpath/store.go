@@ -1,0 +1,335 @@
+package sessionpath
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Store holds the paths and their changes in the auth service's database, in the tables of Schema.
+type Store struct {
+	Pool   *pgxpool.Pool
+	Schema string
+}
+
+var errUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
+
+const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+
+type storedPath struct {
+	path         Path
+	link, holder string
+	programs     []Path
+	actor        bool
+	usedLongAgo  bool
+}
+
+type queryer interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
+
+func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) (storedPath, bool, error) {
+	var p storedPath
+	err := q.QueryRow(ctx, `select p.path, p.link, coalesce(p.holder, ''), p.programs, p.actor, p.used_at <= clock_timestamp() - interval '1 day'
+		from `+s.table("session_paths")+` p where p.session = $1 and `+counts+lock, session).
+		Scan(&p.path, &p.link, &p.holder, &p.programs, &p.actor, &p.usedLongAgo)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return storedPath{}, false, nil
+	case err != nil:
+		return storedPath{}, false, fmt.Errorf("sessionpath: read the stored path: %w", err)
+	case !p.path.Known():
+		return storedPath{}, false, errUnknownPath
+	}
+	return p, true, nil
+}
+
+const changeColumns = `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends`
+
+func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
+	var c RecordedChange
+	if err := row.Scan(append(before, &c.Place, &c.Link, &c.Transfer, &c.From, &c.To, &c.At, &c.FromPathEnds, &c.FromPathEnded)...); err != nil {
+		return RecordedChange{}, err
+	}
+	if !c.From.Known() || !c.To.Known() {
+		return RecordedChange{}, errUnknownPath
+	}
+	return c, nil
+}
+
+func (s Store) newestChange(ctx context.Context, q queryer, session string) (*RecordedChange, error) {
+	newest, err := scanChange(q.QueryRow(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c
+		where c.session = $1 order by c.place desc limit 1`, session))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("sessionpath: read the newest change: %w", err)
+	}
+	return &newest, nil
+}
+
+func withoutARow(newest *RecordedChange) (Path, string) {
+	if newest == nil || newest.To != Native {
+		return "", ""
+	}
+	return Native, newest.Link
+}
+
+func (s Store) pathNow(ctx context.Context, q queryer, session string) (Path, error) {
+	stored, found, err := s.storedPath(ctx, q, session, "")
+	if err != nil || found {
+		return stored.path, err
+	}
+	newest, err := s.newestChange(ctx, q, session)
+	path, _ := withoutARow(newest)
+	return path, err
+}
+
+func word(path Path) string {
+	if path == "" {
+		return StoredNone
+	}
+	return string(path)
+}
+
+func newLink() string {
+	link := make([]byte, 32)
+	_, _ = rand.Read(link)
+	return hex.EncodeToString(link)
+}
+
+func knownOf(programs []Path) []Path {
+	if programs == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(programs), func(p Path) bool { return !p.Known() })
+}
+
+// Stored answers the path of session as it is now: a Path's word, StoredNone without one, and
+// StoredUnknown while rules say Restoring or, with the error, where the store cannot tell it.
+func (s Store) Stored(ctx context.Context, rules Rules, session string) (string, error) {
+	if rules.Offer == Restoring {
+		return StoredUnknown, nil
+	}
+	path, err := s.pathNow(ctx, s.Pool, session)
+	if err != nil {
+		return StoredUnknown, err
+	}
+	return word(path), nil
+}
+
+// Tell answers the path that a token names. It stores what the request says of its program and its
+// holder where the session has a path, also while rules say Restoring, and stores no path: the
+// first login does. A request that names no program gets neither field, but an actor's always gets
+// them. With an error it answers TryAgain, and the caller decides whether its client knows that.
+func (s Store) Tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
+	told, err := s.tell(ctx, rules, r)
+	if err != nil {
+		return Told{Problem: TryAgain}, err
+	}
+	return told, nil
+}
+
+func (s Store) tell(ctx context.Context, rules Rules, r TokenRequest) (Told, error) {
+	programs := knownOf(r.Programs)
+	path, err := s.noteRequest(ctx, r, programs)
+	if err != nil {
+		return Told{}, err
+	}
+	if r.Programs == nil && !r.Actor {
+		return Told{}, nil
+	}
+	if rules.Offer == Restoring {
+		return Told{Problem: TryAgain}, nil
+	}
+	if path == "" {
+		newest, err := s.newestChange(ctx, s.Pool, r.Session)
+		if err != nil {
+			return Told{}, err
+		}
+		path, _ = withoutARow(newest)
+	}
+	able := r.Actor || slices.Contains(programs, Native)
+	if path == "" {
+		if path, err = s.newSessionsPath(ctx, rules, r, able); err != nil {
+			return Told{}, err
+		}
+	}
+	switch {
+	case path == Native && !able:
+		return Told{Path: Native, Problem: ProgramTooOld}, nil
+	case path == Legacy && r.Actor && rules.Offers(r.Session):
+		return Told{Path: Native, Problem: NotMoved}, nil
+	}
+	return Told{Path: path}, nil
+}
+
+func (s Store) noteRequest(ctx context.Context, r TokenRequest, programs []Path) (Path, error) {
+	for {
+		stored, found, err := s.storedPath(ctx, s.Pool, r.Session, "")
+		if err != nil || !found {
+			return "", err
+		}
+		if noted, err := s.note(ctx, r.Session, stored, r.Holder, programs, r.Actor, false); err != nil || noted {
+			return stored.path, err
+		}
+	}
+}
+
+func (s Store) note(ctx context.Context, session string, stored storedPath, holder string, programs []Path, actor, used bool) (bool, error) {
+	news := stored.holder == "" && holder != "" ||
+		programs != nil && (stored.programs == nil || !slices.Equal(stored.programs, programs)) ||
+		actor && !stored.actor ||
+		used && stored.usedLongAgo
+	if !news {
+		return true, nil
+	}
+	tag, err := s.Pool.Exec(ctx, `update `+s.table("session_paths")+` set
+			holder = coalesce(holder, nullif($3, '')),
+			programs = coalesce($4, programs),
+			actor = actor or $5,
+			used_at = case when $6 and used_at <= clock_timestamp() - interval '1 day' then clock_timestamp() else used_at end
+		where session = $1 and link = $2`, session, stored.link, holder, programs, actor, used)
+	if err != nil {
+		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (s Store) newSessionsPath(ctx context.Context, rules Rules, r TokenRequest, able bool) (Path, error) {
+	if !able {
+		return Legacy, nil
+	}
+	replaced, err := s.replacedPath(ctx, r.Holder, r.Replaces)
+	if err != nil {
+		return "", err
+	}
+	if replaced == Native || rules.Offers(r.Session) && (r.Actor || rules.NewSessions == Native) {
+		return Native, nil
+	}
+	return Legacy, nil
+}
+
+func (s Store) replacedPath(ctx context.Context, holder string, names []string) (Path, error) {
+	if holder == "" || len(names) == 0 {
+		return "", nil
+	}
+	names = names[:min(len(names), ReplacesLimit)]
+	rows, err := s.Pool.Query(ctx, `select p.session, p.path from `+s.table("session_paths")+` p
+		where p.session = any($1) and p.holder = $2 and `+counts, names, holder)
+	if err != nil {
+		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
+	}
+	paths := map[string]Path{}
+	var name string
+	var path Path
+	if _, err := pgx.ForEachRow(rows, []any{&name, &path}, func() error {
+		paths[name] = path
+		return nil
+	}); err != nil {
+		return "", fmt.Errorf("sessionpath: read the replaced sessions: %w", err)
+	}
+	for _, name := range names {
+		if path, counting := paths[name]; counting {
+			if !path.Known() {
+				return "", errUnknownPath
+			}
+			return path, nil
+		}
+	}
+	return "", nil
+}
+
+// Admit judges a login by the stored path of its session, and stores the path that its token was
+// told where there is none. A login that the store cannot judge is refused, with the error.
+//
+// It reads the path in one statement of its own, with a shared lock: the read waits for each change
+// that has its time and is not committed, and no login keeps a lock that the next change waits for.
+func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
+	if rules.Offer == Restoring {
+		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
+	}
+	if l.Told.Path == "" && l.Told.Problem != "" || l.Told.Path != "" && !l.Told.Path.Known() {
+		return Admission{}, &Refused{Code: RefusedGetNewToken}, nil
+	}
+	programs := knownOf(l.Programs)
+	if !l.Actor && (l.Told.Path == "" || programs == nil) {
+		programs = []Path{Legacy}
+	}
+	able := l.Actor || slices.Contains(programs, Native)
+	for {
+		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, " for share")
+		if err != nil {
+			return Admission{}, &Refused{Code: RefusedTryAgain}, err
+		}
+		path, link := stored.path, stored.link
+		if !found {
+			newest, err := s.newestChange(ctx, s.Pool, l.Session)
+			if err != nil {
+				return Admission{}, &Refused{Code: RefusedTryAgain}, err
+			}
+			path, link = withoutARow(newest)
+		}
+		if code := refusedLogin(l, path, able, rules.Offers(l.Session)); code != "" {
+			return Admission{}, &Refused{Code: code}, nil
+		}
+		var kept bool
+		if found {
+			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
+		} else {
+			if path == "" {
+				path, link = l.Told.Path, newLink()
+				if path == "" {
+					path = Legacy
+				}
+			}
+			kept, err = s.storeFirst(ctx, l, path, link, programs)
+		}
+		if err != nil {
+			return Admission{}, &Refused{Code: RefusedTryAgain}, err
+		}
+		if kept {
+			return Admission{Path: path, Link: link, TwoSubscribes: path == Native && !able}, nil, nil
+		}
+	}
+}
+
+func refusedLogin(l Login, path Path, able, offers bool) string {
+	told := l.Told.Path
+	switch {
+	case l.Actor && told == "" && (offers || path == Native):
+		return RefusedGetNewToken
+	case l.Actor && offers && path == Legacy && told == Native:
+		return RefusedNotMoved
+	case l.Actor && offers && path != Native && told == Legacy:
+		return RefusedGetNewToken
+	case told == "":
+		return ""
+	case path == "" && told == Native && !able:
+		return RefusedGetNewToken
+	case path != "" && path != told:
+		return RefusedGetNewToken
+	}
+	return ""
+}
+
+func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, programs []Path) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at, holder, programs, actor)
+		values ($1, $2, $3, clock_timestamp(), clock_timestamp(), nullif($4, ''), $5, $6)
+		on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at, used_at = excluded.used_at,
+			holder = excluded.holder, programs = excluded.programs, actor = excluded.actor
+		where not `+counts, l.Session, path, link, l.Holder, programs, l.Actor)
+	if err != nil {
+		return false, fmt.Errorf("sessionpath: store a session's first path: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}

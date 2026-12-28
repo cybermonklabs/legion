@@ -1,0 +1,16 @@
+# nats-session-path-one-move-made-two-times: two requests with one transfer do not wait for each other.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheSameRequestTwoTimesAtOnceMakesOneChange
+# must fail: TestTwoSessionsAtOnceDoNotShareATransfer
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -139,9 +139,6 @@
+ 	if !transferID.MatchString(r.Transfer) {
+ 		return nil, nil
+ 	}
+-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-path-transfer ' || $1, 0))`, r.Transfer); err != nil {
+-		return nil, fmt.Errorf("sessionpath: wait for the transfer's other request: %w", err)
+-	}
+ 	made, err := scanChange(tx.QueryRow(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c
+ 		where c.session = $1 and c.transfer = $2 and c.to_path = $3`, r.Session, r.Transfer, r.To))
+ 	switch {

@@ -1,0 +1,299 @@
+package sessionpath
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const beforeItsCommit, afterItsTime = "commit", "select clock_timestamp()"
+
+type gate struct {
+	sql              string
+	entered, release chan struct{}
+	enter, leave     sync.Once
+}
+
+func (g *gate) stop() {
+	g.enter.Do(func() { close(g.entered) })
+	<-g.release
+}
+
+func (g *gate) open() { g.leave.Do(func() { close(g.release) }) }
+
+func (g *gate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == g.sql && g.sql == beforeItsCommit {
+		g.stop()
+	}
+	return context.WithValue(ctx, g, data.SQL)
+}
+
+func (g *gate) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if sql, _ := ctx.Value(g).(string); sql == g.sql && g.sql == afterItsTime {
+		g.stop()
+	}
+}
+
+func oneConnection(t *testing.T, s Store, stopAt string) (Store, *gate, uint32) {
+	t.Helper()
+	g := &gate{sql: stopAt, entered: make(chan struct{}), release: make(chan struct{})}
+	config := s.Pool.Config()
+	config.MaxConns = 1
+	config.ConnConfig.Tracer = g
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	t.Cleanup(g.open)
+	conn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	return Store{Pool: pool, Schema: s.Schema}, g, conn.Conn().PgConn().PID()
+}
+
+type outcome struct {
+	admitted Admission
+	login    *Refused
+	changed  Changed
+	change   *ChangeRefused
+	page     []SessionChange
+	err      error
+}
+
+func startLogin(t *testing.T, s Store, session string, told Path) (<-chan outcome, uint32) {
+	t.Helper()
+	mine, _, pid := oneConnection(t, s, "")
+	done := make(chan outcome, 1)
+	go func() {
+		admitted, refused, err := mine.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: told}, Programs: both})
+		done <- outcome{admitted: admitted, login: refused, err: err}
+	}()
+	return done, pid
+}
+
+func startChange(t *testing.T, s Store, rules Rules, r ChangeRequest, stopAt string) (<-chan outcome, *gate, uint32) {
+	t.Helper()
+	mine, g, pid := oneConnection(t, s, stopAt)
+	done := make(chan outcome, 1)
+	go func() {
+		changed, refused, err := mine.Change(t.Context(), rules, r)
+		done <- outcome{changed: changed, change: refused, err: err}
+	}()
+	return done, g, pid
+}
+
+func waitsBehind(t *testing.T, s Store, call string, done <-chan outcome, waiter, holder uint32) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, call+" to wait on a lock behind the other one", call, done, func() (bool, bool) {
+		var waits bool
+		scan(t, s, &waits, `select $1::int = any(pg_blocking_pids($2::int))`, int32(holder), int32(waiter))
+		return waits, waits
+	})
+}
+
+func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
+	for _, name := range []string{"new", "lapsed"} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			if name == "lapsed" {
+				connect(t, s, "example-session", Legacy)
+				away(t, s, "example-session", "32 days")
+			}
+			holder, err := s.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(context.Background()) }()
+			if _, err := holder.Exec(t.Context(), `lock table session_paths in share mode`); err != nil {
+				t.Fatal(err)
+			}
+			logins := map[Path]<-chan outcome{}
+			for _, told := range both {
+				done, pid := startLogin(t, s, "example-session", told)
+				waitsBehind(t, s, "the first connection told "+string(told), done, pid, holder.Conn().PgConn().PID())
+				logins[told] = done
+			}
+			if err := holder.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var admitted []Path
+			for told, done := range logins {
+				got := testwait.Receive(t, "the connection told "+string(told), done)
+				switch {
+				case got.err != nil:
+					t.Fatal(got.err)
+				case got.login == nil && got.admitted.Path == told:
+					admitted = append(admitted, told)
+				case got.login == nil || got.login.Code != RefusedGetNewToken:
+					t.Fatalf("the connection told %s = %+v, refused %+v", told, got.admitted, got.login)
+				}
+			}
+			if len(admitted) != 1 {
+				t.Fatalf("admitted on %v, want one path", admitted)
+			}
+			stored(t, s, "example-session", string(admitted[0]))
+		})
+	}
+}
+
+func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	request := change("example-session", 1, Legacy, Native)
+	first, g, firstPID := startChange(t, s, offered, request, beforeItsCommit)
+	testwait.Receive(t, "the first request to come to its commit", g.entered)
+	second, _, secondPID := startChange(t, s, offered, request, "")
+	waitsBehind(t, s, "the second request", second, secondPID, firstPID)
+	g.open()
+	one, two := testwait.Receive(t, "the first request", first), testwait.Receive(t, "the second request", second)
+	if one.err != nil || one.change != nil || one.changed.Path != "native" || !reflect.DeepEqual(one, two) {
+		t.Fatalf("the answers are %+v, refused %+v, %v and %+v, refused %+v, %v; want two equal ones", one.changed, one.change, one.err, two.changed, two.change, two.err)
+	}
+	if got := read(t, s, "example-session").Changes; len(got) != 1 {
+		t.Fatalf("the changes are %+v, want one", got)
+	}
+}
+
+func TestTwoSessionsAtOnceDoNotShareATransfer(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-first", Legacy)
+	connect(t, s, "example-second", Native)
+	first, g, firstPID := startChange(t, s, offered, change("example-first", 1, Legacy, Native), beforeItsCommit)
+	testwait.Receive(t, "the first session's change to come to its commit", g.entered)
+	second, _, secondPID := startChange(t, s, offered, change("example-second", 1, Native, Legacy), "")
+	waitsBehind(t, s, "the second session's change", second, secondPID, firstPID)
+	g.open()
+	if got := testwait.Receive(t, "the first session's change", first); got.err != nil || got.change != nil {
+		t.Fatalf("the first session's change = refused %+v, %v", got.change, got.err)
+	}
+	if got := testwait.Receive(t, "the second session's change", second); got.err != nil || got.change == nil || got.change.Code != RefusedTransferUsed {
+		t.Fatalf("the second session's change = %+v, refused %+v, %v; want transfer_used", got.changed, got.change, got.err)
+	}
+}
+
+func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
+	s := fixture(t)
+	first, g, firstPID := startChange(t, s, restoring, restore("example-session", 1, 2, Native), beforeItsCommit)
+	testwait.Receive(t, "the first change to come to its commit", g.entered)
+	second, _, secondPID := startChange(t, s, restoring, restore("example-session", 2, 1, Legacy), "")
+	waitsBehind(t, s, "the second change", second, secondPID, firstPID)
+	g.open()
+	one, two := testwait.Receive(t, "the first change", first), testwait.Receive(t, "the second change", second)
+	if one.err != nil || one.change != nil || one.changed.Path != "native" || !reflect.DeepEqual(one, two) {
+		t.Fatalf("the answers are %+v, refused %+v, %v and %+v, refused %+v, %v; want the change with the higher place in both", one.changed, one.change, one.err, two.changed, two.change, two.err)
+	}
+}
+
+func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		from, to Path
+		rules    Rules
+		request  ChangeRequest
+		deleted  bool
+	}{
+		{"a-stored-path", Legacy, Native, offered, change("example-session", 1, Legacy, Native), false},
+		{"a-path-that-only-a-change-tells", Native, Legacy, restoring, restore("example-session", 2, 2, Legacy), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, "example-session", Legacy)
+			if row.deleted {
+				move(t, s, offered, change("example-session", 1, Legacy, Native))
+				exec(t, s, `delete from session_paths`)
+			}
+			changing, g, changePID := startChange(t, s, row.rules, row.request, beforeItsCommit)
+			testwait.Receive(t, "the change to come to its commit", g.entered)
+			login, loginPID := startLogin(t, s, "example-session", row.from)
+			waitsBehind(t, s, "the login", login, loginPID, changePID)
+			g.open()
+			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change != nil {
+				t.Fatalf("the change = refused %+v, %v", got.change, got.err)
+			}
+			if got := testwait.Receive(t, "the login", login); got.err != nil || got.login == nil || got.login.Code != RefusedGetNewToken {
+				t.Fatalf("the login on the path before the change = %+v, refused %+v, %v; want get_new_token", got.admitted, got.login, got.err)
+			}
+			connect(t, s, "example-session", row.to)
+		})
+	}
+}
+
+func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	var since time.Time
+	scan(t, s, &since, `select clock_timestamp()`)
+	changing, g, changePID := startChange(t, s, offered, change("example-session", 1, Legacy, Native), afterItsTime)
+	testwait.Receive(t, "the change to have its time", g.entered)
+	reader, _, readerPID := oneConnection(t, s, "")
+	pages := make(chan outcome, 1)
+	go func() {
+		page, _, err := reader.ChangedSince(t.Context(), since, "", 2)
+		pages <- outcome{page: page, err: err}
+	}()
+	waitsBehind(t, s, "the page", pages, readerPID, changePID)
+	g.open()
+	changed := testwait.Receive(t, "the change", changing)
+	if changed.err != nil || changed.change != nil {
+		t.Fatalf("the change = refused %+v, %v", changed.change, changed.err)
+	}
+	got := testwait.Receive(t, "the page", pages)
+	if want := []SessionChange{{Session: "example-session", Changed: changed.changed}}; got.err != nil || !reflect.DeepEqual(got.page, want) {
+		t.Fatalf("the page = %+v, %v; want %+v", got.page, got.err, want)
+	}
+}
+
+func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	move(t, s, offered, change("example-session", 1, Legacy, Native))
+	holder, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(t.Context(), `lock table session_path_changes in row exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	page, next, err := s.ChangedSince(t.Context(), time.Time{}, "", 2)
+	if err == nil || !strings.Contains(err.Error(), "lock timeout") || page != nil || next != "" {
+		t.Fatalf("ChangedSince = %+v, %q, %v; want the wait's end as an error alone", page, next, err)
+	}
+}
+
+func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
+	s := fixture(t)
+	connect(t, s, "example-session", Legacy)
+	away(t, s, "example-session", "32 days")
+	using, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = using.Rollback(context.Background()) }()
+	if _, err := using.Exec(t.Context(), `update session_paths set used_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	mine, _, pid := oneConnection(t, s, "")
+	swept := make(chan outcome, 1)
+	go func() { swept <- outcome{err: oauthstore.New(mine.Pool).Sweep(t.Context())} }()
+	waitsBehind(t, s, "the sweep", swept, pid, using.Conn().PgConn().PID())
+	if err := using.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the sweep", swept); got.err != nil {
+		t.Fatal(got.err)
+	}
+	stored(t, s, "example-session", "legacy")
+}

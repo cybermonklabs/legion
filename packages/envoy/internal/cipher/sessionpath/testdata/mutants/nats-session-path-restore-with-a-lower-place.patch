@@ -1,0 +1,15 @@
+# nats-session-path-restore-with-a-lower-place: a restore's request changes the path also where its place is not above the stored one.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAPlaceThatIsNotAboveTheStoredOneChangesNothing
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/the-stored-change-is-newer-than-the-request
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -117,8 +117,6 @@
+ 			link = next.Link
+ 		}
+ 		return Changed{Path: r.To}, nil, true, s.setPath(ctx, tx, r.Session, to, link, now)
+-	case newest != nil && r.Place <= newest.Place:
+-		return stands, nil, false, nil
+ 	}
+ 	next.Place, next.From, next.FromPathEnds = r.Place, Legacy, now
+ 	if to == Legacy {

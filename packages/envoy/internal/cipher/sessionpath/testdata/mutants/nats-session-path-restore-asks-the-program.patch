@@ -1,0 +1,16 @@
+# nats-session-path-restore-asks-the-program: a restore's request is refused where the session's program did not say that it can run the path.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/updated-and-moved
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/began-and-moved
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/began-on-native
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -107,6 +107,8 @@
+ 	switch {
+ 	case transfer.elsewhere:
+ 		return Changed{}, &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}, false, nil
++	case !row.actor && !slices.Contains(row.programs, to):
++		return Changed{}, &ChangeRefused{Code: RefusedProgramTooOld, Changed: stands}, false, nil
+ 	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
+ 		// Without a change of its own such a legacy path would read as native again once it lapsed.
+ 		return Changed{}, &ChangeRefused{Code: RefusedInvalid}, false, nil

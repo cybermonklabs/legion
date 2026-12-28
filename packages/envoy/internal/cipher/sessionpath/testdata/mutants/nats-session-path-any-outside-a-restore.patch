@@ -1,0 +1,15 @@
+# nats-session-path-any-outside-a-restore: a request from any path is taken on a stack that is in no restore.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestWhatRefusesARestoresRequest/offered
+# must fail: TestWhatRefusesARestoresRequest/not-offered
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -161,7 +161,7 @@
+ 		valid = valid && to == Legacy && r.Transfer == "" && r.Place == 0
+ 	case FromAny:
+ 		recorded := transferID.MatchString(r.Transfer) && r.Place > 0
+-		valid = valid && rules.Offer == Restoring && (recorded || r.Transfer == "" && r.Place == 0)
++		valid = valid && (recorded || r.Transfer == "" && r.Place == 0)
+ 	default:
+ 		from := Path(r.From)
+ 		valid = valid && from.Known() && from != to && transferID.MatchString(r.Transfer) && r.Place == 0

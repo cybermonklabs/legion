@@ -3,7 +3,11 @@
 // path: a read that fails and a stored word that this release does not know are each an error.
 package sessionpath
 
-import "time"
+import (
+	"slices"
+	"strconv"
+	"time"
+)
 
 // Path is the way a session takes its mail.
 type Path string
@@ -38,11 +42,17 @@ const (
 	Restoring
 )
 
-// Rules are a stack's settings: whether it offers Native, and the path of a new session, "" for
-// Legacy.
+// Rules are a stack's settings: whether it offers Native, the sessions that the offer names, none
+// for every session, and the path of a new session, "" for Legacy.
 type Rules struct {
 	Offer       Offer
+	OfferedTo   []string
 	NewSessions Path
+}
+
+// Offers reports whether the stack offers Native to session.
+func (r Rules) Offers(session string) bool {
+	return r.Offer == Offered && (len(r.OfferedTo) == 0 || slices.Contains(r.OfferedTo, session))
 }
 
 // Told is what a token names of its session's path: neither where the request gets no field, and no
@@ -117,12 +127,26 @@ type ChangeRequest struct {
 	Operator                    bool
 }
 
-// FromPathReserve is how long after a change a login that was judged by the path before it can
-// still live: the 10 minutes of a login's life and 2 in reserve.
-const FromPathReserve = 12 * time.Minute
+// The linker sets fromPathLastsBuild in a test build, so that a test need not wait 12 minutes. It
+// is the whole span, a login's life included, and so not shorter than the login's life of that build.
+var fromPathLastsBuild string
+
+var fromPathLasts = spanAfterAChange(fromPathLastsBuild)
+
+func spanAfterAChange(build string) time.Duration {
+	if build == "" {
+		return 12 * time.Minute
+	}
+	span, err := time.ParseDuration(build)
+	if err != nil || span <= 0 {
+		panic("sessionpath.fromPathLastsBuild is " + strconv.Quote(build) + ", which is no positive duration")
+	}
+	return span
+}
 
 // Change is one recorded change of a session's path. Place counts the session's changes, and Link is
-// the id of the path that it stored.
+// the id of the path that it stored. FromPathEnds is 12 minutes after At, the 10 of a login's life
+// and 2 in reserve: no login that was judged by From still lives then.
 type Change struct {
 	Place          int64
 	Link, Transfer string
@@ -140,7 +164,8 @@ type Changed struct {
 	FromPathEnded bool
 }
 
-// ChangeRefused is a refused ChangeRequest with the session's state as it stands.
+// ChangeRefused is a refused ChangeRequest with the session's state as it stands: its newest change
+// and its path now. RefusedInvalid and RefusedNotOperator tell no state.
 type ChangeRefused struct {
 	Code string
 	Changed

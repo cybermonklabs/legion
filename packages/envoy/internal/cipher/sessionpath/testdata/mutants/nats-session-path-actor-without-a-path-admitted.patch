@@ -1,0 +1,15 @@
+# nats-session-path-actor-without-a-path-admitted: an actor's token without a path is admitted where native is offered or stored.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAnActorIsRefusedOnLegacyWhereNativeIsOffered
+# must fail: TestANewActorsTokenFromBeforeTheOfferStoresNoPath
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -306,8 +306,6 @@
+ func refusedLogin(l Login, path Path, able, offers bool) string {
+ 	told := l.Told.Path
+ 	switch {
+-	case l.Actor && told == "" && (offers || path == Native):
+-		return RefusedGetNewToken
+ 	case l.Actor && offers && path == Legacy && told == Native:
+ 		return RefusedNotMoved
+ 	case l.Actor && offers && path != Native && told == Legacy:
