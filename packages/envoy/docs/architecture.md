@@ -2005,6 +2005,13 @@ with n drains searching, each of them and the sweep's walk take up to n + 1 time
 that ends their searches stands later. A search that no server answers holds the others back until its
 own limit ends.
 
+A claim goes before the sweep. While a drain that found a live holder searches, the sweep's walk sends no
+search of its own (`walkBehindClaims`). Claims can follow each other without end, and the walk is what
+makes their searches short. So one walk waits for them for one minute in all
+(`bus.KeptRoleClaimWindow`), then takes its turn among them. A drain that found no holder, as that of a
+newly kept message, has no such right: there is one for each kept message, so they could use up that
+minute in every walk.
+
 Dispatch's outbox searches with no turns. The handovers behind one batch's keeps run side by side within
 the same two seconds, and the read of the next expiry notice has two seconds of its own (`probeTimeout`),
 so a wait for each other would use that time up.
@@ -2028,8 +2035,11 @@ gone (`bus.Client.KeptMessageAt`), so the search fails. Its next try goes on fro
 that message reads again. Else it begins past the cursor, so one damaged message cannot stop every
 later try.
 
-A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
-on from there, or from the end of a sweep's walk that lies further on and still stands.
+A search keeps how far it got (`bus.KeptSearch`), and the next pass goes on from there, or from the end of
+a sweep's walk that lies further on and still stands. The listener keeps the last search of each lane past
+the drain that made it (`roleKeepGuards`). A drain of a newly kept message can search for a minute under
+the role's guard, for a holder it did not find at its start. The drain of a claim made meanwhile waits for
+that guard, and then goes on from there too.
 `roleKeepDrainWindow` ends a drain's search. Two seconds end each search of the outbox's
 (`probeTimeout`), and the search for an expiry notice goes on in its next pass. The handovers behind
 the keeps of one batch share those two seconds, from the start of the first one, and each reads its

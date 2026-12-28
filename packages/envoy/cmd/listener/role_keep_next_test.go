@@ -849,3 +849,154 @@ func TestAClaimWaitsBehindOneSearchOfASweepNotBehindItsWalk(t *testing.T) {
 		t.Errorf("the walk read %d copies (%v), want all five", got.walk.copies, got.err)
 	}
 }
+
+type searchingDrain struct {
+	ended  <-chan error
+	resume func()
+}
+
+func startDrainHeldInItsSearch(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) searchingDrain {
+	t.Helper()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	cfg.client = setupPublishTestClientOn(t, reads.URL(), bus.WithClock(clocktest.New(time.Now())))
+	searching, held := make(chan struct{}, 1), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(resume)
+	hold := sync.OnceFunc(func() {
+		searching <- struct{}{}
+		<-held
+	})
+	reads.Before(func(read bustest.StoredRead) {
+		if read.Kind == bustest.NextRead && read.Subject == bus.KeptTopicPrefix+">" {
+			hold()
+		}
+	})
+	ended := startDrain(testwait.Context(t), cfg, role, time.Now)
+	testwait.Receive(t, "the drain's first search", searching)
+	return searchingDrain{ended: ended, resume: resume}
+}
+
+func TestAClaimDuringADrainsSearchReadsNoStretchOfItAgain(t *testing.T) {
+	t.Parallel()
+	const role, holder = "kept-claimed-in-search", "ses_kept_claimed_in_search"
+	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+	client := harness.client
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	keepEndedOnOtherRoles(t, client, role+"-before", 4)
+	keys := lane.keep(t, role, role, 2)
+	lane.register(t, holder)
+	first, err := client.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role), 1)
+	if err != nil {
+		t.Fatalf("read role %s's first copy: %v", role, err)
+	}
+	drain := startDrainHeldInItsSearch(t, *lane.deps.delivery, role)
+	wire := watchTakeoverWire(t, testnats.URL(t))
+
+	lane.claim(t, holder, role)
+	drain.resume()
+	if err := testwait.Receive(t, "the drain that found no holder to end", drain.ended); err != nil {
+		t.Fatalf("the drain that found no holder ended with %v", err)
+	}
+	var handed []string
+	for _, forwarded := range lane.await(t, len(keys)) {
+		handed = append(handed, forwarded.key)
+	}
+	if !slices.Equal(handed, keys) {
+		t.Fatalf("the claim forwarded %v, want %v", handed, keys)
+	}
+
+	starts := searchesOf(wire.count(client).nexts, bus.KeptTopicPrefix+">")
+	for i, start := range starts {
+		if start < first.Sequence && slices.Contains(starts[:i], start) {
+			t.Errorf("the drain and the claim behind it searched from %v, want no start before the first copy, at %d, twice", starts, first.Sequence)
+			break
+		}
+	}
+}
+
+func TestASweepWalksBehindTheSearchOfAClaimAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		held bool
+	}{{"a drain that found a live holder", true}, {"a drain that found no holder", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role, holder = "kept-before-the-sweep", "ses_kept_before_the_sweep"
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+			keepEndedOnOtherRoles(t, harness.client, role+"-before", 2)
+			lane.keep(t, role, role, 2)
+			if row.held {
+				claimRoleWith(t, harness, holder, role, liveRoleActEntry)
+			}
+			drain := startDrainHeldInItsSearch(t, *lane.deps.delivery, role)
+			sweeping := *lane.deps.delivery
+			if first := sweeping.roleKeepDrains.claims.underWay() != nil; first != row.held {
+				t.Fatalf("the search of %s goes before the sweep's = %t, want %t", row.name, first, row.held)
+			}
+			clk := clocktest.New(time.Now())
+			sweeping.clock = clk
+			swept := make(chan struct{})
+			go func() {
+				defer close(swept)
+				sweepKeptRoleLanes(testwait.Context(t), sweeping, newKeptRoleSweep())
+			}()
+
+			if row.held {
+				clk.AwaitArmedAt(t, "the walk's wait for the claim's search", clk.Now().Add(bus.KeptRoleClaimWindow))
+				if walk := sweeping.roleKeepDrains.walked.Load(); walk != nil {
+					t.Errorf("the sweep walked %d copies during a claim's search, want it to wait", walk.copies)
+				}
+				drain.resume()
+			}
+			testwait.Receive(t, "the sweep to end", swept)
+			if walk := sweeping.roleKeepDrains.walked.Load(); walk == nil || walk.copies != 4 {
+				t.Errorf("the sweep's walk is %+v, want one of all four copies", walk)
+			}
+			drain.resume()
+			if err := testwait.Receive(t, "the drain to end", drain.ended); err != nil {
+				t.Errorf("the drain ended with %v", err)
+			}
+		})
+	}
+}
+
+func TestClaimsWithoutEndHoldAWalkBackForOneClaimWindowInAll(t *testing.T) {
+	t.Parallel()
+	const parts = 5
+	client := setupPublishTestClient(t)
+	keepEndedOnOtherRoles(t, client, "kept-behind-claims", 3)
+	ctx := testwait.Context(t)
+	end, _, err := client.NewestKeptPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the newest kept message: %v", err)
+	}
+	var claims claimSearches
+	clk := clocktest.New(time.Now())
+	began := clk.Now()
+	found := claims.begin()
+	walked := make(chan int, 1)
+	go func() {
+		walk, err := walkKeptCopies(ctx, &walkBehindClaims{keptSearcher: client, claims: &claims, clk: clk, left: bus.KeptRoleClaimWindow}, 0, end)
+		if err != nil {
+			t.Errorf("the walk ended with %v", err)
+		}
+		walked <- walk.copies
+	}()
+	for range parts {
+		clk.AwaitArmedAt(t, "the walk's wait for the claims' searches", began.Add(bus.KeptRoleClaimWindow))
+		select {
+		case copies := <-walked:
+			t.Fatalf("the walk read %d copies %s after it began, want it to wait for the claims for %s", copies, clk.Now().Sub(began), bus.KeptRoleClaimWindow)
+		default:
+		}
+		next := claims.begin()
+		found()
+		found = next
+		clk.Advance(bus.KeptRoleClaimWindow / parts)
+	}
+	if copies := testwait.Receive(t, "the walk to end while a claim still searches", walked); copies != 3 {
+		t.Errorf("the walk read %d copies, want all three", copies)
+	}
+}

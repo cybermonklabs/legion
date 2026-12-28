@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -63,7 +64,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		if end.Sequence < sweep.mark.Sequence {
 			end = sweep.mark
 		}
-		walk, err = walkKeptCopies(ctx, cfg.client, sweep.from, end)
+		walk, err = walkKeptCopies(ctx, &walkBehindClaims{keptSearcher: cfg.client, claims: &cfg.roleKeepDrains.claims, clk: cfg.clk(), left: bus.KeptRoleClaimWindow}, sweep.from, end)
 	}
 	cfg.roleKeptSweepWalked.Add(int64(walk.copies))
 	walked := err == nil
@@ -179,6 +180,58 @@ type keptCopyWalk struct {
 
 type keptSearcher interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
+}
+
+type claimSearches struct {
+	mu    sync.Mutex
+	out   int
+	ended chan struct{}
+}
+
+func (s *claimSearches) begin() (end func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.out++; s.out == 1 {
+		s.ended = make(chan struct{})
+	}
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.out--; s.out == 0 {
+			close(s.ended)
+			s.ended = nil
+		}
+	}
+}
+
+func (s *claimSearches) underWay() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended
+}
+
+// walkBehindClaims is a sweep's searches, each of which lets the searches of claims go first, for as
+// long as left in all. Claims can follow each other without end, and the list that this walk makes is
+// what ends the need for their searches.
+type walkBehindClaims struct {
+	keptSearcher
+	claims *claimSearches
+	clk    clock.Clock
+	left   time.Duration
+}
+
+func (w *walkBehindClaims) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	if ended := w.claims.underWay(); ended != nil && w.left > 0 {
+		began, spent := w.clk.Now(), w.clk.NewTimer(w.left)
+		select {
+		case <-ended:
+		case <-spent.C():
+		case <-ctx.Done():
+		}
+		spent.Stop()
+		w.left -= w.clk.Now().Sub(began)
+	}
+	return w.keptSearcher.NextStoredMessage(ctx, subject, seq)
 }
 
 func walkKeptCopies(ctx context.Context, client keptSearcher, from uint64, end bus.KeptPosition) (keptCopyWalk, error) {

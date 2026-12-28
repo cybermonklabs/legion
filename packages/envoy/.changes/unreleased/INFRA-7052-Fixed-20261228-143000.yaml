@@ -4,7 +4,8 @@ body: |-
   publish back while it searches. In the minutes after a listener's start, and after a change of the
   stream's leader, each claimed or returning role with waiting messages searched for itself, beside
   the sweep, so a publish could wait behind several searches. It now waits behind one. A handover that
-  searches at the same time as others can take longer.
+  searches at the same time as others can take longer. A claimed role's search goes before the sweep's,
+  for up to a minute of each sweep, and goes on from where the last search of the same role stopped.
 time: 2026-12-28T14:30:00Z
 custom:
   Issue: INFRA-7052
