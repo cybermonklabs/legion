@@ -213,11 +213,23 @@ func (r *reads) mail(ctx context.Context, session string) (page, error) {
 		if err != nil {
 			return page{}, err
 		}
-		if newest > place {
-			given.isMissing, given.upTo[from] = true, newest
+		first, err := r.firstHeld(ctx)
+		if err != nil {
+			return page{}, err
+		}
+		if newest > held.Place && first > held.Place+1 {
+			given.isMissing, given.upTo[from] = true, max(newest, place)
 		}
 	}
 	return given, nil
+}
+
+func (r *reads) firstHeld(ctx context.Context) (uint64, error) {
+	mailbox, err := r.w.js.Stream(ctx, mailboxStore)
+	if err != nil {
+		return 0, err
+	}
+	return mailbox.CachedInfo().State.FirstSeq, nil
 }
 
 // newest is fan-out's newest number of the session in the present mailbox.
@@ -371,11 +383,13 @@ type agent struct {
 	mu       sync.Mutex
 	isFrozen bool
 	isAway   bool
+	hasMoved bool
 	leaves   bool
 	listID   string
 	starts   int
 	back     int
 	got      []string
+	atFreeze []string
 	gaps     int
 }
 
@@ -398,6 +412,9 @@ func (w *world) startAgent(r *reads, session string, said statement) *agent {
 func (a *agent) works(ctx context.Context) error {
 	a.mu.Lock()
 	isIdle, listID, start := a.isFrozen || a.isAway, a.listID, a.starts
+	if a.hasMoved && !isIdle {
+		a.back, isIdle = start, true
+	}
 	a.mu.Unlock()
 	if isIdle {
 		return nil
@@ -436,7 +453,7 @@ func (a *agent) works(ctx context.Context) error {
 		return nil
 	}
 	a.got = append(a.got, given.texts...)
-	if given.isMissing {
+	if given.isMissing || slices.Contains(given.texts, gap) {
 		a.gaps++
 	}
 	a.mu.Unlock()
@@ -448,6 +465,7 @@ func (a *agent) freezes() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.isFrozen = true
+	a.atFreeze = slices.Clone(a.got)
 }
 
 func (a *agent) startsAgain() {
@@ -455,6 +473,17 @@ func (a *agent) startsAgain() {
 	defer a.mu.Unlock()
 	a.isFrozen = false
 	a.starts++
+}
+
+// endsSession is the session's own end, which its program sends.
+func (a *agent) endsSession() {
+	a.w.t.Helper()
+	ctx, cancel := a.w.context()
+	defer cancel()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.isAway = true
+	require.NoError(a.w.t, a.reads.ends(ctx, a.session, a.listID, ""))
 }
 
 func (a *agent) hasReportedBack() bool {

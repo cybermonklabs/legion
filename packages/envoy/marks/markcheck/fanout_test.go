@@ -85,6 +85,15 @@ func (f *fanout) ends() {
 	f.conn.Close()
 }
 
+// failures are what each run of the process failed with.
+func (f *fanout) failures() string {
+	lines := []string{f.process.String()}
+	for _, run := range f.runs {
+		lines = append(lines, run.String())
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (f *fanout) takesOver(index int) {
 	f.w.t.Helper()
 	s := &slice{fanout: f, index: index, lists: map[string]listEntry{}, newest: map[string]uint64{}}
@@ -93,17 +102,18 @@ func (f *fanout) takesOver(index int) {
 	require.NoError(f.w.t, s.takeOver(ctx))
 	s.marks = fanoutmarks.New(s, s, s.store, time.Now)
 	f.slices[index] = s
+	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.step))
+	if f.w.withoutMarks {
+		return
+	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
-	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.step), f.w.start(f.w.ages.tick, s.marks.Work), f.w.start(f.w.ages.pass, func(context.Context) error {
-		if !withoutMinute[f] {
+	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.marks.Work), f.w.start(f.w.ages.pass, func(context.Context) error {
+		if !f.w.withoutMinute {
 			s.marks.Minute()
 		}
 		return nil
 	}))
 }
-
-// withoutMinute are the processes whose comparison of each minute is off.
-var withoutMinute = map[*fanout]bool{}
 
 // slice stands in for one slice of INFRA-8633. It copies from the log into the mailbox, and keeps its
 // cursor, each session's newest number and its owner in fan-out's store.
@@ -273,6 +283,9 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if first, err := s.firstOfLog(ctx); err != nil || first > s.at()+1 && s.at() > 0 {
+		return err == nil, errors.Join(err, s.tellsOfTheGap(ctx, first))
+	}
 	next, err := bus.NextValue(ctx, s.api, logStore, ">", s.at()+1)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return false, s.passes(ctx, max(s.at(), summary.LastSeq))
@@ -294,6 +307,9 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		if err := s.passes(ctx, next.Seq); err != nil {
 			return false, err
 		}
+		if err := s.w.holds.pass(ctx, s.name+" has passed the list of "+session); err != nil {
+			return false, err
+		}
 		s.marks.ListChanged(session)
 		return true, nil
 	}
@@ -306,6 +322,35 @@ func (s *slice) copyNext(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, s.passes(ctx, next.Seq)
+}
+
+// gap is the word in a mailbox about messages that the log lost before they were copied.
+const gap = "mail may be missing"
+
+func (s *slice) firstOfLog(ctx context.Context) (uint64, error) {
+	log, err := s.w.js.Stream(ctx, logStore)
+	if err != nil {
+		return 0, err
+	}
+	return log.CachedInfo().State.FirstSeq, nil
+}
+
+func (s *slice) tellsOfTheGap(ctx context.Context, first uint64) error {
+	if first <= s.at()+1 {
+		return nil
+	}
+	s.mu.Lock()
+	lists := maps.Clone(s.lists)
+	s.mu.Unlock()
+	for session, list := range lists {
+		if sliceOf(session) != s.index || list.Ended {
+			continue
+		}
+		if err := s.copy(ctx, session, bus.StreamValue{Seq: first - 1, Data: []byte(gap)}); err != nil {
+			return err
+		}
+	}
+	return s.passes(ctx, first-1)
 }
 
 func (s *slice) receivers(subject string) []string {
@@ -551,7 +596,6 @@ func (s *slice) IsServedByListener(ctx context.Context, session string) (bool, e
 	return serves == "listener", err
 }
 
-// alone returns the sessions with a list, for a failure's text.
 func (s *slice) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

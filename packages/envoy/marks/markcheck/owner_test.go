@@ -44,6 +44,7 @@ type entry struct {
 	since       time.Time
 	mail, roles markstore.Value
 	wants       bool
+	resumes     bool
 	hasStarted  bool
 	isEnded     bool
 	ids         []string
@@ -147,6 +148,8 @@ type owner struct {
 	passed      time.Time
 	passes      atomic.Int64
 	unread      atomic.Int64
+	shared      atomic.Int64
+	isShared    atomic.Bool
 	// isOff is the switch's position "off". hasNoRoom keeps every start back.
 	isOff, hasNoRoom atomic.Bool
 }
@@ -181,6 +184,13 @@ func (o *owner) suspends(session string) {
 	o.book.of[session].wants = true
 }
 
+// resumes asks the owner to start the agent of session again.
+func (o *owner) resumes(session string) {
+	o.book.mu.Lock()
+	defer o.book.mu.Unlock()
+	o.book.of[session].resumes = true
+}
+
 func (o *owner) step(ctx context.Context) error {
 	isFull := time.Since(o.passed) >= o.w.ages.pass
 	if err := o.reads(ctx, isFull); err != nil {
@@ -191,6 +201,11 @@ func (o *owner) step(ctx context.Context) error {
 		o.passed = time.Now()
 		o.passes.Add(1)
 		o.unread.Store(int64(o.marks.Unread))
+		isShared := o.marks.IsShared || o.mail.isShared || o.roles.isShared
+		o.isShared.Store(isShared)
+		if isShared {
+			o.shared.Add(1)
+		}
 	}
 	if isFull && o.marks.Store != "" && !o.marks.IsComplete() && o.marks.Unread == 0 && !o.marks.IsShared {
 		if err := o.recovers(ctx); err != nil {
@@ -207,7 +222,7 @@ func (o *owner) step(ctx context.Context) error {
 	}
 	for _, session := range o.marks.Sessions() {
 		if o.book.see(session).agent == nil && o.isStanding(session) {
-			failures = append(failures, o.ends(ctx, session, native.MarkEndDeleted))
+			failures = append(failures, o.endsMark(ctx, session, native.MarkEndDeleted))
 		}
 	}
 	return errors.Join(failures...)
@@ -255,7 +270,7 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 			}
 		}
 		if o.isStanding(session) {
-			return o.ends(ctx, session, native.MarkEndResumed)
+			return o.endsMark(ctx, session, native.MarkEndResumed)
 		}
 	case isSuspending:
 		saysMore := mail.State == native.AnswerStateWaits || mail.State == native.AnswerStateRefused || roles.State == native.AnswerStateWaits
@@ -278,7 +293,7 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 			e.agent.freezes()
 		})
 	case isSuspended:
-		sleeps := stands && same(mailValue, e.mail) && same(rolesValue, e.roles) && !o.isOff.Load()
+		sleeps := stands && same(mailValue, e.mail) && same(rolesValue, e.roles) && !o.isOff.Load() && !e.resumes
 		if sleeps || !isKnown && o.marks.IsShared {
 			return nil
 		}
@@ -288,7 +303,7 @@ func (o *owner) settles(ctx context.Context, session string, isFull bool) error 
 			}
 			e = o.book.see(session)
 		}
-		o.book.changes(session, e, func(e *entry) { e.state, e.hasStarted = isStarting, false })
+		o.book.changes(session, e, func(e *entry) { e.state, e.hasStarted, e.resumes = isStarting, false, false })
 	case isStarting:
 		if !e.hasStarted && !o.hasNoRoom.Load() {
 			o.book.changes(session, e, func(e *entry) {
@@ -359,7 +374,7 @@ func (o *owner) sets(ctx context.Context, session, id string) error {
 }
 
 // ends reads the key, then the record, and then writes on the revision that it read.
-func (o *owner) ends(ctx context.Context, session, reason string) error {
+func (o *owner) endsMark(ctx context.Context, session, reason string) error {
 	reading, err := o.side.Read(ctx, session)
 	if err != nil {
 		return err
@@ -391,7 +406,7 @@ func (o *owner) recovers(ctx context.Context) error {
 	}
 	for _, session := range o.marks.Sessions() {
 		if e := o.book.see(session); e.state == isRunning && o.isStanding(session) {
-			if err := o.ends(ctx, session, native.MarkEndResumed); err != nil {
+			if err := o.endsMark(ctx, session, native.MarkEndResumed); err != nil {
 				return err
 			}
 		}

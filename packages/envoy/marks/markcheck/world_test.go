@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
@@ -72,7 +73,13 @@ type world struct {
 	js      jetstream.JetStream
 	ages    ages
 	holds   *holds
-	marks   int64
+	// marksLimit is the size of the store of marks, 0 for the declared one, and marksCopies how many
+	// servers hold it, 0 for the declared three.
+	marksLimit  int64
+	marksCopies int
+	// withoutMarks is a build of fan-out that knows no marks, and withoutMinute one that does not compare
+	// once a minute.
+	withoutMarks, withoutMinute bool
 }
 
 const adminName = "admin"
@@ -110,10 +117,16 @@ func ownerGrant(owner string) testnats.Grant {
 	return testnats.Grant{Publish: testnats.GrantRules{Allow: allow}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
 }
 
+// reconnects turns testnats's NoReconnect off: a part goes on after one of the servers has stopped.
+func reconnects(options *nats.Options) error {
+	options.AllowReconnect = true
+	return nil
+}
+
 func (w *world) connect(user string) *nats.Conn {
 	w.t.Helper()
 	conn, err := testnats.ConnectSeed(w.t, w.cluster.URL(), w.seeds[user], nats.ReconnectBufSize(-1),
-		nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.RetryOnFailedConnect(false))
+		reconnects, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	require.NoError(w.t, err)
 	w.t.Cleanup(conn.Close)
 	return conn
@@ -170,8 +183,11 @@ func (w *world) declared(store, identity string) (jetstream.StreamConfig, []jets
 		if err != nil {
 			w.t.Errorf("declare %s: %v", store, err)
 		}
-		if w.marks > 0 {
-			config.MaxBytes = w.marks
+		if w.marksLimit > 0 {
+			config.MaxBytes = w.marksLimit
+		}
+		if w.marksCopies > 0 {
+			config.Replicas = w.marksCopies
 		}
 	} else {
 		config = jetstream.StreamConfig{Name: store, Replicas: 3, Storage: jetstream.FileStorage, AllowDirect: true,
@@ -272,13 +288,26 @@ type hold struct {
 	once              sync.Once
 }
 
-// hold stops the next one who comes to point, until the returned release.
-func (h *holds) hold(point string) (reached <-chan struct{}, release func()) {
+// hold stops the next one who comes to point. The returned reached waits until one is there, and release
+// lets it go on.
+func (w *world) hold(point string) (reached, release func()) {
+	h := w.holds
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := &hold{reached: make(chan struct{}), released: make(chan struct{})}
 	h.at[point] = held
-	return held.reached, func() { held.once.Do(func() { close(held.released) }) }
+	reached = func() {
+		w.t.Helper()
+		testwait.Eventually(w.t, "the point: "+point, func() bool {
+			select {
+			case <-held.reached:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	return reached, func() { held.once.Do(func() { close(held.released) }) }
 }
 
 func (h *holds) pass(ctx context.Context, point string) error {
@@ -303,18 +332,18 @@ type process struct {
 	stop context.CancelFunc
 	done chan struct{}
 
-	mu       sync.Mutex
-	failures map[string]int
+	mu     sync.Mutex
+	failed map[string]int
 }
 
 func (w *world) start(every time.Duration, step func(context.Context) error) *process {
 	ctx, stop := context.WithCancel(context.Background())
-	p := &process{stop: stop, done: make(chan struct{}), failures: map[string]int{}}
+	p := &process{stop: stop, done: make(chan struct{}), failed: map[string]int{}}
 	go func() {
 		defer close(p.done)
 		for ctx.Err() == nil {
 			if err := step(ctx); err != nil && ctx.Err() == nil {
-				p.failed(err)
+				p.fails(err)
 			}
 			select {
 			case <-ctx.Done():
@@ -326,10 +355,10 @@ func (w *world) start(every time.Duration, step func(context.Context) error) *pr
 	return p
 }
 
-func (p *process) failed(err error) {
+func (p *process) fails(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.failures[err.Error()]++
+	p.failed[err.Error()]++
 }
 
 func (p *process) ends() {
@@ -341,8 +370,8 @@ func (p *process) String() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	var lines []string
-	for _, failure := range slices.Sorted(maps.Keys(p.failures)) {
-		lines = append(lines, fmt.Sprintf("%d x %s", p.failures[failure], failure))
+	for _, failure := range slices.Sorted(maps.Keys(p.failed)) {
+		lines = append(lines, fmt.Sprintf("%d x %s", p.failed[failure], failure))
 	}
 	return strings.Join(lines, "\n")
 }
