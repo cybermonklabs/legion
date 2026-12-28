@@ -1451,11 +1451,6 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if state == TaskDone && prior != TaskDone {
-		if err := s.QueueTaskFinished(ctx, tx, task, "done", fmt.Sprintf("Task %s of %s is done.", task.id, task.issue)); err != nil {
-			return err
-		}
-	}
 	noteRecordWrite(ctx)
 	return nil
 }
