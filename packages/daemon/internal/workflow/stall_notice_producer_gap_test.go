@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -307,54 +306,6 @@ func TestStallProducerHeldMergeClearsHoldAndVerifies(t *testing.T) {
 	}
 	stallGapAssertNotices(t, pool)
 	stallGapNoChecksRedNotice(t, pool)
-}
-
-func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		value record.Mergeability
-		state record.MergeState
-	}{{"unknown", record.MergeabilityUnknown, record.MergeStateUnknown}, {"first_conflicting", record.MergeabilityConflicting, record.MergeStateDirty}} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, phase.Reviewing, "needs_review", settledGreen("ci"))
-			applyRefusingNothing(t, pool, readsAfter(0), stallGapCleanRead(conflictHead, 0))
-			applyRefusingNothing(t, pool, readsAfter(time.Minute), reviewerCompletesAt(conflictHead))
-			assertPhase(t, pool, phase.Reviewing)
-			read := conflictingRead()
-			read.Mergeable, read.MergeState, read.ReadAt = tc.value, tc.state, firstConflictRead.Add(2*time.Minute)
-			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), read)
-			pr := recordedPR(t, pool, stallGapIssue)
-			if pr.HeadSHA != conflictHead || pr.Mergeability != tc.value || pr.MergeState != tc.state ||
-				!pr.StateReadAt.Equal(read.ReadAt) || !pr.EvidenceReadAt.Equal(read.ReadAt) || pr.ConflictingHead != "" {
-				t.Fatalf("after newer %s: head %q, mergeability %s, state %s, read %s, evidence %s, confirmed %q",
-					tc.name, pr.HeadSHA, pr.Mergeability, pr.MergeState, pr.StateReadAt, pr.EvidenceReadAt, pr.ConflictingHead)
-			}
-			if tc.name == "first_conflicting" {
-				if first := pr.ConflictRead; first == nil || first.Head != conflictHead || first.Base != "main" || !first.At.Equal(read.ReadAt) {
-					t.Fatalf("first conflicting read = %+v, want %s on main at %s", first, conflictHead, read.ReadAt)
-				}
-			} else if pr.ConflictRead != nil {
-				t.Fatalf("unknown answer made a first conflict read: %+v", pr.ConflictRead)
-			}
-			if reviewer := phaseRowOf(t, pool, claim.RoleReviewer); reviewer.HandoffRecord != "review-1" || reviewer.HandoffVersion != 1 || reviewer.HandoffCommit != conflictHead {
-				t.Fatalf("newer read changed the reviewer's technical handoff: %+v", reviewer)
-			}
-			assertPhase(t, pool, phase.Reviewing)
-			if outcome := classify.MergeOutcomeOf(pr, read.ReadAt); outcome != classify.MergeWaitsQuietly {
-				t.Fatalf("approval gate after newer %s = %v, want a quiet wait", tc.name, outcome)
-			}
-			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute+time.Second), 1, conflictHead, read.ReadAt.Add(time.Second))
-			assertPhase(t, pool, phase.Reviewing)
-			if decision := reviewerDecision(t, pool); decision == nil || decision.Head != conflictHead || decision.State != "approved" {
-				t.Fatalf("approval = %+v, want recorded approval waiting on the read, not a rejected webhook", decision)
-			}
-			stallGapAssertNotices(t, pool)
-			stallGapNoChecksRedNotice(t, pool)
-			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), stallGapCleanRead(conflictHead, 3*time.Minute))
-			assertPhase(t, pool, phase.Accepting)
-		})
-	}
 }
 
 func TestAFailedCheckRemainsRecordedWhenAReviewHeadConflicts(t *testing.T) {

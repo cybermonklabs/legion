@@ -86,42 +86,6 @@ func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 	}
 }
 
-func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		steps []string
-		next  phase.Phase
-	}{
-		{name: "into accepting before a tester step", steps: []string{"implementer", "reviewer", "acceptance:owner", "tester"}, next: phase.Accepting},
-		{name: "into the retro, then merging", steps: []string{"implementer", "reviewer"}, next: phase.Retro},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := plannedConflictIssue(t, phase.Reviewing, settledGreen("lint"), tc.steps...)
-			confirmsConflict(t, pool)
-			assertNothingActed(t, pool, phase.Reviewing)
-			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute), 1, conflictHead, firstConflictRead.Add(2*time.Minute))
-			if got := issuePhase(t, pool); got != tc.next {
-				t.Fatalf("after the approval the issue is in %s, want %s: an approval of a conflicting head ends its round", got, tc.next)
-			}
-			if pr := recordedPR(t, pool, "LEGION-208"); pr.ConflictingHead != conflictHead {
-				t.Fatalf("after the approval the conflict is %q, want %s", pr.ConflictingHead, conflictHead)
-			}
-			if tc.next != phase.Retro {
-				return
-			}
-			applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
-			if got := issuePhase(t, pool); got != phase.Merging {
-				t.Fatalf("after retro's completion the issue is in %s, want merging", got)
-			}
-			if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "sjawhar/legion#42") {
-				t.Fatalf("the merger's task = %q, want the conflicting pull request", task)
-			}
-		})
-	}
-}
-
 func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",

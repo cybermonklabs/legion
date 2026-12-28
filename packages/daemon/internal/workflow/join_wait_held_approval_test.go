@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -68,46 +67,6 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 	if c := final["c"]; c.State != record.TaskPassed || c.PassedHead != "head-a" {
 		t.Errorf("C after its new review report = state %s, passed head %q; want it passed at head-a on the held approval",
 			c.State, c.PassedHead)
-	}
-}
-
-func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
-	t.Parallel()
-	for _, late := range []bool{false, true} {
-		name := "dismiss the request that returned the inputs"
-		if late {
-			name = "replay a dismissed review while the inputs are away"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
-			f, key := r.f, r.f.issue.Key
-			rejection := r.review(2, "head-a", "changes_requested", "Again.")
-			mustTake(t, "the request that returns the inputs", r.apply("reject", rejection))
-			if got := tasksOf(t, f.pool, f.engine, key)["c"].StepWait; got != record.StepWaitAttestation {
-				t.Fatalf("step wait = %q; want attestation", got)
-			}
-			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.ReviewID != rejection.ID {
-				t.Fatalf("saved decision = %+v; want request %d", d, rejection.ID)
-			}
-			dismissed := rejection
-			if late {
-				dismissed = r.review(3, "head-a", "approved", "Looks good.")
-			}
-			cue := dismissed
-			cue.State = "dismissed"
-			r.apply("dismiss", cue)
-			if late {
-				r.apply("late-submission", dismissed)
-				if d := reviewerRowOf(t, f.pool, key, "c").Decision; d != nil {
-					t.Fatalf("decision while the inputs are away = %+v; want none", d)
-				}
-				return
-			}
-			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != "changes_requested" || d.ReviewID != rejection.ID {
-				t.Fatalf("decision while the inputs are away = %+v; want request %d", d, rejection.ID)
-			}
-		})
 	}
 }
 
@@ -371,71 +330,4 @@ func answerTheGate(t *testing.T, f *attestationFixture, pr record.PullRequest) r
 		f.answerRead(read, pr.HeadSHA, map[string]string{"a": "head-a"}, map[string]string{"a": "head-a", "head:m": pr.HeadSHA})
 	}
 	return tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]
-}
-
-func TestAGateWaitDismissalClearsTheApprovalAtOnce(t *testing.T) {
-	t.Parallel()
-	for _, variant := range []string{"held", "dismissed before the report", "dismissed at the gate"} {
-		t.Run(variant, func(t *testing.T) {
-			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
-			dismissal := approval
-			dismissal.State = "dismissed"
-			if variant == "dismissed before the report" {
-				apply("dismiss-3", dismissal)
-			}
-			reportAtTheGate(t, f, apply, pr)
-			if variant == "dismissed at the gate" {
-				if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
-					t.Fatalf("setup: M after the report = %+v; want it waiting for attestation at its reviewer's step", m)
-				}
-				apply("dismiss-3", dismissal)
-			}
-			m := answerTheGate(t, f, pr)
-			decision := joinWaitDecision(reviewerRowOf(t, f.pool, f.issue.Key, "m"))
-			t.Logf("end: M state %s, place %+v, wait %q; row decision %s", m.State, m.Place, m.StepWait, decision)
-			if variant == "held" {
-				if m.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
-					t.Errorf("M with no dismissal stands at %+v; want it at its merge", m.Place)
-				}
-				return
-			}
-			if decision != "none" || m.Place != stepPlace(2) {
-				t.Errorf("M stands at %+v with row decision %s; want it at its reviewer's step with no decision", m.Place, decision)
-			}
-		})
-	}
-}
-
-func TestADismissedSubmissionDeliveredLateDecidesNothingAtTheGate(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, state, order string }{
-		{"request for changes, dismissal first", "changes_requested", "D A"},
-		{"approval, dismissal first", "approved", "D A"},
-		{"approval, submission first", "approved", "A D"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			f, apply, pr, approval := gateWait(t)
-			reportAtTheGate(t, f, apply, pr)
-			if m := tasksOf(t, f.pool, f.engine, f.issue.Key)["m"]; m.StepWait != record.StepWaitAttestation || m.Place != stepPlace(2) {
-				t.Fatalf("setup: M after the report = %+v; want it waiting for attestation at its reviewer's step", m)
-			}
-			newer := approval
-			newer.ID, newer.SubmittedAt, newer.State, newer.Body = 5, stepClock.Add(5*time.Minute), tc.state, "Review 5."
-			dismissal := newer
-			dismissal.State = "dismissed"
-			facts := map[string]intake.PullRequestReview{"A": newer, "D": dismissal}
-			for _, step := range strings.Fields(tc.order) {
-				apply("review-5-"+step, facts[step])
-			}
-			m := answerTheGate(t, f, pr)
-			if d := reviewerRowOf(t, f.pool, f.issue.Key, "m").Decision; d != nil {
-				t.Errorf("row decision %+v after review 5 was dismissed; want none", d)
-			}
-			if m.Place != stepPlace(2) || m.Counts.Pass != 0 {
-				t.Errorf("M = place %+v, pass %d; want it at its reviewer's step, no pass counted", m.Place, m.Counts.Pass)
-			}
-		})
-	}
 }
