@@ -425,6 +425,34 @@ func consumerDrained(info *natsgo.ConsumerInfo) bool {
 	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
 }
 
+func (s *serverChangeSoak) awaitUnacknowledged(t *testing.T, dropped time.Time) {
+	t.Helper()
+	consumer, _ := bus.SessionConsumerName(serverChangeSession)
+	testwait.Until(t, "a message stored in the outage, and one that the session was sent and did not acknowledge", func() (string, bool) {
+		if !s.storedSince(dropped) {
+			return "none stored since the drop", false
+		}
+		info, err := s.js.ConsumerInfo(bus.Stream, consumer, natsgo.MaxWait(serverChangeSendInterval))
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d not acknowledged", info.NumAckPending), info.NumAckPending > 0
+	})
+}
+
+func (s *serverChangeSoak) storedSince(from time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.messages, func(message *soakMessage) bool {
+		select {
+		case <-message.done:
+			return message.failure == "" && message.sentAt.After(from)
+		default:
+			return false
+		}
+	})
+}
+
 func (s *serverChangeSoak) registerAgain() {
 	for {
 		status, body, err := s.call(s.holder.port, http.MethodPost, "/v1/interests/subscribe", json.RawMessage(s.registration), serverChangeAttemptTimeout)
@@ -597,8 +625,9 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck, registersAgain bool) 
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
 	}
-	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow / 2)))
 	if registersAgain {
+		s.awaitUnacknowledged(t, dropped)
+		t.Logf("the session registers again %s after its connection dropped", time.Since(dropped).Round(time.Millisecond))
 		go s.registerAgain()
 	}
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
