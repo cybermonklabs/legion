@@ -952,6 +952,10 @@ var (
 	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
+	// SenderProjectHidden is a direct message or a broadcast of a session that has a project which
+	// its credential does not see. Only the write's transaction reads that project, after every
+	// refusal for something else that the request names.
+	SenderProjectHidden = Condition{"sending session's project hidden from its credential"}
 )
 
 // The conditions of who wrote what a request's path names.

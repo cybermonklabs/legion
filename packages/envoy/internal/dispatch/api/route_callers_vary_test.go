@@ -300,6 +300,21 @@ var callerHandlerChecks = []callerHandlerCheck{
 			defer func() { v.w.served.deps.Identity = signIn }()
 			return v.send(t, v.built.send.rekeyed(), v.built.target)
 		}},
+	{code: apicode.SessionProjectHidden, check: "a direct message's and a broadcast's hold of a sending session to a project that its credential sees (refuseSenderOfHiddenProject)",
+		why:     "the person rule admits every credential that holds person, and only the write's transaction reads the project of the session that the credential proves",
+		mounts:  slices.Concat(callerOnBothVersions(http.MethodPost, "/broadcasts"), callerOnBothVersions(http.MethodPost, "/agents/{session_id}/messages")),
+		witness: callerMounted{mount: "POST /api/v2/broadcasts"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			session := v.credentialActor(t, built).ID
+			var project string
+			if err := v.w.database.Pool.QueryRow(context.Background(), `select project_key from agent_sessions where id = $1`, session).Scan(&project); err != nil {
+				t.Fatalf("read the project of the session %s: %v", session, err)
+			}
+			target := built.target
+			target.projects = append(slices.Clone(target.projects), project)
+			return v.send(t, built.send, target)
+		}},
 	{code: apicode.StepWriter, check: "the step write's and the commits write's hold of a person to the issue's assignee and to an acceptance run that person makes (refuseAllButTheAssignee, workflowstore.PutOwnAcceptance)",
 		why: "the step writer's rule admits every credential that holds person, and only the write's transaction reads the issue's assignee and the run its write names",
 		mounts: []string{"PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v2/issues/{key}/steps/{id}",

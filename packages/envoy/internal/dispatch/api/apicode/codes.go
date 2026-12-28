@@ -610,6 +610,9 @@ var (
 	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
 	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
 	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
+	// SessionProjectHidden refuses a direct message or a broadcast of a session that has a project
+	// which its own credential does not see.
+	SessionProjectHidden = both("SESSION_PROJECT_HIDDEN", http.StatusForbidden)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)

@@ -431,6 +431,11 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	if issueKey == nil {
+		if err := refuseSenderOfHiddenProject(ctx, tx, actor); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	var attempt model.MessageDelivery
 	var intentIDs []string
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
