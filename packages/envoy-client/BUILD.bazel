@@ -580,6 +580,28 @@ bun_output(
     ],
 )
 
+bun_output(
+    name = "release_one_codex_plugin",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+        "//:bazel_pins",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:files_all",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    command = [
+        "bash",
+        "-c",
+        "bun packages/claude-envoy/scripts/build.ts --codex-out \"$TMPDIR/codex-envoy\" && (cd \"$TMPDIR/codex-envoy\" && bun pm pack --destination \"$TMPDIR/pack\") && tar -xzf \"$TMPDIR\"/pack/*.tgz -C \"$1\"",
+        "release-one-codex-plugin",
+    ],
+)
+
 # pi-envoy as `bun pm pack` ships it (packages/pi-envoy/scripts/pack-check.sh packs it the same
 # way), unpacked under package/: the stack's Oh My Pi sessions load its dist/envoy.js, so the
 # `dispatch` their shells run is its bin/dispatch and dist/dispatch.js.
@@ -626,6 +648,18 @@ _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
     "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
 }
 
+_RELEASE_ONE_CLAUDE_LANES = [
+    "src/__tests__/release-one-stack/" + lane + ".live.test.ts"
+    for lane in [
+        "answer-not-stored-claude",
+        "base-first",
+        "claude",
+        "direct",
+    ]
+]
+
+_RELEASE_ONE_CODEX_LANE = "src/__tests__/release-one-stack/answer-not-stored-codex.live.test.ts"
+
 [
     bun_script_test(
         name = "bun_test_release_one_stack_" + lane.removeprefix("src/__tests__/release-one-stack/").removesuffix(".live.test.ts").replace("-", "_"),
@@ -639,8 +673,8 @@ _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
             [
                 ":release_one_claude_plugin",
                 "//packages/claude-envoy:channel_server",
-            ] if lane.endswith("/direct.live.test.ts") or lane.endswith("/claude.live.test.ts") or lane.endswith("/base-first.live.test.ts") else []
-        ) + ([
+            ] if lane in _RELEASE_ONE_CLAUDE_LANES else []
+        ) + ([":release_one_codex_plugin"] if lane == _RELEASE_ONE_CODEX_LANE else []) + ([
             "//packages/contracts:dist",
             "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
             "//packages/dispatch:e2e_harness_data",
@@ -653,7 +687,9 @@ _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
         directory = "packages/envoy-client",
         env = _RELEASE_ONE_STACK_ENV | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CLAUDE_PLUGIN": "$(rlocationpath :release_one_claude_plugin)",
-        } if lane.endswith("/direct.live.test.ts") or lane.endswith("/claude.live.test.ts") or lane.endswith("/base-first.live.test.ts") else {}) | ({
+        } if lane in _RELEASE_ONE_CLAUDE_LANES else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
+        } if lane == _RELEASE_ONE_CODEX_LANE else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
         } if lane.endswith("/browser.live.test.ts") else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_T0_CLAUDE,
@@ -670,7 +706,7 @@ _RELEASE_ONE_STACK_ENV = _STALL_ENV | {
             "envoy_stack",
             "omp",
             "tmux",
-        ] + ([
+        ] + (["codex"] if lane == _RELEASE_ONE_CODEX_LANE else []) + ([
             "node",
             "playwright_chromium",
         ] if lane.endswith("/browser.live.test.ts") else []),

@@ -316,12 +316,14 @@ export const DISPATCH_MODEL_LABEL = "dispatch";
 /** The stand-in model every session of the stack reads its turns from. */
 export interface StubModel {
   /** The base URL a session labelled `label` reads its model at: Oh My Pi's provider takes it
-   *  with `/anthropic` after it, and Claude Code's `ANTHROPIC_BASE_URL` takes it as it is. */
+   *  with `/anthropic` after it, Codex's with `/openai/v1`, and Claude Code's `ANTHROPIC_BASE_URL`
+   *  takes it as it is. */
   baseFor(label: string): string;
   /** The base URL Dispatch's own model calls go to (`DISPATCH_TEST_MODEL_URL`), whose turns are
    *  labelled {@link DISPATCH_MODEL_LABEL}. */
   readonly root: string;
-  /** Every Messages request so far, oldest first. */
+  /** Every model request so far, oldest first; one of Codex's Responses API holds its items as
+   *  `messages` too, in the shape of the Messages API. */
   readonly turns: readonly ModelTurn[];
   /** Adds an answerer, asked before every earlier one. */
   answer(answer: ModelAnswer): void;
@@ -331,7 +333,7 @@ export interface StubModel {
 const MessagesBody = z.record(z.string(), z.unknown());
 
 /** Every string `value` holds, in order, its JSON escapes undone. */
-function stringsIn(value: unknown): string[] {
+export function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
   if (Array.isArray(value)) return value.flatMap(stringsIn);
   if (typeof value === "object" && value !== null) return Object.values(value).flatMap(stringsIn);
@@ -492,6 +494,77 @@ export function sessionStartList(turn: ModelTurn): string | undefined {
   return holding?.slice(holding.lastIndexOf(SESSION_ANSWERS_MARKER));
 }
 
+const ResponsesInput = z.array(z.record(z.string(), z.unknown()));
+
+function messagesOf(input: unknown): unknown[] {
+  return ResponsesInput.parse(input).flatMap((item) => {
+    switch (item.type) {
+      case "message":
+        return [{ role: item.role, content: [{ type: "text", text: messageText(item) }] }];
+      case "function_call":
+        return [
+          {
+            role: "assistant",
+            content: [
+              { type: "tool_use", id: item.call_id, name: item.name, input: item.arguments },
+            ],
+          },
+        ];
+      case "function_call_output":
+        return [
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: item.call_id,
+                content: messageText({ content: item.output }),
+              },
+            ],
+          },
+        ];
+      default:
+        return [];
+    }
+  });
+}
+
+function responsesStream(blocks: readonly Block[], id: string): string {
+  const items = blocks.map((block, index) => {
+    if (block.type === "text") {
+      return {
+        type: "message",
+        id: `${id}_${index}`,
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: block.text, annotations: [] }],
+      };
+    }
+    const plugin = /^(mcp__.+?)__(.+)$/.exec(block.name);
+    return {
+      type: "function_call",
+      id: `fc_${id}_${index}`,
+      call_id: `call_${id}_${index}`,
+      ...(plugin === null ? { name: block.name } : { namespace: plugin[1], name: plugin[2] }),
+      arguments: JSON.stringify(block.input),
+    };
+  });
+  const usage = {
+    input_tokens: 5,
+    input_tokens_details: { cached_tokens: 0 },
+    output_tokens: 1,
+    output_tokens_details: { reasoning_tokens: 0 },
+    total_tokens: 6,
+  };
+  return [
+    { type: "response.created", response: { id } },
+    ...items.map((item) => ({ type: "response.output_item.done", item })),
+    { type: "response.completed", response: { id, usage } },
+  ]
+    .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join("");
+}
+
 /**
  * Starts the stand-in model on loopback. A turn is answered by the newest answerer that answers
  * it; a turn none answers gets `Done.` after a tool's result and `Noted.` otherwise, so every
@@ -511,10 +584,14 @@ export function startStubModel(): StubModel {
       const labelled =
         url.pathname === "/v1/messages"
           ? ["", DISPATCH_MODEL_LABEL, "", "/v1/messages"]
-          : /^\/s\/([^/]+)(\/anthropic)?(\/v1\/messages.*)$/.exec(url.pathname);
+          : /^\/s\/([^/]+)(\/anthropic|\/openai)?(\/v1\/(?:messages.*|responses))$/.exec(
+              url.pathname
+            );
       if (labelled === null || request.method !== "POST") return Response.json({ data: [] });
       if (labelled[3] === "/v1/messages/count_tokens") return Response.json({ input_tokens: 5 });
-      const body = MessagesBody.parse(await request.json());
+      const sent = MessagesBody.parse(await request.json());
+      const responses = labelled[3] === "/v1/responses";
+      const body = responses ? { ...sent, messages: messagesOf(sent.input) } : sent;
       const newest = newestMessage(body);
       const turn: ModelTurn = {
         label: decodeURIComponent(labelled[1] ?? ""),
@@ -543,7 +620,7 @@ export function startStubModel(): StubModel {
           usage: { input_tokens: 5, output_tokens: 1 },
         });
       }
-      return new Response(messageStream(blocks, id), {
+      return new Response(responses ? responsesStream(blocks, id) : messageStream(blocks, id), {
         headers: { "content-type": "text/event-stream" },
       });
     },
@@ -894,6 +971,152 @@ export async function startClaudeSession(
       await child.exited;
     },
   };
+}
+
+interface CodexSession {
+  readonly label: string;
+  readonly sid: string;
+  prompt(message: string): Promise<void>;
+}
+
+export async function startCodexSession(
+  binary: string,
+  plugin: string,
+  label: string,
+  stack: SessionStack,
+  cleanup: Cleanup
+): Promise<CodexSession> {
+  const root = mkdtempSync("/tmp/r1x-");
+  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const [home, codexHome, work, state, market] = ["home", "codex", "work", "state", "market"].map(
+    (name) => path.join(root, name)
+  ) as [string, string, string, string, string];
+  const [listing, plugins] = [
+    path.join(market, ".agents", "plugins"),
+    path.join(market, "plugins"),
+  ];
+  for (const directory of [home, codexHome, work, state, listing, plugins]) {
+    await mkdir(directory, { recursive: true });
+  }
+  await ownPluginCopy(plugin, path.join(plugins, "codex-envoy"));
+  writeFileSync(
+    path.join(listing, "marketplace.json"),
+    JSON.stringify({
+      name: "release-one",
+      plugins: [
+        {
+          name: "codex-envoy",
+          category: "Productivity",
+          policy: { authentication: "ON_INSTALL", installation: "AVAILABLE" },
+          source: { source: "local", path: "./plugins/codex-envoy" },
+        },
+      ],
+    })
+  );
+  writeFileSync(
+    path.join(codexHome, "config.toml"),
+    [
+      'model = "standin-model"',
+      'model_provider = "standin"',
+      'approval_policy = "never"',
+      'sandbox_mode = "danger-full-access"',
+      "check_for_update_on_startup = false",
+      "[model_providers.standin]",
+      'name = "standin"',
+      `base_url = "${stack.model.baseFor(label)}/openai/v1"`,
+      'wire_api = "responses"',
+      "requires_openai_auth = false",
+      `[projects."${work}"]`,
+      'trust_level = "trusted"',
+      "",
+    ].join("\n")
+  );
+  const env = {
+    ...bunCacheOff,
+    PATH: `${stack.bin}:${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`,
+    HOME: home,
+    CODEX_HOME: codexHome,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_STATE_HOME: path.join(home, ".local", "state"),
+    DISPATCH_URL: stack.dispatchUrl,
+    DISPATCH_TOKEN: stack.token,
+    DISPATCH_STATE_DIR: state,
+    ENVOY_URL: stack.envoyUrl,
+    ENVOY_TOKEN: stack.envoyToken,
+    ENVOY_NATS_URL: stack.natsUrl,
+  };
+  const codex = async (...args: string[]): Promise<void> => {
+    const child = Bun.spawn([binary, ...args], {
+      cwd: work,
+      env,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+    if (code !== 0) throw new Error(`codex ${args.join(" ")} exited ${code}: ${stderr}`);
+  };
+  await codex("plugin", "marketplace", "add", market);
+  await codex("plugin", "add", "codex-envoy@release-one");
+
+  let screen = "";
+  const terminal = new Bun.Terminal({
+    cols: 110,
+    rows: 32,
+    data(pty, data) {
+      const text = new TextDecoder().decode(data);
+      screen += text;
+      if (text.includes("\u001b[6n")) pty.write("\u001b[1;1R");
+      if (text.includes("\u001b[c")) pty.write("\u001b[?1;2c");
+    },
+  });
+  const child = Bun.spawn(
+    [
+      binary,
+      "--no-daemon",
+      "--dangerously-bypass-hook-trust",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "-C",
+      work,
+      "Start the session.",
+    ],
+    { cwd: work, env: { ...env, TERM: "xterm-256color" }, terminal }
+  );
+  cleanup.push(async () => {
+    child.kill("SIGKILL");
+    await child.exited;
+    terminal.close();
+  });
+  const exited = child.exited.then((code): never => {
+    throw new Error(`Codex session ${label} exited ${code}\n${screen}`);
+  });
+  exited.catch(() => undefined);
+  const firstTurnEnded = async (): Promise<string | undefined> => {
+    for await (const file of new Bun.Glob("sessions/**/rollout-*.jsonl").scan(codexHome)) {
+      if ((await readFile(path.join(codexHome, file), "utf8")).includes('"task_complete"')) {
+        return /([0-9a-f-]{36})\.jsonl$/.exec(file)?.[1];
+      }
+    }
+    return undefined;
+  };
+  try {
+    const sid = await until(`Codex session ${label}'s first turn to end`, () =>
+      Promise.race([firstTurnEnded(), exited])
+    );
+    await until(`Codex session ${label} (${sid}) to register with the listener`, () =>
+      Promise.race([liveEntry(stack, sid), exited])
+    );
+    return {
+      label,
+      sid,
+      prompt: (message) => codex("queue", "--thread", sid, `--message=${message}`),
+    };
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}\nCodex's screen:\n${screen.slice(-4_000)}`,
+      { cause: error }
+    );
+  }
 }
 
 /** One frame stored on a session's own subject. */
