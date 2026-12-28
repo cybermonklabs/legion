@@ -107,7 +107,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	omp := testbin.OMP(t)
 	contract, floor, resumeInCWD := api.DaemonAPIVersion(), api.DaemonAPIFloor(), api.DaemonAPITaskBranchAdoption()
 	if contract-1 < floor {
-		t.Fatalf("D-1 is %d, below the floor %d: a pod that records it gets a floor round, so the older rows would replace their pods", contract-1, floor)
+		t.Fatalf("D-1 is %d, below the floor %d: a pod that records it may no longer run a role under this daemon, so the older rows would prove nothing", contract-1, floor)
 	}
 	if contract-1 < resumeInCWD {
 		t.Fatalf("D-1 is %d, below the task-branch adoption contract %d: the runtime refuses a Resume into a pod on another image that records it (resumeDirectoryUnknown), "+

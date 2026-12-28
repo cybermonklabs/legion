@@ -353,6 +353,23 @@ account `BROKER_API_ACCOUNTS` does not list or lists as `access-review`, which r
 `nats` on a broker that runs no NATS auth service (`BROKER_NATS_URLS` unset), an account bound
 twice, and an API account, or `nats`, named twice for one account.
 
+While `BROKER_NATS_URLS` enables the auth service, also set `BROKER_NATS_LEGION_PROJECTS` and
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
+Project keys are separated by whitespace or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array such as `json=["example-machine", "example host"]`
+for static ids with interior spaces or characters a service entry cannot carry.
+List every distinct uppercase project key on the hub in the first and every configured listener
+machine id in the second, including static listener users and every listener, webhook-listener,
+dispatch and edge-listener service entry.
+Each proof-frontier entry's project must occur in the project list.
+The broker refuses missing, empty, malformed or repeated entries, two ids that spell one durable,
+an id that spells the reserved `listener-ci-repairs` durable, and a service machine id absent from the list.
+With the auth service off, the broker reads neither list.
+The lists build literal denies on protected consumers that a grant's owner does not keep.
+The start line names both as `legion_projects` and `listener_machine_ids`.
+Render both variables before deploying the broker release that requires them.
+An already admitted NATS connection keeps its earlier grant until that user expires.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by

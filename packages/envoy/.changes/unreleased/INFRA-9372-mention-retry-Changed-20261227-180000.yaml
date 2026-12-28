@@ -3,8 +3,6 @@ body: |-
   A Retry of a comment's mention, by a person or a session, always opens a new attempt and sends it in the chosen mode. Before, every attempt of a mention had one idempotency key, so a Retry after a delivered send reached nobody and read duplicate, and a Retry over a waiting attempt resumed that attempt in its own mode. From the second attempt on, the key now carries the attempt's number. A session can so be shown one comment more than once: after a Retry, and also where a send whose answer was lost had reached it. A Retry of a message keeps its rule.
 
   A comment's copy for a session, a role's keep and a copy held back no longer end or wait because only a later build sends the comment's mention. That attempt can still fail, so the copy goes out at once, and the session can be shown the comment twice while the two builds serve together or after a rollback.
-
-  A listener that is not an edge listener passes a direct post, a comment with no issue and no document, to its own session on that session's agent subject, also while a project is private. Before, it withheld each such frame from a session whose broker token did not name every private project.
 time: 2026-12-27T18:00:00Z
 custom:
   Issue: INFRA-9372
