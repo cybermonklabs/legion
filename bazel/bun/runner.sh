@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+printf 'runner.sh step %s starts, %s s of set-up delay before Bun starts\n' "$EPOCHREALTIME" "${LEGION_SETUP_DELAY_S:?}" >&2
 
 bun="$TEST_SRCDIR/$1"
 install=$2
@@ -227,6 +228,10 @@ export PATH
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+printf 'runner.sh step %s set-up done, the delay starts\n' "$EPOCHREALTIME" >&2
+# The delay stands for a fixed set-up cost before the test begins.
+sleep "$LEGION_SETUP_DELAY_S"
+printf 'runner.sh step %s the delay is over, Bun starts\n' "$EPOCHREALTIME" >&2
 
 capped_command() {
   local script literal_bun blackhole
