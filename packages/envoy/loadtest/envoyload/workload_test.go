@@ -1074,7 +1074,11 @@ func TestTheEventsShowTheirEffectsOnRealListeners(t *testing.T) {
 	wakes, leftOut := 0, 0
 	for _, p := range phases {
 		leftOut += p.Load.ControlWakes
-		for _, m := range p.StoredMessages {
+		var stored []StoredMessage
+		if err := json.Unmarshal(p.StoredRows, &stored); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range stored {
 			if m.Subject == bus.LegionWakeTopic && m.Control {
 				wakes++
 			}
