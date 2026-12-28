@@ -148,17 +148,14 @@ func SetCalls(file *ast.File) []SetCall {
 		}
 		if literal, ok := call.Args[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
 			if written, err := strconv.Unquote(literal.Value); err == nil {
-				column, count := "", 0
-				failure := pgmigrate.WalkTokens(written, func(part pgmigrate.Token) {
-					if part.Kind == pgmigrate.TokenSpace || part.Kind == pgmigrate.TokenComment {
-						return
-					}
+				reader, column, count := pgmigrate.Tokens(written), "", 0
+				for part := reader.Next(); part.Kind != pgmigrate.TokenEnd; part = reader.Next() {
 					count++
-					if name, ok := part.Identifier(written); ok {
+					if name, ok := part.Name(written); ok {
 						column = name
 					}
-				})
-				if failure >= 0 || count != 1 {
+				}
+				if reader.FailAt() >= 0 || count != 1 {
 					column = ""
 				}
 				calls = append(calls, SetCall{Call: call, Column: column, Written: written})
