@@ -13,8 +13,8 @@ import (
 // projects and a child of each under the other's issue, then writes the child through each field
 // the issue PATCH takes, its parent moved back across the projects and cleared among them, and
 // through the status change, and after each write reads every issue's key, project and number.
-// No write may change an existing issue's key or project_key (the issuecolumns rule), so the
-// creates are the writes that make the shape.
+// No write may change an existing issue's key or project_key, so the creates are the writes that
+// make the shape.
 //
 // The control is issue_create.go building the key from another project's key than the one it
 // inserts: the test fails at the first create, naming the issue.
