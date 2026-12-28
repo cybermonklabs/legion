@@ -453,7 +453,8 @@ func sessionTuplesPrepareSQL() string {
 ) named_tuples;
 if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
   insert into public.session_tuple_marks (session_id) values (new.id)
-  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0;
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0,
+    made_at = least(session_tuple_marks.made_at, excluded.made_at);
 end if;
 `
 }

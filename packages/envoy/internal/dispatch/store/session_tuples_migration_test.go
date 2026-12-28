@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 	for _, graph := range []bool{false, true} {
@@ -54,7 +57,7 @@ func TestSessionTuplesHistoricalContentStageNeedsNoMarks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, migration := range migrations {
-		if migration.Name == "20261225193612_content_row_security" {
+		if strings.Contains(migration.Name, "_content_row_security") {
 			changeRow(t, database, migration.Up)
 		}
 	}

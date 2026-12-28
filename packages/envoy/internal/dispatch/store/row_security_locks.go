@@ -36,8 +36,37 @@ func lockAtOnce(mode string, tables []string) string {
 
 var installedTrigger = regexp.MustCompile(`(?m)^create (?:or replace )?(?:constraint )?trigger [^;]*? on (?:public\.)?(\w+)\b[^;]*;\n`)
 
-// triggersAtOnce puts the triggers of sql last, behind one lock on their tables, so that no table is locked while a
-// function is made. The rest of sql must lock no table that exists before it. Render every other change of sql first: the
+var (
+	migrationOpening = regexp.MustCompile(`\A(?:--[^\n]*\n|set local [^\n]*\n)*`)
+	functionStart    = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
+)
+
+// functionsAhead splits sql into the functions that it adds, each with the rights that follow it, and the rest, for the
+// next file. A try of the locks that is refused then makes none of them again. A function that sql alters, or that replaced
+// names, stays in the rest: a trigger that stands already would run its new form before the change that the form goes with.
+func functionsAhead(sql string, replaced []string) (added, rest string) {
+	starts := functionStart.FindAllStringSubmatchIndex(sql, -1)
+	if len(starts) == 0 {
+		return "", sql
+	}
+	rest = sql[:starts[0][0]]
+	for index, start := range starts {
+		end := len(sql)
+		if index+1 < len(starts) {
+			end = starts[index+1][0]
+		}
+		if part := sql[start[0]:end]; sql[start[2]:start[3]] == "alter" || slices.Contains(replaced, sql[start[4]:start[5]]) {
+			rest += part
+		} else {
+			added += part
+		}
+	}
+	return added, rest
+}
+
+// triggersAtOnce opens sql with one lock on the tables of its triggers and puts the triggers last, so that a try which is
+// refused has done nothing. The tables stay locked while sql makes its functions, so split many of them off first
+// (functionsAhead). The rest of sql must lock no table that exists before it. Render every other change of sql first: the
 // lock names the tables of the triggers that sql then holds.
 func triggersAtOnce(sql string) string {
 	var tables []string
@@ -50,7 +79,8 @@ func triggersAtOnce(sql string) string {
 	if len(tables) == 0 {
 		return sql
 	}
-	return rest + lockAtOnce("share row exclusive", tables) + triggers.String()
+	opening := migrationOpening.FindString(rest)
+	return opening + lockAtOnce("share row exclusive", tables) + rest[len(opening):] + triggers.String()
 }
 
 func (l RowSecurityList) partitioned(name string) bool {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestEachBusyTableIsATableOfTheSchema(t *testing.T) {
 	}
 }
 
-func TestTriggersAreTakenAtOnceBehindEveryFunction(t *testing.T) {
+func TestALockOnEveryTableOpensAFileOfTriggers(t *testing.T) {
 	const (
 		first  = "create or replace function public.first() returns trigger\nlanguage plpgsql as $$\nbegin\n  return new;\nend\n$$;\nrevoke all on function public.first() from public;\n"
 		second = "create or replace function public.second() returns trigger\nlanguage plpgsql as $$\nbegin\n  return new;\nend\n$$;\n"
@@ -35,12 +36,57 @@ func TestTriggersAreTakenAtOnceBehindEveryFunction(t *testing.T) {
 		events = "create or replace trigger stamp before insert on public.events for each row execute function public.first();\n"
 	)
 	const lock = "lock table \"public\".\"events\",\n  \"public\".\"artifacts\",\n  \"public\".\"asks\"\n  in share row exclusive mode nowait;\n"
-	got := triggersAtOnce("-- A header.\n" + first + onAsks + onDocs + second + again + events)
-	if want := "-- A header.\n" + first + second + lock + onAsks + onDocs + again + events; got != want {
+	const opening = "-- A header.\nset local lock_timeout = '500ms';\n"
+	got := triggersAtOnce(opening + first + onAsks + onDocs + second + again + events)
+	if want := opening + lock + first + second + onAsks + onDocs + again + events; got != want {
 		t.Errorf("triggers behind one lock =\n%s\nwant\n%s", got, want)
 	}
 	if got := triggersAtOnce(first + second); got != first+second {
 		t.Errorf("functions alone changed to\n%s", got)
+	}
+}
+
+func TestNewFunctionsGoIntoTheFileAhead(t *testing.T) {
+	const (
+		opening = "-- A header.\n"
+		added   = "create or replace function public.added() returns trigger language plpgsql as $$ begin return new; end $$;\nrevoke all on function public.added() from public;\n"
+		stood   = "create or replace function public.stood() returns trigger language plpgsql as $$ begin return new; end $$;\nrevoke all on function public.stood() from public;\n"
+		altered = "alter function public.reached() security definer;\nalter function public.reached() set search_path = pg_catalog, public, pg_temp;\n"
+		last    = "create function public.last(id uuid) returns void language sql as 'select';\ngrant execute on function public.last(uuid) to dispatch_app;\n"
+	)
+	ahead, rest := functionsAhead(opening+added+altered+stood+last, []string{"stood"})
+	if ahead != added+last || rest != opening+altered+stood {
+		t.Errorf("the file ahead holds\n%s\nand the next one\n%s", ahead, rest)
+	}
+}
+
+// TestTheFileAheadOfTheStampsReplacesNoFunction: a trigger that stands already runs whatever text its function has.
+func TestTheFileAheadOfTheStampsReplacesNoFunction(t *testing.T) {
+	const ahead, stamps = 20261225193611, 20261225193612
+	defined := regexp.MustCompile(`(?im)^\s*(create|alter) (?:or replace )?function (?:public\.)?"?(\w+)`)
+	stands, read := map[string]bool{}, 0
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version > stamps {
+			break
+		}
+		for _, match := range defined.FindAllStringSubmatch(migration.SQL, -1) {
+			name := match[2]
+			switch migration.Version {
+			case ahead:
+				read++
+				if stands[name] {
+					t.Errorf("%s changes %s: name it in contentReplacedFunctions", migration.Name, name)
+				}
+			case stamps:
+				if !stands[name] {
+					t.Errorf("%s makes %s while it holds its locks", migration.Name, name)
+				}
+			}
+			stands[name] = true
+		}
+	}
+	if read == 0 {
+		t.Errorf("no migration %d makes a function", ahead)
 	}
 }
 

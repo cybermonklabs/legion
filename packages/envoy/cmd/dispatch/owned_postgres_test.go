@@ -77,9 +77,8 @@ func (p *ownedPostgres) start(t *testing.T, preload string) {
 	p.exec(t, "postgres", `do $$ begin
 		if not exists (select from pg_roles where rolname = 'dispatch_app') then
 			create role dispatch_app nologin noinherit nobypassrls;
-			create role dispatch_open nologin nobypassrls;
+			create role dispatch_open nologin noinherit nobypassrls;
 			create role dispatch_row_limited nologin;
-			grant dispatch_app to dispatch_open with inherit true, set false;
 		end if;
 	end $$`)
 }

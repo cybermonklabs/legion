@@ -164,6 +164,7 @@ func matchIssueListStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no stamp of issues_never_appended", path)
 	}
+	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
 		stamp, err := RowSecurityClasses.stampSQL(table)
 		if err != nil {

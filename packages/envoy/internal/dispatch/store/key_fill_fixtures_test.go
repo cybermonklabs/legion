@@ -255,6 +255,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"kind": `'message_block'`, "owner_key": `'message/' || ` + keyFillSource("messages", "n") + ` || '#b1'`}
 	case "search_items":
 		fixture.row = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "n"), "node_kind": `'message'`, "node_id": keyFillSource("messages", "n"), "text": keyFillWords}
+	case "search_text_versions":
+		fixture.dearest = map[string]string{"kind": `'message'`, "id": keyFillSource("messages", "1")}
+		fixture.sources = 2
 	case "search_records":
 		fixture.row = map[string]string{"caller_kind": `'user'`, "caller_id": `'carol'`, "filters": `jsonb_build_object('projects', jsonb_build_array('ALPHA', 'BETA'), 'number_project', 'ALPHA', 'project_count', 3)`}
 		fixture.dearest = map[string]string{"caller_kind": `'session'`, "caller_id": `'catalog-session'`}

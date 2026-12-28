@@ -35,7 +35,7 @@ var closedByAnotherIssue = map[string][]string{
 	},
 }
 
-// openRoleRules are the policies that reach dispatch_open, by name or as a member of dispatch_app.
+// openRoleRules are the policies that reach dispatch_open, by name or as a member of another role.
 const openRoleRules = withClosedRelations + `, reached as (
 	select c.oid, c.relname::text as name, rule.polname::text as rule, rule.polpermissive as permissive,
 		pg_get_expr(rule.polqual, rule.polrelid) as using_rule, pg_get_expr(rule.polwithcheck, rule.polrelid) as check_rule,
@@ -57,20 +57,7 @@ const openRoleFaultsSQL = openRoleRules + `
 	union all
 	select name || ' keeps rows from dispatch_open by ' || rule from reached
 	where not permissive and (coalesce(using_rule, 'true') <> 'true' or coalesce(check_rule, 'true') <> 'true')
-	union all
-	select 'dispatch_open has a right of its own on ' || pg_describe_object(held.classid, held.objid, held.objsubid)
-	from pg_catalog.pg_shdepend held
-	where held.refclassid = 'pg_catalog.pg_authid'::regclass and held.refobjid = to_regrole('dispatch_open')::oid and held.deptype in ('a', 'o')
-		and held.dbid = (select oid from pg_catalog.pg_database where datname = current_database())
-	union all
-	select 'the roles differ on ' || c.relname || '/' || held.privilege from pg_catalog.pg_class c
-	cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER']) held(privilege)
-	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm')
-		and has_table_privilege('dispatch_app', c.oid, held.privilege) <> has_table_privilege('dispatch_open', c.oid, held.privilege)
-	union all
-	select 'the roles differ on ' || p.oid::regprocedure from pg_catalog.pg_proc p
-	where p.pronamespace = 'public'::regnamespace
-		and has_function_privilege('dispatch_app', p.oid, 'EXECUTE') <> has_function_privilege('dispatch_open', p.oid, 'EXECUTE')`
+	union all` + roleDifferencesSQL
 
 // openRoleFaults lists where the catalog lets dispatch_open do more than a request may, or hides a row from it.
 func openRoleFaults(t *testing.T, tx pgx.Tx) []string {
@@ -136,7 +123,7 @@ var errRolledBack = errors.New("rolled back")
 
 // TestTheOpenRoleReachesWhatARequestMayAndNoMore reads the catalog for the role in which a request works while nothing is
 // hidden from anybody: each table that requests use shows it every row, each closed one none, and it has the rights of
-// dispatch_app alone.
+// dispatch_app without being its member.
 func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -176,9 +163,20 @@ func TestTheOpenRoleReachesWhatARequestMayAndNoMore(t *testing.T) {
 		{"a table that its issue has closed by now", `revoke all on public.merge_window_verdicts from dispatch_app`,
 			[]string{"merge_window_verdicts is closed by now, and closedByAnotherIssue still names it"}},
 		{"a right that dispatch_open alone has", `grant select on public.session_tuple_marks to dispatch_open`,
-			[]string{"dispatch_open has a right of its own on table session_tuple_marks", "session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks/SELECT"}},
+			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks/SELECT"}},
+		{"one column of a closed table", `grant select (session_id) on public.session_tuple_marks to dispatch_open`,
+			[]string{"session_tuple_marks keeps a right that its class does not declare", "the roles differ on session_tuple_marks.session_id/SELECT"}},
+		{"every column but the last in place of a table", `revoke select on public.comments from dispatch_open;
+			do $$ begin execute (select format('grant select (%s) on public.comments to dispatch_open', string_agg(quote_ident(attname), ', '))
+				from pg_attribute a where attrelid = 'public.comments'::regclass and attnum > 0 and not attisdropped
+					and attnum < (select max(attnum) from pg_attribute last where last.attrelid = a.attrelid and not last.attisdropped)); end $$`,
+			[]string{"the roles differ on comments/SELECT"}},
+		{"a default right that dispatch_app alone has", `alter default privileges in schema public revoke insert on tables from dispatch_open`,
+			[]string{"the default rights differ on tables"}},
+		{"a member of dispatch_app", `grant dispatch_app to dispatch_open with inherit true, set false`,
+			[]string{"dispatch_open is a member of dispatch_app"}},
 		{"a function that dispatch_open alone may run", `grant execute on function public.dispatch_issue_inheritance(text[], timestamptz) to dispatch_open`,
-			[]string{"dispatch_open has a right of its own on function dispatch_issue_inheritance(text[],timestamp with time zone)", "the roles differ on dispatch_issue_inheritance(text[],timestamp with time zone)"}},
+			[]string{"the roles differ on dispatch_issue_inheritance(text[],timestamp with time zone)/EXECUTE"}},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			if got := inRollback(t, control.change); !slices.Equal(got, control.want) {
@@ -228,9 +226,10 @@ func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 	}
 }
 
-// TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole: on such a server the first file of the release changes nothing
-// and names an administrator's statements, and it runs through once they have run.
-func TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole(t *testing.T) {
+// TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole: the first file of the release makes the role, ends a membership
+// in dispatch_app that an administrator gave it, and lets the login take it. Where the login may not do one of them, the
+// file changes nothing and names an administrator's statements, and it runs through once they have run.
+func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 	t.Parallel()
 	const first = "20261225163006_open_role.up.sql"
 	narrows := regexp.MustCompile(`(?mi)^\s*(create policy|revoke [^;]* from [^;]*dispatch_app)`)
@@ -246,9 +245,24 @@ func TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole(t *testing.T) {
 
 	ctx := context.Background()
 	database := openTestStore(t)
-	for _, login := range []struct{ name, right string }{
-		{"a login that may make no role", "nocreaterole"},
-		{"a login that may make a role and not grant dispatch_app", "createrole"},
+	type statement struct{ as, sql string }
+	for _, login := range []struct {
+		name, right string
+		stands      []statement
+		steps       int
+	}{
+		{"a login that may make a role", "createrole", nil, 0},
+		{"a login that may make no role", "nocreaterole", nil, 2},
+		{"a role that the login may neither take nor grant to itself", "nocreaterole", []statement{
+			{"none", `create role OPEN nologin noinherit`}}, 1},
+		{"a membership that the login may end", "createrole", []statement{
+			{"none", `grant dispatch_app to LOGIN with admin true, set true, inherit false`},
+			{"LOGIN", `create role OPEN nologin`},
+			{"LOGIN", `grant dispatch_app to OPEN with inherit true, set false`}}, 0},
+		{"a membership that the login may not end", "nocreaterole", []statement{
+			{"none", `create role OPEN nologin`},
+			{"none", `grant dispatch_app to OPEN with inherit true, set false`},
+			{"none", `grant OPEN to LOGIN with set true, inherit false`}}, 2},
 	} {
 		t.Run(login.name, func(t *testing.T) {
 			conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
@@ -262,48 +276,58 @@ func TestTheReleaseStopsWhereItsLoginMayNotMakeTheOpenRole(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			service, open := "open_role_login_"+randomDatabaseSuffix(t), "open_role_"+randomDatabaseSuffix(t)
-			release := strings.ReplaceAll(heldMigration(t, "migrations/"+first), OpenRole, open)
-			run := func(as, statement string) error {
+			named := strings.NewReplacer("LOGIN", service, "OPEN", open)
+			readies, _, found := strings.Cut(heldMigration(t, "migrations/"+first), "\nalter default privileges ")
+			if !found {
+				t.Fatalf("%s gives no default rights behind the step that readies the role", first)
+			}
+			release := strings.ReplaceAll(readies, OpenRole, open)
+			run := func(as, sql string) error {
 				return pgx.BeginFunc(ctx, tx, func(step pgx.Tx) error {
-					_, err := step.Exec(ctx, `set local role `+as+`; `+statement+`; set local role none`)
+					_, err := step.Exec(ctx, `set local role `+named.Replace(as)+`; `+named.Replace(sql)+`; set local role none`)
 					return err
 				})
 			}
-			for _, statement := range []string{
-				`create role ` + service + ` nologin ` + login.right,
-				`grant dispatch_app to ` + service + ` with set true, inherit false`,
-				`grant ` + service + ` to current_user with set true, inherit false`,
-			} {
-				if err := run("none", statement); ReadSQLState(err).Is("42501") {
+			for _, made := range slices.Concat([]statement{
+				{"none", `create role LOGIN nologin ` + login.right},
+				{"none", `grant dispatch_app to LOGIN with set true, inherit false`},
+				{"none", `grant LOGIN to current_user with set true, inherit false`},
+			}, login.stands) {
+				if err := run(made.as, made.sql); ReadSQLState(err).Is("42501") {
 					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
 				} else if err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s: %v", made.sql, err)
 				}
 			}
+			roles := `select rolname || ' ' || (select count(*) from pg_catalog.pg_auth_members where member = r.oid) from pg_catalog.pg_roles r where rolname = '` + open + `'`
+			before := readNames(t, tx, roles)
 
-			refused := run(service, release)
-			if !ReadSQLState(refused).Is("42501") || !strings.Contains(refused.Error(), "stopped before it changed anything") {
-				t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", refused)
-			}
-			if made := readNames(t, tx, `select rolname::text from pg_catalog.pg_roles where rolname = '`+open+`'`); len(made) != 0 {
-				t.Errorf("the release stopped and left the role %q", made)
-			}
-			steps := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(refused.Error(), -1)
-			if len(steps) != 3 {
-				t.Fatalf("the refusal names %d statements, want three: %v", len(steps), refused)
-			}
-			for _, step := range steps {
-				if err := run("none", step[1]); err != nil {
-					t.Fatalf("the administrator's %s: %v", step[1], err)
+			err = run(service, release)
+			if login.steps != 0 {
+				if !ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "stopped before it changed anything") {
+					t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", err)
 				}
+				if after := readNames(t, tx, roles); !slices.Equal(after, before) {
+					t.Errorf("the release stopped and left the role as %q, want %q", after, before)
+				}
+				steps := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(err.Error(), -1)
+				if len(steps) != login.steps {
+					t.Fatalf("the refusal names %d statements, want %d: %v", len(steps), login.steps, err)
+				}
+				for _, step := range steps {
+					if err := run("none", step[1]); err != nil {
+						t.Fatalf("the administrator's %s: %v", step[1], err)
+					}
+				}
+				err = run(service, release)
 			}
-			if err := run(service, release); err != nil {
-				t.Fatalf("after the administrator's step the release returned %v", err)
+			if err != nil {
+				t.Fatalf("the release returned %v", err)
 			}
 			var rights string
-			if err := tx.QueryRow(ctx, `select format('%s %s %s %s', pg_has_role($1, $2, 'SET'), pg_has_role($1, $2, 'USAGE'),
-				pg_has_role($2, 'dispatch_app', 'USAGE'), pg_has_role($2, 'dispatch_app', 'SET'))`, service, open).Scan(&rights); err != nil || rights != "t f t f" {
-				t.Errorf("the login may take the role, inherits it, and the role inherits dispatch_app and may take it: %s (%v), want t f t f", rights, err)
+			if err := tx.QueryRow(ctx, `select format('%s %s %s', pg_has_role($1, $2, 'SET'), pg_has_role($1, $2, 'USAGE'),
+				pg_has_role($2, 'dispatch_app', 'MEMBER'))`, service, open).Scan(&rights); err != nil || rights != "t f f" {
+				t.Errorf("the login may take the role, inherits it, and the role is a member of dispatch_app: %s (%v), want t f f", rights, err)
 			}
 		})
 	}
