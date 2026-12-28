@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+
+all_files()
+
+# keep
+with_tools_test(
+    name = "subject_order_test",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "env",
+        "GOLANGCI_LINT_CACHE=$${TEST_TMPDIR}/golangci-lint",
+        "golangci-lint",
+        "run",
+        "--config",
+        "checks/subject-order/depguard.yml",
+        "./cmd/dispatch/...",
+        "./cmd/dispatch-freeze-test/...",
+        "./cmd/dispatch-grant/...",
+        "./cmd/dispatch-migrate/...",
+        "./cmd/dispatch-route-adopt/...",
+        "./cmd/dispatch-seed/...",
+        "./cmd/dispatch-write-counts-test/...",
+        "./cmd/merge-bot-check/...",
+        "./cmd/merge-groups/...",
+        "./cmd/merge-window/...",
+        "./dispatchbody/...",
+        "./dispatchwire/...",
+        "./going/...",
+        "./internal/cistore/...",
+        "./internal/contracts/...",
+        "./internal/dispatch/...",
+        "./internal/tests3/...",
+        "./loadtest/...",
+        "./mergegroupcancel/...",
+        "./poolguard/...",
+        "./steprecord/...",
+    ],
+    data = [
+        "depguard.yml",
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "golangci_lint",
+        "source_tree",
+    ],
+)

@@ -55,30 +55,44 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 			}
 			withdrawn := withdrawLateForwardTo(t, rig, a, holderB, role, message)
 			toB := withdrawn.toB
-			holder, toHolder, shown := b, toB, withdrawn.heard
+			holder, toHolder := b, toB
+			if row.back && !row.noHolder {
+				awaitAcked(t, rig.consumers, b, withdrawn.heard.seq)
+			}
 			if row.back {
 				holder, toHolder = a, comeBack(t, rig, a, role, message, withdrawn.seq, true)
 			}
 			if row.noHolder {
-				shown = heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
+				heardOnce(t, toHolder, a+", from the kept copy past the withdrawn frame", message, withdrawn.eventID)
 			}
-			routes := rig.mux
+			answering, routes := rig.cfg(), rig.mux
 			switch row.retryOn {
 			case retryOnTheListenerStartedAgain:
-				routes = rig.routesOf(listenerURL, lateForwardMachine)
+				deps, mux := rig.listenerOn(listenerURL, lateForwardMachine)
+				answering, routes = *deps.delivery, mux
 			case retryOnAnotherListener:
-				routes = rig.routesOf(listenerURL, "another-machine")
+				deps, mux := rig.listenerOn(listenerURL, "another-machine")
+				answering, routes = *deps.delivery, mux
 			}
 			rig.clock.advance(row.later)
+			onHolder := contracts.LegacyAgentSubject(holder)
+			want := copiesOf(rig.stored(onHolder), withdrawn.eventID)
+			if holder != b && !row.noHolder {
+				want++
+			}
 
 			answer := requireAnswered(t, "the retry", rig.send(routes, http.MethodPost, "/v1/messages/publish", withdrawn.body), holder)
 			if answer.EventID != withdrawn.eventID {
 				t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 			}
+			rig.idle(answering, role)
+			if got := copiesOf(rig.stored(onHolder), withdrawn.eventID); got != want {
+				t.Fatalf("%s holds %d forwards of the message after the retry, want %d", onHolder, got, want)
+			}
 			if holder == b || row.noHolder {
-				heardUnderItsEventID(t, toHolder, holder+", after the retry", message, shown)
+				heardNothingMore(t, toHolder, holder+", after the retry", message)
 			} else {
-				shown = heardOnce(t, toHolder, holder, message, answer.EventID)
+				heardOnce(t, toHolder, holder, message, answer.EventID)
 			}
 			if toB != nil && holder != b {
 				if extra := framesOf(crashDrain(toB, time.Second), message); len(extra) != 0 {
@@ -103,8 +117,38 @@ func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 				t.Fatalf("%s's subject holds %d forwards past a withdrawn frame after the second retry, %d before it: the id past the withdrawn frame differs between listeners", a, got, past)
 			}
 			rig.idle(*third.delivery, role)
-			heardUnderItsEventID(t, toHolder, a+", after the second retry", message, shown)
+			if got := copiesOf(rig.stored(onHolder), withdrawn.eventID); got != want {
+				t.Fatalf("%s holds %d forwards of the message after the second retry, want %d", onHolder, got, want)
+			}
+			heardNothingMore(t, toHolder, a+", after the second retry", message)
 		})
+	}
+}
+
+func TestARetryWhileTheRoleMovesOnSendsTheNewHolderNothing(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, c, role = "ses_lateretry_on_a", "ses_lateretry_on_b", "ses_lateretry_on_c", "lateretry-on"
+	const message = "a message its former holder had past a withdrawn frame"
+	withdrawn := withdrawLateForwardTo(t, rig, a, b, role, message)
+	awaitAcked(t, rig.consumers, b, withdrawn.heard.seq)
+	rig.relayed(c, answerDone)
+	move := sync.OnceFunc(func() { rig.claim(rig.mux, c, role) })
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{lateCopyPublish: func(r string, _ uint64) error {
+		if r == role {
+			move()
+		}
+		return nil
+	}})
+
+	requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), b)
+	move()
+	rig.idle(rig.cfg(), role)
+	if holder := rig.holder(role); holder != c {
+		t.Fatalf("%s holds %s after the retry, want %s", holder, role, c)
+	}
+	if got := copiesOf(rig.stored(contracts.LegacyAgentSubject(c)), withdrawn.eventID); got != 0 {
+		t.Fatalf("%s's subject holds %d forwards of a message %s had before the role moved on, want none", c, got, b)
 	}
 }
 
@@ -199,6 +243,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 			past = held.item
 		}
 	}
+	rig.storeOffsets.Store(got[0].seq, rig.clock.Now().Add(56*time.Minute).Sub(time.Now()))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, bus.Keep{}); err != nil || !withdrawn {
@@ -257,7 +302,10 @@ func TestAKeyReusedForAnotherRoleMeetsTheFirstRolesWithdrawnFrame(t *testing.T) 
 	if answer.EventID != withdrawn.eventID {
 		t.Fatalf("the retry's 200 names event %s, want the withdrawn frame's, %s", answer.EventID, withdrawn.eventID)
 	}
-	heardUnderItsEventID(t, withdrawn.toB, b+", after the retry", message, withdrawn.heard)
+	rig.idle(rig.cfg(), role)
+	if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(b)), withdrawn.eventID); n != 1 {
+		t.Fatalf("%s's subject holds %d forwards of the message after the retry, want 1", b, n)
+	}
 }
 
 func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
@@ -479,6 +527,63 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	}
 }
 
+func (rig *crashRig) holdTwoForwards(message string) (arrived <-chan int, open func(int)) {
+	waiting := make(chan int, 2)
+	gates := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+	var opened [2]sync.Once
+	open = func(i int) { opened[i].Do(func() { close(gates[i]) }) }
+	rig.t.Cleanup(func() { open(0); open(1) })
+	var forwards atomic.Int32
+	hold := func(item contracts.Envelope) {
+		if item.PayloadSummary != message {
+			return
+		}
+		if i := int(forwards.Add(1)) - 1; i < len(gates) {
+			waiting <- i
+			<-gates[i]
+		}
+	}
+	rig.hold.Store(&hold)
+	return waiting, open
+}
+
+func TestALateForwardPastAWithdrawnFrameIsWithdrawnInItsTurn(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, c, role = "ses_lateretry_turn_a", "ses_lateretry_turn_b", "ses_lateretry_turn_c", "lateretry-turn"
+	const message = "a message whose forward past its withdrawn frame is stored late too"
+	toC := rig.relayed(c, answerDone)
+	rig.gone(a)
+	rig.gone(b)
+	rig.claim(rig.away, a, role)
+	body := keyedRoleMessage(t, role, crashSender, message)
+
+	arrived, open := rig.holdTwoForwards(message)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	testwait.Receive(t, "the forward to "+a+" waiting", arrived)
+	rig.claim(rig.away, b, role)
+	rig.idle(rig.cfg(), role)
+	rig.clock.advance(56 * time.Minute)
+	open(0)
+	testwait.Receive(t, "the forward to "+b+" past the withdrawn one waiting", arrived)
+	rig.claim(rig.mux, c, role)
+	rig.idle(rig.cfg(), role)
+	rig.clock.advance(56 * time.Minute)
+	open(1)
+
+	first := testwait.Receive(t, "the answer of a send whose two forwards were stored late", answered)
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(first.Body.Bytes(), &refusal); err != nil || first.Code != http.StatusServiceUnavailable || refusal.Code != listenerwire.CodeMaybeStored {
+		t.Fatalf("the send answered %d %s, want 503 %s", first.Code, first.Body.String(), listenerwire.CodeMaybeStored)
+	}
+	if marks := withdrawalMarks(t, rig, role, ""); marks != 2 {
+		t.Fatalf("the kept lane holds %d withdrawal marks, want one for each late forward", marks)
+	}
+	retry := requireAnswered(t, "the retry", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), c)
+	heardOnce(t, toC, c+", from the retry", message, retry.EventID)
+}
+
 func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -489,23 +594,7 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	rig.claim(rig.away, a, role)
 	body := keyedRoleMessage(t, role, crashSender, message)
 
-	arrived := make(chan int, 2)
-	gates := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
-	var opened [2]sync.Once
-	open := func(i int) { opened[i].Do(func() { close(gates[i]) }) }
-	t.Cleanup(func() { open(0); open(1) })
-	var forwards atomic.Int32
-	hold := func(item contracts.Envelope) {
-		if item.PayloadSummary != message {
-			return
-		}
-		if i := int(forwards.Add(1)) - 1; i < len(gates) {
-			arrived <- i
-			<-gates[i]
-		}
-	}
-	rig.hold.Store(&hold)
-
+	arrived, open := rig.holdTwoForwards(message)
 	firstAnswered, secondAnswered := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
 	go func() { firstAnswered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the first send's forward to "+a+" waiting", arrived)
@@ -524,14 +613,17 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks after the first send, want its one: the row withdraws nothing", marks)
 	}
-	shown := heardOnce(t, toB, b+", past the first send's withdrawal", message, frame.item.EventID)
+	heardOnce(t, toB, b+", past the first send's withdrawal", message, frame.item.EventID)
 	open(1)
 	answer := requireAnswered(t, "the second send, which met the withdrawn frame as a duplicate",
 		testwait.Receive(t, "the second send's answer", secondAnswered), b)
 	if answer.EventID != frame.item.EventID {
 		t.Fatalf("the second send's 200 names event %s, want the frame's, %s", answer.EventID, frame.item.EventID)
 	}
-	heardUnderItsEventID(t, toB, b+", after the second send", message, shown)
+	rig.idle(rig.cfg(), role)
+	if n := copiesOf(rig.stored(contracts.LegacyAgentSubject(b)), frame.item.EventID); n != 1 {
+		t.Fatalf("%s's subject holds %d forwards of the message after the second send, want 1", b, n)
+	}
 	if marks := withdrawalMarks(t, rig, role, ""); marks != 1 {
 		t.Fatalf("the kept lane holds %d withdrawal marks, want the first send's one alone", marks)
 	}
