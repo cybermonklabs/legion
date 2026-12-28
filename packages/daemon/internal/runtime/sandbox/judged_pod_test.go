@@ -500,8 +500,13 @@ func TestAControllerWhosePodCannotBeMadeFromItsTemplateRecoversWithNoOperatorSte
 	if s := g.sandbox(name); serviceAccountOr(s.Spec.PodTemplate.Spec.ServiceAccountName) == otherAccount {
 		t.Fatalf("the stored template already names %s, so this case proves nothing", otherAccount)
 	}
+	changes, err := g.dyn.Tracker().Watch(sandboxGVR, testNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() {
-		for g.ctx.Err() == nil {
+		defer changes.Stop()
+		for {
 			object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 			if err == nil {
 				account, _, _ := unstructured.NestedString(object.(*unstructured.Unstructured).Object, "spec", "podTemplate", "spec", "serviceAccountName")
@@ -510,7 +515,14 @@ func TestAControllerWhosePodCannotBeMadeFromItsTemplateRecoversWithNoOperatorSte
 					return
 				}
 			}
-			time.Sleep(testwait.Poll)
+			select {
+			case <-g.ctx.Done():
+				return
+			case _, open := <-changes.ResultChan():
+				if !open {
+					return
+				}
+			}
 		}
 	}()
 	g.clearActions()
