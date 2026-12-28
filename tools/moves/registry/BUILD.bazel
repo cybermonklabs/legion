@@ -3,7 +3,7 @@ load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
 load(":inputs.bzl", "registry_gazelle_cache", "registry_test_files")
-load(":inputs_test.bzl", "patch_build_files_test")
+load(":inputs_test.bzl", "patch_build_files_test", "registry_head_files_test")
 
 FIXTURE_TESTS = [
     "TestDeclaredRegistryFixtureExecutionModes",
@@ -49,6 +49,11 @@ registry_gazelle_cache(
 
 patch_build_files_test(
     name = "patch_build_files_test",
+    size = "small",
+)
+
+registry_head_files_test(
+    name = "registry_head_files_test",
     size = "small",
 )
 
