@@ -110,6 +110,16 @@ class FailedTargets(unittest.TestCase):
                 self.assertEqual((record['event_file'], record['events_read']), ('incomplete', stopped_at is not None))
                 self.assertEqual(record['tests_judged'], len(labels) or None)
 
+    def test_a_file_without_a_whole_first_event_was_not_read(self):
+        for name, termination, exit_code, tail, stopped_at in (
+            ('empty, stopped', 'interrupted', None, b'', 0),
+            ('empty, exited', 'exited', 3, b'', None),
+            ('first line is not JSON', 'exited', 3, b'{"id":\n', None),
+        ):
+            with self.subTest(name):
+                record = self.record('test', termination, exit_code, tail=tail, stopped_at=stopped_at)
+                self.assertEqual((record['event_file'], record['events_read'], record['failed_targets']), ('incomplete', False, []))
+
     def test_the_first_error_keeps_the_action_message_of_a_long_command(self):
         for command, want in (('go', 'ERROR: compile failed\ngo\nx.go:1:1: planted'), ('go ' * 5000, None)):
             with self.subTest(length=len(command)):

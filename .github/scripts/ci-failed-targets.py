@@ -83,7 +83,7 @@ class Evidence:
 
 def read_events(path, command, exit_code, head_sha, stopped_at=None):
     """Read the event file of a command that exited, or the first stopped_at bytes of one that was stopped."""
-    evidence = Evidence(read=True)
+    evidence = Evidence()
     started = finished = last = False
     size = 0
     try:
@@ -112,6 +112,7 @@ def read_events(path, command, exit_code, head_sha, stopped_at=None):
                 last = event.get('lastMessage') is True
                 if not started:
                     continue
+                evidence.read = True
                 if 'progress' in ids:
                     progress = event.get('progress', {})
                     evidence.printed(progress.get('stderr', ''), progress.get('stdout', ''))
