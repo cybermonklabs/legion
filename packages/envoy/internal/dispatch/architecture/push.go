@@ -33,7 +33,7 @@ const (
 const markDueTimeout = 5 * time.Second
 
 const (
-	pushRetries   = 4
+	pushRetries   = 0
 	pushRetryWait = 30 * time.Second
 )
 
