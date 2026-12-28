@@ -5,7 +5,7 @@ line of the loop's body to each way out of it: an error, or the next row. It is 
 
 The functions that a row calls and that are not proved here are premises, each a `def ... : Prop`: `ParsePolicy`
 (`ParsesAs`), `annotations`, `addBounds`, `principalIdentityNames`, the closure `rememberGroup`, and cedar-go's `NewNode`
-and `Inspect`. Nothing here says that the Go meets them.
+and `Inspect`. Nothing in this file says that the Go meets them.
 -/
 module
 
@@ -65,9 +65,10 @@ def AddBoundsAnswers (own : GoTree → IProp GF) : Prop :=
 def ownNames (m : GoMap) : IProp GF :=
   iprop(⌜m = map.nil⌝ ∨ ∃ ids : GMap GoEntityUID Bool, ownMap m (DFrac.own 1) ids)
 
-/-- The premise about `principalIdentityNames`: it gives back the policy, and leaves some set of names. -/
+/-- The premise about `principalIdentityNames`: for a policy whose scopes have honest Go types, it gives
+back the policy, and leaves some set of names. -/
 def NamesAnswers (names : val) (own : GoTree → IProp GF) : Prop :=
-  ∀ (pv : Policy) (t : GoTree) (m : GoMap) (ids : GMap GoEntityUID Bool),
+  ∀ (pv : Policy) (t : GoTree) (m : GoMap) (ids : GMap GoEntityUID Bool), TreeTyped t →
     {{ isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         ownPolicy own pv.cedar' t ∗ ownMap m (DFrac.own 1) ids }}
       (App (App (Val names) (Val #pv)) (Val #m))
@@ -156,13 +157,15 @@ def MakesNode (newNode : val) : Prop :=
   ∀ g : GoInterface, {{ (True : IProp GF) }} (App (Val newNode) (Val #g)) {{ (nd : AstNode), RET #nd; ⌜nd.v' = g⌝ }}
 
 /-- What is asked of `xast.Inspect`: over a condition's body it calls `fn` on honest nodes alone, at most as many times as
-the body has nodes, and it gives the nodes back. `I n` is what a caller keeps with room for `n` more calls. `fn` is a Go function and not any value that can be called: Go keeps
+the body has nodes, and it gives the nodes back. `I n` is what a caller keeps with room for `n` more calls.
+`Share` is the memory of a node that `fn` may read while it is called, such as the array of a set, and has to give back. `fn` is a Go function and not any value that can be called: Go keeps
 it in a cell of a function type, so the Go's `Inspect` could not meet a premise about every such value. -/
-def WalksNodes (inspect : val) (Nodes : List Condition → IProp GF) (weight : Condition → Nat) : Prop :=
+def WalksNodes (inspect : val) (Nodes : List Condition → IProp GF) (weight : Condition → Nat)
+    (Share : GoInterface → IProp GF) : Prop :=
   ∀ (cs : List Condition) (c : Condition), c ∈ cs → ∀ nd : AstNode, nd.v' = c.Body' → ∀ (fn : GoFunc) (I : Nat → IProp GF),
     (∀ n m : Nat, m ≤ n → I n ⊢ I m) →
     (∀ (n : Nat) (node : GoInterface), NodeTyped node →
-      {{ I (n + 1) }} (App (Val #fn) (Val #node)) {{ (b : Bool), RET #b; I n }}) →
+      {{ I (n + 1) ∗ Share node }} (App (Val #fn) (Val #node)) {{ (b : Bool), RET #b; I n ∗ Share node }}) →
     ∀ n : Nat, {{ I (n + weight c) ∗ Nodes cs }} (App (App (Val inspect) (Val #nd)) (Val #fn)) {{ RET #(); I n ∗ Nodes cs }}
 
 attribute [-instance] pure_wp_slice_for_range in
@@ -185,7 +188,8 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
     (hrem : RemembersGroups remember Groups) (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat)
     (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
+    (Share : GoInterface → IProp GF)
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight Share)
     (n : Nat) (hshort : short row.Text')
     (j : w64) (Φ : val → IProp GF) (hnew : policies !! row.ID' = none) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
@@ -333,7 +337,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
     · wp_if_destruct
       · iexists cv.principalIdentities'
         iframe
-      · wp_apply (hnames pv t cv.principalIdentities' ids) $$ [Hpolicy Hids] as %b %ids' ⟨Hpolicy, Hids⟩
+      · wp_apply (hnames pv t cv.principalIdentities' ids ⟨ht1, ht2, ht3⟩) $$ [Hpolicy Hids] as %b %ids' ⟨Hpolicy, Hids⟩
         · iframe
         cases b
         · simp only [Bool.not_false]
@@ -414,7 +418,7 @@ theorem wp_policy_row_ends (own : GoTree → IProp GF) (reads : GoString → GoI
       iexact Hinit
     · -- at each node: an entity that it holds is given to `rememberGroup`
       intro m node hn
-      iintro %Ψ ⟨#Hinit, Hrem, Hgroups⟩ HΨ
+      iintro %Ψ ⟨⟨#Hinit, Hrem, Hgroups⟩, Hshare⟩ HΨ
       wp_auto
       wp_apply (wp_literal_uid node hn) as %e' %ok -
       wp_if_destruct

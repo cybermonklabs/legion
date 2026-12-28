@@ -58,7 +58,7 @@ Perennial.CipherBridge.wp_scopedEntity
 Perennial.CipherBridge.wp_slices_Index
 Perennial.CipherBridge.wp_slices_Contains
 Perennial.CipherBridge.wp_scopeCovers
-# The two loops of addBounds, given what its closure add does. addBounds itself is not proved.
+# The two loops of addBounds, given what its closure add does. addBounds itself is further down.
 Perennial.CipherBridge.wp_cred_bounds_loop
 Perennial.CipherBridge.wp_prof_bounds_loop
 
@@ -162,6 +162,19 @@ Perennial.CipherBridge.wp_policy_row_ends
 # saying for which row.
 Perennial.CipherBridge.rowPairs_take
 Perennial.CipherBridge.wp_policy_loop_ends
+# Two tests on a node of a condition, exactly: true when the node is that variable or attribute, and only then. They are
+# the first pieces of principalIdentityNames and annotations. annotations is not proved.
+Perennial.CipherBridge.wp_variable
+Perennial.CipherBridge.wp_attribute
+# The closure fixed of principalIdentityNames, at every honest node and with sets in sets to any depth: it returns and gives
+# back what it reads. It does not say which answer.
+Perennial.CipherBridge.wp_fixed
+# The callback that principalIdentityNames gives to Inspect, at one node of any kind: it returns and gives back what it reads.
+# It does not say which answer. That Inspect calls it, and how, is a premise.
+Perennial.CipherBridge.wp_visit
+# principalIdentityNames itself, under the premises about NewNode and Inspect and for every memory of a policy that gives out its conditions:
+# the premise that wp_compile_retains has about it. It does not say which names.
+Perennial.CipherBridge.names_answers
 # The sort at the end of compile: Go's own slices.SortFunc, cmp.Compare and cmp.Or, for at most 2^62 groups.
 Perennial.CipherBridge.wp_Compare_string
 Perennial.CipherBridge.wp_Compare_String
@@ -169,10 +182,28 @@ Perennial.CipherBridge.wp_Or_two
 Perennial.CipherBridge.groupLt_order
 Perennial.CipherBridge.groupOrder_implements
 Perennial.CipherBridge.wp_sort_groups
-# compile itself, for a revision whose policies can name at most 2^62 groups: nil, nil and an error, or a value that meets
-# CompileRetainsExactly. It rests on premises about seven functions that compile calls and one about a policy's memory.
-# None is shown of the Go.
+# addBounds, for scopes of honest Go types. wp_addBounds says which limits it leaves, from what the closure add does (wp_add_closure) and the two
+# loops do. For an == resource scope it leaves open which of two results it is. addBoundsAnswers_of_splits is the premise that wp_compile_retains has about it, for every memory of a policy that gives out the
+# entities of its two scopes. boundsAddedAt_trans joins the two loops, for two sets of entities that have none in common, and
+# credProf_disjoint is that credentials and profiles have none.
+Perennial.CipherBridge.boundsAddedAt_single
+Perennial.CipherBridge.boundsAddedAt_trans
+Perennial.CipherBridge.credProf_disjoint
+Perennial.CipherBridge.wp_add_closure
+Perennial.CipherBridge.wp_addBounds
+Perennial.CipherBridge.addBoundsAnswers_of_splits
+# compile itself, for a revision whose policies can name at most 2^62 groups and whose texts the parser's premise is about:
+# nil, nil and an error, or a value that meets CompileRetainsExactly. It rests on premises about seven functions that compile calls and one about a policy's memory.
 Perennial.CipherBridge.wp_compile_retains
+# cedar-go's own NewNode, with no premise, and compile with it in the place of the premise about it.
+Perennial.CipherBridge.newNode_makes
+Perennial.CipherBridge.compile_retains_newNode
+Perennial.CipherBridge.newNode_place_is_exact
+# compile with addBounds, principalIdentityNames and NewNode in the places of their premises. Five are left: about ParsePolicy, annotations,
+# groupAddress and Inspect, the last with ownVisited for what it lends, and about a policy's conditions. SplitsScopes is added.
+# placement_is_exact is the control: a stand-in, or a proof about another memory, is refused in each place.
+Perennial.CipherBridge.compile_retains_fewer
+Perennial.CipherBridge.placement_is_exact
 # One memory of a policy, and with it the premises that a stand-in can meet, all at once. The functions are stand-ins and
 # not the Go. addBounds is not among them: its premise names the Go's own function.
 Perennial.CipherBridge.policyMemory_splits
@@ -181,6 +212,14 @@ Perennial.CipherBridge.oneTree_memory
 Perennial.CipherBridge.parseOne_parses
 Perennial.CipherBridge.inspectOnce_walks
 Perennial.CipherBridge.premises_together
+
+# Five of the theorems above, each stated again with what it takes as given and proved by that theorem alone. They are listed so that
+# the file that has them, Controls/Assumed.lean, cannot be left out of the build.
+Perennial.CipherBridge.assumed_addBounds
+Perennial.CipherBridge.assumed_names
+Perennial.CipherBridge.assumed_compile
+Perennial.CipherBridge.assumed_compile_fewer
+Perennial.CipherBridge.assumed_together
 
 # Package initialisation. The theorems named _initialised have no premise about another package. Those
 # before them are given the initialisers of the packages that theirs imports.

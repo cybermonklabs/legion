@@ -117,7 +117,7 @@ imports = ["fmt", "github.com/cedar-policy/cedar-go/types"]
 
 [generators.packages.cedargo."./x/exp/ast"]
 module = "github.com/cedar-policy/cedar-go"
-translate = ["!*"]
+translate = ["!*", "NewNode", "Inspect", "inspectNode", "*.inspect"]
 translate_types = true
 imports = ["github.com/cedar-policy/cedar-go/types"]
 
@@ -343,7 +343,7 @@ sha256 = "bab23f2aa9df411503ed89ac892fba2b1fa849f1fbd9314717af37538c017492"
 sorry = 0
 
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/ast.lean"]
-sha256 = "92dab40e795fe2540d2b0bf668c29b4dea38e91825c76004bd538c1040844e3b"
+sha256 = "1b4659b56aaa63d7fe1de6aec31f1b5d60ed5bdb6441179f2a4177ea6ee6b9a6"
 sorry = 0
 
 [generated."Perennial/Code/github_com/cedar_policy/cedar_go/x/exp/schema.lean"]

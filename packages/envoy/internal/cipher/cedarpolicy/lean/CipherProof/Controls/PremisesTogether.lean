@@ -6,15 +6,17 @@ annotation, and a condition whose node is an entity.
 **The functions here are stand-ins, and not the Go.** They show that the premises do not contradict one another, and
 nothing about `ParsePolicy`, `annotations`, `principalIdentityNames`, `groupAddress`, `NewNode` or `Inspect`. One premise
 names the Go's function itself, so no stand-in can meet it, and it is not in `premises_together`: `AddBoundsAnswers`.
+`Proof/AddBounds.lean` has it for every memory that meets `SplitsScopes`, and the first part here is that this one does.
 
-`policyMemory` is enough for these stand-ins and not for the Go: `annotations` and `Inspect` read the memory inside a
-condition's nodes, such as the arguments of a call, and `policyMemory` has none of it. `wp_compile_retains` is for every
-`own`, so the proofs of those functions can choose a larger one.
+The walk lends `ownVisited` for each node, which is what `names_answers` asks of `Inspect`. That is enough for these stand-ins and
+not for the Go: `annotations` and `Inspect` read more of the memory inside a condition's nodes, such as the arguments of a
+call. `wp_compile_retains` is for every `own`, so the proofs of those functions can choose a larger one.
 -/
 module
 
 public import CipherProof.Proof.PolicyMemory
 public import CipherProof.Proof.CompileRetains
+public import CipherProof.Proof.Visit
 
 @[expose] public section
 
@@ -106,8 +108,72 @@ theorem oneNode_typed : NodeTyped oneNode := by
   cases hw
   exact ⟨_, rfl⟩
 
+set_option hygiene false in
+/-- The type of an entity node is not `t`. -/
+local macro "not_a " t:ident : tactic => `(tactic| (
+  unfold github_com.cedar_policy.cedar_go.x.exp.ast.NodeValue.ty $t
+  intro h
+  injection h with h
+  simp at h))
+
+theorem oneNode_other {t : go.GoType} (h : github_com.cedar_policy.cedar_go.x.exp.ast.NodeValue.ty ≠ t) (v : val) :
+    oneNode ≠ interface.mkOk t v := fun e => h (mkOk_ty e)
+
+/-- What `Inspect` lends for that node: it is no comparison, so it holds no array. -/
+theorem oneNode_visited : ⊢ ownVisited (GF := GF) oneNode := by
+  have typed : NodeTyped oneNode ∧ VariableTyped oneNode ∧ AccessTyped oneNode :=
+    ⟨oneNode_typed, fun v h => absurd h (oneNode_other (t := github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeVariable.ty) (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeVariable.ty) v),
+      fun v h => absurd h (oneNode_other (t := github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeAccess.ty) (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeAccess.ty) v)⟩
+  have none' : Visited oneNode none := by
+    refine .other fun t ht v => ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
+    rcases ht with rfl | rfl | rfl | rfl | rfl | rfl
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeEquals.ty) v
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeNotEquals.ty) v
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeIn.ty) v
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeIsIn.ty) v
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeAccess.ty) v
+    · exact oneNode_other (by not_a github_com.cedar_policy.cedar_go.x.exp.ast.NodeTypeIs.ty) v
+  ihave Hl := noNode_own (GF := GF)
+  ihave Hr := noNode_own (GF := GF)
+  iapply (visited_none (GF := GF) (l := noNode) (r := noNode) typed none') $$ [Hl Hr]
+  -- both facts are persistent, and `iframe` leaves those; `Visit.lean` ends the same goal so
+  isplitr
+  · iexact Hl
+  iexact Hr
+
+theorem visited_typed (n : GoInterface) : ownVisited (GF := GF) n ⊢ ⌜NodeTyped n⌝ := by
+  unfold ownVisited
+  iintro ⟨%h, -⟩
+  ipureintro
+  exact h.1
+
+/-- What the conditions' nodes own: for each condition, what the callback of `principalIdentityNames` reads at its node. -/
+def visitedNodes : List Condition → IProp GF
+  | [] => iprop(True)
+  | c :: cs => iprop(ownVisited c.Body' ∗ visitedNodes cs)
+
+theorem visitedNodes_borrow {c : Condition} : ∀ {cs : List Condition}, c ∈ cs →
+    visitedNodes (GF := GF) cs ⊢ ownVisited c.Body' ∗ (ownVisited c.Body' -∗ visitedNodes cs)
+  | d :: cs, h => by
+    unfold visitedNodes
+    rcases List.mem_cons.mp h with h | h
+    · subst h
+      iintro ⟨Hn, Hcs⟩
+      iframe Hn
+      iintro Hn
+      iframe
+    · have ih := visitedNodes_borrow h
+      iintro ⟨Hd, Hcs⟩
+      icases ih $$ Hcs with ⟨Hn, Hback⟩
+      iframe Hn
+      iintro Hn
+      iframe Hd
+      iapply Hback
+      iexact Hn
+
 /-- The memory for the stand-ins: a condition has one node, and a policy one condition at most. -/
-def oneMemory : GoTree → IProp GF := policyMemory (fun _ => 1) 1
+def oneMemory : GoTree → IProp GF := policyMemory visitedNodes (fun _ => 1) 1
 
 /-- The three arrays are the policy's memory. -/
 theorem oneTree_memory (es anns cs : GoSlice) :
@@ -143,11 +209,13 @@ theorem oneTree_memory (es anns cs : GoSlice) :
   iexists (DFrac.own 1), [oneCondition]
   isplitl [Hcs]
   · iexact Hcs
-  unfold honestNodes
+  isplitr
+  · simp only [visitedNodes, oneCondition]
+    isplitl []
+    · iapply oneNode_visited
+    itrivial
   ipureintro
-  refine ⟨fun c hc => ?_, by simp⟩
-  rw [List.mem_singleton.mp hc]
-  exact oneNode_typed
+  simp
 
 /-! ## The stand-ins -/
 
@@ -224,7 +292,7 @@ theorem annotationsNone_answers : AnnotationsAnswers (GF := GF) annotationsNone 
   rfl
 
 theorem namesSame_answers : NamesAnswers (GF := GF) namesSame oneMemory := by
-  intro pv t m ids
+  intro pv t m ids _
   iintro %Φ ⟨-, Hp, Hm⟩ HΦ
   unfold namesSame
   wp_call
@@ -249,21 +317,22 @@ theorem nodeOf_makes : MakesNode (GF := GF) nodeOf := by
   ipureintro
   rfl
 
-theorem inspectOnce_walks : WalksNodes (GF := GF) inspectOnce honestNodes (fun _ => 1) := by
+theorem inspectOnce_walks : WalksNodes (GF := GF) inspectOnce visitedNodes (fun _ => 1) ownVisited := by
   intro cs c hc nd hnd fn I _ hfn n
   iintro %Φ ⟨HI, Hnodes⟩ HΦ
-  unfold honestNodes
-  icases Hnodes with %hn
+  icases (visitedNodes_borrow hc) $$ Hnodes with ⟨Hn, Hback⟩
+  rw [← hnd]
+  ihave %hn := (visited_typed nd.v') $$ Hn
   unfold inspectOnce
   wp_call
   try wp_pures
-  wp_apply (hfn n nd.v' (by rw [hnd]; exact hn c hc)) $$ [HI] as %b HI
+  wp_apply (hfn n nd.v' hn) $$ [HI Hn] as %b ⟨HI, Hn⟩
   · iframe
   try wp_pures
   iapply HΦ
-  iframe
-  ipureintro
-  exact hn
+  iframe HI
+  iapply Hback
+  iexact Hn
 
 theorem parseOne_parses :
     ParsesAs (GF := GF) parseOne oneMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope))
@@ -319,13 +388,13 @@ theorem parseOne_parses :
 /-- All of them at once, with one memory: the two conditions on `own`, for every policy, and the premises about six
 functions, for the stand-ins above. -/
 theorem premises_together :
-    SplitsScopes (GF := GF) oneMemory ∧ GivesConditions (GF := GF) oneMemory honestNodes (fun _ => 1) 1 ∧
+    SplitsScopes (GF := GF) oneMemory ∧ GivesConditions (GF := GF) oneMemory visitedNodes (fun _ => 1) 1 ∧
       ParsesAs (GF := GF) parseOne oneMemory (fun _ scopes => ∃ es, scopes = (inScope es, allScope))
         (fun _ => True) ∧
       AnnotationsAnswers (GF := GF) annotationsNone oneMemory ∧ NamesAnswers (GF := GF) namesSame oneMemory ∧
       AddressesGroups (GF := GF) addressSame ∧ MakesNode (GF := GF) nodeOf ∧
-      WalksNodes (GF := GF) inspectOnce honestNodes (fun _ => 1) :=
-  ⟨policyMemory_splits _ _, policyMemory_conditions _ _, parseOne_parses, annotationsNone_answers, namesSame_answers,
+      WalksNodes (GF := GF) inspectOnce visitedNodes (fun _ => 1) ownVisited :=
+  ⟨policyMemory_splits _ _ _, policyMemory_conditions _ _ _, parseOne_parses, annotationsNone_answers, namesSame_answers,
     addressSame_answers, nodeOf_makes, inspectOnce_walks⟩
 
 end together

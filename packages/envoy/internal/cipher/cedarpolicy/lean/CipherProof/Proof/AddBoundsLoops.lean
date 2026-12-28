@@ -1,6 +1,6 @@
 /-
 The two loops of `addBounds` (`snapshot.go:297-308`): what each leaves in the map of limits, for every map of rows and
-in no order. What the closure `add` does is a premise here, `AddAnswers`. `addBounds` itself is not proved.
+in no order. What the closure `add` does is a premise here, `AddAnswers`. `addBounds` itself is in `AddBounds.lean`.
 -/
 module
 

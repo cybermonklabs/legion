@@ -1,8 +1,9 @@
 /-
 `compile` itself, from its first line to its return (`snapshot.go:37-123`), for every revision whose policies can name at
-most 2^62 groups: it returns `nil, nil` and an error, or a nil error and a value that meets `CompileRetainsExactly`.
+most 2^62 groups and whose texts the parser's premise is about (`short`): it returns `nil, nil` and an error, or a nil
+error and a value that meets `CompileRetainsExactly`.
 
-**This rests on premises about seven functions that `compile` calls, and none of them is shown of the Go here:**
+**This rests on premises about seven functions that `compile` calls, and none of them is shown of the Go in this file:**
 `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`, `groupAddress`, and cedar-go's `NewNode` and
 `Inspect`; and on one about the memory of a policy (`GivesConditions`). The sort is Go's own (`Proof/SortGroups.lean`).
 `Controls/PremisesTogether.lean` meets six of the functions' premises and the one about the memory at once, with
@@ -65,7 +66,8 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
     (hids : NamesAnswers (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.principalIdentityNames) own)
     (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat) (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
+    (Share : GoInterface → IProp GF)
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight Share)
     (haddress : AddressesGroups (GF := GF) (@! github_com.sjawhar.envoy.«internal».cipher.cedarpolicy.groupAddress))
     (rev : w64) (rows : Rows) (creds : List CredentialRow) (profs : List ProfileRow) (pols : List PolicyRow)
     (hshort : ∀ r ∈ pols, short r.Text') (hfew : pols.length * (most + 1) ≤ 2 ^ 62) (dq : DFrac) :
@@ -234,7 +236,7 @@ theorem wp_compile_retains (own : GoTree → IProp GF) (reads : GoString → GoI
   rw [recv_eq_func_mk]
   have hloop := wp_policy_loop_ends (GF := GF) own reads short hparse hann hbounds hids c_ptr «$r0_ptr» row_ptr revision_ptr
     limits_ptr rememberGroup_ptr «$res0_ptr» «$res1_ptr» «$res2_ptr» cv rev null map.nil interface.nil V2 (DFrac.own 1) ml
-    names (DFrac.own 1) pnames (DFrac.own 1) f (groupsFound groups_ptr mg) hf Nodes weight most hconds hnode hwalk
+    names (DFrac.own 1) pnames (DFrac.own 1) f (groupsFound groups_ptr mg) hf Nodes weight most hconds hnode Share hwalk
     rows.Policies' pols hshort dq
   unfold policyBody policyBodyExpr policyBodyExprOf at hloop
   ihave Hloop := hloop $$ [] Hpols [Hmq Hmi c Hcl revision «$res0» «$res1» «$res2» Hmp Hmc Hmv Hviews Hmg groups rememberGroup

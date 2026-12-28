@@ -184,18 +184,22 @@ wrote installed-translation "$GENERATED"
 phase build-code bash -c 'cd "$1" && lake build Perennial.Code.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy \
   Perennial.Proof.time.Link Perennial.Proof.fmt.LinkGo127' _ "$P"
 # The gates build what they import. These are built first so that the check of what the build read
-# comes after everything it could have read. The four files named InCompile and the one named InAddBounds
-# fail unless the code that the proofs are about stands in the translated compile and addBounds.
+# comes after everything it could have read. The files named InCompile, InAddBounds and InNames fail
+# unless the code that the proofs are about stands in the translated function, and Assumed fails if one
+# of its theorems asks for more than is written there and Lean cannot fill it.
 phase build-proofs bash -c 'cd "$1" && lake build CipherProof.Proof.Subset CipherProof.Controls.Instances \
   CipherProof.Statements.Compile CipherProof.Proof.RowViews CipherProof.Proof.Contents CipherProof.Proof.Small \
   CipherProof.Proof.Scoped CipherProof.Proof.Init CipherProof.Proof.Keys CipherProof.Proof.ErrorfRows \
   CipherProof.Proof.Initialised CipherProof.Proof.RowSteps CipherProof.Proof.CompileRefuses CipherProof.Proof.ErrorfPolicy \
   CipherProof.Proof.PolicyRow CipherProof.Proof.PolicyDuplicate CipherProof.Proof.PolicyRowEnds CipherProof.Proof.PolicyLoop \
-  CipherProof.Proof.SortGroups CipherProof.Proof.CompileRetains CipherProof.Proof.PolicyMemory CipherProof.Controls.PremisesTogether \
-  CipherProof.Proof.Covers CipherProof.Proof.AddBoundsLoops \
+  CipherProof.Proof.SortGroups CipherProof.Proof.NodeTests CipherProof.Proof.CompileRetains CipherProof.Proof.PolicyMemory CipherProof.Controls.PremisesTogether \
+  CipherProof.Proof.Covers CipherProof.Proof.AddBoundsLoops CipherProof.Proof.AddBounds \
   CipherProof.Controls.ProfileRow CipherProof.Controls.SliceRange CipherProof.Controls.ViewBodyInCompile \
   CipherProof.Controls.CredentialBodyInCompile CipherProof.Controls.ProfileBodyInCompile \
-  CipherProof.Controls.PolicyBodyInCompile CipherProof.Controls.AddBoundsBodyInAddBounds CipherProof.Controls.Decide' _ "$P"
+  CipherProof.Controls.PolicyBodyInCompile CipherProof.Controls.AddBoundsBodyInAddBounds \
+  CipherProof.Proof.Fixed CipherProof.Controls.FixedInNames CipherProof.Proof.Visit CipherProof.Controls.VisitInNames CipherProof.Proof.Names \
+  CipherProof.Proof.NewNode CipherProof.Proof.DischargeNode CipherProof.Proof.Discharge \
+  CipherProof.Controls.Assumed CipherProof.Controls.Decide' _ "$P"
 wrote built-proof "$P/.lake/build/lib/lean/CipherProof/Proof/RowViews.olean"
 
 phase check-consumed python3 "$P/translation-check.py" consumed --project "$P" --module "$MOD"

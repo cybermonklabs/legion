@@ -63,7 +63,8 @@ theorem wp_policy_loop_ends (own : GoTree → IProp GF) (reads : GoString → Go
     (remember : GoFunc) (Groups : Nat → IProp GF) (hrem : RemembersGroups remember Groups)
     (Nodes : List Condition → IProp GF) (weight : Condition → Nat) (most : Nat) (hconds : GivesConditions own Nodes weight most)
     (hnode : MakesNode (GF := GF) (@! github_com.cedar_policy.cedar_go.x.exp.ast.NewNode))
-    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight)
+    (Share : GoInterface → IProp GF)
+    (hwalk : WalksNodes (@! github_com.cedar_policy.cedar_go.x.exp.ast.Inspect) Nodes weight Share)
     (sl : GoSlice) (rows : List PolicyRow) (hshort : ∀ r ∈ rows, short r.Text') (dq : DFrac) :
     ⊢ (isPkgInit (PROP := IProp GF) pkg_id.github_com.sjawhar.envoy.«internal».cipher.cedarpolicy ∗
         isPkgInit (PROP := IProp GF) pkg_id.fmt) -∗ (sl ↦*{dq} rows : IProp GF) -∗
@@ -98,7 +99,7 @@ theorem wp_policy_loop_ends (own : GoTree → IProp GF) (reads : GoString → Go
     · have hrow := wp_policy_row_ends (GF := GF) own reads short hparse hann hbounds hnames c_ptr cl row_ptr revision_ptr limits_ptr
         remember_ptr res0 res1 res2 ({ cv with principalIdentities' := m } : Compiled) rev old r v0 v1 v2 policies
         (rowPairs (rows.take (sint.Z j).toNat)) views dqv before scopesOf trees hkept mref lims creds dqc profs dqp remember
-        Groups hrem Nodes weight most hconds hnode hwalk ((rows.length - ((sint.Z j).toNat + 1)) * (most + 1))
+        Groups hrem Nodes weight most hconds hnode Share hwalk ((rows.length - ((sint.Z j).toNat + 1)) * (most + 1))
         (hshort r (List.mem_of_getElem? hr)) j
       dsimp only at hrow
       iapply (hrow _ hnew) $$ [Hc Hcl Hids Hrow Hrev H0 H1 H2 Hpol Hlim Hlims Hcreds Hprofs Hviews Hinner Hstored Hrem Hgroups]

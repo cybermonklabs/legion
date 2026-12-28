@@ -203,10 +203,20 @@ python3 translation-check.py consumed --project . --module PATH/TO/THE/GO/MODULE
 bash axioms-gate.sh AxiomCheck.lean && bash axioms-gate.sh AxiomCheckBridge.lean
 ```
 
+The Go module to give is that of the commit in `translation.lock`, and not this tree's: the theorems are about `compile` at that
+commit. The functions of this package that the lock translates have the same text in both. `policyrev`'s `ProfileRow`, which `compile`
+takes, does not: in this tree it has no `PrivateKind`. `snapshot.go`, `entities.go` and `label.go` differ too, outside those functions.
+
 `--install` copies the generated files into the project only when they match the lock, and the
 second call runs over what the build consumed. The gates check that each listed claim is a theorem
 resting on `propext`, `Classical.choice` and `Quot.sound` alone; `sorryAx` is a failure, and a name
 that is missing, listed twice or not a theorem answers unknown rather than passing.
+
+A premise is no axiom, so the gates pass a theorem that takes its own conclusion as given. `CipherProof/Controls/Assumed.lean`
+writes out again the statements of `addBoundsAnswers_of_splits`, `names_answers`, `wp_compile_retains`, `compile_retains_fewer` and
+`premises_together`, and proves each by that theorem alone. So it does not build if one of them gets one more parameter that Lean cannot fill
+from what is written there, and three theorems that have one are refused in it. What the other claims take as given, and what a named
+definition such as `SplitsScopes` says, is read in review.
 
 ## What this does not prove
 
@@ -218,30 +228,49 @@ that is missing, listed twice or not a theorem answers unknown rather than passi
   embedded schema and request table, and the image digest, and is checked separately.
 - **`CompileRetainsExactly` (`CipherProof/Statements/Compile.lean`) is proved of the translated `compile` under
   premises, and not without them.** `wp_compile_retains` (`CipherProof/Proof/CompileRetains.lean`) is for every
-  revision: `compile` returns nil, nil and an error, or a nil error and a value whose stored policies and views
+  revision that meets the two conditions below: `compile` returns nil, nil and an error, or a nil error and a value whose stored policies and views
   meet the statement, the views' contents and the policies' scopes being what the memory holds. The premises are
   about seven functions that `compile` calls: `ParsePolicy`, `annotations`, `addBounds`, `principalIdentityNames`,
-  `groupAddress`, and cedar-go's `NewNode` and `Inspect`. One more is about a policy's memory. **None of them is
-  shown of the Go.**
-- It is for the revisions that meet two conditions: each policy's text is one that the parser's premise is about
-  (`short`), and the policies together can name at most 2^62 groups. Go's heap sort computes `2*root + 1` in an
+  `groupAddress`, and cedar-go's `NewNode` and `Inspect`. One more is about a policy's memory.
+- `compile_retains_fewer` (`CipherProof/Proof/Discharge.lean`) is that theorem with three of the eight gone, each with a proof
+  of the Go's own function in its place. **Five are left: about `ParsePolicy`, `annotations`, `groupAddress` and `Inspect`, and
+  about a policy's conditions. One is added, `SplitsScopes`, about the memory of its two scopes.** What `Inspect` lends is no
+  longer free: it is `ownVisited`. `placement_is_exact` is the control: a stand-in, or a proof about another memory, is
+  refused in each place.
+- The three proofs. `NewNode` meets its premise with none (`CipherProof/Proof/NewNode.lean`). `addBounds` meets its premise for
+  every memory of a policy that gives out the entities of its two scopes (`CipherProof/Proof/AddBounds.lean`).
+  `wp_addBounds` says which limits it leaves, and for an `==` resource scope it leaves open which of two results it is.
+  `principalIdentityNames` meets its premise under those about `NewNode`, `Inspect` and a policy's conditions
+  (`CipherProof/Proof/Names.lean`), and which names it finds is not said. That the parser returns such a memory is not proved.
+- `wp_compile_retains` is for the revisions that meet two conditions: each policy's text is one that the parser's
+  premise is about (`short`), and the policies together can name at most 2^62 groups. Go's heap sort computes `2*root + 1` in an
   `int`, so no proof of it can be for every length. The sort itself, `cmp.Compare` and `cmp.Or` are Go's own
   (`CipherProof/Proof/SortGroups.lean`), and not a premise.
 - That the premises do not contradict one another is shown for seven of the eight, with one concrete memory and one
   policy that has something in each part (`CipherProof/Controls/PremisesTogether.lean`). The functions there are
-  stand-ins, so it is no evidence about the Go. That memory is not enough for the Go's `annotations` and
-  `Inspect`, which read inside a condition's nodes. `addBounds` is not in it.
+  stand-ins, so it is no evidence about the Go. In it `Inspect` lends what `Names.lean` reads of a node. That memory is not
+  enough for the Go's `annotations` and `Inspect`, which read more of a condition's nodes. The premise about `addBounds` is
+  not in it, because it names the Go's own function.
+- `CipherProof/Proof/AstMemory.lean`, `Inspect.lean` and `DischargeInspect.lean` are a draft that Lean has not accepted. `verify.sh` does not build
+  them and no claim names them.
 - What `wp_compile_retains` leaves out: when `compile` returns an error, which only `wp_compile_refuses_setup`
-  says and for the credentials and profiles alone, with no premise; and what the limits, the groups and the
-  principal names are.
-- Of `addBounds` the gate checks the two loops, given what the closure `add` does, and not `addBounds` as a
-  whole. A theorem's premises are part of what it says: those about a scope ask that it holds a value of the
-  Go type that it says, which Go's type system gives and nothing here proves.
-- **What `ParsePolicy` returns is a premise.** `ParsesAs` (`CipherProof/Proof/PolicyPremises.lean`) states it
-  for the loop over the policies, the honest types of all three scopes (`TreeTyped`) with it. The gate checks
-  that some function meets it, so that a theorem under it is
-  not empty, and that function is not a parser. That cedar-go's parser meets it is not proved. Goose does
-  not translate seven functions that `ParsePolicy` can reach, in cedar-go and in Go's `regexp`.
+  says and for the credentials and profiles alone, with no premise; what the limits, the groups and the
+  principal names are; that the stored credentials and profiles are the revision's; and which keys have a view. A key
+  without one is read with every policy (`effectiveView`). Of a stored policy it says the id and the action and resource scopes. It does
+  not say that the effect, the principal, the conditions or the annotations are those of the row's text.
+- That `compile`, or any other Go function here, ends. Each theorem about a Go function says what holds if the function returns, and that it does not get stuck before.
+- A theorem's premises are part of what it says. Those about a scope ask that it holds a value of the Go type that it
+  says, which Go's type system gives and nothing here proves.
+- **What `ParsePolicy` returns is a premise, and it cannot be proved of the Go's own `ParsePolicy` yet.** `ParsesAs`
+  (`CipherProof/Proof/PolicyPremises.lean`) states it for the loop over the policies, the honest types of all three scopes
+  (`TreeTyped`) with it. The gate checks that some function meets it. That function is not a parser, and the theorems about `compile`
+  name the Go's own `ParsePolicy`. That one first calls the function that `loadValidator` holds, and `isPkgInit_inst`
+  (`CipherProof/Proof/Bridge.lean`) says only that it holds one. So a proof has to begin there: with what `loadValidator` returns and what
+  `policyID` holds. Until that is done, the theorems that say which policies `compile` keeps cannot be used for a revision that has a
+  policy. `wp_compile_refuses_setup` asks nothing of `ParsePolicy`. Goose does not translate seven functions that `ParsePolicy` can reach, in
+  cedar-go and in Go's `regexp`.
+- `annotations` and `groupAddress` have no body in this translation, so their premises cannot be proved on it. Nor have `MatchString`,
+  `UnmarshalCedar` and the validator's `Policy`, which `parsePolicy` calls.
 - **How the decision reads what `compile` makes.** `CipherProof/Statements/Decide.lean` states four obligations
   and none is proved: the second evaluation after a denial reaches the reason and nothing else, and does not
   write the snapshot; a profile's own tier is on the profile's entity alone; and a group that could not be read,
