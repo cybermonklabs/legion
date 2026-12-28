@@ -12,12 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -121,7 +121,7 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record, calle
 			}
 			shown := make([]definitionDraft, 0, len(draft))
 			for _, d := range draft {
-				shown = append(shown, definitionDraft{Words: pmdoc.LineFeeds(d.Words), Meaning: pmdoc.LineFeeds(d.Meaning)})
+				shown = append(shown, definitionDraft{Words: lineending.ToLF(d.Words), Meaning: lineending.ToLF(d.Meaning)})
 			}
 			data, err := json.Marshal(struct {
 				Definitions []definitionDraft `json:"definitions"`
@@ -199,7 +199,7 @@ func (s *server) finishDefinition(ctx context.Context, run definitionRun, define
 	}
 	if len(defined.Calls) != 0 {
 		call := defined.Calls[len(defined.Calls)-1]
-		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, pmdoc.LineFeeds(cmp.Or(call.Served, call.Deployment))); err != nil {
+		if err := s.deps.Store.UpdateDefineUseModel(ctx, tx, run.id, lineending.ToLF(cmp.Or(call.Served, call.Deployment))); err != nil {
 			return err
 		}
 	}
@@ -285,25 +285,30 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) resumeStoppedDefinitions(ctx context.Context) error {
-	if s.deps.RewriteDefine == nil {
-		return nil
+func (s *server) resumeStoppedDefinitions(ctx context.Context) {
+	if s.deps.RewriteDefine == nil || sweepStopped(ctx) {
+		return
 	}
+	type stopped struct{ ID, Person string }
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select id::text, person from definitions d where `+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`
 		order by heartbeat_at limit $1`, s.sweepBatchSize())
-	if err != nil {
-		return err
+	var batch []stopped
+	if err == nil {
+		batch, err = pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	}
-	type stopped struct{ ID, Person string }
-	batch, err := pgx.CollectRows(rows, pgx.RowToStructByPos[stopped])
 	if err != nil {
-		return err
+		if err := sweepPassError(ctx, err); err != nil {
+			slog.Warn("dispatch: read the stopped Defines to resume", "error", err)
+		}
+		return
 	}
 	for _, row := range batch {
+		if sweepStopped(ctx) {
+			return
+		}
 		if err := s.resumeDefinition(ctx, row.ID, row.Person); err != nil {
 			slog.Warn("dispatch: resume a stopped Define", "definition", row.ID, "error", err)
 		}
 	}
-	return nil
 }

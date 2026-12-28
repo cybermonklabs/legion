@@ -12,7 +12,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -21,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
+func TestAReapedSessionsStoredCountTakesEachOfItsOwnSubjects(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	clock := clocktest.New(time.Now())
@@ -45,6 +45,13 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 			t.Fatalf("publish %s: %v", eventID, err)
 		}
 	}
+	form := func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("a per-session form: %v", err)
+		}
+		return subject
+	}
 	publish("old-form", contracts.LegacyAgentSubject(sessionID))
 	first, err := client.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(sessionID))
 	if err != nil {
@@ -52,7 +59,10 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	}
 	publish("no-project", contracts.AgentSubject(contracts.NoProject, sessionID))
 	publish("a-project", contracts.AgentSubject("INFRA", sessionID))
+	publish("dispatch-form", form(native.DispatchAgentSubject("INFRA", sessionID)))
+	publish("merge-state-form", form(native.MergeStateSubject("acme", "widgets", "7", sessionID)))
 	publish("another-session", contracts.AgentSubject("INFRA", "ses_other"))
+	publish("another-session-dispatch-form", form(native.DispatchAgentSubject("INFRA", "ses_other")))
 	clock.Set(time.UnixMilli(first.Time.UnixMilli() - 1))
 	if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
@@ -64,8 +74,8 @@ func TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject(t *testing.T) {
 	if reaped := reapPass(t, r, SessionReaper{Client: client, StoredAfterLastSeen: stored}); reaped != 1 {
 		t.Fatalf("the pass reaped %d records, want the one past the horizon", reaped)
 	}
-	if got := counterValue(t, met, "stored"); got != 3 {
-		t.Fatalf("messages stored after the last registration = %d, want the 3 published for it in either form", got)
+	if got := counterValue(t, met, "stored"); got != 5 {
+		t.Fatalf("messages stored after the last registration = %d, want the 5 published for it on its own subjects", got)
 	}
 	requireNoReaperWarning(t, &logs, reaperAgeWarning)
 }
@@ -76,9 +86,11 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 		name, writer string
 		misses       int
 		unreadEnd    bool
+		form         bool
 	}{
 		{name: "persistent message miss", writer: "listener", misses: -1},
 		{name: "persistent end miss", writer: "listener", misses: -1, unreadEnd: true},
+		{name: "persistent message miss on Dispatch's form", writer: "listener", misses: -1, form: true},
 		{name: "recovered message miss", writer: "listener", misses: 1},
 		{name: "readable message", writer: "listener"},
 		{name: "other writer", writer: "session_reaper_test", misses: -1},
@@ -94,8 +106,10 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			registry := reapingRegistry(t, client, time.Now, WithSessionClock(now.Now), WithSessionLogger(logger))
 			const sessionID = "ses_reaper_project"
 			const legacy = "notifications.agent.ses_reaper_project"
-			const subject = "notifications.agent.PRIV.ses_reaper_project"
-			const query = "notifications.agent.*.ses_reaper_project"
+			subject, query := "notifications.agent.PRIV.ses_reaper_project", "notifications.agent.*.ses_reaper_project"
+			if row.form {
+				subject, query = "notifications.dispatch.agent.PRIV.ses_reaper_project", "notifications.dispatch.agent.*.ses_reaper_project"
+			}
 			lastSeen := now.Now().UnixMilli()
 			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
@@ -117,7 +131,7 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 			reaper := SessionReaper{
 				Client: client, Reaped: met.NewCounter("reaped", "test"),
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
-				clock:               envoyclock.Real(),
+				clock:               clocktest.New(time.Now()),
 			}
 			before := len(reads.Reads())
 			if reaped := registry.ReapSessions(ctx, reaper); reaped != 1 {
@@ -141,6 +155,10 @@ func TestAReapersProjectWildcardReadNamesItsKnownSession(t *testing.T) {
 					endReads++
 					if !read.NoHeader {
 						t.Errorf("the project end read asked for a full message: %+v", read)
+					}
+				case read.Kind == bustest.NextRead && slices.Contains(bus.SessionOwnSubjects(sessionID), read.Subject):
+					if read.Unread {
+						t.Errorf("a per-session form's subject was faulted rather than empty: %+v", read)
 					}
 				default:
 					t.Errorf("the reaper queried an unexpected stored filter: %+v", read)
