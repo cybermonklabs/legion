@@ -267,7 +267,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
-		sup.deps.PauseLaunchOwed = pauses.launchOwed
+		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
