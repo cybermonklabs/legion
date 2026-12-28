@@ -20,6 +20,9 @@ secondary_words_429	429	-	-	You have exceeded a secondary rate limit. Please wai
 rate_words_on_a_500	500	-	-	API rate limit exceeded for installation ID 4242.	gh: API rate limit exceeded for installation ID 4242. (HTTP 500)	none	none
 graphql_rate_limited_with_words	200	0	-	API rate limit already exceeded for user ID 12345.	{"data":null,"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 12345."}]}	primary	primary
 graphql_rate_limited_no_words	200	-	-	Something went wrong.	{"data":null,"errors":[{"type":"RATE_LIMITED","message":"Something went wrong."}]}	unclassified	unclassified
+graphql_rate_limited_beside_a_forbidden_entry	200	-	-	API rate limit already exceeded for user ID 12345.	{"data":null,"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 12345."},{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}	primary	primary
+graphql_rate_limited_beside_a_forbidden_entry_gh_api	200	-	-	API rate limit already exceeded for user ID 12345.	{"data":null,"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for user ID 12345."},{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}\ngh: API rate limit already exceeded for user ID 12345.\nResource not accessible by integration	primary	skip
+graphql_rate_limited_beside_a_forbidden_entry_gh	200	-	-	API rate limit already exceeded for user ID 12345.	GraphQL: API rate limit already exceeded for user ID 12345., Resource not accessible by integration (repository)	primary	skip
 octokit_too_many_requests	429	-	-	Too Many Requests	HttpError: Too Many Requests	unclassified	skip
 annotation_too_many_requests	429	-	-	Too Many Requests	##[error]Too Many Requests	unclassified	skip
 curl_i_block_remaining_0	403	0	-	Forbidden	HTTP/2 403\nx-ratelimit-remaining: 0\n{"message":"Forbidden"}	primary	skip

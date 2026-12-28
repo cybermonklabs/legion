@@ -201,7 +201,11 @@ func refusalCases(t *testing.T) []refusalCase {
 // scans to no record; fails); m-R3b (the permission sentence read after the words: the row that
 // quotes rate words scans primary; fails); m-PARITY (limit evidence read before the documented
 // message: the 403 whose message is a permission sentence and whose errors name a limit scans
-// primary; fails).
+// primary; fails); m-TOPLEVELa (the documented message read inside a JSON errors array: the
+// GraphQL 200 whose errors hold a RATE_LIMITED entry beside a FORBIDDEN permission entry, as its
+// body alone and as gh api prints it, scans to no record; fails); m-TOPLEVELb (the documented
+// message read in gh's "GraphQL: " line of error messages: that answer's form in gh's own commands
+// scans to no record; fails).
 func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 	for _, c := range refusalCases(t) {
 		t.Run(c.name, func(t *testing.T) {
