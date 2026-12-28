@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
@@ -86,71 +87,50 @@ func (b *endedBounds) timeouts() []time.Duration {
 	return slices.Clone(b.asked)
 }
 
-var errAFourthSend = errors.New("the publish began a fourth send after the test ended its CI bound")
+type noStreamPauses struct {
+	*clocktest.Fake
+	asked chan time.Duration
+}
+
+func (p noStreamPauses) Sleep(ctx context.Context, d time.Duration) error {
+	p.asked <- d
+	return p.Fake.Sleep(ctx, d)
+}
 
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	bounds := &endedBounds{}
 	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(bounds))
-	ctx, stop := context.WithCancelCause(context.WithValue(testwait.Context(t), firstReadLimitKey{}, time.Hour))
-	defer stop(nil)
-	var mu sync.Mutex
-	var answered2, began3 time.Time
-	fourth := make(chan struct{})
-	counted.starting = func(n int) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch n {
-		case 3:
-			began3 = time.Now()
-		case 4:
-			close(fourth)
-			stop(errAFourthSend)
-		}
-	}
-	counted.after = func(n int, _ error) {
-		if n == 2 {
-			mu.Lock()
-			defer mu.Unlock()
-			answered2 = time.Now()
-		}
-	}
-	counted.read = func(sent int) {
-		if sent == 3 {
-			bounds.endCI()
-		}
-	}
+	pauses := noStreamPauses{Fake: clocktest.New(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)), asked: make(chan time.Duration)}
+	ctx, stop := context.WithCancel(context.WithValue(context.WithValue(context.Background(), firstReadLimitKey{}, time.Hour), noStreamClockKey{}, pauses))
+	defer stop()
 	published := make(chan error, 1)
 	go func() {
 		_, err := client.PublishCI(ctx, ciTestEnvelope)
 		published <- err
 	}()
-	giveUp, bounded := testwait.GiveUpAt(t)
-	var err error
-	select {
-	case err = <-published:
-	case <-fourth:
-	case <-testwait.Context(t).Done():
+	paused := func(after int, least, below time.Duration) time.Duration {
+		t.Helper()
+		pause := testwait.Receive(t, fmt.Sprintf("the publish to pause after send %d", after), pauses.asked)
+		if pause < least || pause >= below {
+			t.Fatalf("the publish pauses %s after send %d, want at least %s and less than %s", pause, after, least, below)
+		}
+		if pause > 0 {
+			pauses.AwaitArmed(t, fmt.Sprintf("the pause after send %d", after), 1)
+		}
+		return pause
 	}
-	select {
-	case <-fourth:
-		t.Fatalf("%v: the publish does not end at its CI bound", errAFourthSend)
-	default:
-	}
-	if bounded && !time.Now().Before(giveUp) {
-		t.Fatalf("the publish had not ended at the test's give-up, %s, with %d sends made", giveUp.Format(time.RFC3339Nano), len(counted.messages()))
-	}
-	sent := counted.messages()
+	pauses.Advance(paused(1, 0, promptRedialJitter))
+	pauses.Advance(paused(2, promptRedialBase/2, promptRedialBase))
+	paused(3, promptRedialBase, 2*promptRedialBase)
+	bounds.endCI()
+
+	err := testwait.Receive(t, "the publish to end once its CI bound had ended in the pause after its third send", published)
 	if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 		t.Fatalf("a CI publish no stream takes = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", err)
 	}
-	if asked := bounds.timeouts(); !slices.Contains(asked, ciPublishBound) || len(sent) != 3 {
-		t.Fatalf("the publish asked its acknowledgement clock for %v and made %d sends (%v), want ciPublishBound (%s) among them and three sends: the test ends that bound alone, in the stream read after the third send", asked, len(sent), context.Cause(ctx), ciPublishBound)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if gap, least := began3.Sub(answered2), promptRedialBase/2; gap < least {
-		t.Fatalf("the third send began %s after the second send's answer, want at least %s: the pause before a third send is never shorter", gap, least)
+	if asked, sent := bounds.timeouts(), counted.messages(); !slices.Contains(asked, ciPublishBound) || len(sent) != 3 {
+		t.Fatalf("the publish asked its acknowledgement clock for %v and made %d sends (%v), want ciPublishBound (%s) among them and three sends", asked, len(sent), sent, ciPublishBound)
 	}
 }
 
