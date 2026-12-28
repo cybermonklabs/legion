@@ -16,6 +16,7 @@ import (
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -123,7 +124,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatalf("y's row waits for %q with mark %d before the migration, want its agent with mark 0: the case is not seeded", stepWait, mark)
 	}
 
-	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
+	if _, err := pool.Exec(ctx, testpg.WithEarlierTaskStorage(t, migrationSQL(t, legacyAgentWaitsMigration))); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	stepWait, mark := wait()
@@ -228,7 +229,7 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	records := record.NewStore()
 	const key = "LEGION-209"
 	seedLegacyRetroWait(t, pool, records, key)
-	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
+	if _, err := pool.Exec(ctx, testpg.WithEarlierTaskStorage(t, migrationSQL(t, legacyAgentWaitsMigration))); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	wait := func() (string, int64) {
@@ -290,7 +291,7 @@ func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 		on conflict (issue, generation) do update set retro_beside_merge = true`, key); err != nil {
 		t.Fatalf("make %s's run walk the retro beside the merge: %v", key, err)
 	}
-	_, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration))
+	_, err := pool.Exec(ctx, testpg.WithEarlierTaskStorage(t, migrationSQL(t, legacyAgentWaitsMigration)))
 	want := "legacy agent wait at a retro its line holds no place for: issue LEGION-210, task r, generation 1"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the migration of a wait at a retro beside the merge = %v, want it refused with %q", err, want)

@@ -20,7 +20,7 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 	pool := st.Pool()
 	records := record.NewStore()
 	waiting := bootProject + "-1"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		root := bootIssue(waiting, waiting, "in_progress", phase.AwaitingPerson)
 		root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec",
 			Since: record.EventMark{Seq: 3, At: time.Now().UTC()}}
@@ -56,7 +56,7 @@ func TestTheMigrationReadsAMemberInAPhaseAsAGateThatOpened(t *testing.T) {
 	pool := st.Pool()
 	records := record.NewStore()
 	root, child := bootProject+"-3", bootProject+"-4"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}

@@ -232,6 +232,12 @@ func TestAnExplicitMergeOptOutSurvivesAnImageRollbackAndPlanCarry(t *testing.T) 
 			}
 		}
 	})
+	// A rollback deep enough to drop plan_tasks.does_not_merge takes back every later migration first, among them
+	// 20261225051501, whose retained_tasks view binds that column.
+	retained, err := migrations.WayBack(migrations.RetainedTaskHistory)
+	must(t, err)
+	_, err = st.Pool().Exec(ctx, retained)
+	must(t, err)
 	_, err = st.Pool().Exec(ctx, down)
 	must(t, err)
 	_, err = st.Pool().Exec(ctx, `alter table plan_tasks drop column does_not_merge`)

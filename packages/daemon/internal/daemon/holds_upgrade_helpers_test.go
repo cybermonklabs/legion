@@ -136,7 +136,7 @@ func seedHeldEntryForUpgrade(t *testing.T, st *store.Store) record.Run {
 		{Step: steps[1], Claim: token, Starts: 2, Entry: record.RunEntry{Entry: entry, Task: work, Given: work, From: phase.Implementing},
 			StartedAt: now, Mark: record.RunOpen},
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
