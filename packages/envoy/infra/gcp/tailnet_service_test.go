@@ -86,8 +86,6 @@ exec "$@"
 
 const tailnetRigStart = 1000
 
-const tailnetRigStuckSeconds = 5
-
 const (
 	tailnetRigService     = "example"
 	tailnetRigCertificate = "example.example-tailnet.ts.net"
@@ -340,28 +338,25 @@ func TestTailnetServiceIsReadyOnlyOnceApproved(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTailnetServiceRecoversAStuckAdvertisement(t *testing.T) {
 	t.Parallel()
-	bound := func(h *tailnetServiceHost) { h.stuckSeconds = tailnetRigStuckSeconds }
-	r := newTailnetRig(t, tailnetRigNode, bound)
-	ev, out := r.run(t, tailnetRigStuckSeconds)
-	if tailnetIndexOf(ev, 0, tailnetAdvertiseCall) < 0 || tailnetIndexOf(ev, 0, "serve drain") >= 0 {
-		t.Errorf("within the bound: want an advertisement and no drain:\n%s\n%s", tailnetDump(ev), out)
-	}
-
-	r = newTailnetRig(t, tailnetRigNode, bound)
-	ev, out = r.run(t, 4*tailnetRigStuckSeconds+2*tailnetDrainPauseSeconds+60)
+	r := newTailnetRig(t, tailnetRigNode)
+	pollsOf40s := fmt.Sprintf(`if [ "$1" = %d ] && [ -e "$d/advertised" ]; then now=$((now + 35)); echo "$now" >"$d/clock"; fi`, tailnetAdvertiserPeriodSeconds)
+	r.hook(t, pollsOf40s)
+	ev, out := r.run(t, 4*tailnetAdvertiseStuckSeconds+2*tailnetDrainPauseSeconds+60)
 	advertise := tailnetIndexOf(ev, 0, tailnetAdvertiseCall)
-	drain := tailnetIndexOf(ev, advertise, tailnetDrainCall)
+	drain := tailnetIndexOf(ev, 0, tailnetDrainCall)
 	again := tailnetIndexOf(ev, drain, tailnetAdvertiseCall)
 	next := tailnetIndexOf(ev, again, tailnetDrainCall)
 	switch {
 	case advertise < 0 || drain < 0 || again < 0 || next < 0:
 		t.Fatalf("want advertise, drain, advertise, drain: %d %d %d %d:\n%s\n%s", advertise, drain, again, next, tailnetDump(ev), out)
-	case ev[drain].at-ev[advertise].at <= tailnetRigStuckSeconds:
-		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetRigStuckSeconds)
+	case ev[advertise].at != tailnetRigStart:
+		t.Errorf("first advertised at %d, want %d, at once", ev[advertise].at, tailnetRigStart)
+	case ev[drain].at-ev[advertise].at <= tailnetAdvertiseStuckSeconds:
+		t.Errorf("drained %ds after advertising, want more than %d", ev[drain].at-ev[advertise].at, tailnetAdvertiseStuckSeconds)
 	case ev[again].at-ev[drain].at < tailnetDrainPauseSeconds:
 		t.Errorf("advertised again %ds after the drain, want at least %d", ev[again].at-ev[drain].at, tailnetDrainPauseSeconds)
-	case ev[next].at-ev[again].at <= 2*tailnetRigStuckSeconds:
-		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetRigStuckSeconds)
+	case ev[next].at-ev[again].at <= 2*tailnetAdvertiseStuckSeconds:
+		t.Errorf("the second recovery came %ds after the first, want more than %d", ev[next].at-ev[again].at, 2*tailnetAdvertiseStuckSeconds)
 	}
 	if logged := strings.Count(out, ": drained and advertised again;"); logged != tailnetCount(ev, 0, len(ev), "serve drain") || !strings.Contains(out, "| recovery 2: not approved") {
 		t.Errorf("want one log line per recovery:\n%s", out)
