@@ -550,6 +550,12 @@ go_test(
 # keep
 vet_findings(
     name = "vet_findings",
+    # They hand the routes that app composes to walks that this package's own test files declare.
+    external = [
+        "going_writes_test.go",
+        "route_index_test.go",
+        "route_inventory_test.go",
+    ],
     test = "api_test",
     visibility = ["//packages/envoy:__pkg__"],
 )
