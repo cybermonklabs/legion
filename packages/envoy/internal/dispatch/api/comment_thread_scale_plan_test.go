@@ -291,17 +291,65 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	// Each post moves the document's and the project's last_seq. Beside an open transaction the
 	// versions it leaves could not be pruned, and the artifacts table the issue's reads scan would
 	// grow pages the base did not have.
+	t.Logf("DIAG %s before the posts: %s; holders %s", size.name, threadScaleArtifacts(shape), threadScaleHolders(shape))
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
 		root := post(fmt.Sprintf("Remark %d on the runbook.", g), "", authors[g%len(authors)])
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
+		if holders := threadScaleHolders(shape); holders != "" {
+			t.Logf("DIAG %s post %d: holders %s", size.name, g, holders)
+		}
 	}
+	t.Logf("DIAG %s before vacuum: %s; holders %s", size.name, threadScaleArtifacts(shape), threadScaleHolders(shape))
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
 	}
+	t.Logf("DIAG %s after vacuum: %s; holders %s", size.name, threadScaleArtifacts(shape), threadScaleHolders(shape))
+}
+
+func threadScaleHolders(shape *threadScaleShape) string {
+	rows, err := shape.database.Pool.Query(context.Background(), `
+		select coalesce(backend_type, ''), coalesce(state, ''), coalesce(wait_event, ''),
+		       coalesce(age(backend_xmin), -1), coalesce(extract(epoch from clock_timestamp() - xact_start), -1)::float8,
+		       left(regexp_replace(coalesce(query, ''), '\s+', ' ', 'g'), 100)
+		from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+		  and (backend_xmin is not null or backend_xid is not null)`)
+	if err != nil {
+		return "error " + err.Error()
+	}
+	defer rows.Close()
+	held := []string{}
+	for rows.Next() {
+		var kind, state, wait, query string
+		var age int32
+		var open float64
+		if err := rows.Scan(&kind, &state, &wait, &age, &open, &query); err != nil {
+			return "error " + err.Error()
+		}
+		held = append(held, fmt.Sprintf("[%s|%s|%s|xmin-age=%d|open=%.2fs|%s]", kind, state, wait, age, open, query))
+	}
+	if err := rows.Err(); err != nil {
+		return "error " + err.Error()
+	}
+	return strings.Join(held, " ")
+}
+
+func threadScaleArtifacts(shape *threadScaleShape) string {
+	var pages, dead, live int64
+	var ctids string
+	if err := shape.database.Pool.QueryRow(context.Background(), `
+		select pg_relation_size('artifacts') / 8192,
+		       (select coalesce(string_agg(ctid::text, ' '), '') from artifacts),
+		       coalesce((select n_dead_tup from pg_stat_user_tables where schemaname = 'public' and relname = 'artifacts'), -1),
+		       coalesce((select n_live_tup from pg_stat_user_tables where schemaname = 'public' and relname = 'artifacts'), -1)`,
+	).Scan(&pages, &ctids, &dead, &live); err != nil {
+		return "error " + err.Error()
+	}
+	return fmt.Sprintf("artifacts pages=%d ctids=[%s] dead=%d live=%d", pages, ctids, dead, live)
 }
 
 const threadScaleIssueComments = `
