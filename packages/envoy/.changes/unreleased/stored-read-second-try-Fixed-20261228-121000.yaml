@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A read of a stored message asks again when a machine stall ends its first try. The read gives
+  each try a limit, one second for the first. When a stall ended just as that second ran out, the
+  read answered an error, although its caller had time left. It now compares each limit with the
+  same clock that the request itself reads. Nine tests that make such reads no longer fail when a
+  stall ends a try: most count the requests, and a second try added one.
+time: 2026-12-28T12:10:00Z
+custom:
+  Issue: INFRA-8445

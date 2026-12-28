@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -441,6 +442,10 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	}
 	t.Cleanup(func() { closeClient(t, client) })
 	return client
+}
+
+func withStoredReadsAskedOnce(t testing.TB) ConnectOption {
+	return WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 }
 
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {

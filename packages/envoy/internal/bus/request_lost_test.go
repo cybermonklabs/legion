@@ -270,7 +270,7 @@ func TestAKeptCopyReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testin
 		t.Fatalf("store a kept copy on %s: %v", subject, err)
 	}
 	relay := testnats.StartUnansweredRelayOn(t, uri, storedMessageAPI)
-	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{relay.URL()}, WithStreamSubjectsRefresh(time.Hour), withStoredReadsAskedOnce(t))
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
@@ -651,7 +651,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			relay := startHeldFlushRelay(t, uri, subject)
 			gate := &heldFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
 			client, err := Connect([]string{relay.url}, WithWindowClock(gate), WithPromptReconnect(),
-				WithStreamSubjectsRefresh(time.Hour), WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)))
+				WithStreamSubjectsRefresh(time.Hour), WithSilentCutDetection(), WithSilentCutPingInterval(time.Duration(1<<63-1)), withStoredReadsAskedOnce(t))
 			if err != nil {
 				t.Fatalf("connect through held flush relay: %v", err)
 			}
@@ -789,7 +789,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 			form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
 			gate := &pausedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
-			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, WithWindowClock(gate), WithStreamSubjectsRefresh(time.Hour), withStoredReadsAskedOnce(t))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}
@@ -1018,7 +1018,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			t.Cleanup(owner.Close)
 			served := form.setUp(t, owner)
 			hold := testnats.StartReplyHold(t, uri)
-			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour))
+			client, err := Connect([]string{hold.URL()}, WithStreamSubjectsRefresh(time.Hour), withStoredReadsAskedOnce(t))
 			if err != nil {
 				t.Fatalf("connect through the hold: %v", err)
 			}

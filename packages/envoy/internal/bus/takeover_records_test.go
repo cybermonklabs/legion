@@ -15,7 +15,7 @@ import (
 func TestAFinishedTakeoverRecordIsReadOnceUntilItsSubjectChanges(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1))
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), withStoredReadsAskedOnce(t))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

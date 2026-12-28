@@ -52,6 +52,8 @@ func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return answered(t, options...)
 }
 
+func WithStoredReadsAskedOnce(t testing.TB) ConnectOption { return withStoredReadsAskedOnce(t) }
+
 func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
@@ -71,6 +73,8 @@ var RequestOutcomeForTest = requestOutcome
 var ExpectedStreamMismatch = expectedStreamMismatch
 
 var UnreadableCount = unreadableCount
+
+const LeaderReadTry = leaderReadTry
 
 const UnreadableSubjectLine = unreadableSubjectLine
 
