@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The Dispatch OpenAPI documents declare `ci_unread`, an optional boolean of `CheckBlock` (`GET /api/v1/issues/{key}/results`) and `CheckV2` (`GET /api/v2/issues/{key}/checks`). It is true while the CI of at least one head of the check could not be read, also where `pass_stands` answers `no` for another head and where `comparisons=none` leaves the heads out. An answer leaves it out otherwise. A read at a cut leaves it out and names `/checks/*/ci_unread` in `Dispatch-As-Of-Absent` for a check that CI proves. A reader of an older server's answer finds no `ci_unread`.
+  The Dispatch OpenAPI documents declare `ci_unread`, an optional boolean of `CheckBlock` (`GET /api/v1/issues/{key}/results`) and `CheckV2` (`GET /api/v2/issues/{key}/checks`). It is true while the check's `ci`, or the CI of any of its heads, is unread, also where `pass_stands` answers `no` for another head and where `comparisons=none` leaves the heads out. An answer leaves it out otherwise. A read at a cut leaves it out and names `/checks/*/ci_unread` in `Dispatch-As-Of-Absent` for a check that CI proves. A reader of an older server's answer finds no `ci_unread`.
 time: 2026-12-28T02:04:27Z
 custom:
   Issue: INFRA-7332
