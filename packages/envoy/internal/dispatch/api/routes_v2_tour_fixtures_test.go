@@ -136,3 +136,25 @@ func (b *tourSecretsBroker) callsTo(method, path string) int {
 	defer b.mu.Unlock()
 	return b.calls[method+" "+path]
 }
+
+type tourMoveRegistrations struct {
+	mu   sync.Mutex
+	live map[string]listenerwire.LiveMoveRegistration
+}
+
+func (moves *tourMoveRegistrations) register(registration listenerwire.LiveMoveRegistration) {
+	moves.mu.Lock()
+	defer moves.mu.Unlock()
+	moves.live[registration.SessionID] = registration
+}
+
+func (moves *tourMoveRegistrations) answer(w http.ResponseWriter, session string) {
+	moves.mu.Lock()
+	registration, live := moves.live[session]
+	moves.mu.Unlock()
+	if !live {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	WriteJSON(w, http.StatusOK, registration)
+}

@@ -4,7 +4,6 @@ package api
 
 import (
 	"net/http"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -72,26 +71,4 @@ func tourSessionMoveReserved(t *testing.T, tour *routeTour) (session, sandbox st
 		values ($1, $2, 'box@tour.iam.gserviceaccount.com', $3::uuid, clock_timestamp() + interval '15 minutes')`,
 		session, brokerTestPerson, sandbox)
 	return session, sandbox
-}
-
-type tourMoveRegistrations struct {
-	mu   sync.Mutex
-	live map[string]listenerwire.LiveMoveRegistration
-}
-
-func (moves *tourMoveRegistrations) register(registration listenerwire.LiveMoveRegistration) {
-	moves.mu.Lock()
-	defer moves.mu.Unlock()
-	moves.live[registration.SessionID] = registration
-}
-
-func (moves *tourMoveRegistrations) answer(w http.ResponseWriter, session string) {
-	moves.mu.Lock()
-	registration, live := moves.live[session]
-	moves.mu.Unlock()
-	if !live {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	WriteJSON(w, http.StatusOK, registration)
 }
