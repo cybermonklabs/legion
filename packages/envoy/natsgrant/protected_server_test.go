@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -353,4 +354,64 @@ func TestHostWakeLaneServerRefusesTheHostUser(t *testing.T) {
 	stored, err = js.GetLastMsg(bus.Stream, "notifications.legion.infra.wake", nats.Context(testnats.Context(t)))
 	require.NoError(t, err)
 	require.Equal(t, "control", string(stored.Data))
+}
+
+func TestPrivateWakeServerRefusesEachListenerWriterAndTakesItsSharedWake(t *testing.T) {
+	shared := contracts.LegionWakeSubject("acme")
+	private := "private.ACME." + shared
+	familyAt := slices.IndexFunc(natsgrant.ProtectedFamilies(), func(f natsgrant.ProtectedFamily) bool {
+		return f.Capture == bus.PrivateLegionWakeSubjects()
+	})
+	require.GreaterOrEqual(t, familyAt, 0, "no protected family captures %s", bus.PrivateLegionWakeSubjects())
+	family := natsgrant.ProtectedFamilies()[familyAt]
+	var writers []natsgrant.Builder
+	for _, builder := range natsgrant.Builders() {
+		if slices.Contains(family.Writers, builder.Name) {
+			writers = append(writers, builder)
+		}
+	}
+	listenerAt := slices.IndexFunc(writers, func(b natsgrant.Builder) bool { return b.Name == "Listener" })
+	require.GreaterOrEqual(t, listenerAt, 0, "the private wake family's writers hold no Listener grant: %v", family.Writers)
+	control := writers[listenerAt].Grant
+	control.Publish = append(slices.Clone(control.Publish), private)
+	type user struct {
+		name  string
+		grant natsgrant.Permissions
+		seed  string
+	}
+	users := []user{{name: "control", grant: control}}
+	for _, w := range writers {
+		users = append(users, user{name: w.Name, grant: w.Grant})
+	}
+	var granted []testnats.GrantedUser
+	for i := range users {
+		seed, public := testnats.User(t)
+		users[i].seed = seed
+		granted = append(granted, testnats.GrantedUser{Public: public, Grant: intakeTestGrant(users[i].grant)})
+	}
+	server := testnats.StartGranted(t, granted...)
+	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
+	admin := testnats.Connect(t, server.AdminURL)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stored := func(t *testing.T, subject, value string) {
+		t.Helper()
+		last, err := js.GetLastMsg(bus.Stream, subject, nats.Context(testnats.Context(t)))
+		require.NoError(t, err)
+		require.Equal(t, value, string(last.Data))
+	}
+	t.Run("control", func(t *testing.T) {
+		conn, errs := intakeSeedConnection(t, server.URL(), users[0].seed)
+		require.NotNil(t, publishAnswer(t, conn, errs, private, "control"), "a grant that admits %s is refused it", private)
+		stored(t, private, "control")
+	})
+	for _, u := range users[1:] {
+		t.Run(u.name, func(t *testing.T) {
+			conn, errs := intakeSeedConnection(t, server.URL(), u.seed)
+			require.Nil(t, publishAnswer(t, conn, errs, private, u.name), "%s publishes %s", u.name, private)
+			stored(t, private, "control")
+			require.NotNil(t, publishAnswer(t, conn, errs, shared, u.name), "%s is refused %s", u.name, shared)
+			stored(t, shared, u.name)
+		})
+	}
 }
