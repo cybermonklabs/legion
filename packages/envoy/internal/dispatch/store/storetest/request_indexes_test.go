@@ -1264,3 +1264,16 @@ func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArgume
 		t.Errorf("the check answered %d faults, want 1: %v", len(report.faults), report.faults)
 	}
 }
+
+func TestAnEventKeyFunctionMayReadOnlyTheProjectsWhole(t *testing.T) {
+	outside := OwnerFunctionFault{Function: "dispatch_unlisted_event_keys", Table: "projects", Whole: true}
+	faults, want := []OwnerFunctionFault{outside}, []OwnerFunctionFault{outside}
+	for _, function := range store.EventKeyFunctionsForTest() {
+		events := OwnerFunctionFault{Function: function, Table: "events", Whole: true}
+		faults = append(faults, OwnerFunctionFault{Function: function, Table: "projects", Whole: true}, events)
+		want = append(want, events)
+	}
+	if kept, err := withoutExceptedReads(faults, indexExceptions); err != nil || !slices.Equal(kept, want) {
+		t.Errorf("the exceptions keep the faults %v, %v, want %v", kept, err, want)
+	}
+}
