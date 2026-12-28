@@ -12,6 +12,9 @@ body: |-
   The stall warnings of `live_events_wait_test.go` go through `horizontest.Field`, which reads slog's
   text alone until a later part.
 
+  Readers that `main` added after 21 December still take slog's text alone, until the server's log
+  format changes.
+
   To go back, revert the later parts of this change first, then this one.
 time: 2026-12-20T00:10:00Z
 custom:

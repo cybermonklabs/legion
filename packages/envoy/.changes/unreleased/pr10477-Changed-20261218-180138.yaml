@@ -31,6 +31,9 @@ body: |-
   JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
   (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
 
+  Readers that `main` added after 21 December still take slog's text alone, until the server's log
+  format changes.
+
   To go back, revert the later parts of this change first, then this one.
 time: 2026-12-18T18:01:38Z
 custom:
