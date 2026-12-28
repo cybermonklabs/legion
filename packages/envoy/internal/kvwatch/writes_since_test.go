@@ -179,12 +179,49 @@ func TestAScanOfTheWritesSinceARevisionGoesOnPastWhatItsWatchesLeaveOut(t *testi
 // TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause: each entry that the scan hands
 // over writes another, so the leader always holds a newer one. The scan makes three more watches past
 // the newest write at its start and ends, and one from the revision after its last hands over the rest.
+// So it does where the leader cannot read that newest write, and the scan takes the one behind it from the
+// leader: the first entry handed over writes two.
 func TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause(t *testing.T) {
 	t.Parallel()
-	_, kv := bucket(t, testnats.URL(t))
+	for _, row := range []struct {
+		name      string
+		unread    uint64
+		delivered []int
+		first     []string
+		want      []string
+		watches   int
+	}{
+		{"each write read", 0, nil, nil, []string{"a", "b", "late", "late", "late"}, 4},
+		{"the newest write at the start not read", 2, []int{1, 0}, []string{"later"}, []string{"a", "late", "later", "late", "late", "late"}, 5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := bucket(t, url)
+			unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+			unread.FailWhere(func(read bustest.StoredRead) bool { return read.Kind != bustest.LastRead && read.Seq == row.unread })
+			relayed := testnats.Connect(t, unread.URL())
+			t.Cleanup(relayed.Close)
+			opened, err := bus.OpenKeyValue(testwait.Context(t), relayed, jetStream(t, relayed), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket through the relay: %v", err)
+			}
+			watches := &kvwatchtest.EarlyWatches{KeyValue: opened.WatchHandle()}
+			watches.End(row.delivered...)
+			kv := bus.NewKeyValue(opened.Legacy(), watches, opened.Streams())
+			made := scanBesideWritesThatNeverPause(t, held, kv, watches, row.unread != 0, row.first, row.want)
+			if made != row.watches {
+				t.Errorf("the scan made %d watches, want %d", made, row.watches)
+			}
+		})
+	}
+}
+
+func scanBesideWritesThatNeverPause(t *testing.T, held, kv bus.KeyValue, watches *kvwatchtest.EarlyWatches, wantUnread bool, first, want []string) (made int) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	put := func(key string) {
-		if _, err := kv.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+		if _, err := held.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 	}
@@ -192,7 +229,7 @@ func TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause(t *testing
 	put("b")
 	const enough = 20
 	var last uint64
-	scan := func(from uint64, visit func()) []string {
+	scan := func(from uint64, unread bool, visit func()) []string {
 		var got []string
 		if _, err := kvwatch.ScanWritesSince(ctx, kv, jetstream.AllKeys, "read writes", from, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 			if got = append(got, entry.Key); len(got) == enough {
@@ -201,17 +238,25 @@ func TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause(t *testing
 			last = entry.Revision
 			visit()
 			return nil
-		}); err != nil {
-			t.Fatalf("scan from revision %d: %v, after %v", from, err, got)
+		}); errors.Is(err, bus.ErrUnreadableSubject) != unread || (err != nil && !unread) {
+			t.Fatalf("scan from revision %d: %v, after %v, want a write not read: %t", from, err, got, unread)
 		}
 		return got
 	}
-	if got, want := scan(1, func() { put("late") }), []string{"a", "b", "late", "late", "late"}; !slices.Equal(got, want) {
+	if got := scan(1, wantUnread, func() {
+		put("late")
+		for _, key := range first {
+			put(key)
+		}
+		first = nil
+	}); !slices.Equal(got, want) {
 		t.Fatalf("a scan beside writes that never pause handed over %v, want %v", got, want)
 	}
-	if got, want := scan(last+1, func() {}), []string{"late"}; !slices.Equal(got, want) {
+	made = watches.Made()
+	if got, want := scan(last+1, false, func() {}), []string{"late"}; !slices.Equal(got, want) {
 		t.Fatalf("the next scan handed over %v, want %v", got, want)
 	}
+	return made
 }
 
 type watchesFromTheFirstRevision struct{ jetstream.KeyValue }
@@ -257,5 +302,34 @@ func TestAScanOfTheWritesSinceARevisionFailsWhereTheNewestRevisionIsNotRead(t *t
 	scan, err := kvwatch.ScanWritesSince(ctx, unread, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
 	if !errors.Is(err, natsgo.ErrConnectionClosed) || scan != (kvwatch.KeyScan{}) {
 		t.Fatalf("a scan whose read of the newest revision fails = %+v (%v), want no count and nats.ErrConnectionClosed", scan, err)
+	}
+}
+
+// TestAScanWhoseNewestWriteIsUnreadRefusesACopyThatDoesNotLead: the leader cannot open the block of the
+// newest write, and a copy that is not the leader answers how far the stream goes. That copy can be
+// behind, so its answer ends no scan.
+func TestAScanWhoseNewestWriteIsUnreadRefusesACopyThatDoesNotLead(t *testing.T) {
+	t.Parallel()
+	for _, answered := range notLeaderAnswers {
+		t.Run(answered.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := bucket(t, url)
+			putKeys(t, held, "a")
+			unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+			unread.FailWhere(func(bustest.StoredRead) bool { return true })
+			relayed := testnats.Connect(t, unread.URL())
+			t.Cleanup(relayed.Close)
+			ctx := testwait.Context(t)
+			kv, err := bus.OpenKeyValue(ctx, relayed, jetStream(t, relayed), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket through the relay: %v", err)
+			}
+			behind := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), answeredBy{JetStream: kv.Streams(), cluster: answered.cluster})
+			scan, err := kvwatch.ScanWritesSince(ctx, behind, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
+			if !errors.Is(err, kvwatch.ErrNotFromLeader) || scan != (kvwatch.KeyScan{}) {
+				t.Fatalf("a scan whose stream read another copy answered = %+v (%v), want no count and ErrNotFromLeader", scan, err)
+			}
+		})
 	}
 }

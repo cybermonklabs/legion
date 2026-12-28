@@ -3,7 +3,6 @@ package bus_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -97,14 +96,6 @@ func TestAListedKeyTheLeaderCannotReadIsNoDeletedKey(t *testing.T) {
 			}
 		})
 	}
-}
-
-func entriesOf(entries []natsgo.KeyValueEntry) []string {
-	var read []string
-	for _, entry := range entries {
-		read = append(read, fmt.Sprintf("%s=%s (%v)", entry.Key(), entry.Value(), entry.Operation()))
-	}
-	return read
 }
 
 type missingLeaderReads struct{ natsgo.KeyValue }

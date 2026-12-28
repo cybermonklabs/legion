@@ -68,18 +68,20 @@ const lateWatches = 3
 
 // ScanWritesSince hands visitLive each put of keys that the bucket holds from revision from on, in
 // stream order, until the leader holds no newer one. Where writes come faster than that, it ends after
-// lateWatches, and a scan from the revision after the last one handed over takes the rest.
+// lateWatches past the newest write at its start, and a scan from the revision after the last one handed
+// over takes the rest.
 // A watch can end its first delivery before a write that replaced a message as the watch was made, and
 // it delivers nothing past a block that the stream's leader cannot open. So the scan watches again from
 // the last revision delivered, and where a watch delivers nothing, or nothing more for idle, it takes
 // the next write from the leader. It goes on past revisions in which the leader lists a write and reads
-// none: a bus.ErrUnreadableSubject names them, beside the count of what the scan handed over. Each
-// other error comes with no count.
-func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
+// none: a bus.ErrUnreadableSubject names them, beside the count of what the scan handed over. It looks for
+// the next write that the leader reads in growing steps, one request each, so the revisions it names can
+// hold a few that the leader reads between two blocks that it cannot open. Each other error comes with no
+// count.
+func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...jetstream.WatchOpt) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
 	}
-	watchOpts := scanOptionsOf(opts).watch()
 	var whole KeyScan
 	var unread []error
 	unreadable := func(from, through uint64) {
@@ -91,7 +93,9 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		through, err = kv.LastRevisionFromLeader(ctx, keys)
 		if unread = errors.Is(err, bus.ErrUnreadableSubject); unread {
 			var state bus.StreamState
-			state, err = kv.ReadStreamState(ctx)
+			if state, err = kv.ReadStreamState(ctx); err == nil && !state.FromLeader {
+				err = ErrNotFromLeader
+			}
 			through = state.LastSeq
 		}
 		if err != nil {
@@ -104,8 +108,14 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 	}
 	end := through
 	for missed, late := uint64(0), 0; from <= through; {
+		if from > end {
+			if late == lateWatches {
+				break
+			}
+			late++
+		}
 		watchCtx, cancel := context.WithCancel(ctx)
-		watcher, err := kv.WatchKeys(watchCtx, keys, append(watchOpts, jetstream.ResumeFromRevision(from))...)
+		watcher, err := kv.WatchKeys(watchCtx, keys, append([]jetstream.WatchOpt{jetstream.ResumeFromRevision(from)}, opts...)...)
 		if err != nil {
 			cancel()
 			return KeyScan{}, err
@@ -132,12 +142,6 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		}
 		if !newestUnread && through < from {
 			break
-		}
-		if from > end {
-			if late == lateWatches {
-				break
-			}
-			late++
 		}
 		if last != 0 && !stalled && !newestUnread {
 			continue

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -91,8 +93,9 @@ func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 // ReadMarks reads the webhook marks that the bucket's records hold past cursor, or since since where
 // cursor is no place to go on from, and answers the newest and the cursor of the next read. Records
 // that the stream's leader lists and cannot read are a bus.ErrUnreadableSubject, beside the marks of
-// the records that it does read: their cursor is the last record read, and the cursor given where the
-// leader reads none, so a next read asks for the newest unread record again.
+// the records that it does read: their cursor is the last record whose mark was read, and the cursor
+// given where there is none, so a next read asks for the newest unread record again. A read whose
+// Spellings lack a key that was not read is not Whole.
 func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor MarksCursor) (Marks, error) {
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
@@ -108,7 +111,7 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	}
 	var last uint64
 	var unread error
-	scan := func(from uint64, visit func(kvwatch.Entry), opts ...kvwatch.ScanOption) error {
+	scan := func(from uint64, visit func(kvwatch.Entry), opts ...jetstream.WatchOpt) error {
 		_, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, marksStall, w.store.logger.Slog(), func(entry kvwatch.Entry) error {
 			last = max(last, entry.Revision)
 			visit(entry)
@@ -117,9 +120,7 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 		if !errors.Is(err, bus.ErrUnreadableSubject) {
 			return err
 		}
-		if unread == nil {
-			unread = err
-		}
+		unread = errors.Join(unread, err)
 		return nil
 	}
 	from := cursor.Revision + 1
@@ -130,12 +131,14 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 			if !entry.Created.Before(since) && (from == 0 || entry.Revision < from) {
 				from = entry.Revision
 			}
-		}, kvwatch.ScanMetaOnly()); err != nil {
+		}, jetstream.MetaOnly()); err != nil {
 			return Marks{}, err
 		}
+		marks.Whole = unread == nil
 	}
 	var newest int64
 	if from != 0 {
+		last = 0
 		if err := scan(from, func(entry kvwatch.Entry) {
 			var record markedRecord
 			if json.Unmarshal(entry.Value, &record) == nil && record.Kind != retiredHeadKind &&

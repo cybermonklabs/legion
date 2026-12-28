@@ -13,7 +13,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -214,6 +216,44 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 					calls, completed, into.has("gone"), w.Following())
 			}
 		})
+	}
+}
+
+// TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete: the copy's watch ends its first
+// delivery before the newest record, whose block the stream's leader cannot open. The copy is read again,
+// and is complete once the leader reads the record.
+func TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	_, held := bucket(t, url)
+	putKeys(t, held, "one")
+	unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(testBucketName, ">"), -1)
+	relayed := testnats.Connect(t, unread.URL())
+	t.Cleanup(relayed.Close)
+	kv, err := bus.OpenKeyValue(testwait.Context(t), relayed, jetStream(t, relayed), testBucketName)
+	if err != nil {
+		t.Fatalf("open the bucket through the relay: %v", err)
+	}
+	watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle()}
+	watches.End(0)
+	into := newSeen()
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), into,
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the read to arm its re-read, or to complete", func() bool {
+		return len(timers.armed(readAgainAfter)) == 1 || len(into.completions()) != 0
+	})
+	if w.Following() || len(into.completions()) != 0 {
+		t.Fatalf("beside a record that the leader cannot read: Following %v, %d reads completed; want neither", w.Following(), len(into.completions()))
+	}
+	unread.Heal()
+	timers.last(t, readAgainAfter).fire()
+	eventually(t, "the re-read's completion", w.Following)
+	if !into.has("one") {
+		t.Fatal("the completed copy lacks the record")
 	}
 }
 

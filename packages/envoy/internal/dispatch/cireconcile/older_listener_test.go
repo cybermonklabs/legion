@@ -477,45 +477,62 @@ func failingMarks(reconciler *Reconciler) {
 
 func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	stamped := head(990)
-	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
-	h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, stamped.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), stamped.number), "gap-failed-1")
-	h.seedHead(gitHubRepository, stamped.number, stamped.sha, "open", longAgo)
-	p, advance := h.successorAt(h.ciClock.Now())
-	p.Pass(h.ctx)
-	if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
-		t.Fatalf("beside a listener that marks records P left the head whose marked record carries it at %q, want it stamped at %q", read, stamped.sha)
-	}
+	for _, read := range []struct {
+		name  string
+		setup func(*Reconciler)
+	}{
+		{"no record read", failingMarks},
+		{"one record not read", func(p *Reconciler) {
+			open := p.Open
+			p.Open = func() (Writer, error) {
+				writer, err := open()
+				return marksPartlyUnread{writer, new([]cistore.MarksCursor)}, err
+			}
+		}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			stamped := head(990)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.post("check_run", webhookFor("check_run", atHead(gitHubRepository, stamped.sha, unfinished(checkRun(990, "build", "in_progress", "", otherApp, "2026-11-05T03:01:00Z"))), stamped.number), "gap-failed-1")
+			h.seedHead(gitHubRepository, stamped.number, stamped.sha, "open", longAgo)
+			p, advance := h.successorAt(h.ciClock.Now())
+			p.Pass(h.ctx)
+			if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
+				t.Fatalf("beside a listener that marks records P left the head whose marked record carries it at %q, want it stamped at %q", read, stamped.sha)
+			}
 
-	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
-			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cistore.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	})
-	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
-	failingMarks(p)
+			h.listHead()
+			h.putOlderListenerRecord(cistore.State{
+				Checks: map[string]cistore.Check{
+					"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
+				},
+				Suites:      map[string]cistore.Suite{},
+				LastEventAt: h.ciClock.Now().UnixMilli(),
+			})
+			h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
+			read.setup(p)
 
-	advance(time.Hour + 2*Interval)
-	for pass := 1; pass <= 2; pass++ {
-		p.Pass(h.ctx)
-		if asked := h.github.sincePath(0, checkRunsPath); len(asked) != pass {
-			t.Fatalf("P's pass %d after the gap read the held head's check runs %d times in all, want %d: "+
-				"the pass that listed every open pull request read every open head at each pass of its 5-minute Interval", pass, len(asked), pass)
-		}
-		if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
-			t.Fatalf("P's pass %d after the gap left the stamped head at %q, want it stamped at %q", pass, read, stamped.sha)
-		}
-		if asked := h.github.sincePath(0, runsOf(stamped)); len(asked) != 0 {
-			t.Fatalf("P's pass %d after the gap read the stamped head's check runs %d times, want none: a process that served no period of the last hour read a stamped head", pass, len(asked))
-		}
-		if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-			t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read false", pass, line)
-		}
-		advance(Interval)
+			advance(time.Hour + 2*Interval)
+			for pass := 1; pass <= 2; pass++ {
+				p.Pass(h.ctx)
+				if asked := h.github.sincePath(0, checkRunsPath); len(asked) != pass {
+					t.Fatalf("P's pass %d after the gap read the held head's check runs %d times in all, want %d: "+
+						"the pass that listed every open pull request read every open head at each pass of its 5-minute Interval", pass, len(asked), pass)
+				}
+				if read := h.ciReadSHA(gitHubRepository, stamped.number); read != stamped.sha {
+					t.Fatalf("P's pass %d after the gap left the stamped head at %q, want it stamped at %q", pass, read, stamped.sha)
+				}
+				if asked := h.github.sincePath(0, runsOf(stamped)); len(asked) != 0 {
+					t.Fatalf("P's pass %d after the gap read the stamped head's check runs %d times, want none: a process that served no period of the last hour read a stamped head", pass, len(asked))
+				}
+				if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
+					t.Fatalf("P's pass %d after the gap says %v, want listener_marks false and marks_read false", pass, line)
+				}
+				advance(Interval)
+			}
+		})
 	}
 }
 

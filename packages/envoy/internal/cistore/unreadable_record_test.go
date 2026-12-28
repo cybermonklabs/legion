@@ -230,7 +230,8 @@ func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 
 // TestTheMarksOfTheRecordsTheLeaderReadsStand: the leader cannot open the block of one record, and the
 // marks it does read are answered beside the error, by a read past a cursor and by a whole one alike.
-// The next read goes on from the last record read, and one that found none from its own cursor.
+// The next read goes on from the last record whose mark was read, and one that found none from its own
+// cursor. A read that did not read every key is not whole. breaksAt is the watch as which the block breaks.
 func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -255,6 +256,7 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
 	ctx, now := testwait.Context(t), time.Now()
 	from := MarksCursor{Revision: revisions[0] - 1, At: now.Add(-time.Minute)}
+	var broken atomic.Bool
 	for _, row := range []struct {
 		name            string
 		from            MarksCursor
@@ -263,16 +265,28 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 		marked          bool
 		cursor          MarksCursor
 		wantUnreadAgain bool
+		breaksAt        int
+		whole           bool
 	}{
-		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false},
-		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true},
-		{"each record", from, 0, 2, []int{0, 0}, false, from, true},
-		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false},
-		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true},
-		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true},
+		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0, false},
+		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true, 0, false},
+		{"each record", from, 0, 2, []int{0, 0}, false, from, true, 0, false},
+		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0, false},
+		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true, 0, false},
+		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true, 0, false},
+		{"the newest record, whose key was read before its block broke", MarksCursor{}, 2, 2, []int{3, 2}, true, MarksCursor{revisions[1], now}, true, 1, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			broken.Store(row.breaksAt == 0)
+			watches.Before = func(watch int) {
+				if watch == row.breaksAt {
+					broken.Store(true)
+				}
+			}
 			unread.FailWhere(func(read bustest.StoredRead) bool {
+				if !broken.Load() {
+					return false
+				}
 				if read.Kind == bustest.LastRead {
 					return row.through == len(revisions)-1
 				}
@@ -280,8 +294,8 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 			})
 			watches.End(row.delivered...)
 			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
-			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor {
-				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor)
+			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor || marks.Whole != row.whole {
+				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v, whole %t and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor, row.whole)
 			}
 			watches.End(0, 0)
 			if _, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), marks.Cursor); errors.Is(err, bus.ErrUnreadableSubject) != row.wantUnreadAgain {

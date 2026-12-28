@@ -266,16 +266,18 @@ type Reconciler struct {
 	// markedAt is the newest time a
 	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
-	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is where the
-	// last of those reads that succeeded ended, past which the next one goes on; servedAt is when
+	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is the last
+	// record that one of those reads read, past which the next one goes on, and marksReadAt is when
+	// one of them last read every record it asked for; servedAt is when
 	// this process last began a pass, and servingSince when it began to serve each period with no
-	// gap (serve), which with markCursor says whether it knows which listener ran in the last
+	// gap (serve), which with marksReadAt says whether it knows which listener ran in the last
 	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
 	// stamps of the open heads, which are in the database every process shares. Only Pass touches
 	// them.
 	headWaits    map[headKey]headWait
 	markedAt     time.Time
 	markCursor   cistore.MarksCursor
+	marksReadAt  time.Time
 	servedAt     time.Time
 	servingSince time.Time
 	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,

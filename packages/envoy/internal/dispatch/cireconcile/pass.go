@@ -1034,7 +1034,9 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 			return bucketMarks{}
 		}
 	}
-	c.marksRead = err == nil
+	if err == nil {
+		c.marksRead, r.marksReadAt = true, now
+	}
 	r.markCursor = marks.Cursor
 	at := marks.Newest
 	if at.After(now) {
