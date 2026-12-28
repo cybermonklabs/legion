@@ -432,6 +432,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - Each act of the role service writes its records in an order that a crash can cut anywhere: the link to a replaced session before the lease, the copy of a message before its outcome, and the notice of an end before the outcome and the delete.
   The next try of the caller, or the next pass, finishes what is missing, so a role message can come twice and never ends in silence.
 
+- The role service tells a mark's owner "nothing waits" only over the record of the answer that the pass read before the leases and the keys, so a bucket that was made again in between refuses it.
+  Where there was no record, the pass first leaves the marker of a deletion, since an empty bucket takes a write that expects nothing.
+  A send that stored its message again after the end deletes that copy, since the end was told; a copy that a crash leaves there counts as waiting mail at the next pass.
+  The agent of a lost mark may still be frozen, so the pass also looks at the roles that its session holds with no key.
+
 - Whoever may ask the server something can have its answer stored under a key of the role stores, over the record that stood there.
   So the leases, the links and the groups keep three values of a key, and a read at the leader writes the last good one again before anybody judges by it; each stream of role mail refuses a second message on a subject.
   The list of held leases comes from a watch, which cannot tell a copied record from the record: it can miss such a role until an act or the holder's next `read` repairs its lease.

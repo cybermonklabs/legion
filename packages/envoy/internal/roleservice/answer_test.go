@@ -50,12 +50,17 @@ func (s *passScene) quiet() {
 
 func (s *passScene) send(id string) {
 	s.Helper()
-	answer, err := s.engine.Send(s.Context(), sender, roleservice.SendRequest{
+	s.sendsThrough(s.engine, id, rolelease.SendStored)
+}
+
+func (s *passScene) sendsThrough(engine *roleservice.Engine, id, want string) {
+	s.Helper()
+	answer, err := engine.Send(s.Context(), sender, roleservice.SendRequest{
 		Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send.session.ses_sender.x", Mode: rolelease.ModeOrdinary,
 		Envelope: envelopeOf(s.T, func(item *contracts.Envelope) { item.DedupeKey = id }),
 	})
-	if err != nil || answer.Result != rolelease.SendStored {
-		s.Fatalf("the send of %s = %+v (%v)", id, answer, err)
+	if err != nil || answer.Result != want {
+		s.Fatalf("the send of %s = %+v (%v), want %s", id, answer, err, want)
 	}
 }
 
@@ -190,8 +195,8 @@ func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(written); n != 3 || written[n-1] != "Links.Write "+answerOfA {
-		t.Errorf("a pass writes %q, want the two keys and then the answer", written)
+	if n := len(written); n != 4 || written[0] != "Links.Delete "+answerOfA || written[n-1] != "Links.Write "+answerOfA {
+		t.Errorf("a pass writes %q, want a marker for the answer, the two keys and then the answer", written)
 	}
 	s = newPassScene(t)
 	suspendedAgent(s)
@@ -199,6 +204,81 @@ func TestNothingWaitsIsSaidOnlyOverTheKeysOfTheRoles(t *testing.T) {
 		t.Error("a pass that writes no key is whole")
 	}
 	s.hears("a role without its key", "")
+}
+
+// The first send is cut before its outcome. The pass ends the message after the second one has read that there is
+// no outcome, and before it stores.
+func TestAMessageThatIsStoredAgainAfterItsEndDoesNotWaitUntold(t *testing.T) {
+	for what, row := range map[string]struct {
+		refused, heard     string
+		left               int
+		result, afterwards string
+	}{
+		"the send takes it back":                {"", native.AnswerStateNone, 0, rolelease.SendEnded, native.AnswerStateNone},
+		"the service stops before it does that": {"Mail.End", native.AnswerStateNone, 1, rolelease.SendUnavailable, native.AnswerStateWaits},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			suspendedAgent(s)
+			s.sendsThrough(s.on(storetest.Around(s.world.Stores(), refuses("Outcomes.Write"))), "m1", rolelease.SendUnavailable)
+			s.world.Pass(72 * time.Hour)
+			ended := false
+			s.sendsThrough(s.on(storetest.Around(s.world.Stores(), func(ctx context.Context, call storetest.Call, do func() error) error {
+				if call.Name == "Mail.Put" && !ended {
+					ended = true
+					s.pass()
+					s.pass()
+					s.hears("a message that ended", native.AnswerStateNone)
+				}
+				return refuses(row.refused)(ctx, call, do)
+			})), "m1", row.result)
+			if left := s.waiting("reviewer"); left != row.left {
+				t.Errorf("%d copies wait, want %d", left, row.left)
+			}
+			s.hears("after the send", row.heard)
+			s.pass()
+			s.hears("after the next pass", row.afterwards)
+		})
+	}
+}
+
+func TestNothingWaitsIsNotSaidInABucketThatWasMadeAgain(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	lost := false
+	s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		err := do()
+		if call.Name+" "+call.Key == "Links.Write suspended.ACME.reviewer" && !lost {
+			lost = true
+			s.world.Links.Lose()
+		}
+		return err
+	})).Pass(t.Context())
+	if !lost {
+		t.Fatal("the pass writes no key")
+	}
+	s.hears("a role whose key was lost in the pass", "")
+	put(t, &s.world.Links, "wake-key", strings.Repeat("k", 32))
+	s.pass()
+	s.hears("the next pass", native.AnswerStateNone)
+	if !record(t, &s.world.Links, "suspended.ACME.reviewer").Found {
+		t.Error("the owner hears that nothing waits, and the role has no key")
+	}
+}
+
+func TestAPassLooksAtARoleThatWasClaimedAfterTheMarksWereLost(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.world.LoseMarks("owner-1")
+	s.stores("tester", "m1")
+	s.world.Seen("ses_a", "p")
+	cut := s.on(storetest.Around(s.world.Stores(), refuses("Links.Read "+answerOfA)))
+	if got := cut.Claim(t.Context(), agent("ses_a"), native.RoleClaimRequest{Role: "tester", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeSoft}); got.Result != native.RoleClaimResultHeld {
+		t.Fatalf("the claim = %+v", got)
+	}
+	s.hears("a claim that could not say so", native.AnswerStateNone)
+	s.pass()
+	s.hears("the pass after it", native.AnswerStateWaits)
 }
 
 func TestAPassThatTellsNoOwnerIsNotWhole(t *testing.T) {
