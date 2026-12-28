@@ -6,6 +6,7 @@ body: |-
   hands over as any other, with no warning. Whether messages are handed over does not change. A claim's `503`
   for a handover record or a notice that did not store is one text, and the cause is in the log. A role too
   long for the handover record's subject is refused with that `503` for a hidden session as for a missing one.
+  A claimant that names one session under two roles gets the notice of a pending handover for each role.
 time: 2026-12-28T16:50:00Z
 custom:
   Issue: INFRA-7328

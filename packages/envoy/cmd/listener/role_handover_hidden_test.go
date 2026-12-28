@@ -144,7 +144,7 @@ func (rig hiddenHandoverRig) requireNothingToldOf(t *testing.T, previous string)
 // the one it replaces. Where the private rule hides that session, the claim's warnings and the one notice
 // are those of a session that no store knows, and the notice is there once the claim is answered. The claim
 // writes the handover record that it writes where nothing is hidden: none for a session of another principal,
-// or with none recorded, so a later claim that is rightful hands its messages over.
+// or whose record names no principal, so a later claim that is rightful hands its messages over.
 func TestAClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAMissingOneIs(t *testing.T) {
 	t.Parallel()
 	const missing, runningAlone, holderAlone = "ses_handover_missing", "ses_handover_running_alone", "ses_handover_holder_alone"
@@ -227,6 +227,51 @@ func TestAHoldersConditionalClaimThatNamesAHiddenSessionIsToldWhatOneThatNamesAM
 	}
 	rig.requireRecords(t, 1, missing)
 	rig.requireRecords(t, 0, hidden)
+}
+
+// TestAClaimantIsToldOfASessionForEachRole: a handover record is of one role, and so is its notice, which the
+// stream then remembers for as long as the record lives. A claimant that names a session under a second role is
+// told again at that claim, of a missing session and of a hidden one alike, and by no later pass.
+func TestAClaimantIsToldOfASessionForEachRole(t *testing.T) {
+	t.Parallel()
+	const missing, hidden = "ses_two_roles_missing", "ses_two_roles_hidden"
+	rig := newHiddenHandoverRig(t)
+	registerScoped(t, rig.deps.known, stranger, []string{"PRIV"}, hidden)
+	rig.awaitClaims(t, missing, hidden)
+	start := time.Now()
+	for claims, role := range []string{"first", "second"} {
+		rig.listenerClock.pin(start.Add(time.Duration(claims) * 24 * time.Hour))
+		for _, id := range []string{missing, hidden} {
+			rig.claimNaming(t, rig.personToken(claimantOf(id), gatePerson), claimantOf(id), handedRole(id)+"-"+role, id)
+			for _, when := range []string{"at the claim", "after a pass"} {
+				if notices := rig.envoyNotices(t, claimantOf(id)); len(notices) != claims+1 {
+					t.Errorf("%s of its %s role, a claimant that names %s holds %d notices, want one for each role", when, role, id, len(notices))
+				}
+				rig.sweepPass()
+			}
+		}
+	}
+}
+
+// TestAClaimWaitsForANoticeThatIsInProcess: a pass can send the notice of a claim's record at the moment that
+// the claim does. The stream then refuses the claim's as in process, and the claim sends it again.
+func TestAClaimWaitsForANoticeThatIsInProcess(t *testing.T) {
+	t.Parallel()
+	const missing = "ses_in_process_missing"
+	rig := newHiddenHandoverRig(t)
+	rig.awaitClaims(t, missing)
+	publish, sent := rig.deps.delivery.publishDeadLetter, 0
+	rig.deps.delivery.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+		if sent++; sent == 1 {
+			return fmt.Errorf("the notice of %s: %w", missing, bus.ErrDuplicateInProcess)
+		}
+		return publish(ctx, subject, item, msgID)
+	}
+	rig.claimOf(t, missing)
+	rig.requireOneNoticeOf(t, claimantOf(missing), missing)
+	if sent != 2 {
+		t.Errorf("the claim sent its notice %d times, want twice", sent)
+	}
 }
 
 // TestARoleTooLongForAHandoverRecordIsRefusedAlikeForAHiddenSession: the record's subject holds the role and
@@ -323,6 +368,9 @@ func TestAHandoverRecordOrNoticeThatDoesNotStoreIsOneRefusal(t *testing.T) {
 	}
 	rig.requireRecords(t, 1, untold)
 	rig.requireRecords(t, 0, unwritten, hidden)
+	if notices := rig.envoyNotices(t, claimantOf(unwritten)); len(notices) != 0 {
+		t.Errorf("a claim whose record did not store leaves the notices %v, want none before the record", notices)
+	}
 	clear(refusing)
 	for _, id := range []string{unwritten, untold, hidden} {
 		rig.claimOf(t, id)
@@ -375,7 +423,7 @@ func TestAClaimMadeWithoutTheListOfPrivateProjectsLosesNoHandover(t *testing.T) 
 }
 
 // TestARightfulHandoverOutlivesAClaimThatNamedTheSessionWhileItWasHidden: each session is named while the
-// private rule hides it or the list cannot be read, registers as the claimant's principal later, also once
+// private rule hides it, registers as the claimant's principal later, also once
 // the life of a handover record is over, and stops. Its message is handed over, once.
 func TestARightfulHandoverOutlivesAClaimThatNamedTheSessionWhileItWasHidden(t *testing.T) {
 	t.Parallel()

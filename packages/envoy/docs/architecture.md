@@ -2371,9 +2371,10 @@ session from the claim's caller or cannot judge it, a claim that is refused for 
 record says writes no handover record either, but is answered as pending, as one that names a session
 with no record. Its claimant then needs the message that a pending pass sends, which no pass sends
 without a record: the claim sends it, after the record where it writes one (`tellHandoverPending`), under
-the same dedupe key, so the pass's own is dropped as a repeat. A message that did not store answers
+the same dedupe key, so the stream drops the pass's own as a repeat for as long as the record lives, but
+where the replaced session runs on and moves the record's end. A message that did not store answers
 the claim the `503` of a record that did not, in one text for both, and the log holds the cause. A pending pass sends the claimant one
-message from Envoy on its own agent subject under one dedupe key for each pair of sessions, so the
+message from Envoy on its own agent subject under one dedupe key for each role and pair of sessions, so the
 stream keeps one copy for its duplicate window (`handoverPendingNotice`), saying the handover is
 pending, that the messages wait until both records name one principal, and when the handover
 record ends as that pass reads it, and naming no count, sender,

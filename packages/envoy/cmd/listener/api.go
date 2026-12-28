@@ -1920,7 +1920,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // hides the named session from the caller, or cannot judge it, that warning says that the handover is
 // pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
 // knows (claimHandover). A notice that did not store is answered as a record that did not, and so is a
-// role too long for the record's subject, whether or not the claim writes one. A rule the listener
+// role too long for the record's subject, also where such a claim writes none. A rule the listener
 // could not read is answered the same 503 (errHandoverUnjudged), the claim standing. So a session
 // cannot read another principal's messages by naming its session, and an agent session that names
 // a person's session is refused by design. A previous_session_id no session consumer can be named

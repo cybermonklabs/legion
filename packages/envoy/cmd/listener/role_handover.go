@@ -77,14 +77,15 @@ func handoverUnrecorded(role, previous, successor string, err error) error {
 	return fmt.Errorf("%w: record the handover of %s's messages to %s for role %s: %w", errHandoverUnrecorded, previous, successor, role, err)
 }
 
-func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string) error {
+func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string, at, endsAt time.Time) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
-	at := cfg.now()
-	notice, msgID := handoverPendingNotice(previous, successor, at, at.Add(handoverRecordLife))
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
-		return fmt.Errorf("%w: tell %s that the handover of %s's messages is pending: %w", errHandoverUnrecorded, successor, previous, err)
+	notice, msgID := handoverPendingNotice(role, previous, successor, at, endsAt)
+	if _, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		return bus.StoredAck{}, cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID)
+	}); err != nil {
+		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
 }
@@ -274,8 +275,9 @@ func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger
 		logger.Info("listener role claim wrote a pending handover of the session it replaces: no known-session record says which principal that session registered as, so the record's passes copy nothing until one shows both sessions register as one principal", claim...)
 	}
 	if unseen {
-		if err := tellHandoverPending(writeCtx, *d.delivery, replaced, claimant); err != nil {
-			return "", err
+		at := d.delivery.now()
+		if err := tellHandoverPending(writeCtx, *d.delivery, role, replaced, claimant, at, at.Add(handoverRecordLife)); err != nil {
+			return "", fmt.Errorf("%w: %w", errHandoverUnrecorded, err)
 		}
 	}
 	return handoverPendingWarning(role, replaced, took), nil
@@ -333,11 +335,7 @@ func (f *handoverFence) judge(ctx context.Context) (passVerdict, error) {
 }
 
 func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, successor string, at, endsAt time.Time) error {
-	notice, msgID := handoverPendingNotice(record.Previous, successor, at, endsAt)
-	var told error
-	if err := cfg.publishDeadLetter(ctx, notice.Topic, notice, msgID); err != nil {
-		told = fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, record.Previous, err)
-	}
+	told := tellHandoverPending(ctx, cfg, record.Role, record.Previous, successor, at, endsAt)
 	check, cancel := clock.WithShownTimeout(cfg.clk(), ctx, handoverMailCheckWindow)
 	unread, err := handoverUnread(check, cfg, record)
 	unfinished := err != nil && ctx.Err() == nil && (check.Err() != nil || errors.Is(err, bus.ErrUnreadableSubject))
@@ -391,8 +389,8 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	}
 }
 
-func handoverPendingNotice(previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
-	key := "envoy.handover-pending." + previous + "." + successor
+func handoverPendingNotice(role, previous, successor string, at, endsAt time.Time) (contracts.Envelope, string) {
+	key := "envoy.handover-pending." + role + "." + previous + "." + successor
 	text := strings.Join([]string{
 		"The handover to you of the messages of session " + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
