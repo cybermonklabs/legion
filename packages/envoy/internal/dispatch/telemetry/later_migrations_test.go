@@ -1,17 +1,45 @@
 package telemetry_test
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const (
-	laterMigrationsStart        = startingStateVersion
-	ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
-)
+const ciJobsBeforeLaterMigrations = "70" + unreadCIJobFields + "\n71" + completedCIJobFields
+
+// laterMigrations is the migrations that the target's prepared store does not hold, in version order:
+// those that the change adds to its base, or the newest where it adds none (telemetry.MigrateBase).
+// One older than the newest stored migration is later too: the runner applies whatever a store has
+// not recorded.
+func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migration {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT version FROM events.legion_schema_versions FINAL"))
+	later := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool {
+		return slices.Contains(versions, strconv.Itoa(migration.Version))
+	})
+	if len(later) == len(migrations) {
+		t.Fatal("the store holds no migration: this test needs its target's prepared store, which only the first test of a process gets, so repeat it with --runs_per_test and not with -test.count")
+	}
+	if len(later) == 0 {
+		t.Fatal("the prepared store holds every migration, so this test applies none")
+	}
+	names := make([]string, len(later))
+	for index, migration := range later {
+		names[index] = migration.Name
+	}
+	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it holds all but the newest (docs/testing/bazel-test-services.md)", len(later), strings.Join(names, ", "))
+	return later
+}
 
 func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
 	t.Helper()
@@ -35,10 +63,7 @@ func requireUnknownHoleOfTL2(t *testing.T, store *telemetrytest.Store, when stri
 
 func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
-		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
-	}
-	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md)", laterMigrationsStart)
+	laterMigrations(t, store)
 	store.GrantReaders(t)
 	store.StartReader(t)
 	exec := func(statements ...string) {
@@ -80,6 +105,9 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 		}
 	}
 	requireUnknownHoleOfTL2(t, store, "after the later migrations", "events.issue_timeline", "events.issue_intervals")
+	exec("SYSTEM START VIEW events." + timelineRefresh)
+	refreshIssue(t, store, "TL", "TL-2")
+	requireUnknownHoleOfTL2(t, store, "after the later migrations and a refresh", "events.issue_timeline")
 
 	insertBusIn(t, store, ciJobDelivery(t, 72, "completed"))
 	want := ciJobsBeforeLaterMigrations + "\n72" + completedCIJobFields
