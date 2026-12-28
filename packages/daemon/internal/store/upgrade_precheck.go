@@ -540,9 +540,6 @@ const censusLocks = `select l.classid::bigint, l.objid::bigint, l.objsubid::int,
 	where l.locktype = 'advisory' and l.granted and l.pid <> pg_backend_pid()
 		and l.database = (select oid from pg_catalog.pg_database where datname = current_database())`
 
-const censusKeys = `select p, hashtextextended('legion.daemon:' || p, 0)::bigint,
-	(hashtext(p)::bigint & 4294967295) from unnest($1::text[]) as p`
-
 type advisoryLock struct {
 	key      int64
 	classid  int64
@@ -550,11 +547,6 @@ type advisoryLock struct {
 	objsubid int32
 	project  string
 	parsed   bool
-}
-
-type projectKeys struct {
-	hold   int64
-	writer int64
 }
 
 func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, columns relationColumns) upgradeCheckOutcome {
@@ -580,10 +572,10 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	for _, candidate := range candidates {
 		key := keys[candidate]
 		holds := slices.ContainsFunc(locks, func(lock advisoryLock) bool {
-			return lock.objsubid == 1 && lock.key == key.hold && lock.parsed && lock.project == candidate
+			return lock.objsubid == 1 && lock.key == key.Hold && lock.parsed && lock.project == candidate
 		})
 		writes := slices.ContainsFunc(locks, func(lock advisoryLock) bool {
-			return lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader) && lock.objid == key.writer
+			return lock.objsubid == 2 && lock.classid == key.WriterClass && lock.objid == key.Writer
 		})
 		if holds {
 			held = append(held, candidate)
@@ -609,14 +601,14 @@ func censusCheck(ctx context.Context, q UpgradePrecheckReader, project string, c
 	}
 	for _, lock := range locks {
 		switch {
-		case lock.objsubid == 2 && lock.classid == int64(pg.NamespaceLeader):
-			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].writer == lock.objid }) {
+		case lock.objsubid == 2 && lock.classid == keys[project].WriterClass:
+			if !slices.ContainsFunc(named, func(project string) bool { return keys[project].Writer == lock.objid }) {
 				unknown = true
 				unnamedWriters++
 			}
-		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].hold == lock.key):
+		case lock.objsubid == 1 && !(lock.parsed && keys[lock.project].Hold == lock.key):
 			for _, candidate := range candidates {
-				if keys[candidate].hold == lock.key {
+				if keys[candidate].Hold == lock.key {
 					unknown = true
 					unnamedHolds = append(unnamedHolds, candidate)
 				}
@@ -730,22 +722,17 @@ func censusCandidates(ctx context.Context, q UpgradePrecheckReader, project stri
 	return named, nil
 }
 
-func readProjectKeys(ctx context.Context, q UpgradePrecheckReader, projects []string) (map[string]projectKeys, error) {
-	keys := map[string]projectKeys{}
-	if len(projects) == 0 {
-		return keys, nil
-	}
-	rows, err := q.Query(ctx, censusKeys, projects)
-	if err != nil {
-		return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
-	}
-	var project string
-	var hold, writer int64
-	if _, err := pgx.ForEachRow(rows, []any{&project, &hold, &writer}, func() error {
-		keys[project] = projectKeys{hold: hold, writer: writer}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
+// readProjectKeys computes each project's daemon hold key and leader key through pg.ProjectKeysOf,
+// the one source of the keys the daemon takes, so the census reads pg_locks by the keys a daemon of
+// each project holds.
+func readProjectKeys(ctx context.Context, q UpgradePrecheckReader, projects []string) (map[string]pg.ProjectKeys, error) {
+	keys := make(map[string]pg.ProjectKeys, len(projects))
+	for _, project := range projects {
+		computed, err := pg.ProjectKeysOf(ctx, q, project)
+		if err != nil {
+			return nil, fmt.Errorf("read the keys of the projects this database records: %w", err)
+		}
+		keys[project] = computed
 	}
 	return keys, nil
 }
