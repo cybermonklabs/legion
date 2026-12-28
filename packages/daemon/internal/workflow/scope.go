@@ -692,7 +692,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 			reason = *moveReason
 		}
 		status := PhaseStatus(at)
-		if err := e.status(ctx, tx, issue, status, reason); err != nil {
+		if err := e.status(ctx, tx, issue, at, reason); err != nil {
 			return record.Issue{}, err
 		}
 		if status != "" && status != record.DoneStatus {

@@ -267,17 +267,17 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 		seen, err := intake.Applied(ctx, testpg.ForProject(pool), "github", []string{factID})
 		return err == nil && seen[factID]
 	})
-	assertReviewStatus := func(want phase.Phase) {
+	assertReviewStatus := func(want phase.Phase, wantStatus string) {
 		t.Helper()
 		var gotPhase, status string
 		if err := pool.QueryRow(ctx, "select phase, status from issues where key = $1", "LEGION-208").Scan(&gotPhase, &status); err != nil {
 			t.Fatal(err)
 		}
-		if gotPhase != string(want) || status != "needs_review" {
-			t.Fatalf("the issue is in %s at %s, want %s at needs_review", gotPhase, status, want)
+		if gotPhase != string(want) || status != wantStatus {
+			t.Fatalf("the issue is in %s at %s, want %s at %s", gotPhase, status, want, wantStatus)
 		}
 	}
-	assertReviewStatus(phase.Reviewing)
+	assertReviewStatus(phase.Reviewing, "needs_review")
 	row := reviewerRow(t, pool)
 	if row.Claim != "review-claim" || row.HandoffCommit != "head-captured" || row.Decision != nil {
 		t.Fatalf("the captured GitHub review rewrote the reviewer's evidence: %+v", row)
@@ -286,7 +286,7 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 
 	row.Decision = &record.ReviewDecision{State: "approved", Head: "head-captured", Person: true}
 	move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, row)
-	assertReviewStatus(phase.Accepting)
+	assertReviewStatus(phase.Accepting, "in_progress")
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
 	mu.Lock()
 	defer mu.Unlock()
@@ -398,7 +398,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func(t *testing.T, _ *pgxpool.Pool) intake.Fact {
 				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Verdict: "pass", HandoffRecord: "test", HandoffVersion: 1}
 			},
-			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"supervise", "notice"},
+			wantPhase: phase.Reviewing, wantStatus: "in_progress", wantOutbox: []string{"supervise", "notice"},
 		},
 		{
 			name: "tester fail", current: phase.Testing, role: claim.RoleTester,
@@ -417,7 +417,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 			fact: func(*testing.T, *pgxpool.Pool) intake.Fact {
 				return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 			},
-			wantPhase: phase.Accepting, wantStatus: "needs_review", wantOutbox: []string{"notice", "notice"},
+			wantPhase: phase.Accepting, wantStatus: "in_progress", wantOutbox: []string{"notice", "notice"},
 		},
 		{
 			name: "retro completion", current: phase.Retro, role: claim.RoleImplementer,

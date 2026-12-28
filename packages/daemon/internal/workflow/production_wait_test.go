@@ -450,7 +450,7 @@ func TestAnEndedProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t
 		rig.read(waitRoot, missing)
 		rig.fact(intake.ControllerTick{})
 		rig.closedAs(record.CheckNotRun, 2)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	}
 	if told := noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice); len(told) != 0 {
 		t.Fatalf("over three daily turns the architect got %d close-wait-standing notices for a wait only a result for c-after can end: %+v", len(told), told)
@@ -475,7 +475,7 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 		if check := rig.check(waitRoot); !check.Open() || check.LookOpen {
 			t.Fatalf("day %d: the production check = %+v, want it open between looks", day, check)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	}
 	if after := noticeKinds(t, rig.pool, waitRoot); len(after) != len(before) {
 		t.Fatalf("over four daily turns with the production check open, the owner's issue has notices %v, want the %v it had before (close-wait-standing: %+v)",
@@ -671,7 +671,7 @@ func TestACheckThatClosesInVerifyingReArmsALingeringTreesClose(t *testing.T) {
 	}
 	rig.now = until.Add(time.Minute)
 	rig.report(waitChild, 1, "pass", "the check passed in production", nil)
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	if closes := issueOutboxOf(t, rig.pool, waitRoot, "linger_close"); len(closes) != 1 || !closes[0].nextAt.Equal(rig.now) {
 		t.Fatalf("the root's linger_close rows after its member's check closed = %+v, want one due now, %s", closes, rig.now)
 	}
@@ -753,7 +753,7 @@ func TestTheLookAReadOpensAfterNotRunIsOpenedOnce(t *testing.T) {
 	if check := rig.check(waitRoot); check.Open() || check.Looks != 3 {
 		t.Fatalf("the check after a read following the extra look's close = %+v, want it closed at look 3: that look was the one this door opens", check)
 	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 }
 
 func TestNoTimerOpensALookAfterNotRun(t *testing.T) {

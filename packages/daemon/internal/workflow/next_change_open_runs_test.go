@@ -167,7 +167,7 @@ func TestTheChangeStartsByTheEndOfTheFactWhenItsOnlyRunIsOlderOrItHasNone(t *tes
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			if got := rig.issue(waitRoot); got.MergerCompletionOwed {
 				t.Fatalf("%s after its merge owes its merger's completion, want none owed", waitRoot)
 			}

@@ -50,6 +50,7 @@ func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, pare
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
+	r.board.place(r.child, "testing", r.key, false)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: r.seq + 1})
 	child, mirror := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Verifying || child.DispatchStatus != "retro" || child.LastDispatchSeq != r.seq ||

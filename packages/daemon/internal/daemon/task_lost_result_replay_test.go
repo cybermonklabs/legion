@@ -647,3 +647,53 @@ func TestALostResultIsHeldAcrossARestartAndRepeatedOnlyAsTheSameLaunch(t *testin
 		})
 	}
 }
+
+// lostResultNextAttempt is the next attempt Dispatch makes of the task after the first attempt's report.
+// It names the same agent, so the roster pass over it reaches the worker that holds the first attempt's
+// delivery.
+const lostResultNextAttempt = "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f"
+
+// A roster pass over the slot's next attempt finds the worker holding the reported first attempt's
+// delivery, its result owed (runSelectedTask, task_launch.go: "A reported task's drop waits for its
+// turn's result"). Every pass keeps that delivery and reserves no launch until the result comes, with and
+// without a daemon restart before the pass.
+func TestARosterPassOverTheNextAttemptKeepsTheReportedDeliveryWhoseResultIsOwed(t *testing.T) {
+	t.Parallel()
+	for _, restart := range []bool{false, true} {
+		name := "no restart"
+		if restart {
+			name = "after a restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var first supervise.Clock
+			if restart {
+				first = stillClock{}
+			}
+			rig := newLostResultRig(t, first)
+			rig.turnStarts()
+			if restart {
+				rig.reportHeld()
+				rig.restart()
+			} else {
+				rig.handle(supervise.StreamTurnEnd{Claim: rig.worker})
+				rig.reportHeld()
+			}
+			next := rig.snapshot.Attempts[0]
+			next.ID, next.Report = lostResultNextAttempt, nil
+			rig.snapshot.Attempts[0].Current = false
+			rig.snapshot.Attempts = append(rig.snapshot.Attempts, next)
+			rig.slot.Attempt = lostResultNextAttempt
+			rig.read("Dispatch made the next attempt; the first attempt's report is held; its result is owed")
+			if err := rig.w.launchSelectedTask(rig.ctx, rig.snapshot, rig.slot); err != nil {
+				t.Fatalf("the roster pass over the next attempt: %v", err)
+			}
+			testwait.Returns(t, "the worker's machine to settle the roster pass", rig.machine.Wait)
+			rig.wantHeld("the roster pass over the next attempt")
+			rig.wantOneLaunch("the roster pass over the next attempt")
+			rig.read("after the roster pass over the next attempt")
+			rig.replay("over the next attempt")
+			lostResultEnds[0].end(rig, rig.waitOut("over the next attempt"))
+		})
+	}
+}

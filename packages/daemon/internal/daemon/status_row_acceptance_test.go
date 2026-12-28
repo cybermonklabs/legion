@@ -29,14 +29,14 @@ func TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds(t *testing.T) {
 	}{
 		{key: "LEGION-781", at: phase.Retro},
 		{key: "LEGION-782", at: phase.Merging},
-		{key: "LEGION-783", at: phase.Accepting, writes: []string{"needs_review"}},
+		{key: "LEGION-783", at: phase.Accepting, writes: []string{"in_progress"}},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			putOutboxIssue(t, pool, records, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: tc.at, Generation: 1, Status: "retro", DispatchStatus: "retro"})
 			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "retro", LastSeq: 9}}
 			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.OrdinaryStatusWrite("needs_review", "retro", ""), time.Now()))); err != nil {
+			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.OrdinaryStatusWrite("in_progress", "retro", ""), time.Now()))); err != nil {
 				t.Fatalf("execute the row: %v", err)
 			}
 			if !slices.Equal(client.statuses, tc.writes) {
@@ -106,7 +106,7 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	records := record.NewStore()
 	const key = "LEGION-784"
 	putOutboxIssue(t, pool, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: key, Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", DispatchStatus: "in_progress"})
+		Project: "LEGION", Tree: key, Title: key, Phase: phase.Testing, Generation: 1, Status: "retro", DispatchStatus: "in_progress"})
 	client := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "in_progress", LastSeq: 4}}
 	waiting := make(chan string, 1)
 	locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
@@ -114,7 +114,7 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 
 	accepted := locks.Accept(key)
 	done := make(chan error, 1)
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now()))
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.OrdinaryStatusWrite("retro", "in_progress", ""), time.Now()))
 	go func() { done <- runner.execute(context.Background(), row) }()
 	select {
 	case err := <-done:
@@ -142,7 +142,7 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("the row did not run within a minute of the acceptance's end")
 	}
-	if want := []string{"testing"}; !slices.Equal(client.statuses, want) {
+	if want := []string{"retro"}; !slices.Equal(client.statuses, want) {
 		t.Fatalf("Dispatch writes = %q, want %q once the acceptance ended", client.statuses, want)
 	}
 }

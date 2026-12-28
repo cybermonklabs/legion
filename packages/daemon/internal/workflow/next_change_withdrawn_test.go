@@ -121,8 +121,8 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 				}
 				return
 			}
-			if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != changeGeneration || got.NextChange != 0 {
-				t.Fatalf("%s after the withdrawal of its last defect stands in %s with status %s at generation %d with change %d open, want verifying with testing at generation %d with no change open",
+			if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != changeGeneration || got.NextChange != 0 {
+				t.Fatalf("%s after the withdrawal of its last defect stands in %s with status %s at generation %d with change %d open, want verifying with in_progress at generation %d with no change open",
 					waitRoot, got.Phase, got.Status, got.Generation, got.NextChange, changeGeneration)
 			}
 			stands := queuedStepStands(t, rig, queued)
@@ -272,7 +272,7 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 						t.Fatalf("the defects after recovery = %+v, want the second still open and carried by change %d", rows, changeGeneration)
 					}
 				} else {
-					if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != changeGeneration || got.NextChange != 0 ||
+					if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != changeGeneration || got.NextChange != 0 ||
 						got.NextChanges != before.NextChanges || got.Hold != nil || got.Awaiting != nil || got.ChildrenWait != nil {
 						t.Fatalf("the change after its fresh recovery read = %+v, want verifying at generation %d with no open change or hold", got, changeGeneration)
 					}

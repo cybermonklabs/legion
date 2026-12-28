@@ -27,7 +27,7 @@ import (
 
 func holdsItsWait(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
-	rig.stands(key, phase.Verifying, "testing")
+	rig.stands(key, phase.Verifying, "in_progress")
 	if got := rig.statusWrites(key, record.DoneStatus); got != 0 {
 		t.Fatalf("%s's done status writes = %d, want none while its close waits", key, got)
 	}
@@ -352,7 +352,7 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 func lastNonMergingTaskFinishedAfterMerge(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
-	const status = "testing"
+	const status = "in_progress"
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
 		Project: "LEGION", Title: "root", Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
 	seedTreeLifecycle(t, rig.pool, waitRoot)

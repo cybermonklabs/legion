@@ -68,6 +68,7 @@ type keyedRoute struct {
 	refuse                 func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	reread                 keyedReread
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool
 }
 
 func (s *server) keyedReplays() map[string]keyedRoute {
@@ -254,6 +255,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}
 		if !present {
+			if mounted.RequiresRequestKey {
+				s.refuseKeyed(w, r, route, errorf(apicode.KeyInvalid, "%s is required", contracts.IdempotencyKeyHeader), nil)
+				return
+			}
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
 			return
@@ -279,6 +284,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}
 		login := prepared.login
+		if route.replayBeforeClaim != nil && !prepared.runRefused && prepared.inspectErr == nil &&
+			prepared.err == nil && prepared.digest != "" && prepared.size <= mounted.BodyLimit.Bytes &&
+			route.replayBeforeClaim(w, r, login, key, prepared.digest) {
+			return
+		}
 		var spill *keyedSpillError
 		switch {
 		case prepared.runRefused:
@@ -614,7 +624,7 @@ func (s *server) prepareKeyedBody(
 		if s.repeatFoundInFlight != nil {
 			s.repeatFoundInFlight()
 		}
-		if expectsContinue(r) {
+		if expectsContinue(r) && route.replayBeforeClaim == nil {
 			return r, prepared, true
 		}
 	}
@@ -956,6 +966,10 @@ func (s *server) claimRequestKey(
 			return claim, false
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
+			if route.replayBeforeClaim != nil && (isReportRefusalKey(err) || isReportAcceptanceKey(err)) &&
+				route.replayBeforeClaim(w, r, login, key, digest) {
+				return claim, true
+			}
 			s.refuseKeyed(w, r, route, fmt.Errorf("claim an idempotency key: %w", err), nil)
 			return claim, true
 		}
@@ -1535,6 +1549,10 @@ func replayRecovered[T recoveryPoint](
 		var point T
 		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
+			return
+		}
+		if route, mounted := mountedRoute(r.Context()); mounted && route.NoWriteRecipients {
+			replay(w, r, point, stored)
 			return
 		}
 		var previous struct {

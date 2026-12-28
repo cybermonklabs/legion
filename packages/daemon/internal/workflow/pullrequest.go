@@ -873,7 +873,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 		return nil, err
 	}
 	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, s.issue, row.To, ""); err != nil {
 		return nil, err
 	}
 	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {

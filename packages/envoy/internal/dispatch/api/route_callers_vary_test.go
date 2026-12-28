@@ -154,11 +154,10 @@ var callerValueChecks = []callerValueCheck{
 			}), built.target)
 		}},
 	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
-		value: "the launch the path or the body names, and the session a forwarding daemon's body names",
-		why:   "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
-		mounts: []string{"PUT /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/report",
-			"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"},
-		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/runs/{run}/report"},
+		value:   "the launch the path or the body names, and the session a forwarding daemon's body names",
+		why:     "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
+		mounts:  []string{reportWriteRow, latestReportReadRow, receiptReportReadRow},
+		witness: callerMounted{mount: reportWriteRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			session, run := v.credentialActor(t, built).ID, v.mount.pathValue(built.send.target, "{run}")
@@ -322,6 +321,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 		admit: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			v.w.holdParentArchitect(t, v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
+			return v.send(t, built.send, built.target)
+		}},
+	{code: apicode.RoleHolderForbidden, check: "the wait write's hold of the caller to the issue's current architect (writeWorkflowWait)",
+		why:     "the wait caller rule verifies the session credential, and the handler checks the issue's daemon-published architect assignment under the issue lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}", "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			key := newBrokerCaller(t)
+			token := "wait-architect-republication-" + uuid.NewString()
+			v.w.tour.brokerSays(token, liveDaemonTokenOf(key.jkt, legionProjectOf(issue)))
+			daemon := tourCaller{Token: token, Broker: key}
+			publishPeopleArchitect(t, v.w.tour, issue, v.credentialActor(t, built).ID, daemon)
 			return v.send(t, built.send, built.target)
 		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",

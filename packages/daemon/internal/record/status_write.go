@@ -23,6 +23,11 @@ type StatusWrite struct {
 
 func (StatusWrite) OutboxKind() OutboxKind { return OutboxKindDispatchStatus }
 
+// ArchitectDisplayStatus reports whether only the issue architect can request the status.
+func ArchitectDisplayStatus(status string) bool {
+	return status == "testing" || status == "needs_review"
+}
+
 func OrdinaryStatusWrite(status, observed, reason string) StatusWrite {
 	return StatusWrite{Kind: OrdinaryStatusRow, Status: status, ObservedStatus: observed, Reason: reason}
 }

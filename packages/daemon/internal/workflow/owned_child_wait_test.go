@@ -428,8 +428,8 @@ func TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne(t *testing.T) {
 		assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
 		assertRuns(t, tasks, "b", stepPlace(2))
 		assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
-		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != PhaseStatus(phase.Reviewing) || back.ChildrenWait != nil {
-			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing needs_review holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
+		if back := issueOf(t, pool, engine, root.Key); back.Phase != phase.Reviewing || back.Status != "in_progress" || back.ChildrenWait != nil {
+			t.Fatalf("%s after the return stands in %s showing %s holding %+v, want reviewing showing in_progress holding nothing", root.Key, back.Phase, back.Status, back.ChildrenWait)
 		}
 		if got := queuedStatuses(t, pool)[statuses:]; len(got) != 0 {
 			t.Fatalf("the return queued the status writes %q, want none: the daemon writes no display stage", got)

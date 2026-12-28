@@ -489,7 +489,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || input.Status != nil || input.CheckAdmission
+		input.RefuseOpenForeignChildren || input.CheckAdmission
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	var project string
@@ -498,6 +498,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
+		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -562,6 +563,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	for _, below := range inheriting {
 		named = append(named, below.Key)
+	}
+	if input.CheckAdmission {
+		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
+		// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
+		// every status write takes its issue's owner lock - either commit before that read, which
+		// then sees it, or wait for this write's commit. The dependency lock taken above holds the
+		// blocker set itself, so a plain status write needs no dependency lock.
+		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, blockers...)
 	}
 	var chain []string
 	if input.Status != nil || parentProvided {

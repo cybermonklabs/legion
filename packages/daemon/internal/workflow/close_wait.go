@@ -1266,7 +1266,7 @@ func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
-	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, s.issue, row.To, ""); err != nil {
 		return err
 	}
 	if err := e.nameMoveEnd(ctx, s, TriggerChecksPassed, placeNamed(s.walk.Place, row.To), record.PhaseRow{}); err != nil {

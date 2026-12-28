@@ -46,7 +46,7 @@ func TestTaskDeliveryNeedsTheExactForwardedHeadAndProtectedBase(t *testing.T) {
 				attempt := f.take(t, task, f.team)
 				worker := f.worker(t, session)
 				binding := uuid.NewString()
-				wantStatus(t, "bind exact repository and report head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+				wantStatus(t, "bind exact repository and report head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 					"team_run": f.team, "session": session, "agent_key": session, "binding_id": binding,
 					"repository": repo, "pull_request": pull, "revision": reported, "readiness_revision": f.launchRevision(t, attempt),
 				}), http.StatusOK)
@@ -195,7 +195,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 		attempt := f.take(t, task, f.team)
 		worker := f.worker(t, session)
 		binding := uuid.NewString()
-		wantStatus(t, "bind exact repository and report head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+		wantStatus(t, "bind exact repository and report head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 			"team_run": f.team, "session": session, "agent_key": session, "binding_id": binding,
 			"repository": repo, "pull_request": pull, "revision": reported, "readiness_revision": f.launchRevision(t, attempt),
 		}), http.StatusOK)

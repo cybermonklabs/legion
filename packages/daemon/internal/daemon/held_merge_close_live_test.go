@@ -57,8 +57,8 @@ func TestHeldMergeCloseLive(t *testing.T) {
 	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)
 	r.run("c-a-check-with-no-pass-keeps-it-in-verifying-and-close-wait-md-names-it", r.checkWithNoPassKeepsItWaiting)
-	r.run("e-the-echoes-of-the-daemons-status-writes-leave-it-in-verifying", r.echoesLeaveItInVerifying)
-	r.run("g-a-refused-first-status-write-still-leaves-dispatch-at-testing", r.refusedWriteStillLeavesItAtTesting)
+	r.run("e-it-verifies-with-no-display-stage-write", r.verifiesWithoutADisplayStageWrite)
+	r.run("g-no-status-write-reaches-the-board-to-be-refused", r.noStatusWriteToRefuse)
 	r.run("d-a-merge-with-no-done-leaves-the-held-child-held", r.mergeAloneLeavesItHeld)
 	r.run("f-the-done-on-a-merged-running-child-is-set-back", r.doneOnARunningChildIsSetBack)
 }
@@ -251,8 +251,8 @@ func (r *heldMergeCloseLive) doneStandsItInVerifying() {
 	r.stillHeld("a-held-before-the-done", c)
 	r.architectsDone(c)
 	got := r.issue(c.key)
-	if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
-		r.fails("a-verifying", "after its architect's done %s, want verifying at status testing and generation 1", describeChild(c, got))
+	if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 1 {
+		r.fails("a-verifying", "after its architect's done %s, want verifying at status in_progress and generation 1", describeChild(c, got))
 	}
 	if got.CloseWait == nil || got.CloseWait.Since == nil {
 		r.fails("a-close-wait", "after its architect's done %s stands in verifying with the stored wait %+v, want its wait, waiting since its merge",
@@ -310,8 +310,8 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	}
 	r.note("read back: the close-wait.md the daemon uploaded names %s:\n%s", named, uploads[len(uploads)-1])
 	waiting := func(got api.Issue) string {
-		if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
-			return describeChild(c, got) + ", want verifying at status testing and generation 1"
+		if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 1 {
+			return describeChild(c, got) + ", want verifying at status in_progress and generation 1"
 		}
 		if r.board.wrote(c.key, record.DoneStatus) {
 			return fmt.Sprintf("the board took the status writes %v of %s, want no done while its check has no pass", r.board.statusWritesOf(c.key), c.key)
@@ -326,7 +326,7 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	r.echo(c)
 }
 
-func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
+func (r *heldMergeCloseLive) verifiesWithoutADisplayStageWrite() {
 	c := r.echoes
 	r.opensAndMerges(c)
 	r.stillHeld("e-held-before-the-done", c)
@@ -334,15 +334,15 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
 		r.fails("e-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
 	}
-	if echoed := r.echo(c); len(echoed) == 0 {
-		r.fails("e-status-written", "the daemon posted no status for %s after its architect's done, want the move's testing", c.key)
+	if echoed := r.echo(c); len(echoed) != 0 {
+		r.fails("e-status-written", "the daemon posted %v for %s after its architect's done, want no status write", echoed, c.key)
 	}
 	verifying := func(got api.Issue) string {
-		if got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 1 {
-			return describeChild(c, got) + ", want verifying at status testing and generation 1"
+		if got.Phase != phase.Verifying || got.Status != "in_progress" || got.Generation != 1 {
+			return describeChild(c, got) + ", want verifying at status in_progress and generation 1"
 		}
-		if shown := r.board.statusOf(c.key); shown != "testing" {
-			return fmt.Sprintf("Dispatch shows %s at %s, want testing", c.key, shown)
+		if shown := r.board.statusOf(c.key); shown != record.DoneStatus {
+			return fmt.Sprintf("Dispatch shows %s at %s, want the architect's done", c.key, shown)
 		}
 		return ""
 	}
@@ -353,7 +353,7 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	r.note("read back over %s after the echoes: %s, Dispatch shows %s", liveSettle, describeChild(c, r.issue(c.key)), r.board.statusOf(c.key))
 }
 
-func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
+func (r *heldMergeCloseLive) noStatusWriteToRefuse() {
 	c := r.refused
 	r.opensAndMerges(c)
 	r.stillHeld("g-held-before-the-done", c)
@@ -363,19 +363,17 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
 		r.fails("g-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
 	}
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool { return r.board.statusWriteRefused(c.key) }) {
-		r.fails("g-refusal-made", "within %s of its architect's done the daemon posted no status write of %s for the board to refuse", heldMergeCloseWait, c.key)
-	}
-	r.note("read back: the board refused the daemon's first status write of %s after the done, 409 ISSUE_CHANGED", c.key)
 	r.echo(c)
-	if shown := r.board.statusOf(c.key); shown != "testing" {
-		r.fails("g-dispatch-shows-testing", "after the daemon's retry and Dispatch's echoes of the status writes %v the board took, Dispatch shows %s at %s, want testing, the status of its move into verifying",
-			r.board.statusWritesOf(c.key), c.key, shown)
+	if r.board.statusWriteRefused(c.key) {
+		r.fails("g-refusal-made", "the board saw a status write from the daemon after %s entered verifying", c.key)
+	}
+	if shown := r.board.statusOf(c.key); shown != record.DoneStatus {
+		r.fails("g-dispatch-shows-done", "Dispatch shows %s at %s after it entered verifying, want the architect's done", c.key, shown)
 	}
 	if got := r.issue(c.key); got.Phase != phase.Verifying || got.Generation != 1 {
-		r.fails("g-verifying-after-the-echoes", "after the daemon's retry and Dispatch's echoes %s, want verifying at generation 1", describeChild(c, got))
+		r.fails("g-verifying-after-the-echoes", "after the outbox settled %s, want verifying at generation 1", describeChild(c, got))
 	}
-	r.note("read back after the retry and the echoes: %s, and Dispatch shows %s at %s", describeChild(c, r.issue(c.key)), c.key, r.board.statusOf(c.key))
+	r.note("read back after the outbox settled: %s, and Dispatch shows %s at %s", describeChild(c, r.issue(c.key)), c.key, r.board.statusOf(c.key))
 }
 
 func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {

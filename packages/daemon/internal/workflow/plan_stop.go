@@ -331,13 +331,15 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		to = phase.AwaitingChildren
 	}
 	status := PhaseStatus(to)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, issue, to, ""); err != nil {
 		return err
 	}
 	if err := e.moveTask(ctx, tx, &s, first, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	s.issue.Status = status
+	if status != "" {
+		s.issue.Status = status
+	}
 	moved := s.issue
 	begun := record.WaitedStart{StartReason: withCarried(reason, carried), StartPull: pull.snapshot(), StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}

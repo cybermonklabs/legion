@@ -33,15 +33,15 @@ func TestHistoricalUnattestedLaunchKeepsOnlyItsReceipt(t *testing.T) {
 
 	newWorker := f.worker(t, "session-new-joiner")
 	newBinding := uuid.NewString()
-	wantStatus(t, "bind the second launch of the same attempt", f.call(t, http.MethodPut, path+"/launches/2", f.daemon, report.Binding{
+	wantStatus(t, "bind the second launch of the same attempt", f.call(t, http.MethodPut, path+"/launches/2"+durableReportBind, f.daemon, report.Binding{
 		TeamRun: f.team, Session: newWorker.Token, AgentKey: newWorker.Token, BindingID: newBinding,
 		Repository: settlementRepo, PullRequest: settlementPull, Revision: taskWorkflowHead, ReadinessRevision: f.launchRevision(t, attempt),
 	}), http.StatusOK)
 	newReport := decodeBody[report.Receipt](t, wantStatus(t, "accept the second launch's exact report",
-		f.call(t, http.MethodPut, path+"/report", newWorker, report.Submission{Launch: 2, BindingID: newBinding, Facts: report.Facts{
+		f.serve(f.reportRequest(t, attempt, newWorker, report.Submission{Launch: 2, BindingID: newBinding, Facts: report.Facts{
 			Summary: "Joined the delivered work", Verdict: "pass", Commit: lifecycleNextHead,
 			PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
-		}}), http.StatusOK))
+		}}, uuid.NewString())), http.StatusOK))
 	if newReport.ID == "" || newReport.Launch != 2 || newReport.Status != report.Accepted {
 		t.Fatalf("second launch did not get an accepted receipt: %+v", newReport)
 	}

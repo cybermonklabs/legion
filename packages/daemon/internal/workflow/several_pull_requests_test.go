@@ -77,8 +77,8 @@ func stillOpen(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, a
 
 func closedDone(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
-	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "testing" {
-		t.Fatalf("after %s %s stands in %s at %s, want verifying at testing: nothing of its set holds its close", after, key, got.Phase, got.Status)
+	if got := storedIssue(t, pool, key); got.Phase != phase.Verifying || got.Status != "in_progress" {
+		t.Fatalf("after %s %s stands in %s at %s, want verifying at in_progress: nothing of its set holds its close", after, key, got.Phase, got.Status)
 	}
 	for _, write := range statusWrites(t, pool, key) {
 		if write.Status == "done" {

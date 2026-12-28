@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -36,6 +37,9 @@ type liveDispatch struct {
 	issues            map[string]liveDispatchIssue
 	posted            []liveDispatchWrite
 	handoffs          map[string]map[string]any
+	reportReceipts    map[string]report.Receipt
+	latestReports     map[string]string
+	reportKeys        map[string]report.Receipt
 	steps             map[string]map[string]any
 	stepOrder         []string
 	plans             map[string]map[string]any
@@ -242,6 +246,7 @@ func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
 	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffs: map[string]map[string]any{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
+		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{},
 		results: map[string]dispatch.IssueResults{}, replyHolds: map[string]*liveStatusReplyHold{}}
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
@@ -354,6 +359,15 @@ func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.
 		}
 		return
 	}
+	author := map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)}
+	record := b.keepHandoff(key, word, idempotencyKey, write.StepSession, write.Body, author)
+	w.WriteHeader(http.StatusCreated)
+	if err := json.NewEncoder(w).Encode(record); err != nil && !clientGone(req, err) {
+		b.t.Errorf("answer the handoff of %s %s: %v", key, word, err)
+	}
+}
+
+func (b *liveDispatch) keepHandoff(key, word, idempotencyKey, session, body string, author map[string]any) map[string]any {
 	version := 1
 	for _, held := range b.handoffs {
 		if held["issue_key"] == key && held["phase"] == word {
@@ -362,14 +376,10 @@ func (b *liveDispatch) writeHandoff(key, word string, req *http.Request, w http.
 	}
 	record := map[string]any{
 		"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1), "issue_key": key, "phase": word, "version": version,
-		"created_at": "2026-10-27T00:00:00Z", "author": map[string]any{"kind": "session", "id": dispatch.DaemonSession(key)},
-		"step_session": write.StepSession, "body": write.Body,
+		"created_at": "2026-10-27T00:00:00Z", "author": author, "step_session": session, "body": body,
 	}
 	b.handoffs[idempotencyKey] = record
-	w.WriteHeader(http.StatusCreated)
-	if err := json.NewEncoder(w).Encode(record); err != nil && !clientGone(req, err) {
-		b.t.Errorf("answer the handoff of %s %s: %v", key, word, err)
-	}
+	return record
 }
 
 func (b *liveDispatch) logEvents(key string, events ...json.RawMessage) {
@@ -450,11 +460,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	path := req.URL.Path
 	key := issueOfDispatchPath(path)
+	if key != "" && b.serveRunReport(key, w, req) {
+		return
+	}
 	switch {
 	case outsideTaskRosterRequest(req, b.project):
 		_, _ = io.WriteString(w, `{"grants":[]}`)
 	case req.Method == http.MethodGet && path == "/api/v1/issues":
 		b.listIssues(req, w)
+	case req.Method == http.MethodGet && path == "/api/v2/openapi":
+		_, _ = io.WriteString(w, `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`)
 	case req.Method == http.MethodGet && path == "/healthz":
 		_, _ = io.WriteString(w, `{"status":"ok","commit":null}`)
 	case req.Method == http.MethodGet && path == "/api/v1/events/log":
@@ -549,6 +564,105 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
+func (b *liveDispatch) serveRunReport(issue string, w http.ResponseWriter, req *http.Request) bool {
+	prefix := "/api/v2/issues/" + issue + "/runs/"
+	tail, ok := strings.CutPrefix(req.URL.Path, prefix)
+	run, route, split := strings.Cut(tail, "/")
+	if !ok || !split || run == "" {
+		return false
+	}
+	runPath := prefix + run
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	answer := json.NewEncoder(w)
+	missing := func() { answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "no matching report or launch") }
+	switch {
+	case req.Method == http.MethodPut && route == "reports":
+		b.submitRunReport(issue, run, runPath, w, req)
+	case req.Method == http.MethodGet && (route == "report" || strings.HasPrefix(route, "reports/")):
+		id := b.latestReports[runPath]
+		if route != "report" {
+			id = strings.TrimPrefix(route, "reports/")
+		}
+		receipt := b.reportReceipts[id]
+		if receipt.ID == "" || receipt.Issue != issue || receipt.Run != run {
+			missing()
+			return true
+		}
+		_ = answer.Encode(receipt)
+	case req.Method == http.MethodPut && (strings.HasPrefix(route, "report-applications/") || strings.HasPrefix(route, "report-returns/")):
+		action, id, _ := strings.Cut(route, "/")
+		receipt := b.reportReceipts[id]
+		if receipt.ID == "" || receipt.Issue != issue || receipt.Run != run {
+			missing()
+			return true
+		}
+		if action == "report-applications" {
+			receipt.Status = report.Applied
+		} else {
+			var returned struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&returned); err != nil || returned.Reason == "" {
+				answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a report return requires a reason")
+				return true
+			}
+			receipt.Status, receipt.Reason = report.Returned, returned.Reason
+		}
+		b.reportReceipts[id] = receipt
+		_ = answer.Encode(struct{}{})
+	default:
+		return false
+	}
+	return true
+}
+
+func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.ResponseWriter, req *http.Request) {
+	var input report.Submission
+	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+		b.t.Errorf("decode the report of %s: %v", run, err)
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "invalid report")
+		return
+	}
+	key := req.Header.Get(dispatch.IdempotencyKeyHeader)
+	if key == "" {
+		b.t.Errorf("report of %s has no idempotency key", run)
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a report requires an idempotency key")
+		return
+	}
+	w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+	if accepted, found := b.reportKeys[key]; found {
+		if !accepted.ForLaunch(issue, run, input.Launch, input.Session) || !accepted.Facts.SameAs(input.Facts) {
+			answerRefusal(w, http.StatusUnprocessableEntity, dispatch.IdempotencyKeyReused, "the report key was used with another submission")
+			return
+		}
+		w.Header().Set(dispatch.IdempotencyReplayedHeader, "?1")
+		_ = json.NewEncoder(w).Encode(accepted)
+		return
+	}
+	bound := slices.ContainsFunc(b.runLaunches[issue][run], func(launch liveRunLaunch) bool {
+		return !launch.retired && launch.number == input.Launch && launch.bindingID == input.BindingID && launch.session == input.Session
+	})
+	if !bound {
+		answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the report does not match the durable binding")
+		return
+	}
+	ordinal := len(b.reportReceipts) + 1
+	receipt := report.Receipt{ID: fmt.Sprintf("00000000-0000-4000-8001-%012d", ordinal), Issue: issue, Run: run,
+		Launch: input.Launch, Session: input.Session, Status: report.Accepted, Facts: input.Facts}
+	role, _ := b.steps[run]["role"].(string)
+	if word := report.HandoffPhase(role); input.Body != "" && word != "" {
+		author := map[string]any{"kind": "session", "id": input.Session,
+			"act": map[string]any{"session": dispatch.DaemonSession(issue), "session_proven": true}}
+		handoff := b.keepHandoff(issue, word, key, input.Session, input.Body, author)
+		receipt.HandoffID, _ = handoff["id"].(string)
+		receipt.HandoffVersion, _ = handoff["version"].(int)
+	}
+	b.reportReceipts[receipt.ID] = receipt
+	b.latestReports[runPath] = receipt.ID
+	b.reportKeys[key] = receipt
+	_ = json.NewEncoder(w).Encode(receipt)
+}
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1575,6 +1689,10 @@ func liveUUID(value string) bool {
 // a run with no attempt. The board binds a launch of any run: the daemon writes the step record before it binds.
 func (b *liveDispatch) bindRunLaunch(key, path string, req *http.Request, w http.ResponseWriter) {
 	run, number, _ := runLaunchOf(path, key)
+	if req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a durable binding requires report_write_route=reports")
+		return
+	}
 	var write struct {
 		Session   string `json:"session"`
 		Start     int64  `json:"start"`

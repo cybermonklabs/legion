@@ -28,6 +28,12 @@
       "format": "int64",
       "type": "integer"
     },
+    "report_write_route": {
+      "enum": [
+        "reports"
+      ],
+      "type": "string"
+    },
     "result": {
       "enum": [
         "checkout_mismatch"

@@ -539,7 +539,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 		spPass(t, pool, admission)
 
 		got := issue(t, pool, spParent)
-		if got.Phase != phase.Testing || got.ChildrenWait != nil || got.Status != "testing" {
+		if got.Phase != phase.Testing || got.ChildrenWait != nil || got.Status != "in_progress" {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want testing as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		starts := startsOf(t, pool, spParent)
@@ -563,7 +563,7 @@ func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
 		spPass(t, pool, admission)
 
 		got := issue(t, pool, spParent)
-		if got.Phase != phase.Accepting || got.ChildrenWait != nil || got.Status != "needs_review" {
+		if got.Phase != phase.Accepting || got.ChildrenWait != nil || got.Status != "in_progress" {
 			t.Fatalf("the parent = phase %s, held start %+v, status %s; want accepting as it was held", got.Phase, got.ChildrenWait, got.Status)
 		}
 		if starts := startsOf(t, pool, spParent); len(starts) != 0 {

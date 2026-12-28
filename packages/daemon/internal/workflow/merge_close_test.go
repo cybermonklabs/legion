@@ -136,8 +136,8 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select phase, status from issues where key = 'LEGION-209'").Scan(&childPhase, &childStatus); err != nil {
 		t.Fatalf("read child: %v", err)
 	}
-	if childPhase != phase.Verifying || childStatus != "testing" {
-		t.Fatalf("the lingering member = %s/%s, want verifying/testing", childPhase, childStatus)
+	if childPhase != phase.Verifying || childStatus != "in_progress" {
+		t.Fatalf("the lingering member = %s/%s, want verifying/in_progress", childPhase, childStatus)
 	}
 	var statusWrites int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = 'LEGION-209'`).Scan(&statusWrites); err != nil || statusWrites != 0 {

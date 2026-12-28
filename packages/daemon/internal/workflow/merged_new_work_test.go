@@ -493,7 +493,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		rig := newWaitRig(t, "")
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		root := func(seq int64, status string) intake.DispatchIssue {
 			return intake.DispatchIssue{Key: waitRoot, Seq: seq, Type: "issue.updated", Status: status, Title: "root", Rank: "U",
 				ResolvedRepo: waitRepo, ClaimKnown: true, HandedOver: true, Labels: []string{"legion"}}
@@ -723,7 +723,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		lingeringRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 		request := keptBy(t, rig, todoBy("person", 2))
 		rig.observe(closedBy("b-person", 3))
@@ -770,7 +770,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		lingeringRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		rig.seedCheck(waitChild, waitGeneration, waitChildMerge, "")
 		sessionEnds := func(checker bool) int {
 			count := 0

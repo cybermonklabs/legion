@@ -70,8 +70,8 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 	})
 	r.awaitIssue(key, "the end of its retro", func(issue api.Issue) error {
 		switch {
-		case issue.Phase != phase.Verifying || issue.Status != "testing":
-			return fmt.Errorf("it stands in %s with status %s, want verifying with status testing", issue.Phase, issue.Status)
+		case issue.Phase != phase.Verifying || issue.Status != "in_progress":
+			return fmt.Errorf("it stands in %s with status %s, want verifying with status in_progress", issue.Phase, issue.Status)
 		case issue.Slot != nil:
 			return fmt.Errorf("it holds a slot %+v, want none in verifying", *issue.Slot)
 		}

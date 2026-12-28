@@ -424,9 +424,6 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if err := e.endTasks(ctx, tx, &ended, phase.Verifying, record.DoneStatus); err != nil {
 		return err
 	}
-	if err := e.status(ctx, tx, issue, PhaseStatus(phase.Verifying), ""); err != nil {
-		return err
-	}
 	if status := PhaseStatus(phase.Verifying); status != "" {
 		ended.Status = status
 	}

@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -45,7 +47,8 @@ type runLaunchRetirementQuery struct {
 }
 
 type runReportRecovery struct {
-	Receipt string `json:"receipt"`
+	Receipt string          `json:"receipt"`
+	Answer  *report.Receipt `json:"answer,omitempty"`
 }
 
 type runReportTarget struct {
@@ -86,11 +89,12 @@ const (
 )
 
 var (
-	errReportSession = errorf(apicode.RunReportForbidden, reportSessionRefusal)
-	errReportDaemon  = errorf(apicode.RunReportForbidden, reportDaemonRefusal)
-	errReportMissing = errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
-	errReportStale   = errorf(apicode.RunReportConflict, "the run or launch is not current")
-	errReportHeld    = errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
+	errReportSession    = errorf(apicode.RunReportForbidden, reportSessionRefusal)
+	errReportDaemon     = errorf(apicode.RunReportForbidden, reportDaemonRefusal)
+	errReportMissing    = errorf(apicode.RunReportMissing, "this issue and run hold no matching launch or report receipt")
+	errReportStale      = errorf(apicode.RunReportConflict, "the run or launch is not current")
+	errReportHeld       = errorf(apicode.RunReportConflict, "the run already holds a report that has not been returned")
+	errReportWriteRoute = errorf(apicode.RunReportConflict, "the launch was not bound for durable report submission")
 )
 
 func (writer issueWriter) provesReportSession() bool {
@@ -188,6 +192,10 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if refused, ok := answer.(runReportRefusal); ok {
+		WriteJSON(w, refused.status, refused.body)
 		return
 	}
 	if len(write.events) != 0 {
@@ -463,6 +471,9 @@ func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch
 }
 
 func reportSubmitter(r *http.Request, writer issueWriter, project string, input report.Submission, session string) (model.Actor, error) {
+	if session == "" {
+		return model.Actor{}, errReportSession
+	}
 	if writer.provesProjectDaemon(project) {
 		if input.Session != session {
 			return model.Actor{}, errReportSession
@@ -482,8 +493,225 @@ func reportSubmitter(r *http.Request, writer issueWriter, project string, input 
 	return writer.actor, nil
 }
 
+// A request key belongs to the credential owner. Check the report's narrower
+// session authority before that key can disclose an earlier answer.
+func (s *server) authorizeRunReportKey(w http.ResponseWriter, r *http.Request) bool {
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if err := s.checkRunReportKeyCaller(r, writer); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) checkRunReportKeyCaller(r *http.Request, writer issueWriter) error {
+	target, err := runReportTargetOf(r)
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	if hidesIssue(ctx, target.issue) {
+		return errorf(apicode.IssueNotFound, "issue not found")
+	}
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	project, err := readReportProject(ctx, pool, target.issue)
+	if err != nil {
+		return err
+	}
+	teamProject, teamIssue, err := taskRunAuthority(ctx, pool, target.issue, target.run)
+	if err == nil {
+		err = taskSourceScope(ctx, pool, writer, target.issue)
+	}
+	if err != nil {
+		return err
+	}
+	if teamIssue != "" && writer.callerProject != teamProject {
+		return errReportSession
+	}
+	if teamProject != "" {
+		project = teamProject
+	}
+	input := v2Body[report.Submission](r)
+	if input.Launch == 0 || input.Launch > math.MaxInt64 {
+		return errorf(apicode.RunReportInput, "launch must be a positive integer")
+	}
+	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	if err != nil {
+		return err
+	}
+	if _, err := reportSubmitter(r, writer, project, input, launch.Session); err != nil {
+		return err
+	}
+	if !launch.DurableReports {
+		return errReportWriteRoute
+	}
+	return nil
+}
+
+func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	var project string
+	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errorf(apicode.IssueNotFound, "issue not found")
+	}
+	return project, err
+}
+
+func readReportSubmissionLaunch(ctx context.Context, q store.Queryer, target runReportTarget, number int64) (workflowstore.RunLaunch, error) {
+	launch, err := workflowstore.ReadRunLaunch(ctx, q, target.issue, target.run, number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = errReportMissing
+	}
+	return launch, err
+}
+
+type runReportRefusal struct {
+	status int
+	body   errorBody
+}
+
+func isReportRefusalKey(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.ConstraintName == "workflow_run_report_refusal_key"
+}
+
+func isReportAcceptanceKey(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.ConstraintName == "workflow_run_report_acceptance_key"
+}
+
+func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, error) {
+	ctx := write.request.Context()
+	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+	var refusal *apiError
+	if !keyed || !errors.As(decision, &refusal) {
+		return nil, decision
+	}
+	code, status := refusalPair(write.request, refusal.code)
+	if status != http.StatusConflict && refusal.code != apicode.RunReportInput && refusal.code != apicode.RunReportMissing &&
+		refusal.code != apicode.DecisionBlockInBody && refusal.code != apicode.CapExceeded {
+		return nil, decision
+	}
+	tag, err := write.tx.Exec(ctx, `
+		with held as (
+			select request_digest from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			for update
+		)
+		insert into workflow_run_report_refusals
+			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
+		select $1, $2, request_digest, $4, $5, $6, $7, $8, $9, $10 from held
+	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.message)
+	if err != nil {
+		return nil, fmt.Errorf("keep the refused report answer: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, errRequestKeyTakenOver
+	}
+	return runReportRefusal{status: status, body: errorBody{Code: code, Error: refusal.message}}, nil
+}
+
+func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
+	ctx := write.request.Context()
+	claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+	if !keyed {
+		return errRequestKeyTakenOver
+	}
+	// Binding recovery already locked this claim and checked its attempt.
+	answer, err := json.Marshal(receipt)
+	if err != nil {
+		return fmt.Errorf("encode the accepted report answer: %w", err)
+	}
+	tag, err := write.tx.Exec(ctx, `
+		insert into workflow_run_report_acceptances
+			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
+		select login, idempotency_key, request_digest, $4, $5, $6
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+	`, claim.login, claim.key, claim.attempt, write.writer.caller.ID, receipt.ID, answer)
+	if err != nil {
+		return fmt.Errorf("keep the accepted report answer: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errRequestKeyTakenOver
+	}
+	return nil
+}
+
+// The router proves the bound submitter before this lookup. A different launch
+// or submitter must not read the original decision even under the same owner.
+func (s *server) replayRunReportDecision(w http.ResponseWriter, r *http.Request, owner, key, digest string) bool {
+	pool, err := s.readyPool()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	var target runReportTarget
+	var launch uint64
+	var submitter, keptDigest, receipt string
+	var originalReply []byte
+	var refusal runReportRefusal
+	err = pool.QueryRow(r.Context(), `
+		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
+		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
+		union all
+		select receipt.issue_key, receipt.run_id::text, receipt.launch, accepted.submitter_session,
+		       accepted.request_digest, 0, '', '', receipt.id::text, accepted.original_reply
+		from workflow_run_report_acceptances accepted
+		join workflow_run_reports receipt on receipt.id = accepted.receipt_id
+		where accepted.key_owner = $1 and accepted.request_key = $2
+	`, owner, key).Scan(&target.issue, &target.run, &launch, &submitter, &keptDigest,
+		&refusal.status, &refusal.body.Code, &refusal.body.Error, &receipt, &originalReply)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	requested, err := runReportTargetOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	writer, err := s.requestWriter(r, nil)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return true
+	}
+	if writer.caller.ID != submitter {
+		s.writeHandlerError(w, r, errReportSession)
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyKeyHeader, key)
+	if requested != target || v2Body[report.Submission](r).Launch != launch || digest != keptDigest {
+		s.writeHandlerError(w, r, errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	if receipt != "" {
+		s.replayRunReport(w, r, runReportRecovery{Receipt: receipt}, originalReply)
+		return true
+	}
+	WriteJSON(w, refusal.status, refusal.body)
+	return true
+}
+
 func (s *server) putRunReport(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, false, s.acceptRunReport)
+	s.mutateRunReport(w, r, false, func(write *runReportWrite) (any, error) {
+		answer, err := s.acceptRunReport(write)
+		if receipt, ok := answer.(report.Receipt); ok && err == nil {
+			err = write.keepAcceptance(receipt)
+		}
+		return answer, err
+	})
 }
 
 func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
@@ -504,10 +732,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 	}
 	ctx := r.Context()
-	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.issue, write.run, int64(input.Launch))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errReportMissing
-	}
+	launch, err := readReportSubmissionLaunch(ctx, write.tx, write.runReportTarget, int64(input.Launch))
 	if err != nil {
 		return nil, err
 	}
@@ -518,33 +743,37 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !launch.DurableReports {
+		return nil, errReportWriteRoute
+	}
 	if binding != launch.BindingID {
-		return nil, errReportStale
+		return write.keepRefusal(launch.Number, errReportStale)
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
 	if output := input.PullRequest; output != nil {
 		owner, repository, err := refs.ParseGitHubRepo(strings.TrimSpace(output.Repository))
 		if err != nil || output.Number <= 0 || !commitid.Valid(input.Commit) || launch.Placement == nil {
-			return nil, errorf(apicode.RunReportInput, "a task result pull request requires an exact repository, number and reported commit")
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "a task result pull request requires an exact repository, number and reported commit"))
 		}
 		output.Repository = strings.ToLower(owner + "/" + repository)
 		if launch.Placement.Repository != "" && !strings.EqualFold(output.Repository, launch.Placement.Repository) {
-			return nil, errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task")
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "the result pull request belongs to a different repository from the task"))
 		}
 	}
 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.issue, write.run, launch.Number, afterReceipt)
 	if err == nil {
 		if !input.Facts.SameAs(receipt.Facts) {
-			return nil, errorf(apicode.RunReportConflict, "this submission already holds different report facts")
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportConflict, "this submission already holds different report facts"))
 		}
-		return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
+		answer := originalRunReportAnswer(receipt)
+		return answer, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &answer})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
 	if refused := blockBoundError(itemblocks.Check("summary", input.Summary)); refused != nil {
-		return nil, refused
+		return write.keepRefusal(launch.Number, refused)
 	}
 	var taskReport *taskReportWrite
 	var role string
@@ -552,14 +781,14 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if launch.Placement == nil {
 		run, err := write.currentRun(launch.Start)
 		if err != nil {
-			return nil, err
+			return write.keepRefusal(launch.Number, err)
 		}
 		latest, err := run.LatestLaunch(ctx, write.tx)
 		if err != nil {
 			return nil, err
 		}
 		if latest != launch || launch.Retired {
-			return nil, errReportStale
+			return write.keepRefusal(launch.Number, errReportStale)
 		}
 		role = run.Role
 		legacyRetro = run.Kind == contracts.StepKindRetro
@@ -573,36 +802,40 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if prior.ID != afterReceipt || prior.Launch != input.Launch || prior.Status != report.Returned {
-			return nil, errorf(apicode.RunReportConflict, "a correction must identify the latest returned receipt for this launch")
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportConflict, "a correction must identify the latest returned receipt for this launch"))
 		}
 	}
 	if launch.Placement == nil {
 		if refused := report.ValidateRating(legacyRetro, input.Facts); refused != nil {
-			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "%s", refused.Message))
 		}
 		if refused := report.Validate(role, !legacyRetro && !slices.Contains(legionclaim.Roles, role), input.Facts); refused != nil {
-			return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
+			return write.keepRefusal(launch.Number, errorf(apicode.RunReportInput, "%s", refused.Message))
 		}
 	} else {
 		taskReport, err = taskReportFor(write, launch, input.Facts)
 		if err != nil {
-			return nil, err
+			return write.keepRefusal(launch.Number, err)
 		}
 		role = taskReport.attempt.Definition.Role
 	}
 	historical := taskReport != nil && taskReport.historical
 	if !historical {
 		if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
-			return nil, errReportHeld
+			return write.keepRefusal(launch.Number, errReportHeld)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
 	}
 	if err := checkReportHandoffText(input.Body); err != nil {
-		return nil, err
+		return write.keepRefusal(launch.Number, err)
 	}
 	if historical {
-		return s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
+		receipt, err := s.historicalTaskReport(write, launch, input, taskReport, afterReceipt, author)
+		if errors.Is(err, errReportHeld) {
+			return write.keepRefusal(launch.Number, err)
+		}
+		return receipt, err
 	}
 	receipt = report.Receipt{Issue: write.issue, Run: write.run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
 	var eventBuffer [2]model.Event
@@ -637,7 +870,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			}
 		}
 	}
-	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID}); err != nil {
+	if err := bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
 	}
 	events = append(events, issueOwner(write.issue).event(report.Event, author, report.Wake{Run: write.run, Receipt: receipt.ID}))
@@ -663,6 +896,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	return receipt, nil
 }
 
+func originalRunReportAnswer(receipt report.Receipt) report.Receipt {
+	if receipt.Status != report.Historical {
+		receipt.Status, receipt.Reason = report.Accepted, ""
+	}
+	return receipt
+}
+
 func checkReportHandoffText(body string) error {
 	if body != "" {
 		for field, prose := range handoffTexts(body) {
@@ -675,14 +915,22 @@ func checkReportHandoffText(body string) error {
 }
 
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {
-	s.readRunReport(w, r, "", false)
+	s.readRunReport(w, r, runReportRecovery{})
 }
 
-func (s *server) replayRunReport(w http.ResponseWriter, r *http.Request, point runReportRecovery, _ []byte) {
-	s.readRunReport(w, r, point.Receipt, true)
+func (s *server) replayRunReport(w http.ResponseWriter, r *http.Request, point runReportRecovery, stored []byte) {
+	if point.Answer == nil && len(stored) != 0 {
+		var answer report.Receipt
+		if err := json.Unmarshal(stored, &answer); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read the original report answer: %w", err))
+			return
+		}
+		point.Answer = &answer
+	}
+	s.readRunReport(w, r, point)
 }
 
-func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID string, replay bool) {
+func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point runReportRecovery) {
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -726,8 +974,9 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 	if teamProject != "" {
 		project = teamProject
 	}
+	replay := point.Receipt != ""
 	if replay {
-		target.receipt = replayID
+		target.receipt = point.Receipt
 	}
 	var receipt report.Receipt
 	if target.receipt == "" {
@@ -753,6 +1002,13 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, replayID 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if replay {
+		if point.Answer == nil {
+			s.writeHandlerError(w, r, errors.New("the request key has no original report answer"))
+			return
+		}
+		receipt = *point.Answer
+	}
 	WriteJSON(w, http.StatusOK, receipt)
 }
 
@@ -767,6 +1023,9 @@ func checkReportReplayBinding(ctx context.Context, pool *store.Pool, input repor
 	}
 	if err != nil {
 		return err
+	}
+	if !launch.DurableReports {
+		return errReportWriteRoute
 	}
 	if input.Launch != receipt.Launch || binding != launch.BindingID {
 		return errReportStale

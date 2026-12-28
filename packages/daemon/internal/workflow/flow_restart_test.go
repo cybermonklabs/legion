@@ -33,7 +33,7 @@ func TestFlowVerificationResumeOpensNewRun(t *testing.T) {
 		t.Fatalf("parked verification's run: got ended=%v (%v), want ended=true", ended, err)
 	}
 	move("todo", 3)
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	var restarted int64
 	var beganBy string
 	if err := rig.pool.QueryRow(ctx, `select id, began_by from flow_runs where project='LEGION' and issue=$1 and ended_at is null`,

@@ -316,8 +316,8 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("todo", "retro", ""), now))
 	board := &boardDispatch{status: "in_progress", failures: 1}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -330,8 +330,8 @@ func TestOutboxWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.T
 			t.Fatalf("run: %v", err)
 		}
 	}
-	if board.status != "needs_review" || outboxRows(t, pool) != 0 {
-		t.Fatalf("board = %q with %d rows left, want needs_review and none", board.status, outboxRows(t, pool))
+	if board.status != "todo" || outboxRows(t, pool) != 0 {
+		t.Fatalf("board = %q with %d rows left, want todo and none", board.status, outboxRows(t, pool))
 	}
 }
 
@@ -340,10 +340,10 @@ func TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites(t *te
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("todo", "retro", ""), now))
 	board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{
-		"testing": {Status: 422, Code: "INVALID_STATUS", Message: "testing is not a status of this issue"},
+		"retro": {Status: 422, Code: "INVALID_STATUS", Message: "retro is not a status of this issue"},
 	}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -393,8 +393,8 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			now := time.Now().UTC()
-			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-			board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{"testing": tc.refusal}}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+			board := &refusingDispatch{status: "in_progress", refuse: map[string]*dispatch.Error{"retro": tc.refusal}}
 			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
 			if err := runner.RunOnce(context.Background()); err != nil {
@@ -405,14 +405,14 @@ func TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite(t *tes
 				t.Fatalf("outbox holds %d rows, want the write still pending", rows)
 			}
 
-			delete(board.refuse, "testing")
+			delete(board.refuse, "retro")
 			now = now.Add(time.Minute)
 			runner.now = func() time.Time { return now }
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run after the refusal stops: %v", err)
 			}
-			if board.status != "testing" || outboxRows(t, pool) != 0 {
-				t.Fatalf("board = %q with %d rows left, want testing and none", board.status, outboxRows(t, pool))
+			if board.status != "retro" || outboxRows(t, pool) != 0 {
+				t.Fatalf("board = %q with %d rows left, want retro and none", board.status, outboxRows(t, pool))
 			}
 		})
 	}

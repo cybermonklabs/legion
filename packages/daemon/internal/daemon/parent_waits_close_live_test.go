@@ -265,7 +265,9 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Implementing && root.Slot != nil &&
 			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
 	})
-	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
+	if r.board.wrote(r.child, "testing") || r.board.wrote(r.child, "needs_review") {
+		r.t.Fatalf("the daemon wrote a display stage for %s: %q", r.child, r.board.statusWritesOf(r.child))
+	}
 }
 
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {

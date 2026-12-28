@@ -1511,6 +1511,11 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		}
 		g.encode(w, http.StatusOK, rules)
+	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
+		g.encode(w, http.StatusOK, map[string]any{
+			"ref":    "refs/heads/main",
+			"object": map[string]string{"sha": g.base, "type": "commit"},
+		})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/compare/"):
 		g.compareAnswer(w, path)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):

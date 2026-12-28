@@ -82,6 +82,85 @@ func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *test
 	r.launchNothing("a new attempt after the todo's re-admission was taken")
 }
 
+func TestFirstTaskLaunchRespectsTheClaimStop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		resume bool
+	}{
+		{name: "person_todo_then_new_attempt", resume: true},
+		{name: "attempt_taken_before_stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReadmitTaskRig(t)
+			r.sup.deps.StopRow = outboxStopRow(r.st)
+			token, err := claim.AgentToken(r.w.projectID, r.root, claim.Agent(r.definition.Agent))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.st.AdmitTaskClaim(r.ctx, supervise.Claim{Token: token, Project: r.w.projectID, Issue: r.root,
+				Tree: r.root, Role: claim.RoleImplementer, State: supervise.StateQueued}); err != nil {
+				t.Fatalf("seed the queued worker: %v", err)
+			}
+			persisted := func() supervise.Claim {
+				t.Helper()
+				c, found, err := r.st.ReadClaim(r.ctx, token)
+				if err != nil || !found {
+					t.Fatalf("read worker %s: found=%t err=%v", token, found, err)
+				}
+				return c
+			}
+
+			if tc.resume {
+				applyReadmitTaskMove(t, r.queue, r.board, r.root, "backlog")
+			} else {
+				r.take()
+			}
+			if err := r.worker().Handle(r.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatalf("stop the claim: %v", err)
+			}
+			stopped := persisted()
+			if stopped.StoppedStartRow == 0 || stopped.State != supervise.StateQueued || stopped.Locator != nil {
+				t.Fatalf("stopped claim %s: mark=%d state=%s locator=%+v, want a mark and no process", token,
+					stopped.StoppedStartRow, stopped.State, stopped.Locator)
+			}
+
+			if tc.resume {
+				r.todoByPerson()
+				r.readmission()
+				r.take()
+			}
+			rows, err := r.st.TaskLaunches(r.ctx, r.root, readmitTaskKey)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("launch rows before the first launch = %+v, err=%v, want none", rows, err)
+			}
+			r.launch()
+			after := persisted()
+			rows, err = r.st.TaskLaunches(r.ctx, r.root, readmitTaskKey)
+			if err != nil {
+				t.Fatalf("read launch rows after reconciliation: %v", err)
+			}
+			starts := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume"))
+			if !tc.resume {
+				if after.StoppedStartRow != stopped.StoppedStartRow || after.LastStartRow != stopped.LastStartRow ||
+					after.State != supervise.StateQueued || after.Locator != nil || len(rows) != 0 || starts != 0 {
+					t.Fatalf("pre-stop attempt %s changed the claim: mark=%d -> %d, state=%s locator=%+v, launch rows=%+v, starts=%d",
+						r.attempt.ID, stopped.StoppedStartRow, after.StoppedStartRow, after.State, after.Locator, rows, starts)
+				}
+				return
+			}
+			if after.StoppedStartRow != 0 || after.State != supervise.StateLaunching || after.Locator == nil || starts != 1 {
+				t.Fatalf("claim after the person's todo: mark=%d state=%s locator=%+v starts=%d, want one start and the mark cleared",
+					after.StoppedStartRow, after.State, after.Locator, starts)
+			}
+			if len(rows) != 1 || rows[0].Attempt != r.attempt.ID || rows[0].Launch != 1 || rows[0].Claim != token ||
+				rows[0].ProcessGeneration != after.Generation || rows[0].EndedAt != nil {
+				t.Fatalf("launch rows = %+v, want the first launch of %s bound to %s generation %d", rows, r.attempt.ID, token, after.Generation)
+			}
+		})
+	}
+}
+
 const readmitTaskKey = "build"
 
 // readmitTaskRig runs a handed-over root's first task through the task workflow. A person's backlog and

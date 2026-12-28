@@ -287,7 +287,7 @@ func closeAskedThenClosed(t *testing.T, pool *pgxpool.Pool, apply func(id string
 
 func (r *waitRig) entryStands(issue string, number int, merge, head string) {
 	r.t.Helper()
-	r.stands(issue, phase.Verifying, "testing")
+	r.stands(issue, phase.Verifying, "in_progress")
 	if got := r.statusWrites(issue, "done"); got != 0 {
 		r.t.Fatalf("%s's done status writes = %d, want none: the merge closes nothing", issue, got)
 	}
@@ -400,7 +400,7 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
 }
@@ -456,11 +456,11 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 		t.Fatalf("the stored wait's issues beneath = %+v, want %s in progress", stored.Beneath, waitChild)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 
 	rig.ranOut(waitRoot, "close_read")
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V"})
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if got := rig.rows(waitRoot, "close_read"); got != 1 {
 		t.Fatalf("the root's close_read rows after its child left = %d, want one", got)
 	}
@@ -475,7 +475,7 @@ func TestTheCloseReadsTheChildrenFromDispatch(t *testing.T) {
 	rig.mergeRoot()
 	filed := []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}
 	rig.read(waitRoot, answerOf(waitRoot, filed, passing("c-after", waitRootMerge)))
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	var view closeView
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
@@ -502,7 +502,7 @@ func TestAFreshUnsequencedChildReopenHoldsTheParentsClose(t *testing.T) {
 			rig.seedChild(waitChild, phase.Done, "done")
 			rig.mergeRoot()
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: status}}, passing("c-after", waitRootMerge)))
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			stored := rig.stored(waitRoot)
 			if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != waitChild || rig.statusWrites(waitRoot, "done") != 0 {
 				t.Fatalf("after a fresh %s child read: wait %+v, done writes %d; want the close held on %s",
@@ -538,7 +538,7 @@ func TestAChildThatIsATreeOfItsOwnHoldsTheClose(t *testing.T) {
 				closedOnChecks(t, rig, waitRoot)
 				return
 			}
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			var view closeView
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 				var err error
@@ -621,7 +621,7 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 		if got := rig.rows(waitRoot, "close_read"); got != 1 {
 			t.Fatalf("the root's close_read rows after its child's close = %d, want one", got)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -638,7 +638,7 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 		if got := rig.rows(waitRoot, "close_read"); got != 1 {
 			t.Fatalf("the root's close_read rows = %d, want one", got)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "icebox"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -652,7 +652,7 @@ func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 0 {
 		t.Fatalf("child-closed notices at the merge = %+v, want none: the member waits", got)
 	}
@@ -677,7 +677,7 @@ func TestAChildThatClosesOnItsChecksIsSuspendedOnce(t *testing.T) {
 			rig.seedRoot(phase.Implementing, "in_progress")
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			rig.mergeChild()
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress")
 			if got := issueSuspensions(t, rig.pool, waitChild); len(got) != 0 {
 				t.Fatalf("suspensions at the merge = %+v, want none", got)
 			}
@@ -711,7 +711,7 @@ func TestTheFirstBootMovesAMergedIssueInMergingIntoVerifying(t *testing.T) {
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
 
 	rig.fact(intake.DaemonBooted{Boot: 1})
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	root := rig.issue(waitRoot)
 	if root.Merge.Number != waitRootNumber || root.Merge.SHA != waitRootMerge || root.Merge.Head != headOne {
 		t.Fatalf("the merge snapshot after the boot = %+v, want #42 at %s", root.Merge, waitRootMerge)
@@ -846,7 +846,7 @@ func TestNoRoleStatementClosesTheIssue(t *testing.T) {
 		intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: rig.check(waitRoot).OpenedAt, Verdict: "pass", Summary: "all good in production"},
 	} {
 		rig.fact(fact)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	}
 	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
 		t.Fatalf("done status writes = %d, want none: no role's word closes the issue", got)
@@ -893,7 +893,7 @@ func TestAReadThatNamesAnEarlierMergeDecidesNothing(t *testing.T) {
 	rig.laterMerge()
 	rig.ranOut(waitRoot, "close_read")
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if stored := rig.stored(waitRoot); stored.Unread == nil || !strings.Contains(stored.Unread.Cause, waitLaterMerge) {
 		t.Fatalf("the stored wait = %+v, want it unread for a read that names no basis of %s", stored, waitLaterMerge)
 	}
@@ -933,7 +933,7 @@ func TestACheckDispatchCouldNotPlaceIsReadAgainOnTheBackoff(t *testing.T) {
 				got.closed = true
 				return got
 			}
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			if checks := rig.stored(waitRoot).Checks; len(checks) != 1 || checks[0].ID != block.BlockID || checks[0].When != block.When ||
 				checks[0].Answer != block.PassStands.Answer || checks[0].Reason != block.PassStands.Reason {
 				t.Fatalf("the stored wait's checks = %+v, want %s (%s) %s for %q",
@@ -1047,7 +1047,7 @@ func TestAPassOfAnEarlierMergeDoesNotReplaceTheNewestCheck(t *testing.T) {
 	rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 	rig.laterMerge()
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if stored := rig.stored(waitRoot); stored.Production == nil || stored.Production.State != record.ProductionOpening ||
 		stored.Production.MergeSHA != waitLaterMerge || len(stored.ProductionChecks) != 0 {
 		t.Fatalf("stored production wait = %+v, want a check of the newest merge to open, without relisting the earlier pass", stored)
@@ -1061,7 +1061,7 @@ func TestAClaimFailureInVerifyingHoldsNothing(t *testing.T) {
 	rig.mergeRoot()
 	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleImplementer} {
 		rig.fact(intake.ClaimFailed{Issue: waitRoot, Role: role, Reason: "the launch failed"})
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	}
 	if got := noticesOfKind(t, rig.pool, waitRoot, "held"); len(got) != 0 {
 		t.Fatalf("held notices = %+v, want none", got)

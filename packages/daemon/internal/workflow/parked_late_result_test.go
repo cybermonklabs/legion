@@ -41,7 +41,7 @@ func TestALateResultThatCameWhileParkedOpensItsLookOnceTheIssueResumes(t *testin
 			looks := len(rig.lookStarts(waitChild))
 
 			rig.controllerMoves("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress")
 			if check := rig.check(waitChild); !check.Open() || !check.LookOpen || check.Looks != 3 || !check.Last || check.RelookSeq != 50 || check.LastWakeKind != wakeResult {
 				t.Fatalf("the check of %s at its resume = %+v, want its last look 3 open, woken by the result at seq 50", waitChild, check)
 			}
@@ -69,7 +69,7 @@ func TestALateResultWhileParkedBeforeTheChecksBoundOpensItsLookAtTheResume(t *te
 	}
 	looks := len(rig.lookStarts(waitChild))
 	rig.controllerMoves("todo", 3)
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != wakeResult {
 		t.Fatalf("the check of %s at its resume before its bound = %+v, want its last look %d open, woken by the result", waitChild, got, check.Looks+1)
 	}
@@ -128,7 +128,7 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 				lateResult(rig)
 			}
 			rig.controllerMoves("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress")
 			wake, says := check.LastWakeKind, "woken by the bound: "
 			if tc.resultAfter {
 				wake, says = wakeResult, "woken by a result of check c-after"

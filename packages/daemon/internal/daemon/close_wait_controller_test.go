@@ -108,9 +108,15 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		return len(posted)
 	}
 	var wake time.Time
+	shownBeforeMerge := make(map[string]string)
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
 		r.walkToMerging(pull, head)
+		shown, err := r.dispatchStatus(issue)
+		if err != nil {
+			t.Fatalf("read Dispatch status of %s before merge: %v", issue, err)
+		}
+		shownBeforeMerge[issue] = shown
 		mergedAt, status, body := r.mergeAndComplete(pull, commit)
 		if issue == m {
 			launchMark = len(r.rt.Calls())
@@ -126,10 +132,9 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Fatalf("the daemon stored no GitHub merge time for %s", issue)
 		}
 		r.awaitCloseRead(issue, "the merge", mergedAt, noResultAtMerge(doneByChecksCheck, commit))
-		testwait.Eventually(t, "Dispatch to mark the merged issue testing", func() bool {
-			status, err := r.dispatchStatus(issue)
-			return err == nil && status == "testing"
-		})
+		if status, err := r.dispatchStatus(issue); err != nil || status != shownBeforeMerge[issue] {
+			t.Fatalf("Dispatch status of %s after merge = %q, %v; want %q", issue, status, err, shownBeforeMerge[issue])
+		}
 		return row.Merge.MergedAt
 	}
 	mAt := merge(m, doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit)
@@ -308,10 +313,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, status := range statuses {
-			if status != "testing" {
-				t.Errorf("%s: the daemon queued the Dispatch status %q for %s while it waited, want testing", when, status, m)
-			}
+		if len(statuses) != 0 {
+			t.Errorf("%s: the daemon queued Dispatch statuses %q for %s while it waited", when, statuses, m)
 		}
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
@@ -367,8 +370,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Errorf("day %d: the controller's ordinary tick did not list %s under close_waits: %+v", day, m, held)
 		}
 		r.awaitCloseRead(m, fmt.Sprintf("the day %d tick", day), at, noResultAtMerge(doneByChecksCheck, doneByChecksMergeCommit))
-		if status, err := r.dispatchStatus(m); err != nil || status != "testing" {
-			t.Errorf("day %d: Dispatch status of %s = %q, %v; want testing", day, m, status, err)
+		if status, err := r.dispatchStatus(m); err != nil || status != shownBeforeMerge[m] {
+			t.Errorf("day %d: Dispatch status of %s = %q, %v; want %q", day, m, status, err, shownBeforeMerge[m])
 		}
 		state := r.d.state()
 		if !slices.ContainsFunc(state.Admission.Held, func(held record.HeldIssue) bool {

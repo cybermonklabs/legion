@@ -51,7 +51,7 @@ func TestAWithdrawalsVersionIsDueAtOnce(t *testing.T) {
 
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if withdrawn := rig.stored(waitRoot).Withdrawn; len(withdrawn) != 1 || withdrawn[0].ID != defect {
 		t.Fatalf("the stored wait's withdrawals after the withdrawal = %+v, want defect %d's alone", withdrawn, defect)
 	}
@@ -81,7 +81,7 @@ func TestACloseMakesTheWaitingRowDueAndQueuesNoSecond(t *testing.T) {
 
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
 
-	rig.stands(waitRoot, phase.Done, "testing")
+	rig.stands(waitRoot, phase.Done, "in_progress")
 	after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish))
 	if len(after) != 1 {
 		t.Fatalf("the close_wait_publish rows after the close = %+v, want the one that waited: a second row leaves the older one's backoff holding the done write", after)

@@ -1262,6 +1262,12 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			"row", row.ID, "issue", row.Issue)
 		return nil
 	}
+	if record.ArchitectDisplayStatus(payload.Status) {
+		if payload.Reason != "" {
+			return r.message(ctx, row, record.MessagePost{Body: payload.Reason})
+		}
+		return nil
+	}
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}

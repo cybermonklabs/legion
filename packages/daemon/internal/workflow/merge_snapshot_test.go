@@ -160,7 +160,7 @@ func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	row.Base, row.MergedAt = "", time.Time{}
 	rig.seedRetroOnRow(mergedRowOf(waitRoot, row), record.Merge{})
 	rig.retroCompletes()
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	rig.snapshotIs(waitRoot, row, "after the entry on a row with no base")
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
@@ -205,7 +205,7 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 		confirmed.HeadConfirmed = true
 		rig.seedRetroOnRow(mergedRowOf(waitRoot, confirmed), noHead)
 		rig.retroCompletes()
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.snapshotIs(waitRoot, confirmed, "after the entry")
 		rig.read(waitRoot, atHead)
 		readsAtHead(t, rig)
@@ -216,7 +216,7 @@ func TestTheCloseReadsABeforeMergeCheckAtTheFilledHead(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRetroOnRow(mergedRowOf(waitRoot, noHead), noHead)
 		rig.retroCompletes()
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.snapshotIs(waitRoot, noHead, "after the entry on a row with no head")
 		rig.read(waitRoot, atHead)
 		if stored := rig.stored(waitRoot); stored.Unread == nil || len(stored.Checks) != 0 {

@@ -75,7 +75,7 @@ func TestTheControllerCanParkAndResumeAVerifyingChild(t *testing.T) {
 				t.Fatalf("parked verification = %+v, want its original entry and c-child", parked)
 			}
 			write("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress")
 			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
 				t.Fatalf("the resumed child has generation %d and change %d, want its original verifying generation", got.Generation, got.NextChange)
 			}

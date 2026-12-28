@@ -19,7 +19,7 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 	rig.fact(intake.DaemonBooted{Boot: 2})
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if got := rig.rows(waitRoot, "close_read"); got != 1 {
 		t.Fatalf("close_read rows after the boot = %d, want the one the merge queued", got)
 	}
@@ -40,7 +40,7 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 		t.Fatalf("the parked root does not linger")
 	}
 	rig.mergeChild()
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	if got := noticesOfKind(t, rig.pool, waitChild, "child-closed"); len(got) != 0 {
 		t.Fatalf("child-closed notices = %+v, want none: the member waits for its checks", got)
 	}
@@ -168,5 +168,5 @@ func TestTheCurrentPullRequestsMergeReplacesAnEarlierSnapshotWithNoMergedAt(t *t
 		t.Fatalf("the root's merge snapshot after its pull request merged = %+v, want #%d at %s: the current pull request's merge is the newest",
 			merge, waitRootNumber, waitRootMerge)
 	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 }

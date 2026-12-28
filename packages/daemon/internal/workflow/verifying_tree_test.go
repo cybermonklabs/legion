@@ -56,7 +56,7 @@ func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 
 	rig.mergeRoot()
 
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if record.Accepted(rig.issue(waitRoot)) {
 		t.Fatalf("%s in verifying reads as accepted, want not: its head merged already", waitRoot)
 	}
@@ -103,7 +103,7 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 			t.Fatalf("the stored wait's issues beneath %s = %v, want %s: a child in verifying holds the close", waitRoot, got, waitChild)
 		}
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	})
 }
 
@@ -116,7 +116,7 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 
 	rig.read(waitRoot, answerOf(waitRoot, filed, passing("c-after", waitRootMerge)))
 
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	stored := rig.stored(waitRoot)
 	if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
 		t.Fatalf("the stored wait's open children = %+v, want the filed child in backlog", stored.OpenChildren)

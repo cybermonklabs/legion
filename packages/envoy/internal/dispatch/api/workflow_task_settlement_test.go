@@ -42,7 +42,7 @@ func newTaskSettlementFixture(t *testing.T, tasks ...map[string]any) taskSettlem
 func (f taskSettlementFixture) confirmAt(t *testing.T, attempt string, worker tourCaller, head string) string {
 	t.Helper()
 	binding := uuid.NewString()
-	wantStatus(t, "confirm the task's exact pull request and revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+	wantStatus(t, "confirm the task's exact pull request and revision", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 		"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 		"repository": settlementRepo, "pull_request": settlementPull, "revision": head, "readiness_revision": f.launchRevision(t, attempt),
 	}), http.StatusOK)

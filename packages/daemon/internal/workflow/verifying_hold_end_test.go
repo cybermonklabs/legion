@@ -35,7 +35,7 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
 			mergedRoot(t, rig)
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
 			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
@@ -49,7 +49,7 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 
 			tc.end(t, rig)
 			ended := rig.now
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			if held := rig.stored(waitRoot).PullRequests; len(held) != 0 {
 				t.Fatalf("after the end of the hold the stored wait of %s holds the pull requests %+v, want none", waitRoot, held)
 			}
@@ -99,7 +99,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 			rig.seedRoot(phase.Merging, "retro")
 			owedMerger(t, rig)
 			rig.mergeRoot()
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			rig.fact(linksOf(waitRoot, 2, "testing", deployLink))
 			rig.fact(linkRead(waitRoot, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy"))
 			var defect int64
@@ -111,7 +111,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 				check = noResult("c-after", waitRootMerge)
 			}
 			rig.read(waitRoot, answerOf(waitRoot, nil, check))
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			pending := record.WaitWithdrawal{ID: 7, Text: "A saved page is blank.", Reason: "The merge fixed it.", At: rig.now}
 			rig.withdrew(waitRoot, pending)
 			before := rig.stored(waitRoot)
@@ -133,7 +133,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 			}
 
 			rig.fact(deployClosed)
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			undecided(t, rig.pool, waitRoot, "the final linked close")
 			readBranches(t, rig.pool, rig.apply, waitRoot)
 			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
@@ -147,7 +147,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 				t.Fatalf("after the branch read the unmerged notices = %+v, want %d", notices, wantNotices)
 			}
 			if tc.boot {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "in_progress")
 				if writes := rig.statusWrites(waitRoot, "done"); writes != 0 {
 					t.Fatalf("while boot is pending the done writes = %d, want none", writes)
 				}
@@ -184,7 +184,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 						if !reflect.DeepEqual(after, stored) {
 							t.Fatalf("the boot-only withdrawal changed the stored terms: got %+v, want %+v", after, stored)
 						}
-						rig.stands(waitRoot, phase.Verifying, "testing")
+						rig.stands(waitRoot, phase.Verifying, "in_progress")
 						if after := issueOutboxOf(t, rig.pool, waitRoot, string(record.OutboxKindCloseWaitPublish)); !reflect.DeepEqual(after, publications) {
 							t.Fatalf("the boot-only withdrawal changed the queued publications: got %+v, want %+v", after, publications)
 						}
@@ -192,7 +192,7 @@ func TestAFinalLinkedCloseWaitsForBootWithoutPublishingAnEmptyWait(t *testing.T)
 				}
 				rig.apply("close-wait-boot", intake.DaemonBooted{Boot: 1})
 				if tc.pendingCheck {
-					rig.stands(waitRoot, phase.Verifying, "testing")
+					rig.stands(waitRoot, phase.Verifying, "in_progress")
 					rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 				}
 			}

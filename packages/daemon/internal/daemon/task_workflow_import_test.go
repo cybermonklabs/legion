@@ -296,6 +296,7 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var imports, reports [][]byte
+	var reportKey string
 	var planID string
 	var readbacks int
 	var problem error
@@ -341,10 +342,17 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: project, Attempts: []dispatch.WorkflowAttempt{{
 				ID: attempt, Task: "implementation", TeamRun: committedTeam, PlanID: planID,
 				Launches: []dispatch.WorkflowLaunch{{
-					Number: 3, Session: session, Placement: &originalPlacement,
+					Number: 3, Session: session, Placement: &originalPlacement, ReportWriteRoute: report.DurableWriteRoute,
 				}},
 			}}})
-		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/report":
+		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/reports":
+			key := req.Header.Get(dispatch.IdempotencyKeyHeader)
+			if key == "" || reportKey != "" && key != reportKey {
+				problem = fmt.Errorf("unexpected report key %q after %q", key, reportKey)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reportKey = key
 			var submitted report.Submission
 			if err := json.Unmarshal(body, &submitted); err != nil || readbacks != 1 || submitted.Launch != 3 || submitted.Session != session || !submitted.Facts.SameAs(facts) {
 				problem = fmt.Errorf("unexpected report body %s, decode error %v", body, err)
@@ -724,7 +732,12 @@ func continueEarlierTester(t *testing.T, verdict string) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"import_id": imported, "plan_id": plan, "run": id})
-		case "/api/v2/issues/" + issue + "/runs/" + id + "/report":
+		case "/api/v2/issues/" + issue + "/runs/" + id + "/reports":
+			if r.Method != http.MethodPut || r.Header.Get(dispatch.IdempotencyKeyHeader) == "" {
+				t.Errorf("expected a keyed report submission, got %s", r.Method)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			var got report.Submission
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || len(bodies) != 2 || !got.Facts.SameAs(facts) || got.Session != session || got.Launch != 3 {
 				t.Errorf("wrong original tester report: %+v, %v", got, err)

@@ -1544,45 +1544,6 @@ What each part is for:
   pod, and a controller pod with no role running is replaced at the first launch into it. So add a
   file for the controller when it is not mid-turn; no issue role loses a turn to it. The
   repository's `docs/kubernetes/operator-configuration.md` ("Operator configuration") shows the overlay and its mount.
-- **A worker's own stall watch** is its plugin's, not the daemon's. The plugin runs three
-  recovery steps on a tool call that is overdue, and its whole ladder is the longest one of its
-  calls can legitimately run — the larger of the bound for a call no deadline judges and the hour
-  the host clamps a deadline a call declares for itself to — plus the grace over it and the two
-  gaps between the three steps.
-
-  Which calls that watch judges is the call's own business. One is overdue when it has been open
-  past the deadline its arguments declared, or its tool's default where they declared none, plus
-  the grace; a call no deadline judges — `eval`, whose deadline the host may pause, a call that
-  declares 0, and a tool that takes no deadline, a subagent among them — is judged by the bound
-  instead. An ordinary foreground shell call is judged by neither: Oh My Pi, as every Legion role
-  runs it, hands such a call to its background job manager at 60 seconds (measured four times, at
-  60.0 s), which closes the call's own record, and what runs on after it belongs to the session
-  rather than to the call. The shell call this watch does reach is a `pty: true` one, which stays
-  in the foreground and writes nothing at all after its start (measured twice, at 170 s and
-  100 s); that is the shape the watch was built for.
-
-  The ladder's three numbers are no key of this file: the daemon reads them from its own
-  environment and passes each one it holds to every session it starts, the controller's included,
-  as one value for every role. `LEGION_STALL_CALL_BOUND_MS` is the bound for a call no deadline
-  judges, whose default is the role's — 14400000 (4 hours) for an implementer and a reviewer,
-  which wait inside one call on a subagent of their own, and 3600000 (1 hour) for every other role
-  and for the controller — and `0` there switches that worker's call watch off altogether: no
-  call of it is judged overdue and none of its recovery steps runs.
-  `LEGION_STALL_CALL_GRACE_MS` is the grace over a deadline a call declared for itself, 300000
-  (5 minutes). `LEGION_STALL_STEP_MS` is the gap between the ladder's steps, 120000 (2 minutes).
-  The worker checks its open calls every quarter of that gap, but never more often than once a
-  second and never less often than every 5 seconds, so the default gap gives a check every 5 seconds.
-  Three more variables of the same family set the worker's phase reminder rather than its call
-  watch: `LEGION_STALL_REMINDER_MS` (300000, how long after a settle that earned a reminder the
-  reminder is delivered), `LEGION_STALL_RESUME_MS` (120000, after a resume, when the daemon
-  answers that the claim owes work) and
-  `LEGION_STALL_ARCHITECT_AFTER` (3: how many delivered reminders in a row change nothing before
-  the architect is told, and never fewer than 2). A reminder goes out only while the daemon's
-  record holds work open for the worker's role and no wait the worker declared stands, and none
-  goes out when the daemon's answer cannot be read: no variable changes that. Each of the five
-  millisecond values is a whole number of 0 or
-  more; a value that is not is ignored, the default stands, and the worker's log carries one
-  `warn` line naming the variable.
 
   The runtime stages a settings file for each Oh My Pi issue role launch and lists it last, after the operator, role, and experiment overlays.
   It sets `bash.autoBackground.enabled` and `eval.autoBackground.enabled` to `true`, overriding earlier values.
@@ -1597,8 +1558,17 @@ What each part is for:
   The default is 3600000 milliseconds (1 hour) and `0` disables the deadline.
   When the deadline cancels a call, the controller continues in the same session.
 
+  `LEGION_STALL_REMINDER_MS` (300000 milliseconds) sets the delay after a settle earns a reminder.
+  `LEGION_STALL_RESUME_MS` (120000 milliseconds) sets the delay after a resume before the plugin asks the daemon whether the claim owes work.
+  `LEGION_STALL_ARCHITECT_AFTER` (default 3, minimum 2) sets how many delivered reminders in a row must change nothing before the architect is told.
+  A reminder goes out only while the daemon's record holds work open for the role and no declared wait stands.
+  If the daemon's answer cannot be read, the reminder does not go out.
+  Millisecond values must be whole, nonnegative numbers.
+  An invalid value leaves the default in place and logs a warning naming the setting.
+
   Slow peer messages run as background jobs.
   The job manager delivers them in order and tells the sender if a delivery fails.
+
 - **`worker_stall_backstop_hours`** is accepted and ignored: the daemon logs one line naming it.
 - **`controller_turn_bound_minutes`** is accepted and ignored: the daemon logs one line naming it.
 - **`worker_silence_minutes`** is accepted and ignored: the daemon logs one line naming it.

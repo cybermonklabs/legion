@@ -311,17 +311,17 @@ func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueued(t *testing
 				if err != nil {
 					return err
 				}
-				child.Status = "testing"
+				child.Status = "in_progress"
 				if _, err := seedIssueAt(ctx, tx, r.records, *child, phase.Testing); err != nil {
 					return err
 				}
-				queued, err := record.NewOutboxRow(ownerMoveChild, record.OrdinaryStatusWrite("testing", "in_progress", ""), time.Now())
+				queued, err := record.NewOutboxRow(ownerMoveChild, record.OrdinaryStatusWrite("retro", "in_progress", ""), time.Now())
 				if err != nil {
 					return err
 				}
 				return r.records.Enqueue(ctx, tx, queued)
 			}); err != nil {
-				r.t.Fatalf("queue the child's move to testing: %v", err)
+				r.t.Fatalf("queue the child's status row: %v", err)
 			}
 			move := r.write(ownerMoveArchitect, record.DoneStatus)
 			r.run()

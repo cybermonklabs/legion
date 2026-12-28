@@ -20,7 +20,7 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 	source := rig.take(t, "join", team)
 	joining := rig.worker(t, "session-joiner")
 	binding := uuid.NewString()
-	wantStatus(t, "confirm the joiner's pull request", rig.call(t, http.MethodPut, "/runs/"+source+"/launches/1", rig.daemon, map[string]any{
+	wantStatus(t, "confirm the joiner's pull request", rig.call(t, http.MethodPut, "/runs/"+source+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 		"team_run": team, "session": joining.Token, "agent_key": "join-author", "binding_id": binding,
 		"repository": repo, "pull_request": number, "revision": taskWorkflowHead,
 		"readiness_revision": rig.launchRevision(t, source),

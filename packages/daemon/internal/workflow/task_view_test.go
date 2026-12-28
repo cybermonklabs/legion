@@ -343,8 +343,8 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil || issue.Status != "needs_review" {
-		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want reviewing with needs_review", root.Key, issue.Phase, issue.Hold, issue.Status)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil || issue.Status != "in_progress" {
+		t.Fatalf("%s after a's implementation passed stands in %s (hold %+v) with status %q, want reviewing with in_progress", root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
 	if writes := statusWrites(t, pool, root.Key); len(writes) != 0 {
 		t.Fatalf("the status writes of %s = %+v, want none: the daemon writes no display stage", root.Key, writes)

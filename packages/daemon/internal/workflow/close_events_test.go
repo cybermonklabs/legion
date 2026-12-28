@@ -35,14 +35,14 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		}
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "todo"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "in_progress", Title: waitChild, Parent: waitRoot, Rank: "V"})
 		if got := rig.issue(waitChild).Phase; got != phase.Implementing {
 			t.Fatalf("the child stands at %s after the echo, want implementing: the fixture's own premise", got)
 		}
 		readsQueued(t, rig, 1)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	})
 
 	t.Run("an unrecorded filed child, at the controller's tick", func(t *testing.T) {
@@ -50,7 +50,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.ControllerTick{})
 		readsQueued(t, rig, 1)
@@ -75,7 +75,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 			rig.ranOut(waitRoot, "close_read")
 			rig.fact(event)
 			readsQueued(t, rig, 1)
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 		}
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.DispatchResultChanged{Key: waitRoot, Seq: seq + 1})
@@ -104,7 +104,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.mergeRoot()
 		rig.ranOut(waitRoot, "close_read")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", "")))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		if rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(rows) != 1 || !rows[0].nextAt.After(rig.now) {
 			t.Fatalf("close_read rows after a stale read = %+v, want one due later", rows)
 		}
@@ -133,11 +133,11 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.ranOut(waitRoot, "close_read")
 		rig.report(waitRoot, 1, "pass", "the check passed in production", nil)
 		readsQueued(t, rig, 1)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
@@ -149,7 +149,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.mergeRoot()
 		defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
 		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.noChange(waitRoot, waitGeneration)
 		rig.withdraw(waitRoot, defect, "same as the merged fix")
 		closedOnChecks(t, rig, waitRoot)

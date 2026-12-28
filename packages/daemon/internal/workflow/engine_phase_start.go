@@ -265,7 +265,7 @@ func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 	}
 	e.logOnCommit(ctx, "workflow: a todo starts no task whose step no role may start; the task stays stopped",
 		"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "step", lost.Position, "reason", why)
-	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(kept, fact.Status, told.Reason)); err != nil {
+	if err := e.enqueue(ctx, tx, s.issue.Key, record.OrdinaryStatusWrite(repairStatus(kept), fact.Status, told.Reason)); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, s.issue.Key, told)

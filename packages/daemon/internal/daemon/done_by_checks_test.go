@@ -409,8 +409,8 @@ func firstToItsMerge(r *doneByChecksRig, first string) firstLook {
 	r.awaitCloseRead(first, "the first merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
 	r.awaitIssue(first, "the entry into verifying", func(issue api.Issue) error {
 		switch {
-		case issue.Phase != phase.Verifying || issue.Status != "testing":
-			return fmt.Errorf("it stands in %s with status %s, want verifying with status testing", issue.Phase, issue.Status)
+		case issue.Phase != phase.Verifying || issue.Status != "in_progress":
+			return fmt.Errorf("it stands in %s with status %s, want verifying with status in_progress", issue.Phase, issue.Status)
 		case issue.Slot != nil:
 			return fmt.Errorf("it holds a slot %+v, want none in verifying", *issue.Slot)
 		}
@@ -545,15 +545,15 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect of "+third+", which wrote the done, told why "+fifth+" stays open",
 		func() bool { return toldOn(third) > before })
 	var status string
-	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch's status of "+fifth+" set back to testing", func() bool {
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, "Dispatch to retain the architect's done on "+fifth, func() bool {
 		var err error
 		status, err = r.dispatchStatus(fifth)
-		return err == nil && status == "testing"
+		return err == nil && status == record.DoneStatus
 	})
 	if got := toldOn(fifth); got != 0 {
 		t.Errorf("%s's own architect got %d close-waits notices, want none", fifth, got)
 	}
-	t.Logf("%s's done on %s set back: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
+	t.Logf("%s's done on %s: Dispatch shows it %s, %s holds %d close-waits notices naming it, and %s's own architect %d",
 		architect.token, fifth, status, architect.token, toldOn(third), fifth, toldOn(fifth))
 	return fifth
 }
@@ -1131,8 +1131,8 @@ func inPhase(want phase.Phase) func(api.Issue) error {
 }
 
 func inVerifying(issue api.Issue) error {
-	if issue.Phase != phase.Verifying || issue.Status != "testing" || issue.CloseWait == nil {
-		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status testing", issue.Phase, issue.Status, issue.CloseWait)
+	if issue.Phase != phase.Verifying || issue.Status != "in_progress" || issue.CloseWait == nil {
+		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status in_progress", issue.Phase, issue.Status, issue.CloseWait)
 	}
 	return nil
 }

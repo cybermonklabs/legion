@@ -401,6 +401,11 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				t.Fatalf("setup: after the stop of %s, %s stands in %s with own state %q at generation %d; want held, verifying, at %d",
 					stopped, waitRoot, held.Phase, held.OwnState, held.Generation, gen)
 			}
+			if stopped == "x" {
+				if _, err := rig.pool.Exec(t.Context(), "update issues set status = 'testing' where key = $1", waitRoot); err != nil {
+					t.Fatalf("seed a retained testing status: %v", err)
+				}
+			}
 			before, writes := startsOfRootTask(t, rig, stopped), len(statusWrites(t, rig.pool, waitRoot))
 			if result := rig.fact(rootTodo(held)); result.Refusal != nil {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
@@ -426,7 +431,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 			}
 			why := fmt.Sprintf("task %s of %s stays stopped: %s verifies, and no task of it starts at the generation whose work ended",
 				stopped, waitRoot, waitRoot)
-			want := record.OrdinaryStatusWrite(held.Status, "todo", why)
+			want := record.OrdinaryStatusWrite("in_progress", "todo", why)
 			if len(queued) != 1 || queued[0] != want {
 				t.Errorf("the todo queued the status writes %+v, want the one %+v", queued, want)
 			}

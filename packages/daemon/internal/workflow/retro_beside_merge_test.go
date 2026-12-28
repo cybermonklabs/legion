@@ -240,8 +240,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 			merge := lastOutboxID(t, r.pool)
 			r.apply("merged-43", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-			if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-				t.Fatalf("the child after its merge stands in %s, %s; want verifying, testing, at the merge, its retro still open", issue.Phase, issue.Status)
+			if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "in_progress" {
+				t.Fatalf("the child after its merge stands in %s, %s; want verifying, in_progress, at the merge, its retro still open", issue.Phase, issue.Status)
 			}
 			if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() {
 				t.Fatalf("the run_retros row after the merge = %+v, want the retro still open", row)
@@ -278,8 +278,8 @@ func TestRetroBesideTheMerge(t *testing.T) {
 			}
 			if tc.closes {
 				issueStandsIn(t, r.pool, "LEGION-209", phase.Done)
-			} else if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "testing" {
-				t.Fatalf("the child after the report stands in %s, %s; want it in verifying, testing, as its merge left it", issue.Phase, issue.Status)
+			} else if issue := issueRecord(t, r.pool, "LEGION-209"); issue.Phase != phase.Verifying || issue.Status != "in_progress" {
+				t.Fatalf("the child after the report stands in %s, %s; want it in verifying, in_progress, as its merge left it", issue.Phase, issue.Status)
 			}
 			if got := rowsSince(t, r.pool, "LEGION-209", string(record.OutboxKindDispatchStatus), report); len(got) != 0 {
 				t.Fatalf("the report queued %d status writes, want none: it moves nothing", len(got))

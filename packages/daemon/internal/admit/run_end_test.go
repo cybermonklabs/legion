@@ -93,7 +93,7 @@ func appliedFactKinds(t *testing.T) []string {
 			ReparentRead RestartPhase RetroReport SessionLost
 			SessionStoreFault SignOff StopReached TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue GoalCheckDue WaitNews`,
 		"admit.go": `
-			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue Handover
+			ControllerTick DispatchConsumerPosition DispatchIssue Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
@@ -459,7 +459,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckWakeRescheduled{}, intake.CheckBound{}, intake.RetroReport{},
 		intake.ListenerWake{},
 		intake.OlderPluginTask{},
-		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.DispatchConsumerPosition{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},

@@ -206,6 +206,7 @@ func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, par
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
+	r.board.place(r.child, "testing", r.key, false)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: 2})
 	returned := r.imp.takeTask("")
 	before := r.parentWork()
@@ -223,7 +224,7 @@ func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, par
 func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) {
 	r.t.Helper()
 	child, _ := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Verifying || child.Status != "testing" || child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 {
+	if child == nil || child.Phase != phase.Verifying || child.Status != "in_progress" || child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 {
 		r.t.Fatalf("the listing must be prepared from verifying/testing with retro at 1: %+v", child)
 	}
 	r.dispatchCaughtUp()

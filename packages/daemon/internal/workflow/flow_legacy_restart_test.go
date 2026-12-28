@@ -38,7 +38,7 @@ func TestFlowLegacyVerificationResumeOpensNewRun(t *testing.T) {
 	rig.stands(waitChild, phase.Verifying, "backlog")
 	wantUnseeded(false)
 	move("todo", 3)
-	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.stands(waitChild, phase.Verifying, "in_progress")
 	var id int64
 	var by string
 	if err := rig.pool.QueryRow(ctx, `select id, began_by from flow_runs where project='LEGION' and issue=$1 and ended_at is null`,

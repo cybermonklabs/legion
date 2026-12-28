@@ -49,7 +49,7 @@ func TestANextChangeKeepsTheNewestMergeOfTheSetAsItsSnapshot(t *testing.T) {
 						waitRoot, when, got.Repo, got.Number, got.SHA, want.Repo, want.Number, want.SHA)
 				}
 			}
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			snapshotIs("in verifying", tc.want)
 
 			rig.read(waitRoot, answerOf(waitRoot, nil, inRepository(failing("c-after", tc.want.SHA), tc.want.Repo)))
@@ -133,7 +133,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 			Summary: "retro done", Commit: headTwo}); result.Refusal != nil {
 			t.Fatalf("the change's retro completion = %+v, want it taken", result.Refusal)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		if ended := rig.stored(waitRoot).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 42 {
 			t.Fatalf("the stored wait's end = %+v, want change %d merged as #42", ended, changeGeneration)
 		}
@@ -166,7 +166,7 @@ func TestANextChangeFollowsTheMergeByRepositoryAndNumber(t *testing.T) {
 
 		rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChange != 0 {
 			t.Fatalf("%s after the read stands at generation %d with change %d open, want %d with none", waitRoot, got.Generation, got.NextChange, changeGeneration)
 		}

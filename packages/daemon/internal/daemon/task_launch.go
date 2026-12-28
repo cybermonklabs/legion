@@ -233,10 +233,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		if !found && queued.ID == "" && c.StopHolds() {
-			// The first launch of a new task attempt is a start written after the stop, so it lifts the stop
-			// (spec R36). The daemon holds no position for when Dispatch made the attempt (task_take_requests
-			// keeps its readiness revision and id only), so an attempt made before the stop lifts it too.
-			if err := m.LiftStop(ctx); err != nil {
+			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if err := m.LiftStopBefore(ctx, position); errors.Is(err, supervise.ErrStopHolds) {
+				return nil
+			} else if err != nil {
 				return err
 			}
 			c = m.View().Claim
@@ -671,6 +674,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 		err = m.StartTaskProcessWithRecoveryNotice(starting, startBinding, recoverNotice, confirm, prepare)
+	}
+	if errors.Is(err, supervise.ErrStopHolds) {
+		return nil
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
 		if productionInPod && !outsideTask && w.taskIssues != nil {

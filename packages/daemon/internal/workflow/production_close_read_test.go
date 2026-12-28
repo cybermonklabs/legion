@@ -75,7 +75,7 @@ func closedBetweenReads(t *testing.T) *waitRig {
 	rig.ranOut(waitRoot, "close_read")
 	rig.report(waitRoot, 1, "pass", "the check passed in production", nil)
 	rig.closedAs(record.CheckRecorded, 1)
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	rig.toldNoResult("at the close, whose newest read was made before the pass")
 	if rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read"); len(rows) != 1 || rows[0].nextAt.After(rig.now) {
 		t.Fatalf("close_read rows after the close = %+v, want the close's one read, due by %s", rows, rig.now)
@@ -117,13 +117,13 @@ func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 				if read := rig.newestRead(waitRoot); !read.ReadAt.Equal(readAt) || !read.RecordedAt.After(closed) {
 					t.Fatalf("the newest read = %+v, want the read made at %s, stored after the close at %s", read, readAt, closed)
 				}
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "in_progress")
 				rig.toldNoResult("after a read made no later than the close, applied after it")
 				rig.read(waitRoot, answerOf(waitRoot, nil, fresh.block))
 				if fresh.told == nil {
 					closedOnChecks(t, rig, waitRoot)
 				} else {
-					rig.stands(waitRoot, phase.Verifying, "testing")
+					rig.stands(waitRoot, phase.Verifying, "in_progress")
 				}
 				rig.toldNoResult("after the read made after the close", fresh.told...)
 			})
@@ -146,7 +146,7 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 		rig.toldNoResult("after the first read after the close", toldRecordedNoPass)
 		rig.read(waitRoot, missing)
 		rig.toldNoResult("after a second read after the close", toldRecordedNoPass)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	})
 	t.Run("a not_run close and a read in which a check has no pass", func(t *testing.T) {
 		t.Parallel()
@@ -163,7 +163,7 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 		rig.read(waitRoot, missing)
 		rig.toldNoResult("after a second read after the close", toldNotRunNoPass)
 		rig.closedAs(record.CheckNotRun, 2)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	})
 	t.Run("a not_run close and a read in which each check passes", func(t *testing.T) {
 		t.Parallel()
@@ -180,13 +180,13 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 		if check := rig.check(waitRoot); !check.Open() || !check.Last || !check.LookOpen || check.Looks != 3 || check.LastWakeKind != wakeRead {
 			t.Fatalf("the check after the first read after the close = %+v, want its last look 3 open, woken by the read", check)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.read(waitRoot, passes)
 		rig.toldNoResult("after a second read while the look is open", toldNotRun)
 		if check := rig.check(waitRoot); !check.Open() || check.Looks != 3 {
 			t.Fatalf("the check after a second read = %+v, want still look 3 open", check)
 		}
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		rig.report(waitRoot, 3, "pass", "the check passed in production", nil)
 		rig.closedAs(record.CheckRecorded, 3)
 		rig.read(waitRoot, passes)
@@ -206,14 +206,14 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 			t.Fatalf("the newest read = %+v, want the failed read after the close", read)
 		}
 		rig.toldNoResult("after a failed read after the close")
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 		missing := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
 		rig.read(waitRoot, missing)
 		rig.toldNoResult("after the usable read that followed the failed one", toldRecordedNoPass)
 		rig.failedRead(waitRoot, "Dispatch answered 503")
 		rig.read(waitRoot, missing)
 		rig.toldNoResult("after a failed read and a usable read after the notice", toldRecordedNoPass)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "in_progress")
 	})
 }
 
@@ -271,7 +271,7 @@ func TestAOwedCloseDoesNotCrossAVerifyingEntry(t *testing.T) {
 			}
 			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 			rig.toldNoResult("after the first usable read after the later entry", tc.told...)
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 		})
 	}
 }
@@ -326,7 +326,7 @@ func TestAResultRelookKeepsTheCloseJudgementOwed(t *testing.T) {
 			rig.read(waitRoot, answer)
 			rig.toldNoResult("after the read the close queued", fresh.notRun)
 			rig.relookOpen("after the read the close queued")
-			rig.stands(waitRoot, phase.Verifying, "testing")
+			rig.stands(waitRoot, phase.Verifying, "in_progress")
 			rig.read(waitRoot, answer)
 			rig.toldNoResult("after a second read while the look is open", fresh.notRun)
 			rig.relookOpen("after a second read")
@@ -342,7 +342,7 @@ func TestAResultRelookKeepsTheCloseJudgementOwed(t *testing.T) {
 			if fresh.closes {
 				closedOnChecks(t, rig, waitRoot)
 			} else {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "in_progress")
 			}
 		})
 	}

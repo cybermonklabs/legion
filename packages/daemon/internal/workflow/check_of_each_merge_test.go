@@ -253,7 +253,7 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 	}
 	rig.fact(intake.CheckReport{Issue: waitRoot, Look: 1, OpenedAt: second.OpenedAt, Verdict: "pass"})
 	rig.read(waitRoot, answer)
-	rig.stands(waitRoot, phase.Verifying, "testing")
+	rig.stands(waitRoot, phase.Verifying, "in_progress")
 	if holds := rig.stored(waitRoot).ProductionChecks; len(holds) != 1 || holds[0].MergeSHA != first.MergeSHA {
 		t.Fatalf("stored wait after the newer merge passes = %+v, want the earlier check alone", holds)
 	}

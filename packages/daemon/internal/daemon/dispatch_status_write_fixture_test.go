@@ -224,11 +224,13 @@ func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 		board, runner := setUp(t, issue)
 		write(t, runner, issue, "in_progress", "todo")
 		write(t, runner, issue, "testing", "in_progress")
-		landed(t, board, runner.pool, issue, "in_progress", "testing")
+		write(t, runner, issue, "needs_review", "in_progress")
+		write(t, runner, issue, "retro", "in_progress")
+		landed(t, board, runner.pool, issue, "in_progress", "retro")
 		if got := messages(board, issue); len(got) != 0 {
 			t.Fatalf("the daemon posted %q on %s, want no message: neither write held the other", got, issue)
 		}
-		if got, want := ownWriteRowsIn(t, runner.pool, issue), []string{`(1,in_progress,"","")`, `(2,testing,"","")`}; !slices.Equal(got, want) {
+		if got, want := ownWriteRowsIn(t, runner.pool, issue), []string{`(1,in_progress,"","")`, `(2,retro,"","")`}; !slices.Equal(got, want) {
 			t.Fatalf("the rows of the daemon's writes = %q, want each at the sequence it read, %q", got, want)
 		}
 	})

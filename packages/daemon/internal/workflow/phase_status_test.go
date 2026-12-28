@@ -21,13 +21,13 @@ func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 		phase.AwaitingChildren: "in_progress",
 		phase.Planning:         "in_progress",
 		phase.Implementing:     "in_progress",
-		phase.Testing:          "testing",
-		phase.Reviewing:        "needs_review",
+		phase.Testing:          "in_progress",
+		phase.Reviewing:        "in_progress",
 		phase.Step:             "in_progress",
-		phase.Accepting:        "needs_review",
+		phase.Accepting:        "in_progress",
 		phase.Retro:            "retro",
 		phase.Merging:          "retro",
-		phase.Verifying:        "testing",
+		phase.Verifying:        "in_progress",
 		phase.Done:             "done",
 		phase.Held:             "",
 	}
@@ -81,6 +81,49 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 		t.Fatalf("the child in implementing carries status %q, want in_progress", got.Status)
 	}
 	assertNoStatusWrites(t, pool)
+}
+
+func TestTaskThroughVerifiedCloseWritesNoArchitectDisplayStage(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+
+	check := func(at phase.Phase) {
+		t.Helper()
+		issue := rig.issue(waitRoot)
+		if issue.Phase != at {
+			t.Fatalf("issue stands in %s, want %s", issue.Phase, at)
+		}
+		switch issue.Status {
+		case "", "testing", "needs_review":
+			t.Errorf("daemon stored status %q on the issue in %s", issue.Status, at)
+		}
+		for _, write := range statusWrites(t, rig.pool, waitRoot) {
+			switch write.Status {
+			case "", "testing", "needs_review":
+				t.Errorf("daemon queued Dispatch status %q in %s: %+v", write.Status, at, write)
+			}
+		}
+	}
+	check(phase.Implementing)
+	for _, step := range []struct {
+		trigger TriggerKind
+		to      phase.Phase
+	}{
+		{TriggerImplementationReady, phase.Testing},
+		{TriggerTesterPassed, phase.Reviewing},
+		{TriggerReviewApproved, phase.Accepting},
+		{TriggerSignOff, phase.Retro},
+		{TriggerRetroCompleted, phase.Merging},
+	} {
+		move(t, rig.pool, rig.engine, waitRoot, step.trigger, record.TaskPlace{}, record.PhaseRow{})
+		check(step.to)
+	}
+	rig.mergeRoot()
+	check(phase.Verifying)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	check(phase.Done)
+	closedOnChecks(t, rig, waitRoot)
 }
 
 func assertNoStatusWrites(t *testing.T, pool *pgxpool.Pool) {

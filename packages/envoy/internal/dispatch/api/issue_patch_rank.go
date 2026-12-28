@@ -64,7 +64,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
-		return s.writeIssueAttempt(ctx, call)
+		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 	}
 	for _, neighbour := range []*string{move.After, move.Before} {
 		if neighbour != nil {
@@ -84,7 +84,7 @@ func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (i
 	}
 	changed := 0
 	for {
-		written, err := s.writeIssueAttempt(ctx, call)
+		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
 		var contended *boardrank.Contended
 		switch {
 		case errors.As(err, &contended):
