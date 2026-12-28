@@ -316,6 +316,8 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
+var testServerPeople = []string{"alice", "bob"}
+
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
@@ -418,6 +420,13 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentClock == nil && settle == 0 {
 		settle = 20 * time.Millisecond
 	}
+	serverClock := options.clock
+	switch {
+	case serverClock == clock.Real():
+		serverClock = nil
+	case options.relay && serverClock == nil:
+		serverClock = clocktest.Held()
+	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
@@ -459,7 +468,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity
@@ -548,7 +557,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    serverClock,
 		Logger:                   cmp.Or(options.logger, logs),
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
@@ -864,7 +873,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
