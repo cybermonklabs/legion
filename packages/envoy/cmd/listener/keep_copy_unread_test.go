@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,20 +18,87 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+var keepRoutes = []struct {
+	name string
+	body func(role string) map[string]any
+}{
+	{"publish", func(role string) map[string]any {
+		return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": "ses_keep_unread_sender"}
+	}},
+	{"send", func(role string) map[string]any {
+		return map[string]any{"target_session": "ses_keep_unread_target", "role": role, "source": "agent", "source_session": "ses_keep_unread_sender"}
+	}},
+}
+
+func keepRouteCaller(t *testing.T, deps *listenerDeps, route string, fields map[string]any) func() *httptest.ResponseRecorder {
+	t.Helper()
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(deps, principal)
+	routes := http.NewServeMux()
+	routes.Handle("/v1/messages/publish", publishHandler(deps, logging.New("test")))
+	routes.Handle("/v1/messages/send", sendHandler(deps, logging.New("test")))
+	fields["message"], fields["idempotency_key"] = "for whoever holds the role next", uuid.NewString()
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() *httptest.ResponseRecorder {
+		request := postJSON("/v1/messages/"+route, string(encoded))
+		if route == "send" {
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
+		}
+		recorder := httptest.NewRecorder()
+		routes.ServeHTTP(recorder, request)
+		return recorder
+	}
+}
+
+func TestAKeepTooLargeOnceItsCopyHasEndedIsRefusedWithBothFacts(t *testing.T) {
+	t.Parallel()
+	size := bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+	for _, route := range keepRoutes {
+		for _, row := range []struct {
+			name   string
+			err    error
+			resent bool
+			status int
+			code   string
+		}{
+			{"too large", &size, false, http.StatusRequestEntityTooLarge, ""},
+			{"too large with its origin", &bus.OriginTooLargeError{MessageTooLargeError: size, Origin: contracts.RoleTopicPrefix + "keep-ended"}, false, http.StatusRequestEntityTooLarge, ""},
+			{"too large after an attempt of its own that may be stored", &size, true, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
+		} {
+			t.Run(route.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				harness := newListenerDeliveryHarness(t)
+				deps := withPublishRoute(t, harness.publishDeps(t))
+				keeps := 0
+				deps.delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+					keeps++
+					if keeps == 1 {
+						return bus.StoredAck{Duplicate: true, Resent: row.resent}, nil
+					}
+					return bus.StoredAck{}, row.err
+				}
+				answer := keepRouteCaller(t, deps, route.name, route.body("keep-ended"))()
+				var body listenerwire.APIError
+				_ = json.Unmarshal(answer.Body.Bytes(), &body)
+				if keeps != 2 || answer.Code != row.status || body.Code != row.code {
+					t.Fatalf("after %d keeps the %s answered %d %s, want %d with code %q after 2", keeps, route.name, answer.Code, answer.Body, row.status, row.code)
+				}
+				for _, fact := range []string{"the stream already knew this message, and its copy was handed over or has ended", row.err.Error()} {
+					if !strings.Contains(body.Error, fact) {
+						t.Errorf("the answer says %q, want it to say %q", body.Error, fact)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *testing.T) {
 	t.Parallel()
-	const principal = "system:serviceaccount:dispatch:example-dispatch"
-	for _, route := range []struct {
-		name string
-		body func(role string) map[string]any
-	}{
-		{"publish", func(role string) map[string]any {
-			return map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": "ses_keep_unread_sender"}
-		}},
-		{"send", func(role string) map[string]any {
-			return map[string]any{"target_session": "ses_keep_unread_target", "role": role, "source": "agent", "source_session": "ses_keep_unread_sender"}
-		}},
-	} {
+	for _, route := range keepRoutes {
 		for _, unread := range []struct {
 			name    string
 			kind    bustest.ReadKind
@@ -43,29 +111,11 @@ func TestAKeepTheStreamKnowsIsNotRefusedWhileItsCopyOrCursorCannotBeRead(t *test
 				t.Parallel()
 				reads, harness, _, _ := unreadableOwnerHarness(t)
 				deps := withPublishRoute(t, harness.publishDeps(t))
-				useDispatchPrincipal(deps, principal)
 				role := "keep-unread-" + route.name + "-" + unread.name
 				if _, err := harness.client.PublishCursorAt(testwait.Context(t), bus.KeptRoleCursorSubject(role), []byte(`{"kept":0}`), 0); err != nil {
 					t.Fatalf("write the lane's cursor: %v", err)
 				}
-				routes := http.NewServeMux()
-				routes.Handle("/v1/messages/publish", publishHandler(deps, logging.New("test")))
-				routes.Handle("/v1/messages/send", sendHandler(deps, logging.New("test")))
-				fields := route.body(role)
-				fields["message"], fields["idempotency_key"] = "for whoever holds the role next", uuid.NewString()
-				encoded, err := json.Marshal(fields)
-				if err != nil {
-					t.Fatal(err)
-				}
-				call := func() *httptest.ResponseRecorder {
-					request := postJSON("/v1/messages/"+route.name, string(encoded))
-					if route.name == "send" {
-						request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
-					}
-					recorder := httptest.NewRecorder()
-					routes.ServeHTTP(recorder, request)
-					return recorder
-				}
+				call := keepRouteCaller(t, deps, route.name, route.body(role))
 				kept := func(what string) (answer struct {
 					EventID   string `json:"event_id"`
 					Kept      bool   `json:"kept"`

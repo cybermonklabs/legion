@@ -35,8 +35,6 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			errors.New("nats: an answer nobody expected"), http.StatusServiceUnavailable, ""},
 		{"the stream knows the message, its copy has ended, and the next keep is denied: 503", true,
 			denied, http.StatusServiceUnavailable, ""},
-		{"the stream knows the message, its copy has ended, and the next keep is too large: 503", true,
-			fmt.Errorf("%w: past the server's max payload", bus.ErrTooLarge), http.StatusServiceUnavailable, ""},
 		{"a keep that no stream answered while the connection began to reconnect: 503", false,
 			fmt.Errorf("%w: %w", bus.ErrReconnecting, natsgo.ErrNoStreamResponse), http.StatusServiceUnavailable, ""},
 		{"control: a keep denied at once: 404", false,
@@ -51,6 +49,8 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			errRoleNotKeepable, http.StatusNotFound, ""},
 		{"control: an edge listener, which keeps nothing: 404", false,
 			errEdgeKeepsNothing, http.StatusNotFound, ""},
+		{"control: a keep too large at once with its origin: 413", false,
+			&bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: contracts.RoleTopicPrefix + "keep-unconfirmed"}, http.StatusRequestEntityTooLarge, ""},
 		{"control: a keep too large at once: 413", false,
 			fmt.Errorf("%w: past the server's max payload", bus.ErrTooLarge), http.StatusRequestEntityTooLarge, ""},
 	} {
