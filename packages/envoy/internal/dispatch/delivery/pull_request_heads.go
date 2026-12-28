@@ -215,24 +215,28 @@ func markHeadNotStored(err error) error {
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
-// them at (storeCommitKeys) and wholeHistoryKeysVersion, where it applies and the row stands at
-// that head and base. The messages are that head's: a merged pull request's own list, a list whose
-// commits all came from the first page and whose last commit is the head, or else GitHub's
-// comparison of the base and the head (commitHead.proves, CommitMessageReads.readAt). A later
-// envelope of that head and base is attributed from them and reads no commit list
-// (storedCommitKeys). The keys name the head they were read at, so a write that moves the head
-// leaves them standing, and they answer no other head.
+// them at (storeCommitKeys) and the version of its pull request's state (commitKeysVersion):
+// wholeHistoryKeysVersion for a merged pull request's, whose messages are its whole history, and
+// attributiontext.Version for any other's, where it applies and the row stands at that head and
+// base. The messages are that head's: a merged pull request's own list, a list whose commits all
+// came from the first page and whose last commit is the head, or else GitHub's comparison of the
+// base and the head (commitHead.proves, CommitMessageReads.readAt). A later envelope of that head,
+// base and state is attributed from them and reads no commit list (storedCommitKeys). The keys name
+// the head they were read at, so a write that moves the head leaves them standing, and they answer
+// no other head.
 //
 // A merged pull request is credited from its whole history. GitHub lists 250 of a pull request's
-// commits at most, and a comparison read stops at its page bound, so a merged list of 250 commits
-// or more and a comparison of listedCommitsBound or more may be cut (mayBeCut). Such a list files
-// no keys and decides no kept read. The write takes the keys stored at its head and base where
-// they exist; otherwise a write that holds no results read's memo (CommitMessageReads) reads a
-// merged pull request's whole history once (readHeadHistory) and files its keys, and any other
-// write, the read-through of a recorded result among them (ReadThroughCommitPulls), credits from
-// the list, files no keys and stores the digest of no inputs, so no later event keeps that credit.
-// Keys stored under attributiontext.Version, which no whole read files, answer only a pull request
-// that has not merged.
+// commits at most, so a merged list of 250 commits or more may be cut (mayBeCut). Such a list files
+// no keys and decides no kept read. The write takes the keys stored under wholeHistoryKeysVersion at
+// its head and base branch where they exist: only a merged pull request's write or whole read files
+// keys under that version, and a merged pull request's head and base no longer move, so those keys
+// are its whole history's. Otherwise a write that holds no results read's memo (CommitMessageReads)
+// reads its whole history once (readHeadHistory) and files its keys, and any other write, the
+// read-through of a recorded result among them (ReadThroughCommitPulls), credits from the list,
+// files no keys and stores the digest of no inputs, so no later event keeps that credit. A pull
+// request that has not merged is credited from the commits its write reads, a comparison cut at its
+// page bound included, and files their keys; its envelopes take the keys stored before they read
+// (recordPullRequestHead), and its refresh never does.
 //
 // A complete write, one that read every source its issue can come from and stamps the row read,
 // stores the digest of the inputs other than the commits (read_inputs_digest, readInputsDigest).
@@ -527,7 +531,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 		}
 		if keys := head.commitKeys; keys != nil {
-			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, wholeHistoryKeysVersion); err != nil {
+			if _, err := tx.Exec(ctx, storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, commitKeysVersion(head.State == "merged")); err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
 		}
@@ -2250,9 +2254,9 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		listed.Messages, readErr = messages.readAt(readCtx, waits, client, readToken, owner, repo, number, read.at)
 	}
 	messagesRead, cut := listed.Messages, false
-	if readErr == nil && mayBeCut(read.at, len(messagesRead)) {
+	if readErr == nil && read.at.merged && mayBeCut(read.at, len(messagesRead)) {
 		if read.stored == nil {
-			keys, err := storedCommitKeys(ctx, pool, read.keysRepo, number, read.at.sha, read.at.base, read.at.merged)
+			keys, err := storedCommitKeys(ctx, pool, read.keysRepo, number, read.at.sha, read.at.base, true)
 			if err != nil {
 				return headAttributionResult{source: string(sourceNone)}, err
 			}
@@ -2260,7 +2264,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 				return fromKeys(keys)
 			}
 		}
-		if read.whole && read.at.merged {
+		if read.whole {
 			messagesRead, readErr = readHeadHistory(readCtx, waits, logger, client, readToken, owner, repo, number, read.at, listed)
 		} else {
 			cut = true
@@ -2335,13 +2339,19 @@ const storeCommitKeys = `
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
+func commitKeysVersion(merged bool) int {
+	if merged {
+		return wholeHistoryKeysVersion
+	}
+	return attributiontext.Version
+}
+
 func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, merged bool) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
 		select commit_keys, commit_trailer_keys from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4
-			and (commit_keys_version = $5 or not $6::boolean and commit_keys_version = $7)
-		order by repo limit 1`, repoFull, number, head, base, wholeHistoryKeysVersion, merged, attributiontext.Version).Scan(&keys.keys, &keys.trailerKeys)
+		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
+		order by repo limit 1`, repoFull, number, head, base, commitKeysVersion(merged)).Scan(&keys.keys, &keys.trailerKeys)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
