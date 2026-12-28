@@ -1,0 +1,658 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  SHELL_COMMAND_REPORT_TEXT,
+  SHELL_OUTPUT_MAX,
+  shellCommandFrom,
+} from "@legion/contracts/agent-stream";
+import {
+  runShellCommand,
+  type ShellCommandResult,
+  type ShellConfig,
+  shellCommandBusyReport,
+  shellCommandMessage,
+  shellCommandMovedReport,
+  shellCommandReport,
+  shellCommandShutdownReport,
+  shellCommandStaleReport,
+  shellCommandWithheldReport,
+} from "../typed-shell";
+import {
+  checkShellRefusal,
+  checkViewerAuthorization,
+  executeShellCommand,
+  getRunningCommand,
+  type ShellHostAdapter,
+  type ShellSessionState,
+  type ShellViewerState,
+  stopAllCommands,
+  stopSessionCommands,
+} from "../shell-host";
+
+function scratch(): string {
+  return mkdtempSync(join(tmpdir(), "shared-shell-test-"));
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const testShellConfig: ShellConfig = {
+  shell: "/bin/sh",
+  env: { ...process.env } as Record<string, string | undefined>,
+};
+
+function makeSessionState(overrides?: Partial<ShellSessionState>): ShellSessionState {
+  return {
+    sessionId: "ses_test_active",
+    isShuttingDown: () => false,
+    isSessionOpen: () => true,
+    isSessionCurrent: () => true,
+    getWorkingDirectory: () => process.cwd(),
+    ...overrides,
+  };
+}
+
+function makeViewerState(overrides?: Partial<ShellViewerState>): ShellViewerState {
+  return {
+    isAuthorizedViewer: () => true,
+    ...overrides,
+  };
+}
+
+function makeAdapter(
+  overrides?: {
+    session?: Partial<ShellSessionState>;
+    viewer?: Partial<ShellViewerState>;
+    shellConfig?: () => ShellConfig;
+    onCommandStarted?: ShellHostAdapter["onCommandStarted"];
+    onReport?: ShellHostAdapter["onReport"];
+  },
+): ShellHostAdapter {
+  return {
+    session: makeSessionState(overrides?.session),
+    viewer: makeViewerState(overrides?.viewer),
+    shellConfig: overrides?.shellConfig ?? (() => testShellConfig),
+    onCommandStarted: overrides?.onCommandStarted,
+    onReport: overrides?.onReport,
+  };
+}
+
+describe("shared shell runner", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("runs a command and returns its output", async () => {
+    const result = await runShellCommand("printf hi", {
+      cwd: directory,
+      limitMs: 10_000,
+      shellConfig: testShellConfig,
+    });
+    expect(result.output).toBe("hi");
+    expect(result.cut).toBe(false);
+    expect(result.status).toBeUndefined();
+  });
+
+  test("runs in the given working directory", async () => {
+    const result = await runShellCommand("pwd -P", {
+      cwd: directory,
+      limitMs: 10_000,
+      shellConfig: testShellConfig,
+    });
+    expect(result.output).toBe(realpathSync(directory));
+  });
+
+  test("does not leak BASH_ENV or ENV to the child", async () => {
+    const configWithBashEnv: ShellConfig = {
+      shell: "/bin/sh",
+      env: {
+        ...process.env,
+        BASH_ENV: "/should/not/appear",
+        ENV: "/should/not/appear/either",
+      } as Record<string, string | undefined>,
+    };
+    const result = await runShellCommand(
+      'printf "[%s][%s]" "$BASH_ENV" "$ENV"',
+      {
+        cwd: directory,
+        limitMs: 10_000,
+        shellConfig: configWithBashEnv,
+      },
+    );
+    expect(result.output).toBe("[][]");
+  });
+
+  test("stops the command and its children at timeout", async () => {
+    const result = await runShellCommand("sleep 300", {
+      cwd: directory,
+      limitMs: 200,
+      shellConfig: testShellConfig,
+    });
+    expect(result.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(200));
+  });
+
+  test("calls started callback and respects stop", async () => {
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<() => void>();
+    const running = runShellCommand("sleep 300", {
+      cwd: directory,
+      limitMs: 10_000,
+      shellConfig: testShellConfig,
+      started: (stop) => {
+        onStarted(stop);
+      },
+    });
+    const stopFn = await started;
+    stopFn();
+    const result = await running;
+    expect(result.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+  });
+
+  test("captures exit status for non-zero exit", async () => {
+    const result = await runShellCommand("exit 42", {
+      cwd: directory,
+      limitMs: 10_000,
+      shellConfig: testShellConfig,
+    });
+    expect(result.status).toBe(SHELL_COMMAND_REPORT_TEXT.exitStatus(42));
+  });
+
+  test("cuts output exceeding the limit", async () => {
+    const bigCommand = `printf '%0${SHELL_OUTPUT_MAX + 100}d' 0`;
+    const result = await runShellCommand(bigCommand, {
+      cwd: directory,
+      limitMs: 10_000,
+      shellConfig: testShellConfig,
+    });
+    expect(result.cut).toBe(true);
+    expect(result.output.length).toBeLessThanOrEqual(SHELL_OUTPUT_MAX);
+  });
+});
+
+describe("shell command report formatting", () => {
+  test("formats a report with output", () => {
+    const result: ShellCommandResult = {
+      output: "hello world",
+      cut: false,
+      status: undefined,
+      keptBytes: 11,
+    };
+    const report = shellCommandReport("!echo hello world", result);
+    expect(report).toContain("!echo hello world");
+    expect(report).toContain("hello world");
+  });
+
+  test("formats a report for empty output", () => {
+    const result: ShellCommandResult = {
+      output: "",
+      cut: false,
+      status: undefined,
+      keptBytes: 0,
+    };
+    const report = shellCommandReport("!true", result);
+    expect(report).toContain(SHELL_COMMAND_REPORT_TEXT.empty);
+  });
+
+  test("formats withheld report", () => {
+    const report = shellCommandWithheldReport("some report");
+    expect(report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
+  });
+
+  test("formats message with heading", () => {
+    const message = shellCommandMessage("some report");
+    expect(message).toContain("A person ran this shell command");
+    expect(message).toContain("some report");
+  });
+
+  test("formats busy refusal", () => {
+    const refusal = shellCommandBusyReport("!ls", "sleep 300");
+    expect(refusal).toContain("still running");
+    expect(refusal).toContain("sleep 300");
+  });
+
+  test("formats shutdown refusal", () => {
+    const refusal = shellCommandShutdownReport("!ls");
+    expect(refusal).toContain("shutting down");
+  });
+
+  test("formats moved refusal", () => {
+    const refusal = shellCommandMovedReport("!ls");
+    expect(refusal).toContain("no longer the one open");
+  });
+
+  test("formats stale session refusal", () => {
+    const refusal = shellCommandStaleReport("!ls");
+    expect(refusal).toContain("no longer current");
+  });
+});
+
+describe("session lifecycle checks", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("refuses when session is shutting down", () => {
+    const adapter = makeAdapter({
+      session: { isShuttingDown: () => true },
+    });
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    expect(refusal).toBeDefined();
+    expect(refusal!.reason).toBe("shutdown");
+    expect(refusal!.refusal).toContain("shutting down");
+  });
+
+  test("refuses when session is stale", () => {
+    const adapter = makeAdapter({
+      session: { isSessionCurrent: () => false },
+    });
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    expect(refusal).toBeDefined();
+    expect(refusal!.reason).toBe("stale");
+    expect(refusal!.refusal).toContain("no longer current");
+  });
+
+  test("refuses when session is moved (not open)", () => {
+    const adapter = makeAdapter({
+      session: { isSessionOpen: () => false },
+    });
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    expect(refusal).toBeDefined();
+    expect(refusal!.reason).toBe("moved");
+  });
+
+  test("allows command on active session with no running command", () => {
+    const adapter = makeAdapter();
+    const refusal = checkShellRefusal(adapter, "ses_test", "!ls");
+    expect(refusal).toBeUndefined();
+  });
+
+  test("refuses concurrent shell command on same session", async () => {
+    const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState(),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted();
+      },
+    });
+    const longRunning = executeShellCommand(
+      adapter,
+      "ses_concurrent",
+      "sleep 300",
+      "!sleep 300",
+      { limitMs: 10_000 },
+    );
+    await commandStarted;
+
+    const running = getRunningCommand("ses_concurrent");
+    expect(running).toBeDefined();
+    expect(running!.command).toBe("sleep 300");
+
+    const refusal = checkShellRefusal(adapter, "ses_concurrent", "!ls");
+    expect(refusal).toBeDefined();
+    expect(refusal!.reason).toBe("busy");
+    expect(refusal!.refusal).toContain("sleep 300");
+
+    stopSessionCommands("ses_concurrent");
+    await longRunning;
+  });
+
+  test("executeShellCommand runs and returns report on idle session", async () => {
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_idle" }),
+        getWorkingDirectory: () => directory,
+      },
+    });
+    const outcome = await executeShellCommand(
+      adapter,
+      "ses_idle",
+      "printf hello",
+      "!printf hello",
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.report).toContain("hello");
+    expect(outcome.result).toBeDefined();
+    expect(outcome.result!.output).toBe("hello");
+  });
+
+  test("executeShellCommand returns refusal on shutdown", async () => {
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState(),
+        isShuttingDown: () => true,
+        getWorkingDirectory: () => directory,
+      },
+    });
+    const outcome = await executeShellCommand(
+      adapter,
+      "ses_shutdown",
+      "printf hi",
+      "!printf hi",
+    );
+    expect(outcome.refusal).toBe("shutdown");
+    expect(outcome.report).toContain("shutting down");
+    expect(outcome.result).toBeUndefined();
+  });
+
+  test("executeShellCommand withholds output when session closes during run", async () => {
+    let open = true;
+    const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState(),
+        isSessionOpen: () => open,
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted();
+      },
+    });
+    const running = executeShellCommand(
+      adapter,
+      "ses_closing",
+      "sleep 0.05 && printf withheld_output",
+      "!sleep 0.05 && printf withheld_output",
+      { limitMs: 10_000 },
+    );
+    await commandStarted;
+    open = false;
+    const outcome = await running;
+    expect(outcome.report).toContain(SHELL_COMMAND_REPORT_TEXT.withheld);
+  });
+});
+
+describe("viewer authorization checks", () => {
+  test("allows authorized viewer", () => {
+    const adapter = makeAdapter({
+      viewer: {
+        isAuthorizedViewer: (senderId, sessionId) =>
+          senderId === "user_owner" && sessionId === "ses_target",
+      },
+    });
+    expect(checkViewerAuthorization(adapter, "user_owner", "ses_target")).toBe(true);
+  });
+
+  test("rejects unauthorized sender", () => {
+    const adapter = makeAdapter({
+      viewer: {
+        isAuthorizedViewer: (senderId) => senderId === "user_owner",
+      },
+    });
+    expect(checkViewerAuthorization(adapter, "user_stranger", "ses_target")).toBe(false);
+  });
+});
+
+describe("active vs idle session scenarios", () => {
+  let directory: string;
+
+  beforeEach(() => {
+    directory = scratch();
+  });
+
+  afterEach(() => {
+    stopAllCommands();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  test("idle session: command runs and completes normally", async () => {
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_idle_proof" }),
+        getWorkingDirectory: () => directory,
+      },
+    });
+    const outcome = await executeShellCommand(
+      adapter,
+      "ses_idle_proof",
+      "printf idle_result",
+      "!printf idle_result",
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.result?.output).toBe("idle_result");
+    expect(getRunningCommand("ses_idle_proof")).toBeUndefined();
+  });
+
+  test("active session: second command is refused while first runs", async () => {
+    const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_active_proof" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted();
+      },
+    });
+
+    const first = executeShellCommand(
+      adapter,
+      "ses_active_proof",
+      "sleep 300",
+      "!sleep 300",
+      { limitMs: 10_000 },
+    );
+    await commandStarted;
+
+    expect(getRunningCommand("ses_active_proof")).toBeDefined();
+
+    const second = await executeShellCommand(
+      adapter,
+      "ses_active_proof",
+      "printf second",
+      "!printf second",
+    );
+    expect(second.refusal).toBe("busy");
+    expect(second.report).toContain("sleep 300");
+
+    stopSessionCommands("ses_active_proof");
+    await first;
+  });
+
+  test("active session: command finishes, next command allowed", async () => {
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_sequence" }),
+        getWorkingDirectory: () => directory,
+      },
+    });
+
+    const first = await executeShellCommand(
+      adapter,
+      "ses_sequence",
+      "printf first",
+      "!printf first",
+    );
+    expect(first.result?.output).toBe("first");
+    expect(getRunningCommand("ses_sequence")).toBeUndefined();
+
+    const second = await executeShellCommand(
+      adapter,
+      "ses_sequence",
+      "printf second",
+      "!printf second",
+    );
+    expect(second.refusal).toBeUndefined();
+    expect(second.result?.output).toBe("second");
+  });
+
+  test("stopSessionCommands kills running command", async () => {
+    const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_stop_test" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted();
+      },
+    });
+
+    const running = executeShellCommand(
+      adapter,
+      "ses_stop_test",
+      "sleep 300",
+      "!sleep 300",
+      { limitMs: 10_000 },
+    );
+    await commandStarted;
+    expect(getRunningCommand("ses_stop_test")).toBeDefined();
+
+    stopSessionCommands("ses_stop_test");
+    const outcome = await running;
+    expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    expect(getRunningCommand("ses_stop_test")).toBeUndefined();
+  });
+
+  test("stopAllCommands kills all running commands at shutdown", async () => {
+    const { promise: started1, resolve: onStarted1 } = Promise.withResolvers<void>();
+    const { promise: started2, resolve: onStarted2 } = Promise.withResolvers<void>();
+    let startCount = 0;
+    const adapter1 = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_all_1" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted1();
+      },
+    });
+    const adapter2 = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_all_2" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted2();
+      },
+    });
+
+    const running1 = executeShellCommand(
+      adapter1,
+      "ses_all_1",
+      "sleep 300",
+      "!sleep 300",
+      { limitMs: 10_000 },
+    );
+    const running2 = executeShellCommand(
+      adapter2,
+      "ses_all_2",
+      "sleep 300",
+      "!sleep 300",
+      { limitMs: 10_000 },
+    );
+    await Promise.all([started1, started2]);
+
+    stopAllCommands();
+    const [o1, o2] = await Promise.all([running1, running2]);
+    expect(o1.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+    expect(o2.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
+  });
+
+  test("child process does not survive after stop", async () => {
+    const pidFile = join(directory, "child.pid");
+    const { promise: commandStarted, resolve: onStarted } = Promise.withResolvers<void>();
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_child_cleanup" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: () => {
+        onStarted();
+      },
+    });
+
+    const running = executeShellCommand(
+      adapter,
+      "ses_child_cleanup",
+      `sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 300'`,
+      "!sh -c 'sleep 300'",
+      { limitMs: 10_000 },
+    );
+    await commandStarted;
+
+    // Integration test: wait briefly for the child to write its PID file
+    let childPid: number | undefined;
+    for (let i = 0; i < 20; i++) {
+      try {
+        const pidStr = await Bun.file(pidFile).text();
+        childPid = parseInt(pidStr.trim(), 10);
+        if (!isNaN(childPid)) break;
+      } catch {}
+      await Bun.sleep(25); // real-time poll for PID file from a separate process
+    }
+
+    stopSessionCommands("ses_child_cleanup");
+    await running;
+
+    if (childPid !== undefined && !isNaN(childPid)) {
+      // Brief wait for the kernel to reap the killed child
+      await Bun.sleep(50); // real-time: kernel cleanup of a killed process group
+      expect(alive(childPid)).toBe(false);
+    }
+  });
+
+  test("onCommandStarted and onReport callbacks fire", async () => {
+    const started: string[] = [];
+    const reports: { sessionId: string; report: string; messageId: string }[] = [];
+
+    const adapter = makeAdapter({
+      session: {
+        ...makeSessionState({ sessionId: "ses_callbacks" }),
+        getWorkingDirectory: () => directory,
+      },
+      onCommandStarted: (sessionId, claim) => {
+        started.push(`${sessionId}:${claim.command}`);
+      },
+      onReport: (sessionId, report, messageId) => {
+        reports.push({ sessionId, report, messageId });
+      },
+    });
+
+    await executeShellCommand(
+      adapter,
+      "ses_callbacks",
+      "printf callback_test",
+      "!printf callback_test",
+      { messageId: "msg_123" },
+    );
+
+    expect(started).toEqual(["ses_callbacks:printf callback_test"]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].sessionId).toBe("ses_callbacks");
+    expect(reports[0].messageId).toBe("msg_123");
+    expect(reports[0].report).toContain("callback_test");
+  });
+
+  test("shellCommandFrom detects ! commands", () => {
+    expect(shellCommandFrom("!ls")).toBe("ls");
+    expect(shellCommandFrom("!!echo hi")).toBe("!echo hi");
+    expect(shellCommandFrom("ls")).toBeUndefined();
+    expect(shellCommandFrom("")).toBeUndefined();
+    expect(shellCommandFrom("!")).toBeUndefined();
+    expect(shellCommandFrom("!   ")).toBeUndefined();
+  });
+});

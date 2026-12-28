@@ -1,0 +1,146 @@
+import type { ShellCommandResult, ShellConfig } from "./typed-shell";
+import {
+  runShellCommand,
+  shellCommandBusyReport,
+  shellCommandMovedReport,
+  shellCommandReport,
+  shellCommandShutdownReport,
+  shellCommandStaleReport,
+  shellCommandWithheldReport,
+} from "./typed-shell";
+
+export interface RunningShellCommand {
+  readonly command: string;
+  readonly finished: Promise<void>;
+  stop: () => void;
+}
+
+export type ShellRefusalReason = "busy" | "shutdown" | "moved" | "stale";
+
+export interface ShellSessionState {
+  readonly sessionId: string;
+  isShuttingDown(): boolean;
+  isSessionOpen(sessionId: string): boolean;
+  isSessionCurrent(sessionId: string): boolean;
+  getWorkingDirectory(): string;
+}
+
+export interface ShellViewerState {
+  isAuthorizedViewer(senderId: string, sessionId: string): boolean;
+}
+
+export interface ShellHostAdapter {
+  readonly session: ShellSessionState;
+  readonly viewer: ShellViewerState;
+  readonly shellConfig: () => ShellConfig;
+  onCommandStarted?(sessionId: string, command: RunningShellCommand): void;
+  onCommandFinished?(sessionId: string, command: string): void;
+  onReport?(sessionId: string, report: string, messageId: string): void;
+}
+
+export interface ShellCommandOutcome {
+  readonly report: string;
+  readonly refusal?: ShellRefusalReason;
+  readonly result?: ShellCommandResult;
+}
+
+const runningCommands = new Map<string, RunningShellCommand>();
+
+export function getRunningCommand(sessionId: string): RunningShellCommand | undefined {
+  return runningCommands.get(sessionId);
+}
+
+export function checkShellRefusal(
+  adapter: ShellHostAdapter,
+  sessionId: string,
+  line: string,
+): { readonly refusal: string; readonly reason: ShellRefusalReason } | undefined {
+  if (adapter.session.isShuttingDown()) {
+    return { refusal: shellCommandShutdownReport(line), reason: "shutdown" };
+  }
+  if (!adapter.session.isSessionCurrent(sessionId)) {
+    return { refusal: shellCommandStaleReport(line), reason: "stale" };
+  }
+  if (!adapter.session.isSessionOpen(sessionId)) {
+    return { refusal: shellCommandMovedReport(line), reason: "moved" };
+  }
+  const running = runningCommands.get(sessionId);
+  if (running !== undefined) {
+    return { refusal: shellCommandBusyReport(line, running.command), reason: "busy" };
+  }
+  return undefined;
+}
+
+export function checkViewerAuthorization(
+  adapter: ShellHostAdapter,
+  senderId: string,
+  sessionId: string,
+): boolean {
+  return adapter.viewer.isAuthorizedViewer(senderId, sessionId);
+}
+
+export const SHELL_COMMAND_LIMIT_MS = 120_000;
+
+export async function executeShellCommand(
+  adapter: ShellHostAdapter,
+  sessionId: string,
+  command: string,
+  line: string,
+  options?: {
+    readonly limitMs?: number;
+    readonly messageId?: string;
+  },
+): Promise<ShellCommandOutcome> {
+  const refusal = checkShellRefusal(adapter, sessionId, line);
+  if (refusal !== undefined) {
+    return { report: refusal.refusal, refusal: refusal.reason };
+  }
+
+  const cwd = adapter.session.getWorkingDirectory();
+  const finished = Promise.withResolvers<void>();
+  const claim: RunningShellCommand = {
+    command,
+    finished: finished.promise,
+    stop: () => {},
+  };
+  runningCommands.set(sessionId, claim);
+
+  let report: string;
+  let result: ShellCommandResult | undefined;
+  try {
+    result = await runShellCommand(command, {
+      cwd,
+      limitMs: options?.limitMs ?? SHELL_COMMAND_LIMIT_MS,
+      shellConfig: adapter.shellConfig(),
+      started: (stop) => {
+        claim.stop = stop;
+        adapter.onCommandStarted?.(sessionId, claim);
+      },
+    });
+    const handed = adapter.session.isSessionOpen(sessionId);
+    const printed = shellCommandReport(line, result);
+    report = handed ? printed : shellCommandWithheldReport(printed);
+    if (options?.messageId !== undefined) {
+      adapter.onReport?.(sessionId, report, options.messageId);
+    }
+  } finally {
+    if (runningCommands.get(sessionId) === claim) runningCommands.delete(sessionId);
+    finished.resolve();
+  }
+
+  return { report, result };
+}
+
+
+export function stopSessionCommands(sessionId: string): void {
+  const running = runningCommands.get(sessionId);
+  if (running !== undefined) {
+    running.stop();
+  }
+}
+
+export function stopAllCommands(): void {
+  for (const [, running] of runningCommands) {
+    running.stop();
+  }
+}
