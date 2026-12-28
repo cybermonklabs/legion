@@ -13,15 +13,15 @@
 # answers every path in dev sign-in mode, unchanged), and TEST_HOOK_TIMEOUT 504 and
 # TEST_HOOK_UNAVAILABLE 503, which only the test hooks' testHookFailure writes.
 #
-# After them, each pair a later merge on main added, named on its line, added at each forward
-# merge as v1-only-routes.txt is. Last, as comments, each pair of c8a44f97, or added after it,
-# that a later merge on main stopped answering, named on its line, taken out of the list at the
-# forward merge that brings it.
+# After them, the pairs merges on main added after c8a44f97 that this list already holds, each
+# named on its line. Last, as comments, each pair of c8a44f97, or added after it, that a later
+# merge on main stopped answering, named on its line, taken out of the list at the forward merge
+# that brings it.
 #
-# A pair a pull request adds goes in a file of its own under v1-codes/ rather than here, and a pair
-# c8a44f97 never answered that /api/v1 may answer in one under v1-code-exceptions/ that says why
-# (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two pull requests that each add a pair
-# share no line.
+# A new pair goes in a file of its own under v1-codes/, never here, whether a merge on main or a
+# pull request adds it, and a pair c8a44f97 never answered that /api/v1 may answer in one under
+# v1-code-exceptions/ that says why (TestV1CodesAreTheCodesOfC8a44f97 names each file), so two
+# changes that each add a pair share no line.
 ACCEPT_ALREADY_ACCEPTED 409
 ACCEPT_FAILED 409
 ACCEPT_FORBIDDEN 403
