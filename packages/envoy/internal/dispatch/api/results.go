@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
@@ -140,7 +141,7 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:         checkResultLine(written.check, written.result, plainLineWords),
+		Line:         checkResultLine(written.check, written.result, lineWordsFor(s.deps.Origins)),
 		Result:       written.result,
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
@@ -226,7 +227,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
-	}, plainLineWords)})
+	}, lineWordsFor(s.deps.Origins))})
 }
 
 func (s *server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
@@ -1048,40 +1049,42 @@ func blockWords(node *pmdoc.Node) string {
 			return true
 		}
 		for _, word := range strings.Fields(child.Text) {
-			if word = withoutURLSchemes(word); word != "" {
-				words = append(words, word)
+			if holdsURL(word) {
+				continue
 			}
+			words = append(words, word)
 		}
 		return true
 	})
 	return strings.Join(words, " ")
 }
 
-var urlScheme = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://`)
-
-func withoutURLSchemes(word string) string {
+func holdsURL(word string) bool {
+	if !holdsLink(word) {
+		return false
+	}
 	const scheme = "dispatch://"
 	if strings.Trim(word, "\"'()[]{}<>`,.;!?") == scheme {
-		return word
+		return false
 	}
-	var kept strings.Builder
 	at := 0
 	for _, span := range text.DispatchSpans(word) {
-		address := span[0] + len(scheme)
-		kept.WriteString(urlScheme.ReplaceAllString(word[at:span[0]], ""))
-		kept.WriteString(word[span[0]:address])
-		kept.WriteString(urlScheme.ReplaceAllString(word[address:span[1]], ""))
+		if holdsLink(word[at:span[0]]) || holdsLink(word[span[0]+len(scheme):span[1]]) {
+			return true
+		}
 		at = span[1]
 	}
-	kept.WriteString(urlScheme.ReplaceAllString(word[at:], ""))
-	return kept.String()
+	return holdsLink(word[at:])
+}
+
+func holdsLink(word string) bool {
+	return strings.Contains(word, "://")
 }
 
 type lineWords struct {
+	hosts       []string
 	punctuation string
 }
-
-var plainLineWords = lineWords{punctuation: plainPunctuation}
 
 const plainPunctuation = `.,;:!?'"-+()/`
 
@@ -1096,10 +1099,24 @@ func plainWord(word, punctuation string) bool {
 	return true
 }
 
-var githubReference = regexp.MustCompile(`(?i)(?:https?://|www\.)(?:www\.)?github\.com(?::[0-9]+)?/[^/]+/[^/]+/(?:issues|pull)/[0-9]`)
+func lineWordsFor(origins text.Origins) lineWords {
+	return lineWords{punctuation: plainPunctuation, hosts: origins.Hosts()}
+}
 
 func (w lineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || githubReference.MatchString(word)
+	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+}
+
+func (w lineWords) holds(word string) bool {
+	return holdsURL(word) || w.holdsHost(word)
+}
+
+func (w lineWords) holdsHost(word string) bool {
+	if len(w.hosts) == 0 {
+		return false
+	}
+	lower := strings.ToLower(word)
+	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
 }
 
 const lineMark = "…"

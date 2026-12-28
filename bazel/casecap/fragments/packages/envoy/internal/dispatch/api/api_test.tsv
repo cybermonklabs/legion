@@ -1096,6 +1096,7 @@
 ["TestAResultDispatchsReadWroteIsReadWithItsRecorder"]	300
 ["TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded"]	300
 ["TestAResultIsAppendedAndNeverEdited"]	300
+["TestAResultLineDropsAWordHoldingAServedOrFormerHost"]	300
 ["TestAResultNamesItsRunAndNoPerson"]	300
 ["TestAResultOfASeenIssueResolvesNoHiddenAncestorsCheck"]	300
 ["TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken"]	300

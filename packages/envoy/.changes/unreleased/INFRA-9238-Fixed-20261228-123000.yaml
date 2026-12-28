@@ -1,13 +1,10 @@
 kind: Fixed
 body: |-
   The line that Dispatch gives an agent for a pull request (`POST /api/v1/issues/{key}/results`, its
-  dry run, and the line of a check CI proves) keeps issue keys, links, `dispatch://` references and
-  Dispatch's own hosts, which it left out before. It still leaves out each word that holds a
+  dry run, and the line of a check CI proves) keeps issue keys and `dispatch://` references, which it
+  left out before. It still leaves out Dispatch's own hosts, each web link, and each word that holds a
   character other than a letter, a digit or `. , ; : ! ? ' " - + ( ) /`, such as `@`, `#` or markup,
-  so the line mentions nobody, and each link to a GitHub issue or pull request, which could close
-  that issue when the pull request merges. A check's and a requirement's `text` keep a URL's host and
-  path and lose only its scheme, where they lost the whole word. A record no longer reads the project
-  keys.
+  so the line mentions nobody. A record no longer reads the project keys.
 time: 2026-12-28T12:30:00Z
 custom:
   Issue: INFRA-9238

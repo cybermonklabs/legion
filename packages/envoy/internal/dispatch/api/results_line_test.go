@@ -44,9 +44,9 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 			want:     "Matched … line by line.",
 		},
 		{
-			name:     "a dashboard URL stays",
+			name:     "a dashboard URL",
 			observed: "Read https://dispatch.example/issues/RESK-1/spec twice.",
-			want:     "Read https://dispatch.example/issues/RESK-1/spec twice.",
+			want:     "Read … twice.",
 		},
 		{
 			name:     "a mention drops, so the line notifies nobody",
@@ -64,9 +64,9 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 			want:     "Fixes … and … now.",
 		},
 		{
-			name:     "another link to GitHub stays",
+			name:     "every other web link drops too",
 			observed: "Read https://github.com/acme/widgets/actions/runs/31 twice.",
-			want:     "Read https://github.com/acme/widgets/actions/runs/31 twice.",
+			want:     "Read … twice.",
 		},
 		{
 			name:     "the cut comes after the drop",
@@ -94,9 +94,9 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 			want:     "curl dispatch.internal.example/api/v1 answered 200.",
 		},
 		{
-			name:     "this Dispatch's own host stays",
+			name:     "this Dispatch's own host written without a scheme",
 			observed: "Opened dispatch.example/projects/RESK/documents/notes again.",
-			want:     "Opened dispatch.example/projects/RESK/documents/notes again.",
+			want:     "Opened … again.",
 		},
 		{
 			name:     "a host ending in .internal stays",
@@ -229,6 +229,52 @@ func TestThePullRequestLineKeepsPlainWordsOfTheReading(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := newTestServer(t, testServerOptions{
+		servedOrigins: []string{"https://b.example.test", "https://private.example.com"}, formerOrigins: []string{"https://old.example.test"},
+	})
+	issue := createInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
+
+	for _, row := range []struct{ name, observed, want string }{
+		{"an issue key stays", "ACME-12's guard held on every row.", "ACME-12's guard held on every row."},
+		{"a dispatch:// reference stays", "Matched dispatch://ACME-12/spec line by line.", "Matched dispatch://ACME-12/spec line by line."},
+		{"a private host", "Read private.example.com/logs/7 twice.", "Read … twice."},
+		{"a private host in full-width letters", "Read \uff50rivate.example.com/logs/7 twice.", "Read … twice."},
+		{"an https link to a private host", "Read https://private.example.com/logs/7 twice.", "Read … twice."},
+		{"an http link to a private host", "Read http://private.example.com/logs/7 twice.", "Read … twice."},
+		{"a link to one of Dispatch's own pages", "Read https://dispatch.example/issues/ACME-12/spec twice.", "Read … twice."},
+		{"a web link joined to a dispatch:// reference", "Read dispatch://ACME-12/spec,https://example.com/a twice.", "Read … twice."},
+		{"the canonical address's host", "Opened dispatch.example/runs/7 again.", "Opened … again."},
+		{"a served address's host", "Opened b.example.test/runs/7 again.", "Opened … again."},
+		{"a served address's host in upper case", "Opened B.EXAMPLE.TEST/runs/7 again.", "Opened … again."},
+		{"a former address's host", "Opened old.example.test/runs/7 again.", "Opened … again."},
+		{"a former address's host in mixed case", "Opened Old.Example.Test/runs/7 again.", "Opened … again."},
+		{"a host that is no address of this Dispatch", "Opened other.example.test/runs/7 again.", "Opened other.example.test/runs/7 again."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := resultBody("k1", "pass", headCommit, map[string]any{"observed": row.observed})
+			recorded := recordResult(t, handler, issue.Key, body)
+			if recorded.Code != http.StatusCreated {
+				t.Fatalf("record a result: status=%d body=%s", recorded.Code, recorded.Body.String())
+			}
+			want := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. " + row.want
+			if line := decodeBody[recordedResult](t, recorded).Line; line != want {
+				t.Errorf("line = %q, want %q", line, want)
+			}
+			dry := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results/dry-run", body)
+			if dry.Code != http.StatusOK {
+				t.Fatalf("dry-run the result: status=%d body=%s", dry.Code, dry.Body.String())
+			}
+			if line := decodeBody[resultDryRun](t, dry).Line; line != want {
+				t.Errorf("the dry run's line = %q, want %q", line, want)
+			}
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -318,20 +364,20 @@ func TestTheCIPullRequestLineKeepsPlainWordsOfTheChecksWords(t *testing.T) {
 	handler, database, rig, _ := resultsGitHubCI(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI line")
 	words := "logs.example-tailnet.ts.net/runs shows " + issue.Key + "'s build passing at the head."
-	written := "https://" + words + " @alice"
+	kept := "dispatch.example/runs " + words + " @alice"
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		":::check{#c1 "+ciCheckKept+"}\n"+written+"\n:::\n")
+		":::check{#c1 "+ciCheckKept+"}\nhttps://logs.example.com/run "+kept+"\n:::\n")
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{completedRun(31, ciCheckRun, "success")})
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
-	if want := words + " @alice"; check.Text != want {
-		t.Fatalf("c1's text = %q, want its words with no URL scheme, %q", check.Text, want)
+	if check.Text != kept {
+		t.Fatalf("c1's text = %q, want its words without the web link, %q", check.Text, kept)
 	}
 	if check.CI == nil {
 		t.Fatalf("c1 carries no ci")
 	}
-	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". " + words + " …"
+	want := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + ". … " + words + " …"
 	if check.CI.Line != want {
 		t.Fatalf("c1's pull-request line = %q, want %q", check.CI.Line, want)
 	}
@@ -398,16 +444,16 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
-	words := plainLineWords
+	words := lineWordsFor(testOrigins)
 	lineOf := func(body string, budget int) string { return lineCut(words.keepThrough(body, budget)) }
 	for _, row := range []struct{ name, body string }{
 		{
 			name: "dropped words just past the cut",
-			body: strings.Repeat("abcd ", 17) + "@alice depends_on efgh",
+			body: strings.Repeat("abcd ", 17) + "@alice dispatch.example/x efgh",
 		},
 		{
 			name: "dropped words before the cut, so later words move in",
-			body: "@alice #12 depends_on ab " + strings.Repeat("abcd ", 20) + "#13",
+			body: "@alice https://dispatch.example/a dispatch.example. ab " + strings.Repeat("abcd ", 20) + "#13",
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -447,7 +493,7 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 // If this test fails because it is brittle, delete it.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
-	words := plainLineWords
+	words := lineWordsFor(testOrigins)
 	widened := words
 	widened.punctuation += "\u200b"
 	var rule, control [unicodePlanes][]string
@@ -517,7 +563,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 			{"recorded", "unparsed", recordedLine(host.text), recordedPrefix + host.text},
 			{"recorded", "parsed", recordedLine(check.Text), recordedPrefix + host.parsed},
 			{"CI", "parsed", check.CI.Line, ciPrefix + host.parsed},
-			{"CI", "unparsed", ciVerdictLine(raw, ciCheckRun, "pass", headCommit, plainLineWords), ciPrefix + host.text},
+			{"CI", "unparsed", ciVerdictLine(raw, ciCheckRun, "pass", headCommit, lineWordsFor(testOrigins)), ciPrefix + host.text},
 		} {
 			t.Logf("%s | %s line | %s -> %q", host.name, pairing.line, pairing.parse, pairing.got)
 			if pairing.got != pairing.want {
@@ -578,7 +624,7 @@ const earlyStopShards = 250
 // If this test fails because it is brittle, delete it.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
-	words := plainLineWords
+	words := lineWordsFor(testOrigins)
 	for _, separator := range earlyStopSeparators {
 		if separator == "" || strings.ContainsFunc(separator, func(r rune) bool { return !unicode.IsSpace(r) }) {
 			t.Fatalf("the separator %q is not blanks alone, so a body's words need not be its tokens", separator)
@@ -654,7 +700,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	t.Parallel()
-	words := plainLineWords
+	words := lineWordsFor(testOrigins)
 	prefix := "- Check c1 (before_merge): pass at " + headCommit + ", from CI run " + ciCheckRun + "."
 	for _, row := range []struct{ name, text, want string }{
 		{"only dropped words", "@alice dispatch-* depends_on", prefix},
@@ -671,7 +717,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	t.Parallel()
-	words := plainLineWords
+	words := lineWordsFor(testOrigins)
 	for _, row := range []struct{ name, reading, want string }{
 		{
 			"separate dropped runs",

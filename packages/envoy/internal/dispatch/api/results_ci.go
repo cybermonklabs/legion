@@ -196,7 +196,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			}
 		}
 	}
-	words := plainLineWords
+	words := lineWordsFor(s.deps.Origins)
 	event, err := s.deps.eventCIServing(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the CI serving mode: %w", err)

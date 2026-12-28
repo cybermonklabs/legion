@@ -100,12 +100,13 @@ var _ = declareRoute(routeDecl{
 		"The result line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
 		"an empty stored role it says recorded with no role of the issue. The line does not name the session " +
 		"or the issue key.\n\n" +
-		"The line keeps a word only if all its characters are visible letters, decimal digits or allowed " +
-		"punctuation. The allowed punctuation is " + resultLinePunctuation + ". Dispatch drops the whole word if it " +
-		"contains other characters, including markup, @, #, Unicode punctuation or invisible characters, so " +
-		"the line mentions nobody and renders as written. Issue keys, links and hosts stay, except a link to " +
-		"a GitHub issue or pull request, which could close the issue at the merge. The stored " +
-		"observation keeps the complete text.\n\n" +
+		"A pull request can be public. The line keeps a word only if all its characters are visible letters, " +
+		"decimal digits or allowed punctuation. The allowed punctuation is " + resultLinePunctuation + ". Dispatch " +
+		"drops the whole word if it contains other characters, including markup, @, #, Unicode punctuation or " +
+		"invisible characters, so the line mentions nobody. The stored observation keeps the complete text.\n\n" +
+		"Issue keys and dispatch:// references stay. Dispatch drops every other word with :// and every word with " +
+		"this Dispatch host. Dispatch checks the word as written and after NFKC normalization. Every other host " +
+		"can remain, such as a public `www.` link or a host below or ending in .internal.\n\n" +
 		fmt.Sprintf("Dispatch examines only enough words to reach the %[1]d-rune budget. What is left, its marks "+
 			"included, it cuts at the last space within the first %[1]d runes, or at the limit itself where those "+
 			"runes hold no space or only the one after a leading ellipsis. ",
