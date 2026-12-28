@@ -24,13 +24,6 @@ type graphWrite struct {
 	claims []graphstore.Claim
 }
 
-// resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
-// in the order the batch reads its events, or, for a role no destination of the batch names, the
-// event that first named it in its payload (addressedRoles), which is the cause the store records;
-// the session holding it, empty for a role read unclaimed or whose holder is gone; whether the
-// resolution reached the claim at all, which a role only a payload names never does; and when the
-// publisher read that holder (roleForward.resolvedAt), which dates the claim. A claim that could
-// not be read states nothing, and the role keeps the holder the store holds.
 type resolvedRole struct {
 	event      int64
 	holder     string
@@ -38,11 +31,6 @@ type resolvedRole struct {
 	resolvedAt time.Time
 }
 
-// deliveredGraph is what the settled events of one record state about the people and agents of
-// the store (graphstore): the role each event routed to with the session resolveRoleHolders
-// found holding it, the session each sent mention attempt reached, and one delivered_to tuple
-// per delivery of something this tree gives a node.
-//
 // A node and a tuple are separate facts here, and the two requirements part them.
 //
 // The node side is R19's: the row a store census holds a node against is "the set of distinct
@@ -83,18 +71,6 @@ type resolvedRole struct {
 // before the record), since a receipt is commonly recorded in a batch that resolves no role at
 // all. The session's node is written either way: the attempt's row names it.
 //
-// The roles and their pages are written whatever a row says of their holders, because their own
-// row side is there: `comment_deliveries.target`, `messages.target` and `issues.route` each hold
-// the role something was addressed to now, and the event log holds every role an event ever
-// addressed (graphcensus's addressedRoles). A node is history and never goes, so each event's
-// own roles are written beside the routes the batch resolved (addressedRoles): the route an
-// issue event records, which an agent's write wakes nobody for and a re-route read in the same
-// batch would leave unrouted, the target of a targeted message, which no route reaches, the
-// role a comment's mention names on an issue routed elsewhere, and each role an answer's text
-// names, which the answer's own batch routes to (addAnswerParties). Nothing read the claim of a
-// role no destination names, so it is written with its page and the page's part_of and no
-// held_by; a role a destination of the batch resolved keeps that resolution.
-//
 // at dates every row the record states but two: a role's held_by and its holder's part_of the
 // role are dated by when the batch resolved the role's holder (resolvedRole.resolvedAt), because
 // the store orders those claims by that time (graphstore's claimArms). A record is written once
@@ -118,7 +94,7 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 	for _, event := range events {
 		cause := event.event.ID
 		for _, dest := range event.destinationsOf {
-			if dest.role == "" || dest.forward == nil {
+			if dest.role == "" || dest.forward == nil || event.event.Type == model.ControllerFeedEventType {
 				continue
 			}
 			if _, held := roles[dest.role]; held {
@@ -147,8 +123,6 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 				deliveredTo(graphstore.KindComment, comment, graphstore.KindSession, session, at, cause))
 		}
 	}
-	// After every destination, so that a role a destination resolved keeps its resolution and a
-	// role only an event's payload names is written unresolved.
 	for _, event := range events {
 		for _, role := range addressedRoles(event.event) {
 			if _, held := roles[role]; held {

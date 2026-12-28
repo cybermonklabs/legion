@@ -1067,15 +1067,6 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // owed_seq written alone, and only when either changed, so an owner whose events wait, and that no
 // event was written to since, rewrites no row a batch finds as it left it.
 //
-// Beside the events' own rows it writes what the batch delivered into the node and tuple store
-// (deliveredGraph), as further arms of this one statement (graphstore.WriteArms): the nodes of
-// the roles and sessions it reached, the pages under them, each role's held_by tuple and the
-// delivered_to tuple of every delivery. Those arms are written whoever holds the publisher
-// hold, as the reached destinations are: a delivery that happened is no schedule to make. They
-// take no owner row - this statement runs on a pooled connection with no transaction of its own
-// - and each is repeat-safe under the store's two partial repeat keys, which is what a record
-// that is retried needs.
-//
 // A write that fails leaves the events it covered (one owner's, or the batch end's remainder) as
 // they were read, which is what a process that dies between NATS's acknowledgements and this write
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
