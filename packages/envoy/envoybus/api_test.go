@@ -18,17 +18,22 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	names, leaks := readRoomAPI(t, ".")
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
-		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
+		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
 		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
 		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
+		"RepliesConfirmed", "RepliesNotConnected", "RepliesPending", "RepliesRefused", "ReplyState",
+		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.ReplyState", "RoleService.Request", "RoleService.WasConfirmed",
+		"RoleServiceAnswer", "RoleServiceAnswer.Body", "RoleServiceAnswer.Headers", "RoleServiceAnswer.ReplySubject", "RoleServiceAnswer.Subject",
+		"RoleServiceOption",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
 		"RoomMessage", "RoomMessage.Data", "RoomMessage.Subject",
 		"RoomPattern", "RoomRetained", "RoomRetained.ChannelMessages", "RoomRetained.QueueBytes", "RoomRetained.QueueMessages",
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
+		"ServerRefusal", "WithRoleServiceClock",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

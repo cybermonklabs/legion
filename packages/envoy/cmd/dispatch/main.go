@@ -7,9 +7,8 @@ func main() {
 func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
-	closeStream, closeNATS := startup.connectMessageBus()
+	closeNATS := startup.connectMessageBus()
 	defer closeNATS()
-	defer closeStream()
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
@@ -17,8 +16,6 @@ func runDispatch(startup *startupState) {
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	defer startup.gitHubCalls.ReceiptStream().Close()
-	startup.openLeasePool()
-	startup.reserveLeases()
 	if !startup.buildAppContext() {
 		return
 	}
@@ -38,7 +35,7 @@ func runDispatch(startup *startupState) {
 		startup.stopGitHubRate()
 	}()
 	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
+	if startup.startsIntakes() {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()

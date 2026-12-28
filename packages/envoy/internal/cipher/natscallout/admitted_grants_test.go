@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
@@ -33,18 +34,24 @@ func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []n
 		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{reviewedProject}
 	}
 	var admitted []natsgrant.Permissions
-	admit := func(entry config.NATSService, grant natsgrant.Permissions) {
-		if scoped, err := scopeGrant(entry, grant); err == nil && guard(config.GlobalNATSAccount, Decision{Grant: scoped}) == nil {
-			admitted = append(admitted, scoped)
+	inventory := fixtureInventory(t)
+	admit := func(owner natsgrant.ConsumerOwner, grant natsgrant.Permissions) {
+		scoped, err := scopeGrant(entry, grant)
+		if err != nil {
+			return
+		}
+		grant = issued(inventory, Decision{Grant: scoped, Owner: owner, Families: familiesOf(kind)})
+		if guard(config.GlobalNATSAccount, Decision{Grant: grant}) == nil {
+			admitted = append(admitted, grant)
 		}
 	}
 	if kind == config.NATSOperator {
 		for _, phase := range phases {
-			admit(entry, noTagOperatorGrant(t, phase))
+			admit(natsgrant.OperatorOwner(phase), noTagOperatorGrant(t, phase))
 		}
 		return admitted
 	}
-	admit(entry, serviceGrant(entry))
+	admit(ownerOf(entry), serviceGrant(entry))
 	return admitted
 }
 
@@ -70,9 +77,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	return append(admitted, admittedGrant{"session ses_a", session})
+	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own

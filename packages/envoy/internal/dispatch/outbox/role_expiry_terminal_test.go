@@ -7,83 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 )
-
-func TestAWindowOfLongDocumentReferencesMakesOneMessageTheBodyCheckTakes(t *testing.T) {
-	window := undeliveredWindow{issueKey: "T-1", role: "long-documents", openedAt: fixtureTime}
-	slug := strings.Repeat("a", 2600)
-	for event := range 120 {
-		window.notes = append(window.notes, undeliveredNote{
-			eventID: int64(200000 + event), eventType: "artifact.version", keeps: maxRoleKeeps, reason: model.RoleUndeliveredExpired,
-			itemRef: "dispatch://T-1/artifact/" + slug, documentID: uuid.NewString(),
-		})
-	}
-	body := undeliveredMessage(window)
-	if err := itemblocks.Check("body", body); err != nil {
-		t.Fatalf("the message of a window of 120 events about a long document reference is refused by the body check: %v", err)
-	}
-	for _, note := range window.notes {
-		if !strings.Contains(body, fmt.Sprintf("event %d (", note.eventID)) {
-			t.Fatalf("the message does not name event %d", note.eventID)
-		}
-	}
-}
-
-func TestADocumentWithAnOversizedReferenceIsNamedByItsID(t *testing.T) {
-	document := uuid.NewString()
-	window := undeliveredWindow{issueKey: "T-1", role: "legacy-document", openedAt: fixtureTime, notes: []undeliveredNote{{
-		eventID: 300000, eventType: "artifact.version", keeps: maxRoleKeeps, reason: model.RoleUndeliveredExpired,
-		itemRef: "dispatch://T-1/artifact/" + strings.Repeat("a", 40000), documentID: document,
-	}}}
-	body := undeliveredMessage(window)
-	if err := itemblocks.Check("body", body); err != nil {
-		t.Fatalf("the message about a document with a 40,000-character reference is refused by the body check: %v", err)
-	}
-	if !strings.Contains(body, "event 300000 (artifact.version), on the document with id "+document) {
-		t.Fatalf("the message does not name the document by its id:\n%.400s", body)
-	}
-}
-
-func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "undelivered-late-note"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	outbox.scan(ctx, unfenced{})
-	expireToTheBound(t, rig, outbox, role, event.ID)
-	endWindows(t, rig.database, role)
-	outbox.passKeptExpiries(ctx, unfenced{})
-	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
-		t.Fatalf("T-1 holds %d system messages once the window ended, want one", len(posted))
-	}
-	const late = 987654
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		select $1, role, issue_key, 'comment.created', 3, 'expired', window_opened_at
-		from outbox_role_undelivered_notes where event_id = $2 and role = $3
-	`, late, event.ID, role); err != nil {
-		t.Fatalf("add a late note to the posted window: %v", err)
-	}
-
-	outbox.passKeptExpiries(ctx, unfenced{})
-
-	posted := systemMessages(t, rig.database, "T-1")
-	if len(posted) != 2 {
-		t.Fatalf("T-1 holds %d system messages after a note joined the posted window, want a second naming it", len(posted))
-	}
-	if !strings.Contains(posted[1].body, fmt.Sprintf("event %d (", late)) {
-		t.Fatalf("the second message does not name the late event:\n%s", posted[1].body)
-	}
-}
 
 func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string, attempt int, sequence uint64, next *time.Duration) {
 	t.Helper()
@@ -97,25 +26,34 @@ func owedExpiry(t *testing.T, database *store.Store, eventID int64, role string,
 
 func undeliveredCount(t *testing.T, database *store.Store, eventID int64) int {
 	t.Helper()
-	var count int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from events where type = $1 and (payload ->> 'event_id')::bigint = $2
-	`, model.RoleUndeliveredEventType, eventID).Scan(&count); err != nil {
-		t.Fatalf("count the role.undelivered records of event %d: %v", eventID, err)
+	count := 0
+	for _, comment := range undeliveredComments(t, database) {
+		var named []int64
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(id), '{}') from events
+			where strpos($1, '/' || (payload ->> 'id') || ' ') > 0
+		`, comment.body).Scan(&named); err != nil {
+			t.Fatalf("read which event the outbox's comment names: %v", err)
+		}
+		if len(named) != 1 {
+			t.Fatalf("the outbox's comment names the events %v, want one:\n%s", named, comment.body)
+		}
+		if named[0] == eventID {
+			count++
+		}
 	}
 	return count
 }
 
-func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
+func TestAnEventWhoseKeepsAreAllRefusedEndsOnce(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
-	const role = "expiry-copies-gone"
+	const role = "expiry-keeps-refused"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	both := rig.routedEvent(t, "T-1", role, alice)
 	one := rig.laterEvent(t, "T-1", alice)
-	outbox := holding(t, rig.deps())
-	outbox.scan(ctx, unfenced{})
+	holding(t, rig.deps()).scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if len(lane) != 2 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's two", role, len(lane))
@@ -125,18 +63,19 @@ func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	owedExpiry(t, rig.database, one.ID, role, 1, 999993, nil)
 	owedExpiry(t, rig.database, one.ID, role, 2, lane[1].Sequence, new(time.Hour))
 
-	outbox.passKeptExpiries(ctx, unfenced{})
+	refusing := failingKeeps{Client: rig.client, role: role, err: bus.ErrRefused}
+	holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
 
-	if records := undeliveredCount(t, rig.database, both.ID); records != 1 {
-		t.Fatalf("event %d, whose two owed copies are both gone, has %d role.undelivered records, want one", both.ID, records)
+	if comments := undeliveredCount(t, rig.database, both.ID); comments != 1 {
+		t.Fatalf("event %d, whose two owed keeps were both refused, has %d undelivered comments, want one", both.ID, comments)
 	}
 	for _, row := range expiryRows(t, rig.database, both.ID, role) {
 		if !row.settled {
-			t.Fatalf("event %d's expiry of attempt %d is still owed after the event was recorded undelivered: %+v", both.ID, row.attempt, row)
+			t.Fatalf("event %d's expiry of attempt %d is still owed after the event ended undelivered: %+v", both.ID, row.attempt, row)
 		}
 	}
-	if records := undeliveredCount(t, rig.database, one.ID); records != 0 {
-		t.Fatalf("event %d, one of whose copies is still owed a keep, has %d role.undelivered records, want none", one.ID, records)
+	if comments := undeliveredCount(t, rig.database, one.ID); comments != 0 {
+		t.Fatalf("event %d, one of whose copies is still owed a keep, has %d undelivered comments, want none", one.ID, comments)
 	}
 	rows := expiryRows(t, rig.database, one.ID, role)
 	if len(rows) != 2 || rows[0].outcome == nil || *rows[0].outcome != expiryCarried || rows[1].settled {
@@ -147,7 +86,35 @@ func TestAnEventWhoseCopiesAreAllGoneIsRecordedOnce(t *testing.T) {
 	}
 }
 
-func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
+type refusingCopies struct {
+	*bus.Client
+	key string
+}
+
+func (p refusingCopies) WindowUntil(deadline func() time.Time) bus.Sender {
+	return refusingCopiesWindow{Sender: p.Client.WindowUntil(deadline), key: p.key}
+}
+
+type refusingCopiesWindow struct {
+	bus.Sender
+	key string
+}
+
+func (w refusingCopiesWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	if strings.Contains(item.DedupeKey, w.key) {
+		return answered(bus.ErrRefused)
+	}
+	return w.Sender.PublishStoredAsync(subject, item, msgID)
+}
+
+func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+	if strings.Contains(item.DedupeKey, w.key) {
+		return answered(bus.ErrRefused)
+	}
+	return w.Sender.Request(subject, item, opts)
+}
+
+func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		t.Run(fmt.Sprintf("held %v", held), func(t *testing.T) {
 			ctx := context.Background()
@@ -155,8 +122,7 @@ func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			role := fmt.Sprintf("expiry-sibling-%v", held)
 			rig.silent(t, contracts.RoleTopicPrefix+role)
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			outbox := holding(t, rig.deps())
-			outbox.scan(ctx, unfenced{})
+			holding(t, rig.deps()).scan(ctx, unfenced{})
 			lane := keptLane(t, rig.client, role)
 			if len(lane) != 1 {
 				t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
@@ -166,13 +132,20 @@ func TestAGoneCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			if held {
 				rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
 			}
+			const refusedKey = "agent.takeover.00112233445566778899aabbccddeeff"
 			owedExpiry(t, rig.database, event.ID, role, 1, 999994, nil)
 			owedExpiry(t, rig.database, event.ID, role, 2, lane[0].Sequence, nil)
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update outbox_role_copy_expiries set dedupe_key = $3 where event_id = $1 and role = $2 and keep_attempt = 1
+			`, event.ID, role, refusedKey); err != nil {
+				t.Fatalf("give attempt 1's copy a key of its own: %v", err)
+			}
 
-			outbox.passKeptExpiries(ctx, unfenced{})
+			refusing := refusingCopies{Client: rig.client, key: refusedKey}
+			holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
 
-			if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
-				t.Fatalf("event %d has %d role.undelivered records though its sibling copy carried it on, want none", event.ID, records)
+			if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
+				t.Fatalf("event %d has %d undelivered comments though its sibling copy carried it on, want none", event.ID, comments)
 			}
 			rows := expiryRows(t, rig.database, event.ID, role)
 			want := expiryKept

@@ -70,12 +70,10 @@ func allowedArguments(file, function string) [2]string {
 	switch file + ":" + function {
 	case "publisher.go:addDirectSession":
 		return [2]string{"sessionID", "sessionID"}
-	case "mentions.go:routeTopic":
-		return [2]string{"parsed.ID"}
-	case "mentions.go:ofASessionsOwnTopic":
-		return [2]string{"c.key"}
 	case "batch.go:key":
 		return [2]string{"d.forward.holder"}
+	case "dispatch_form.go:dispatchFormKey":
+		return [2]string{"session"}
 	case "role.go:forward":
 		return [2]string{"f.holder"}
 	case "intents.go:intentKey":

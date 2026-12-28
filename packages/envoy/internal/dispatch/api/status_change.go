@@ -611,7 +611,7 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 	if err := lockPatchOwners(ctx, tx, run.key); err != nil {
 		return err
 	}
-	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, run.key, parentStatusRuleActor, body)
+	commented, stored, err := s.queueIssueComment(ctx, tx, ledger, issueOwner(run.key), parentStatusRuleActor, body)
 	if err != nil {
 		return err
 	}

@@ -27,10 +27,11 @@ type requestSender struct {
 	proven                   bool
 	tokenSession             string
 	readsKeyTaken            bool
+	repeats                  func(held contracts.Envelope) bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
-	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r)}
+	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
 	}
@@ -68,7 +69,7 @@ func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope
 }
 
 func (s requestSender) mayRead(held contracts.Envelope) bool {
-	if held.EventID == s.eventID {
+	if held.EventID == s.eventID || s.repeats != nil && s.repeats(held) {
 		return true
 	}
 	return held.SourceSession != "" && held.Source == s.source && held.SourceSession == s.session &&
@@ -97,6 +98,7 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 	rec.held = held.EventID
 	rec.item = nil
 	*item = sender.answer(held, *item)
+	rec.hidesHeld = duplicate && item.Source == ""
 	return duplicate
 }
 
@@ -132,4 +134,12 @@ func readStoredAt(ctx context.Context, reader storedReader, subject string, seq 
 		return bus.StoredMessage{}, fmt.Errorf("the stream holds nothing at sequence %d of %s, and its next message there is at %d", seq, subject, stored.Sequence)
 	}
 	return stored, nil
+}
+
+func storedMessageOn(ctx context.Context, reader storedReader, subject string, seq uint64) (bus.StoredMessage, error) {
+	stored, err := readStoredAt(ctx, reader, subject, seq)
+	if err == nil && stored.Subject != subject {
+		err = fmt.Errorf("the stream holds sequence %d on %s, not %s", seq, stored.Subject, subject)
+	}
+	return stored, err
 }

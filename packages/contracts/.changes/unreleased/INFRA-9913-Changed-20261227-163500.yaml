@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `@legion/contracts/envoy-native` gains the push that tells a role's holder that mail waits,
+  `{"protocol":1,"role":"<role>","holder_epoch":<epoch>}` (`RolePush`, `decodeRolePush`,
+  `encodeRolePush`), with `isRole` and `ENVOY_ROLE_MAX_BYTES` (3,997). It is the body of a message
+  with no header on the session's live subject, where every frame has `Nats-Stream`.
+  Frames hold session mail alone. The frame kind `role`, `RoleFrameRequest`, the frames of a role
+  mailbox, the gap digests (`gapDigest`, `gapRangeDigest`, `currentHistorySeq`) and `roleMailboxes`
+  are removed. No released program sends or reads them. Every session frame keeps its form, and
+  `decodeFrame` still refuses `Envoy-Role-Predecessor`.
+  `ServiceFrameInput` has no `kind`, since each frame that `buildServiceFrame` makes is a catch-up frame.
+  A role copy no longer carries `Envoy-Role-Predecessor`: `buildRoleCopyHeader` takes
+  `expectedLastSubjectSequence` in place of `predecessor`, and `ROLE_COPY_HEADER_MAX_BYTES` is 4,450.
+  `serviceFrameHeaderMaxBytes` is now a session frame's bound at every context cap: 6,832 bytes at a
+  cap of 1 and 7,287 at a cap of 8, where it was 10,526. `ROLE_SERVICE_FRAME_HEADER_MAX_BYTES` is
+  removed.
+  A role-form dead letter has no `holder_generation` and refuses one.
+time: 2026-12-27T16:35:00Z
+custom:
+  Issue: INFRA-9913

@@ -106,6 +106,7 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
+It ends the role service's user at most 600 seconds after it (`natsgrant.MailLoginLife`).
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
@@ -2778,12 +2779,12 @@ hosts, a request carrying one of those placeholders can use another installation
 bound App**, never a different App or a stored token. The proxy binds a REST call to an
 account by its path, its repository header (`Cipher-Repository`, removed before forwarding) or
 its search qualifiers, and by no GraphQL that its body holds; an Event Streams create by its
-body's `resource_url`, as the Event Streams paragraph below says; and a call to `/graphql` by
-its repository header and by its document and the variables that document uses. It reads a
-`/graphql` body once, up to 1 MiB. It resolves numeric repository IDs and repository-scoped
-GraphQL node IDs using only the bound App's granted installation tokens. A successful ID lookup
-is cached for the token that read it, for up to one hour. A legacy repository node ID can name
-its repository; legacy issue and pull request IDs do not contain one.
+body's `resource_url`, as the Event Streams paragraph below says; and a `POST` to `/graphql` on
+the GitHub API host by its repository header and by its document and the variables that document
+uses. It reads that `POST`'s body once, up to 1 MiB. It resolves numeric repository IDs and
+repository-scoped GraphQL node IDs using only the bound App's granted installation tokens. A
+successful ID lookup is cached for the token that read it, for up to one hour. A legacy repository
+node ID can name its repository; legacy issue and pull request IDs do not contain one.
 
 The proxy refuses missing account context or more than eight repository IDs
 (`400 GITHUB_ACCOUNT_UNNAMED`), mixed accounts (`400 GITHUB_ACCOUNTS_MIXED`), repository IDs the

@@ -288,8 +288,12 @@ func suggestionOutcomePass(ctx context.Context, pool *store.Pool, horizon *event
 	return schedule.timerClock().Now().Add(settlesIn), nil
 }
 
-func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}) {
-	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, suggestionOutcomeSchedule)
+func RunSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, period time.Duration) {
+	schedule := suggestionOutcomeSchedule
+	if period > 0 {
+		schedule.minGap, schedule.settle = period, period
+	}
+	runSuggestionOutcomeSweep(ctx, pool, horizon, wake, schedule)
 }
 
 func runSuggestionOutcomeSweep(ctx context.Context, pool *store.Pool, horizon *events.Horizon, wake <-chan struct{}, schedule suggestionSchedule) {
