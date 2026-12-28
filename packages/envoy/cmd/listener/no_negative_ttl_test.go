@@ -247,6 +247,16 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			var item contracts.Envelope
 			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix)
 		})
+		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
+		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
+		ended := endedOriginCopy{path: originCopyLane, sentTo: "role ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
+		if err := ended.end(rig.ctx, cfg); err != nil {
+			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
+		}
+		notificationsTTLStored(t, client, "too-large origin dead letter", contracts.LegacyAgentSubject(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
+			var letter contracts.Envelope
+			return json.Unmarshal(raw.Data, &letter) == nil && letter.Source == "envoy" && letter.SourceEventID == tooLarge.EventID
+		})
 
 		var expiring []string
 		deadLetterEvents := map[string]string{}
