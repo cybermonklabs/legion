@@ -157,7 +157,10 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 		note("%s", mount.name())
 		if !t.Run(name+": "+mount.name(), func(t *testing.T) {
 			rec.drive(t, mount.name(), "", mount.writes())
-			rec.callers(t, world, mount, requests[mount.name()])
+			answers := rec.callers(t, world, mount, requests[mount.name()])
+			if building.generates() {
+				rec.generate(t, world, mount, requests[mount.name()], answers)
+			}
 		}) {
 			record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: mount.name(),
 				Reason: "its drive failed: the recorder's log names the failure", Failed: true})
@@ -177,6 +180,10 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 			rec.end(t)
 		}
 	}
+	if building.tours() && !building.generates() {
+		rec.recordRefusals(t, world.tour, steps, note)
+	}
+	record.Unmade = rec.unmade
 	if err := written.Close(); err != nil {
 		t.Fatalf("close the requests file: %v", err)
 	}
@@ -234,6 +241,15 @@ type sideBySideRecording struct {
 	caller   string
 	setups   int
 	own      bool
+	// kind is what the drive's requests are sent to show, and detail which request of that kind.
+	kind   sidebyside.Kind
+	detail string
+	// pad and short are the long body the drive's own request carries, as the record holds it.
+	pad   *sidebyside.Pad
+	short []byte
+	// answered is what the drive's own request was last answered.
+	answered sidebyside.Answer
+	unmade   []sidebyside.UnmadeFor
 }
 
 // recordSideBySide writes the built world for the run, waits until the run has copied its database,
@@ -246,6 +262,7 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 	for _, scopes := range [][]string{nil, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}} {
 		w.personalToken(t, scopes...)
 	}
+	w.endedTokens(t)
 	sideBySideSettle(t, w.served, w.database)
 	seedExec(t, w.database, "the personal tokens' last uses cleared", `update agent_tokens set last_used_at = null`)
 	encoded, err := json.Marshal(w.fakes)
@@ -307,6 +324,10 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 // drive starts a drive: the requests until the next drive are its Setup's and its own.
 func (rec *sideBySideRecording) drive(t *testing.T, mount, step string, writes bool) {
 	rec.t, rec.mount, rec.step, rec.writes = t, mount, step, writes
+	rec.kind, rec.detail = sidebyside.KindCaller, ""
+	if step != "" {
+		rec.kind = sidebyside.KindStep
+	}
 	rec.caller, rec.setups, rec.own = "", 0, false
 }
 
@@ -396,9 +417,12 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 			Method: r.Method, Target: r.URL.RequestURI(), Host: r.Host, Body: body, Socket: upgrade,
 			Writes: r.Method != http.MethodGet || (rec.own && rec.writes),
 		}
+		request.Kind, request.Detail = rec.kind, rec.detail
 		if !rec.own {
 			rec.setups++
 			request.Setup = rec.setups
+		} else if rec.pad != nil {
+			request.Body, request.Pad = rec.short, rec.pad
 		}
 		if proof := header.Get("DPoP"); proof != "" {
 			id, err := proofKeyID(proof)
@@ -418,7 +442,14 @@ func (rec *sideBySideRecording) handler(next http.Handler, server string) http.H
 		} else {
 			tee := &sideBySideTee{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(tee, r)
-			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: tee.body.Bytes()}
+			answered, err := sidebyside.PlainBody(w.Header(), tee.body.Bytes())
+			if err != nil {
+				t.Errorf("%s %s: %v", r.Method, r.URL, err)
+			}
+			request.Answer = &sidebyside.Answer{Status: tee.status, Header: w.Header().Clone(), Body: answered}
+			if rec.own {
+				rec.answered = *request.Answer
+			}
 			rec.settle(t)
 			rows, err := rec.logged.Next(t.Context(), rec.database)
 			if err != nil {
@@ -495,9 +526,11 @@ func (tee *sideBySideTee) Flush() {
 func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWriter }
 
 // callers sends the mount's request as each kind of caller, as the capture does
-// (callerRun.answers): a write's request built afresh after a caller's write spent its target.
-func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) {
+// (callerRun.answers): a write's request built afresh after a caller's write spent its target. It
+// answers what each caller was answered.
+func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest) map[string]sidebyside.Answer {
 	t.Helper()
+	answers := map[string]sidebyside.Answer{}
 	build := request(t, w, mount)
 	var built callerBuilt
 	untouched := false
@@ -516,7 +549,12 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 		rec.sends(kind.id)
 		reply := selected.send(t, bound, sending)
 		untouched = !mount.writes() || reply.leavesItsTarget()
+		if mount.socket {
+			rec.answered = sidebyside.Answer{Status: reply.status}
+		}
+		answers[kind.id] = rec.answered
 	}
+	return answers
 }
 
 // sendStep sends a v2 tour step's request after its Setup, as the caller its request names.

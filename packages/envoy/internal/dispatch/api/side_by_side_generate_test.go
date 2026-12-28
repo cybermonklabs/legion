@@ -1,0 +1,633 @@
+package api
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+)
+
+const (
+	kindCredential sidebyside.Kind = "a credential the caller record holds no answer to"
+	kindRefusal    sidebyside.Kind = "a refusal the route declares"
+)
+
+// sideBySideCallers are the credentials the generated requests present that capturedCallers does
+// not hold, each only to the mounts of its only.
+func sideBySideCallers() []capturedCaller {
+	return []capturedCaller{
+	{id: sidebyside.CallerElsewhere, what: "the broker token of the request's own session, named for " + callerOtherProject + " alone",
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+			session := cmp.Or(target.session, w.session)
+			if target.person {
+				return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
+			}
+			return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
+		})},
+	{id: "personal-unknown", what: "a personal token no row holds",
+		present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
+			return PersonalAgentTokenPrefix + strings.Repeat("A", 43)
+		})},
+		{id: "personal-revoked", what: "alice's personal token that she revoked",
+			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["revoked_at"] })},
+		{id: "personal-expired", what: "alice's personal token that expired",
+			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["expires_at"] })},
+		{id: "service-account-forged", what: "a service-account token whose signature does not verify",
+			present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+				return w.serviceListed[:strings.LastIndex(w.serviceListed, ".")+1] + strings.Repeat("A", 342)
+			})},
+		{id: "broker-no-proof", what: "the broker token of the request's session, with no DPoP proof",
+			present: func(t *testing.T, w *callerWorld, send callerSend, target callerTarget) *http.Request {
+				request := w.brokered(t, send, w.sessionCaller(cmp.Or(target.session, w.session), target))
+				request.Header.Del("DPoP")
+				return request
+			}},
+		{id: "broker-other-key", what: "the broker token of the request's session, bound to another key than the one that signs its proof",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				return w.says(ciphertoken.Introspection{
+					Active: true, Session: cmp.Or(target.session, w.session), Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Projects: []string{target.project}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(pastTheRun).Unix(),
+					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
+				})
+			})},
+	{id: "broker-unknown", what: "a broker token the broker does not know",
+		present: callerBrokered(func(*testing.T, *callerWorld, callerTarget) string { return "caller-token-nobody-minted" })},
+	{id: "deploys-only", what: "a deploys-only broker token",
+		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection { return deploysOnlyToken(w.key.jkt) })},
+	{id: "delegation-only", what: "a delegated broker token: the Legion daemon of the request's project acting for alice's session",
+		present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
+			var answer ciphertoken.Introspection
+			if err := json.Unmarshal([]byte(delegationWireAnswer(t, w.key.jkt, cmp.Or(target.session, w.session))), &answer); err != nil {
+				t.Fatalf("decode the delegated answer: %v", err)
+			}
+			answer.Projects, answer.Act.Subject = []string{target.project}, legionDaemonSessionPrefix+target.project
+			answer.ExpiresAt = time.Now().Add(pastTheRun).Unix()
+			return w.says(answer)
+		})},
+	{id: "judge", what: "the Dispatch judge's read-only broker token",
+		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+			answer := readOnlyToken(w.key.jkt)
+			answer.Session, answer.Service = "dispatch-judge", "dispatch-judge"
+			return answer
+		})},
+	{id: "legion-publisher", what: "the Legion publisher's read-only broker token",
+		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+			answer := readOnlyToken(w.key.jkt)
+			answer.Session, answer.Service = "legion-full-suite-publisher", "legion-full-suite-publisher"
+			return answer
+		})},
+	{id: "box-approve", what: "alice's box sign-in token that holds person and approve, on the routes that create a credential",
+		only: credentialMounts(),
+		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+			answer := signInApproveAnswer(w.key.jkt)
+			answer.Session, answer.Machine = "ses_caller_box00001", "callers-box"
+			return answer
+		})},
+	}
+}
+
+func credentialMounts() []string {
+	var mounts []string
+	for _, route := range readOnlyTable() {
+		if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
+			mounts = append(mounts, route.Method+" "+route.Pattern)
+		}
+	}
+	return mounts
+}
+
+func callerAnswering(answer func(w *callerWorld, target callerTarget) ciphertoken.Introspection) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
+	return callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+		answered := answer(w, target)
+		answered.ExpiresAt = time.Now().Add(pastTheRun).Unix()
+		return w.says(answered)
+	})
+}
+
+func sideBySideCaller(t *testing.T, id string) capturedCaller {
+	t.Helper()
+	for _, kind := range slices.Concat(capturedCallers, sideBySideCallers()) {
+		if kind.id == id {
+			return kind
+		}
+	}
+	t.Fatalf("no caller is named %q", id)
+	return capturedCaller{}
+}
+
+// admittedCaller is the caller whose valid request a mount answered, and that answer.
+type admittedCaller struct {
+	kind   capturedCaller
+	answer sidebyside.Answer
+}
+
+// admittedFirst are the callers a mount's generated requests are sent as where it answers several:
+// a person at a browser, then a person's token, then a session's.
+var admittedFirst = []string{"cookie", "iap", "personal-person-approve", "personal-person", "session-own", "daemon", "shared"}
+
+func admittedOf(answers map[string]sidebyside.Answer) (string, bool) {
+	order := slices.Clone(admittedFirst)
+	for _, kind := range capturedCallers {
+		if kind.id != sidebyside.CallerNone {
+			order = append(order, kind.id)
+		}
+	}
+	for _, id := range append(order, sidebyside.CallerNone) {
+		if answer, sent := answers[id]; sent && (answer.Status/100 == 2 || answer.Status == http.StatusSwitchingProtocols) {
+			return id, true
+		}
+	}
+	return admittedFirst[0], false
+}
+
+// generates is whether the recorder sends the world the requests it generates: the worlds that
+// differ from another in who may read a project, or in one scope, get the drives' own alone.
+func (w sideBySideWorld) generates() bool { return !w.server.public && !w.server.issueCreateScope }
+
+// endedTokens are personal tokens of alice's whose row's column of that name lies in the past.
+func (w *callerWorld) endedTokens(t *testing.T) map[string]string {
+	t.Helper()
+	if w.ended == nil {
+		w.ended = map[string]string{}
+		for _, column := range []string{"revoked_at", "expires_at"} {
+			token := personalTokenOwnedBy(t, w.database, "alice", model.ScopePerson)
+			w.ended[column] = token
+			seedExec(t, w.database, "the end of a personal token", `update agent_tokens set `+column+` = now() - interval '1 hour' where prefix = $1`,
+				token[len(PersonalAgentTokenPrefix):len(PersonalAgentTokenPrefix)+agentTokenPrefixLength])
+		}
+	}
+	return w.ended
+}
+
+// sideBySideHeaders are the request headers a route's handler reads that its answer's Vary does not
+// name, each with a value it takes.
+var sideBySideHeaders = map[string]map[string][]string{
+	"GET /api/v1/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
+	"GET /api/v2/agents/{session_id}/stream/history": {contracts.DispatchAgentHistoryProbeHeader: {"true"}},
+	"POST /api/v1/agents/{session_id}/messages":      {contracts.DispatchMessageSourceHeader: {contracts.DispatchLiveViewMessageSource}},
+	"POST /api/v2/agents/{session_id}/messages":      {contracts.DispatchMessageSourceHeader: {contracts.DispatchLiveViewMessageSource}},
+	"POST /api/v1/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
+	"POST /api/v2/me/push-subscriptions":             {"Origin": {"https://elsewhere.example.com"}},
+}
+
+// noItem are query values no item of a seed matches.
+var noItem = map[string]string{
+	"q": "zzqxnothingholdsthis", "text": "zzqxnothingholdsthis", "title": "zzqxnothingholdsthis",
+	"author": "nobody@example.com", "person": "nobody@example.com", "label": "zz-none", "project": "NOPE", "parent": "NOPE-9",
+	"since": "2099-01-01T00:00:00Z", "updated_since": "2099-01-01T00:00:00Z", "from": "2099-01-01T00:00:00Z", "offset": "1000000",
+	"waiting_on": "nobody@example.com", "author_session": "ses_side_by_side_none", "issue": "NOPE-9", "id": sidebyside.MissingID,
+}
+
+// sideBySideDeclared reads the mount's declaration. The body of a union is the arm the valid body
+// names.
+func sideBySideDeclared(mount callerMount, target callerTarget, cut string, valid sidebyside.Template) sidebyside.Declared {
+	route := mount.route
+	declared := sidebyside.Declared{
+		Pattern: mount.pattern, Socket: mount.socket, Headers: maps.Clone(sideBySideHeaders[mount.name()]), NoItem: noItem,
+		Samples: map[string]string{
+			"as_of": cut, "project": target.project, "number_project": target.project, "author": "alice", "person": "alice", "assignee": "alice",
+			"q": "tour", "text": "tour", "title": "tour", "status": "open", "since": cut, "until": cut, "updated_since": cut,
+			"from": "2026-01-01T00:00:00Z", "to": cut, "wait": "false",
+		},
+	}
+	if mount.socket {
+		return declared
+	}
+	shape := route.shape()
+	declared.Decoded, declared.Keyed, declared.BodyLimit = route.decoded(), keyedMethod(route), route.bodyLimit().Bytes
+	if mount.method != http.MethodGet {
+		// Every write asks whether it is made for a run of the command bar (withinGoingRun).
+		if declared.Headers == nil {
+			declared.Headers = map[string][]string{}
+		}
+		declared.Headers[contracts.GoingRunHeader] = []string{sidebyside.MissingID}
+	}
+	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == asOfAnswers
+	if shape.Params != nil {
+		declared.Query = sidebyside.QueryKeys(reflect.TypeOf(shape.Params))
+	}
+	body := shape.Request
+	switch {
+	case len(route.Body.Arms) > 0:
+		declared.Body, body = sidebyside.BodyJSON, unionArm(route, valid)
+	case shape.OpaqueRequest != "":
+		declared.Body = sidebyside.BodyBytes
+	case shape.Multipart:
+		declared.Body = sidebyside.BodyForm
+	case shape.Request != nil || shape.OptionalRequest:
+		declared.Body = sidebyside.BodyJSON
+	}
+	if body != nil {
+		declared.Members = sidebyside.ObjectOf(reflect.TypeOf(body))
+	}
+	return declared
+}
+
+// unionArm is the declared body the valid request names by its state or its kind.
+func unionArm(route apiRoute, valid sidebyside.Template) any {
+	var head struct{ State, Kind string }
+	if json.Unmarshal(valid.Body, &head) != nil {
+		return nil
+	}
+	if route.Body.Kind == bodyStateUnion {
+		return route.Body.Arms[head.State]
+	}
+	kind := head.Kind
+	if named := (callerMount{pattern: route.Pattern}).pathValues(valid.Target)["kind"]; named != "" {
+		kind = named
+	}
+	return route.Body.Arms[kind]
+}
+
+func sideBySideTemplate(t *testing.T, send callerSend) sidebyside.Template {
+	t.Helper()
+	template := sidebyside.Template{Method: send.method, Target: send.target, Header: send.header.Clone(), Type: send.contentType, Body: send.raw}
+	if send.raw == nil && send.body != nil {
+		encoded, err := json.Marshal(send.body)
+		if err != nil {
+			t.Fatalf("encode the body of %s %s: %v", send.method, send.target, err)
+		}
+		template.Body, template.Type = encoded, "application/json"
+	}
+	return template
+}
+
+// cannot records a kind of request the recorder could not make for the mount.
+func (rec *sideBySideRecording) cannot(mount string, unmade ...sidebyside.Unmade) {
+	for _, missing := range unmade {
+		rec.unmade = append(rec.unmade, sidebyside.UnmadeFor{Mount: mount, Unmade: missing})
+	}
+}
+
+// generate sends the requests the mount's declaration and its valid request give
+// (sidebyside.Generate), each as the caller whose valid request the mount answered or as the one the
+// request names, then its valid request as each of sideBySideCallers. A write's request is built
+// afresh after a write spent its target.
+func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, answers map[string]sidebyside.Answer) {
+	t.Helper()
+	id, admitted := admittedOf(answers)
+	if !admitted {
+		rec.cannot(mount.name(), sidebyside.Unmade{Kind: sidebyside.KindCaller, Detail: "an answer below 300",
+			Reason: "the recorder answered no caller's valid request so; its generated requests go as " + id})
+	}
+	valid := admittedCaller{kind: sideBySideCaller(t, id), answer: answers[id]}
+	build := request(t, w, mount)
+	var built callerBuilt
+	spent := true
+	send := func(variant sidebyside.Variant) {
+		rec.kind, rec.detail = variant.Kind, variant.Detail
+		switch {
+		case variant.Follows:
+		case spent:
+			rec.setup(valid.kind.id)
+			built = build(t)
+		default:
+			built.send = built.send.rekeyed()
+		}
+		as := valid.kind
+		if variant.As != "" {
+			as = sideBySideCaller(t, variant.As)
+		}
+		sending := built.send
+		if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
+			sending = sending.withBearerActor(w.session)
+		}
+		changed := variant.Make(sideBySideTemplate(t, sending))
+		sending.target, sending.header, sending.raw, sending.contentType, sending.body = changed.Target, changed.Header, changed.Body, changed.Type, nil
+		if changed.Pad != nil {
+			sending.raw, rec.pad, rec.short = changed.Pad.Of(changed.Body), changed.Pad, changed.Body
+			defer func() { rec.pad, rec.short = nil, nil }()
+		}
+		selected, bound := w.forCaller(t, mount, as)
+		presented := as.present(t, selected, sending, built.target)
+		rec.sends(as.id)
+		reply := selected.send(t, bound, presented)
+		spent = mount.writes() && !reply.leavesItsTarget()
+	}
+	rec.kind = sidebyside.KindSession
+	rec.setup(valid.kind.id)
+	built, spent = build(t), false
+	template := sideBySideTemplate(t, built.send)
+	variants, unmade := sidebyside.Generate(sideBySideDeclared(mount, built.target, w.cut, template), template, valid.answer)
+	rec.cannot(mount.name(), unmade...)
+	for _, variant := range variants {
+		send(variant)
+	}
+	for _, kind := range sideBySideCallers() {
+		if kind.only == nil || slices.Contains(kind.only, mount.name()) {
+			send(sidebyside.Variant{Kind: kindCredential, Detail: kind.what, As: kind.id, Make: func(valid sidebyside.Template) sidebyside.Template { return valid }})
+		}
+	}
+	rec.deletedDocument(t, w, mount, valid.kind, built)
+}
+
+// deletedDocument sends the mount's valid request for a document its Setup makes beside the one the
+// request names and then deletes, on a mount whose path names a document.
+func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, built callerBuilt) {
+	t.Helper()
+	const detail = "a deleted document"
+	named := mount.pathValues(built.send.target)
+	owner := ""
+	switch {
+	case strings.Contains(mount.pattern, "/issues/{key}/artifacts/{slug}"):
+		owner = "/api/v1/issues/" + named["key"]
+	case strings.Contains(mount.pattern, "/projects/{key}/artifacts/{slug}"):
+		owner = "/api/v1/projects/" + named["key"]
+	case strings.Contains(mount.pattern, "/artifacts/{id}"):
+		var issue, project *string
+		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
+			t.Fatalf("read whose document %s is: %v", named["id"], err)
+		}
+		switch {
+		case issue != nil:
+			owner = "/api/v1/issues/" + *issue
+		case project != nil:
+			owner = "/api/v1/projects/" + *project
+		}
+	}
+	if owner == "" {
+		rec.cannot(mount.name(), sidebyside.Unmade{Kind: kindRefusal, Detail: detail, Reason: "its path names no document of an issue or a project"})
+		return
+	}
+	rec.kind, rec.detail = kindRefusal, detail
+	rec.setup(as.id)
+	created := dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("make a document of %s to delete: status=%d body=%s", owner, created.Code, cutBody(created.Body.String()))
+	}
+	document := decodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, created).Artifact
+	awaitSettled(t, w.database, document.ID)
+	if deleted := dispatchRequest(t, w.handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"); deleted.Code/100 != 2 {
+		t.Fatalf("delete the document %s: status=%d body=%s", document.ID, deleted.Code, cutBody(deleted.Body.String()))
+	}
+	named["id"], named["slug"] = document.ID, document.Slug
+	_, query, _ := strings.Cut(built.send.target, "?")
+	asked, err := url.ParseQuery(query)
+	if err != nil {
+		t.Fatalf("read the query of %s: %v", built.send.target, err)
+	}
+	built.send = built.send.rekeyed()
+	built.send.target = callerFilled(t, mount.pattern, named, asked)
+	selected, bound := w.forCaller(t, mount, as)
+	presented := as.present(t, selected, built.send, built.target)
+	rec.sends(as.id)
+	selected.send(t, bound, presented)
+}
+
+// recordRefusals sends, of each route whose steps the recorder tours, the requests tourRefusals makes.
+// They come after every other request of their world, since a refusal of the fake secrets broker's
+// stays set on the served sides.
+func (rec *sideBySideRecording) recordRefusals(t *testing.T, tour *routeTour, steps map[string][]tourStep, note func(format string, args ...any)) {
+	t.Helper()
+	for _, route := range slices.Sorted(maps.Keys(steps)) {
+		step := steps[route][0]
+		for _, refusal := range tourRefusals[route] {
+			if step.SetupIsolated != nil {
+				rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: "its step sets up a tour of its own, whose world the run does not serve"})
+				continue
+			}
+			note("%s refusal %s", route, refusal.Name)
+			if !t.Run(route+": "+refusal.Name, func(t *testing.T) {
+				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
+				rec.refusal(t, tour, route, step, refusal)
+			}) {
+				rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: "its Setup failed: the recorder's log names the failure"})
+			}
+			rec.end(t)
+		}
+	}
+}
+
+// refusal sends one request of tourRefusals, and names it where it got another answer than the
+// refusal it is made for.
+func (rec *sideBySideRecording) refusal(t *testing.T, tour *routeTour, route string, step tourStep, refusal tourRefusal) {
+	t.Helper()
+	rec.kind, rec.detail = kindRefusal, refusal.Name
+	mounted := tour.stepRoute(t, step)
+	rec.setup("")
+	request := refusal.Change(t, tour, step.Setup(t, tour))
+	rec.sends(tourCallerName(request.As))
+	response := tour.send(t, mounted, request, "")
+	if code, _ := refusalOf(t, response); code != refusal.Code.Name() || response.Code != refusal.Code.Status() {
+		rec.cannot(route, sidebyside.Unmade{Kind: kindRefusal, Detail: refusal.Name, Reason: fmt.Sprintf("the recorder answered it %d %s, not %d %s, on the world whose projects are public",
+			response.Code, code, refusal.Code.Status(), refusal.Code.Name())})
+	}
+}
+
+// sideBySideRefusals answers the refusals the mount declares, as its version names them.
+func sideBySideRefusals(mount callerMount) []sidebyside.Refusal {
+	if mount.socket {
+		return nil
+	}
+	route := mount.route
+	refusals := map[string]sidebyside.Refusal{}
+	add := func(code apicode.Code) {
+		name, status, answers := codePair(route.Version, code)
+		if answers && !code.StatusFromCall() {
+			refusals[name] = sidebyside.Refusal{Status: status, Code: name}
+		}
+	}
+	for _, refusal := range route.Refusals {
+		add(refusal.Code)
+	}
+	if route.decoded() {
+		listed := openAPIOperationCodes(route)
+		for _, code := range apicode.All() {
+			if _, declares := listed[code.Name()]; declares && code.InV2() {
+				add(code)
+			}
+		}
+	}
+	for _, answer := range route.shape().Refusals {
+		shape := reflect.TypeOf(answer.Body)
+		refusals[fmt.Sprintf("%d %s", answer.Status, shape.Name())] = sidebyside.Refusal{Status: answer.Status, Shape: shape.Name(), Members: alwaysHeld(shape)}
+	}
+	var declared []sidebyside.Refusal
+	for _, name := range slices.Sorted(maps.Keys(refusals)) {
+		declared = append(declared, refusals[name])
+	}
+	return declared
+}
+
+// alwaysHeld answers the members every JSON body of the struct type holds.
+func alwaysHeld(typ reflect.Type) []string {
+	var held []string
+	for k := range typ.NumField() {
+		field := typ.Field(k)
+		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+		switch {
+		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
+			held = append(held, alwaysHeld(field.Type)...)
+		case field.IsExported() && name != "" && name != "-" && !strings.Contains(options, "omit"):
+			held = append(held, name)
+		}
+	}
+	return held
+}
+
+// Each query key the generator varies is one the route's decoder reads, and each route of the table
+// gives a declaration.
+func TestTheGeneratorReadsEachRoutesDeclaration(t *testing.T) {
+	t.Parallel()
+	bodies := 0
+	for _, mount := range callerMounts(t) {
+		valid := sidebyside.Template{Method: mount.method, Target: mount.pattern}
+		declared := sideBySideDeclared(mount, callerTarget{}, "2026-12-20T09:00:00Z", valid)
+		keys := []string{"session"}
+		for _, key := range declared.Query {
+			keys = append(keys, key.Name)
+		}
+		slices.Sort(keys)
+		if want := declaredQueryKeys(mount.route.shape().Params); !slices.Equal(keys, want) {
+			t.Errorf("%s: the generator reads the query keys %q, want %q", mount.name(), keys, want)
+		}
+		if declared.Body == sidebyside.BodyJSON && declared.Members != nil && len(declared.Members.Members) > 0 {
+			bodies++
+		}
+		if declared.Body != sidebyside.BodyNone && declared.BodyLimit == 0 {
+			t.Errorf("%s takes a body and names no limit", mount.name())
+		}
+		_, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
+		for _, missing := range unmade {
+			if missing.Reason == "" {
+				t.Errorf("%s: the kind %q is not made and names no reason", mount.name(), missing.Kind)
+			}
+		}
+	}
+	if bodies < 100 {
+		t.Errorf("the generator reads the members of %d bodies, want those of every write that declares a JSON body", bodies)
+	}
+}
+
+// The recorder sends, of a write and of a read, a request of every kind its declaration gives, and
+// each gets the answer its kind is for: a repeated key the first answer again, a key with another
+// body a refusal, a key a refused body named the valid request's own answer, a deleted document 410.
+func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
+	t.Parallel()
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	var unmade []sidebyside.UnmadeFor
+	generated := func(w *callerWorld, names ...string) []sidebyside.Request {
+		t.Helper()
+		lines, missing := recordMounts(t, w, names, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			rec.generate(t, w, mount, request, rec.callers(t, w, mount, request))
+		})
+		unmade = append(unmade, missing...)
+		return lines
+	}
+	const edits, asks, comments = "POST /api/v2/artifacts/{id}/edits", "POST /api/v1/issues/{key}/asks", "GET /api/v2/issues/{key}/comments"
+	lines := generated(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), edits, asks)
+	lines = append(lines, generated(newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments)...)
+	statuses := map[string][]int{}
+	kinds := map[string]map[sidebyside.Kind]bool{}
+	for _, line := range lines {
+		if !line.Sent() || line.Setup > 0 {
+			continue
+		}
+		if kinds[line.Mount] == nil {
+			kinds[line.Mount] = map[sidebyside.Kind]bool{}
+		}
+		kinds[line.Mount][line.Kind] = true
+		at := line.Mount + ": " + string(line.Kind) + ": " + line.Detail
+		statuses[at] = append(statuses[at], line.Answer.Status)
+	}
+	for _, missing := range unmade {
+		if kinds[missing.Mount] != nil {
+			kinds[missing.Mount][missing.Kind] = true
+		}
+	}
+	for _, mount := range []string{edits, asks, comments} {
+		for _, kind := range append(slices.Clone(sidebyside.DeclaredKinds), sidebyside.KindCaller, kindCredential, kindRefusal) {
+			if !kinds[mount][kind] {
+				t.Errorf("%s: the recorder sent no request of the kind %q and named no reason", mount, kind)
+			}
+		}
+	}
+	for at, want := range map[string]int{
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":  http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":  http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyReused) + ": ":         http.StatusConflict,
+		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":        http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}": http.StatusNotFound,
+		edits + ": " + string(sidebyside.KindPastLimit) + ": ":         http.StatusRequestEntityTooLarge,
+		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":                                       http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named":                          http.StatusOK,
+		edits + ": " + string(kindRefusal) + ": a deleted document":                                                                          http.StatusGone,
+		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":                                                         http.StatusNotModified,
+		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":                                                            http.StatusOK,
+		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                                                      http.StatusNotFound,
+	} {
+		if got := statuses[at]; len(got) != 1 || got[0] != want {
+			t.Errorf("%s: answered %v, want %d once", at, got, want)
+		}
+	}
+	for _, line := range lines {
+		if len(line.Body) > 1<<20 {
+			t.Errorf("%s %s is recorded with a body of %d bytes", line.Mount, line.Kind, len(line.Body))
+		}
+	}
+}
+
+// recordMounts records what send sends of each mount of names on the world, and answers the lines and
+// what the recorder could not make.
+func recordMounts(t *testing.T, w *callerWorld, names []string, send func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest)) ([]sidebyside.Request, []sidebyside.UnmadeFor) {
+	t.Helper()
+	mounts := callerMounts(t)
+	requests := callerRequests(t, mounts)
+	var written bytes.Buffer
+	rec := &sideBySideRecording{world: sidebyside.World{Name: "recorded"}, lines: json.NewEncoder(&written), database: w.database.Pool,
+		settle: func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }}
+	if _, err := sidebyside.InstallChangeLog(t.Context(), rec.database); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rec.logged.Next(t.Context(), rec.database); err != nil {
+		t.Fatal(err)
+	}
+	w.handler = rec.handler(w.handler, "")
+	if w.tour != nil {
+		w.tour.handler = w.handler
+	}
+	for _, mount := range mounts {
+		if slices.Contains(names, mount.name()) {
+			t.Run(mount.name(), func(t *testing.T) {
+				rec.drive(t, mount.name(), "", mount.writes())
+				send(t, rec, mount, requests[mount.name()])
+			})
+			rec.end(t)
+		}
+	}
+	return decodeLines(t, &written), rec.unmade
+}
+
+func decodeLines(t *testing.T, written *bytes.Buffer) []sidebyside.Request {
+	t.Helper()
+	var lines []sidebyside.Request
+	for decoder := json.NewDecoder(written); decoder.More(); {
+		var line sidebyside.Request
+		if err := decoder.Decode(&line); err != nil {
+			t.Fatalf("decode a recorded line: %v", err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}

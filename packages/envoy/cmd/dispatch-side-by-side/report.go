@@ -42,6 +42,10 @@ type runLog struct {
 	Emptied []emptied
 	// Moved counts the requests that named a time their drive read from the recorder's clock.
 	Moved int
+	// Unmade is each kind of request the recorder could not make for a route.
+	Unmade []sidebyside.UnmadeFor
+	// Answered is what the base answered each line of Requests, zero for a line that is no request.
+	Answered []baseAnswer
 }
 
 type emptied struct {
@@ -144,6 +148,7 @@ type report struct {
 	// name it before the differences that follow from it.
 	First []located `json:"first"`
 	Tally []tallied `json:"tally"`
+	kindReport
 }
 
 // scope is what the report names as not covered: the subject's routes and tables, or every route
@@ -212,7 +217,7 @@ func (of scope) table(name string) bool {
 }
 
 func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
-	r := report{Subject: of.subject, Filter: of.filter}
+	r := report{Subject: of.subject, Filter: of.filter, kindReport: newKindReport(input, run, of)}
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
@@ -419,6 +424,7 @@ func (r report) verdict() (int, string) {
 		{len(r.Unheld), "rows a request or a replay names that a side does not hold"},
 		{len(r.Emptied), "lists the recorder filled and neither side did"},
 		{len(r.Unproven), "drives that failed on the recorder and whose route it never answered 2xx"},
+		{len(r.Silent), "kinds of request neither sent nor named for a route"},
 	} {
 		if count.found > 0 {
 			amiss = append(amiss, fmt.Sprintf("%d %s", count.found, count.what))
@@ -530,6 +536,7 @@ func (r report) markdown() string {
 	}
 	section("Routes, and drives of a route, sent nothing", r.NotSent)
 	line("")
+	r.kindReport.sections(line)
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
