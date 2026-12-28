@@ -32,7 +32,7 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
 
 - **A Legion daemon** needs a row in `ENVOY_ROLE_TRUSTED_SCOPES`.
   It is named by its project's token (`listenerwire.LegionProjectToken`), such as `infra` for the project `INFRA`, and a row with another name is refused.
-  Its scope names that one project, because the listener refuses any other from a daemon.
+  Its scope is `named` and names that one project, because the listener refuses any other from a daemon, and a row with another scope is refused.
   The auth service gives no daemon the right to send yet, so NATS refuses its publish: the daemon's NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
@@ -155,6 +155,9 @@ The listener's answer becomes the send's answer:
 | An acceptance that names no message, or that a send answer cannot carry, and a refusal whose body cannot be read | `unavailable`, `maybe_stored` |
 | Any other refusal | an error with the listener's status and text |
 
+Two messages under one id that name no source session, say the same and answer the same message count as one, whoever sent them, because nothing in the stored message tells the senders apart.
+So the second is answered as a repeat of the first, and not with `key_taken`.
+
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
@@ -168,10 +171,11 @@ A listener that dies while it hands kept messages over can delay Dispatch's mess
 A kept message that NATS can read and no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
-A message also does not wait where NATS lists a kept message of the role, or the record of how far they are handed over, and cannot read it, because the listener could then hand none of them over.
+A message also does not wait where NATS lists a kept message of any role, or the record of how far this role's are handed over, and cannot read it.
+The listener finds this role's kept messages by reading those of all roles in turn, so it could then hand none of them over.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
-The listener logs `listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it`: check the storage of the stream's leader.
+The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
 ## HTTP routes
 

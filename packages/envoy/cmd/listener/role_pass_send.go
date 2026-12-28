@@ -66,19 +66,21 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 		}
 	case native.RoleCallerDaemon:
 		return func(held contracts.Envelope) bool {
-			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
 		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameTextOfNoSession(item, held)
+			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
 		}
 	}
 	return nil
 }
 
-func sameTextOfNoSession(item, held contracts.Envelope) bool {
+func sameMessageOfNoSession(item, held contracts.Envelope) bool {
 	return held.Source == item.Source && held.SourceSession == "" &&
-		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload
+		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
+		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
+		held.Urgency == item.Urgency && held.ExpectsReply == item.ExpectsReply
 }
 
 func namesMention(item contracts.Envelope, key string) bool {
@@ -233,7 +235,7 @@ func (s *roleSend) passUnreadKept(err error) {
 		return
 	}
 	s.warnedUnread = true
-	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a message of their lane and cannot read it",
+	s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it",
 		slog.String("role", s.role), slog.String("event_id", s.item.EventID), slog.String("error", err.Error()))
 }
 
