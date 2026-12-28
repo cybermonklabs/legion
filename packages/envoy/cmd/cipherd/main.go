@@ -604,7 +604,8 @@ func main() {
 		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			DaemonProjects: identities.Registry.ProjectsForAccount,
+			Log:            slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
 		}
