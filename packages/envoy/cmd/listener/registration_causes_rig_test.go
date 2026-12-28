@@ -135,16 +135,17 @@ type causeHooks struct {
 }
 
 type causeRigConfig struct {
-	clientOptions  []bus.ConnectOption
-	storeOptions   []store.OpenOption
-	sessionOptions []session.SessionRegistryOption
-	knownOptions   []session.KnownSessionsOption
-	clientURL      string
-	interestURL    string
-	deliveryURL    string
-	relayClock     *clocktest.Fake
-	grantNow       func() time.Time
-	debugLogs      bool
+	clientOptions   []bus.ConnectOption
+	storeOptions    []store.OpenOption
+	sessionOptions  []session.SessionRegistryOption
+	knownOptions    []session.KnownSessionsOption
+	clientURL       string
+	interestURL     string
+	deliveryURL     string
+	deliveryOptions []bus.ConnectOption
+	relayClock      *clocktest.Fake
+	grantNow        func() time.Time
+	debugLogs       bool
 }
 
 const causePullExpires = time.Hour
@@ -243,7 +244,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
 	}
-	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, []bus.ConnectOption{bus.WithPullExpires(causePullExpires)})
+	consumers := newSessionConsumerRigOnHarness(t, harness, url, deliveryURL, nil, append([]bus.ConnectOption{bus.WithPullExpires(causePullExpires)}, cfg.deliveryOptions...))
 	met := metrics.New()
 	counters := newProductionCheckCounters(met)
 	consumers.deps.checkCounters = counters
