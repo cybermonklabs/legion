@@ -22,7 +22,7 @@ Use the backfill to repair a disagreement between a marked projection row and th
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
 A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
-Run it after a roll that crossed its release, and after a rollback and back, then `envoy-dispatch census --store`: no tick does all of this work.
+Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
 Run the backfill before you judge a census difference of `kind=role` or `kind=page`.
 It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
