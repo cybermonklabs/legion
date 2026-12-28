@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func sessionOfSubject(subject string) (string, bool) {
@@ -13,24 +12,16 @@ func sessionOfSubject(subject string) (string, bool) {
 }
 
 func recordedKey(subject string) string {
-	if refusedAgentSubject(subject) {
+	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return subject
 	}
 	return subjectnames.OldForm(subject)
 }
 
-func refusedAgentSubject(subject string) bool {
-	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return false
-	}
-	session, ok := subjectnames.AgentSession(subject)
-	return !ok || subjectnames.OldForm(subject) != subject || !native.ValidSubjectToken(session)
-}
-
 // recordedSet is a set of subjects a copy is done with. A published one counts under its old form
 // (recordedSetOf), so a copy recorded on any form of a session's or a role's name is the copy this
-// build would send. A refused one (add) counts under its recordedKey: an agent subject the outbox
-// refuses to send to keeps its own name, and never stands for the session its last token names.
+// build would send. A refused one (add) counts under its recordedKey: an agent subject keeps its own
+// name, so a refused address never stands for the session its last token names.
 type recordedSet map[string]struct{}
 
 func recordedSetOf(published []string) recordedSet {
