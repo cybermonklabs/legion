@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2939,47 +2941,24 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
-	var reading pgx.Tx
-	var applied []string
-	endReads := func() {
-		if reading != nil {
-			if err := reading.Rollback(ctx); err != nil {
-				t.Errorf("finish the oracle reads: %v", err)
-			}
-			reading = nil
-		}
-	}
-	defer endReads()
-	read := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
-		t.Helper()
-		if reading == nil || !slices.Equal(applied, settings) {
-			endReads()
-			var err error
-			reading, err = w.database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin the oracle reads: %v", err)
-			}
-			for _, setting := range settings {
-				if _, err := reading.Exec(ctx, setting); err != nil {
-					t.Fatalf("set up the oracle reads: %v", err)
-				}
-			}
-			applied = settings
-		}
-		answer := statementAnswer{rows: []string{}}
-		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
-		return answer
-	}
+	// The cut's decorator sends each read as an unnamed statement, planned afresh, and planning about
+	// 770 statements one after another held most of the case's time. So readAtACut plans each text of
+	// main's statement once (an oracle: its answer counts, not its plan), sends this build's statement
+	// as production does, and spreads each phase's reads over the store's connections; the checks
+	// below read the answers in the order the one reader made them.
 
 	type cutCase struct {
-		name       string
-		unfiltered bool
-		live       string
-		arguments  []any
-		settings   []string
-		main       statementAnswer
+		name, statement    string
+		unfiltered         bool
+		meaning            bool
+		live               string
+		arguments          []any
+		settings           []string
+		mainRead, bothRead int
+		main               statementAnswer
 	}
 	var cases []cutCase
+	var oracle []searchAtACutRead
 	for _, statement := range statements {
 		for _, filter := range filters {
 			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone ||
@@ -3010,32 +2989,45 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
-				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
-				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
-					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
-						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
+				c := cutCase{
+					name:      fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
+					statement: statement.name, unfiltered: unfiltered, meaning: statement.meaning,
+					live: live, arguments: arguments, settings: settings,
+					mainRead: len(oracle), bothRead: -1,
 				}
+				oracle = append(oracle, searchAtACutRead{mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings, true})
 				if statement.meaning && unfiltered {
-					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
-					if slices.Equal(both.rows, mainAnswer.rows) {
-						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
-							statement.name, strings.Join(mainAnswer.rows, "\n"))
-					}
+					c.bothRead = len(oracle)
+					oracle = append(oracle, searchAtACutRead{mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings, true})
 				}
-				cases = append(cases, cutCase{
-					name:       fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
-					unfiltered: unfiltered,
-					live:       live,
-					arguments:  arguments,
-					settings:   settings,
-					main:       mainAnswer,
-				})
+				cases = append(cases, c)
 			}
 		}
 	}
-	endReads()
-
+	answered := readAtACut(ctx, w.database, oracle)
+	for at := range cases {
+		c := &cases[at]
+		main := answered[c.mainRead]
+		if main.err != nil {
+			t.Fatalf("%s: read main's statement: %v", c.name, main.err)
+		}
+		c.main = main.statementAnswer
+		if c.meaning && c.unfiltered && !slices.Contains(c.main.items, "message/"+otherMessage) {
+			t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
+				c.statement, otherMessage, otherProject, strings.Join(c.main.rows, "\n"))
+		}
+		if c.bothRead >= 0 {
+			both := answered[c.bothRead]
+			if both.err != nil {
+				t.Fatalf("%s: read main's statement with its document and comment arms: %v", c.name, both.err)
+			}
+			if slices.Equal(both.rows, c.main.rows) {
+				t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
+					c.statement, strings.Join(c.main.rows, "\n"))
+			}
+		}
+	}
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
 		t.Fatalf("sweep the keyword table: %v", err)
@@ -3055,9 +3047,17 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if atTheCut != "version" {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
-	for _, c := range cases {
-		if passed := t.Run(c.name, func(t *testing.T) {
-			got := read(t, c.live, c.arguments, c.settings)
+	lives := make([]searchAtACutRead, len(cases))
+	for at, c := range cases {
+		lives[at] = searchAtACutRead{c.live, c.arguments, c.settings}
+	}
+	gotten := readAtACut(ctx, w.database, lives)
+	for at, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := gotten[at]
+			if got.err != nil {
+				t.Fatalf("run this build's statement: %v", got.err)
+			}
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3070,8 +3070,118 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
 					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
-		}); !passed {
-			endReads()
-		}
+		})
 	}
+}
+
+// searchAtACutReaders is how many reads readAtACut runs at once: the test store's pool size
+// (storetest's MaxConns) and the hosted runner's CPU count.
+const searchAtACutReaders = 4
+
+// searchAtACutRead is one read of readAtACut. A prepared read is one of main's statement, an
+// oracle whose answer counts and whose plan does not: it is bound to the cut once and run as a
+// prepared statement under its generic plan, planned once for every read of the same text on a
+// connection. Any other read is sent as production sends it, through the cut's decorator as an
+// unnamed statement planned for its values.
+type searchAtACutRead struct {
+	statement string
+	arguments []any
+	settings  []string
+	prepared  bool
+}
+
+type searchAtACutAnswer struct {
+	statementAnswer
+	err error
+}
+
+const searchAtACutGenericPlan = "set local plan_cache_mode = force_generic_plan"
+
+// readAtACut runs each read through database at ctx's cut, as one reader running them in order did:
+// in a read-only transaction under the read's settings, which the next read under the same settings
+// shares. Up to searchAtACutReaders readers each take the next group not yet taken: the prepared
+// reads of one text together, so one connection plans it once, and every other read alone. Answer i
+// is read i's. A read that fails ends its transaction, and its answer holds the error.
+func readAtACut(ctx context.Context, database *store.Store, reads []searchAtACutRead) []searchAtACutAnswer {
+	answers := make([]searchAtACutAnswer, len(reads))
+	cut, _ := asof.CutFrom(ctx)
+	var groups [][]int
+	bound := make([]string, len(reads))
+	grouped := map[string]int{}
+	for at, read := range reads {
+		if !read.prepared {
+			groups = append(groups, []int{at})
+			continue
+		}
+		bound[at], answers[at].err = asof.Bind(read.statement, cut)
+		if group, ok := grouped[read.statement]; ok {
+			groups[group] = append(groups[group], at)
+			continue
+		}
+		grouped[read.statement] = len(groups)
+		groups = append(groups, []int{at})
+	}
+	var next atomic.Int64
+	var readers sync.WaitGroup
+	for range min(searchAtACutReaders, len(groups)) {
+		readers.Go(func() {
+			var reading pgx.Tx
+			var applied []string
+			end := func() {
+				if reading != nil {
+					_ = reading.Rollback(ctx)
+					reading = nil
+				}
+			}
+			defer end()
+			for taken := int(next.Add(1)) - 1; taken < len(groups); taken = int(next.Add(1)) - 1 {
+				for _, at := range groups[taken] {
+					read, answer := reads[at], &answers[at]
+					if answer.err != nil {
+						continue
+					}
+					answer.statementAnswer = statementAnswer{rows: []string{}}
+					settings, began, statement, arguments := read.settings, ctx, read.statement, read.arguments
+					if read.prepared {
+						settings = append(slices.Clip(settings), searchAtACutGenericPlan)
+						began = asof.WithoutCut(ctx)
+						statement = bound[at]
+						arguments = append([]any{pgx.QueryExecModeCacheStatement}, arguments...)
+					}
+					answer.err = func() error {
+						if reading == nil || !slices.Equal(applied, settings) {
+							end()
+							tx, err := database.Pool.BeginTx(began, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+							if err != nil {
+								return fmt.Errorf("begin the reads: %w", err)
+							}
+							reading = tx
+							for _, setting := range settings {
+								if _, err := reading.Exec(began, setting); err != nil {
+									return fmt.Errorf("%s: %w", setting, err)
+								}
+							}
+							applied = settings
+						}
+						rows, err := reading.Query(began, statement, arguments...)
+						if err != nil {
+							return fmt.Errorf("run the statement: %w", err)
+						}
+						defer rows.Close()
+						for rows.Next() {
+							if err := answer.read(rows); err != nil {
+								return fmt.Errorf("read a row: %w", err)
+							}
+						}
+						return rows.Err()
+					}()
+					if answer.err != nil {
+						end()
+					}
+				}
+			}
+		})
+	}
+	readers.Wait()
+	return answers
 }
