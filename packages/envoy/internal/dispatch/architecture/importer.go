@@ -456,9 +456,6 @@ func (i *Importer) project(
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
-	if locked.superseded {
-		return model.ArchitectureSource{}, errSuperseded
-	}
 	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
 		return model.ArchitectureSource{}, err
 	}
