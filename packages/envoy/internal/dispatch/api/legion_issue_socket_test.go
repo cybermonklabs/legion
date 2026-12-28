@@ -24,8 +24,8 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 		t.Run("an events view with "+issue.what+" starts the feed", func(t *testing.T) {
 			eventsStart(t, subscribe(t, "e", `{"kind":"events"`+issue.member+`}`), "e")
 		})
-		t.Run("a pipeline view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
-			subscribe(t, "p", `{"kind":"pipeline"`+issue.member+`}`).snapshot(t, "p")
+		t.Run("a timeline view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
+			subscribe(t, "t", `{"kind":"timeline","window":{"preset":7}`+issue.member+`}`).snapshot(t, "t")
 		})
 	}
 	for _, issue := range []struct{ what, member string }{

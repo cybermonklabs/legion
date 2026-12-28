@@ -58,26 +58,24 @@ func (s canonicalReplaySubscribers) Subscriptions() ([]Subscription, error) {
 
 type canonicalReplayGitHub struct{ reads map[string]string }
 
-func (g *canonicalReplayGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	if err := CheckNumbers(numbers); err != nil {
-		return nil, err
+func (g *canonicalReplayGitHub) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+	if err := CheckPulls(pulls); err != nil {
+		return Read{}, err
 	}
-	canonical := owner + "/" + repo
-	id := ""
-	switch canonical {
-	case "acme/site.io":
-		id = "A"
-	case "acme/site_io":
-		id = "B"
-	default:
-		return nil, fmt.Errorf("queried repository outside the catalog: %s", canonical)
+	for _, p := range pulls {
+		canonical := p.Owner + "/" + p.Repo
+		id := ""
+		switch canonical {
+		case "acme/site.io":
+			id = "A"
+		case "acme/site_io":
+			id = "B"
+		default:
+			return Read{}, fmt.Errorf("queried repository outside the catalog: %s", canonical)
+		}
+		g.reads[id] = canonical
 	}
-	g.reads[id] = canonical
-	out := map[string]Answer{}
-	for _, n := range numbers {
-		out[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "head0", Base: "main", Mergeable: Conflicting}
-	}
-	return out, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: "head0", Base: "main", Mergeable: Conflicting}), nil
 }
 
 func canonicalTraceVar(state modelreplay.State, name string) modelreplay.Record {
@@ -151,6 +149,7 @@ func replayCanonicalTrace(t *testing.T, trace modelreplay.Trace) {
 		case "requestNamespace":
 			err = listener.Scan()
 		case "discoverNamespace", "readPass":
+			clear(reader.rest)
 			reader.Pass(t.Context())
 		case "applyPass":
 		case "tick":
