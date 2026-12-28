@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { issueKeySchema } from "../../../../shared/contract";
 import type { Migration, RefreshStep } from "../../../model";
-import type { StoreReader } from "../../../sources/store";
+import { type StoreReader, storeVisibilityMarginMs } from "../../../sources/store";
 
 const low = "fromUnixTimestamp64Milli({lower:Int64}, 'UTC')";
 const high = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -207,7 +207,7 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
             ? last.observedAt
             : null;
         const incremental = since !== null;
-        const lower = since === null ? 0 : since - 120_000;
+        const lower = since === null ? 0 : since - storeVisibilityMarginMs;
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,

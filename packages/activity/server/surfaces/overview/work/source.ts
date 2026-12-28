@@ -156,12 +156,10 @@ export const workCommentChangesSql = `SELECT * FROM (
 )
 ORDER BY key, id, at, toUInt64(event), observedAt`;
 
-/**
- * The issue lives, as of the cut, of the issues filed by the cut that have no snapshot in
- * `workSnapshotsSql`: each history (status, assignee, prerequisite set) holds only its changes at or
- * before the cut. A life has no receipt time, and its current status and assignee are not read.
- */
-export const workLivesSql = `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
+/** The issue lives, as of the cut, of the issues filed by the cut whose key is not in `exclusion`. */
+const livesExcept = (
+  exclusion: string
+) => `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
 SELECT issue_key AS key, toString(project) AS project, nullIf(title, '') AS title, labels,
   toUnixTimestamp64Milli(filed_at) AS filedAt,
   arrayMap(t -> toUnixTimestamp64Milli(t), arrayFilter(t -> t <= cut, status_at)) AS statusAt,
@@ -172,9 +170,24 @@ SELECT issue_key AS key, toString(project) AS project, nullIf(title, '') AS titl
   arrayFilter((b, t) -> t <= cut, blocked_by, blocked_at) AS blockedBy
 FROM events.issue_lives_public
 WHERE filed_at <= cut AND ${keyPattern}
-  AND issue_key NOT IN (SELECT issue_key FROM events.dispatch_events_public
-    WHERE ${snapshotTypes} AND ${bounds})
+  AND issue_key NOT IN ${exclusion}
 ORDER BY key`;
+
+/**
+ * The issue lives, as of the cut, of the issues filed by the cut that have no snapshot in
+ * `workSnapshotsSql`: each history (status, assignee, prerequisite set) holds only its changes at or
+ * before the cut. A life has no receipt time, and its current status and assignee are not read.
+ * This form finds those snapshots by a scan of every Dispatch snapshot by the cut.
+ */
+export const workLivesSql = livesExcept(`(SELECT issue_key FROM events.dispatch_events_public
+    WHERE ${snapshotTypes} AND ${bounds})`);
+
+/**
+ * The rows of `workLivesSql`, given the keys of the issues with a snapshot in `workSnapshotsSql`
+ * (`snapshotKeys`), which the writer holds after its snapshot read: the store reads no Dispatch
+ * snapshot for it.
+ */
+export const workLivesKeyedSql = livesExcept("{snapshotKeys:Array(String)}");
 
 export const decodeSnapshot = (raw: unknown) => snapshotSchema.parse(raw);
 export const decodeEstimateComment = (raw: unknown) => commentSchema.parse(raw);

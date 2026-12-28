@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { type Migration, type RefreshStep, surfacePreparation } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
 import { type Git, type MirrorSnapshot, refreshMirror } from "./mirror";
 
 export const migrations: readonly Migration[] = [
@@ -78,10 +78,6 @@ export const headSpanMs = 16 * 24 * 3_600_000;
 /** A checked change off the default branch that no refresh has checked for this long is dropped
  * with the heads found to contain it. */
 const targetKeepMs = 32 * 24 * 3_600_000;
-
-/** A read takes again the rows the store wrote this long before the last kept read's cutoff, so
- * a row that reached the store's replica after that read is still read. */
-const rereadMs = 15 * 60_000;
 
 // The slice is what the store received from `recentFrom` on or inside a case window. A read takes
 // only the rows the store wrote (`written_at`, its own write time) from `since` until `to`: a
@@ -202,8 +198,10 @@ export function mirrorStep({
           "SELECT read_to FROM change_effect_received_read WHERE scope = ?"
         )
         .get(scope);
+      // The read takes again what the store wrote `storeVisibilityMarginMs` before the last kept
+      // read's cutoff, so a row that reached the store's replica up to that late is still read.
       const read: SliceRead = {
-        since: last === null ? 0 : last.read_to - rereadMs,
+        since: last === null ? 0 : last.read_to - storeVisibilityMarginMs,
         to: end,
         recentFrom: end - headSpanMs,
         windows,

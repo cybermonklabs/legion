@@ -2,7 +2,12 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { openModel } from "../../../model";
 import type { SurfacePreparation } from "../../../model/surface-steps";
-import type { Params, StoreReader } from "../../../sources/store";
+import {
+  formFieldLimitBytes,
+  type Params,
+  type StoreReader,
+  storeVisibilityMarginMs,
+} from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
 import { checkinMigrations } from "../checkin";
 import { workMigrations, workRefresh } from "./index";
@@ -10,6 +15,7 @@ import {
   type Life,
   workCommentChangesSql,
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
   workSnapshotChangesSql,
   workSnapshotsSql,
@@ -89,16 +95,24 @@ type World = {
   /** The answer to the full comment read, and to the read of comment changes. */
   comments?: Comment[];
   commentChanges?: Comment[];
+  /** The comment change read that the store refuses, counted from 0 in this refresh. */
+  refusedCommentChange?: number;
 };
 type Read = { sql: string; params: Params };
 
 /**
  * The store's answers: the full reads as of the cut, and the change read of snapshots as the
- * snapshots written from `lower` or issued after `previousTo`.
+ * snapshots written from `lower` or issued after `previousTo`. The lives read leaves out the issues
+ * with a snapshot visible at the cut, or, in its keyed form, the issues it names.
  */
 function storeOf(world: World, reads: Read[]): StoreReader {
   return async function* (sql, params, decode) {
     reads.push({ sql, params });
+    if (
+      sql === workCommentChangesSql &&
+      reads.filter((read) => read.sql === sql).length - 1 === world.refusedCommentChange
+    )
+      throw new Error("The store refused the request.");
     const number = (name: string) => Number(params[name]);
     const visible = (row: Snapshot) =>
       row.at <= number("to") && row.observedAt <= number("observedAt");
@@ -111,7 +125,13 @@ function storeOf(world: World, reads: Read[]): StoreReader {
                 visible(row) && (row.observedAt >= number("lower") || row.at > number("previousTo"))
             )
           : sql === workLivesSql
-            ? (world.lives ?? [])
+            ? (world.lives ?? []).filter(
+                ({ key }) => !world.snapshots.some((row) => row.key === key && visible(row))
+              )
+            : sql === workLivesKeyedSql
+              ? (world.lives ?? []).filter(
+                  ({ key }) => !(params.snapshotKeys as string[]).includes(key)
+                )
             : sql === workCommentsSql
               ? (world.comments ?? [])
               : sql === workCommentChangesSql
@@ -207,7 +227,7 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
       {
         to: second.to,
         observedAt: second.observedAt,
-        lower: first.observedAt - 2 * minute,
+        lower: first.observedAt - storeVisibilityMarginMs,
         previousTo: first.to,
       },
     ]);
@@ -230,6 +250,9 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
   }
 });
 
+// A refresh at the kept read's window end reads only changes; one at an earlier end reads in full
+// and drops the kept records after that end. Fails on a writer that always reads in full, and on
+// one that reads changes at the earlier end: it keeps snapshot 102, issued after that end.
 test("a window end earlier than the kept read's reads the snapshots in full and drops the records after it", async () => {
   const world: World = {
     snapshots: [
@@ -237,51 +260,98 @@ test("a window end earlier than the kept read's reads the snapshots in full and 
       snapshot("TEST-1", 102, at("11:50:00"), "done"),
     ],
   };
-  const { db, close } = model();
-  try {
-    await refresh(db, world, first, null);
-    const earlier = { to: at("11:00:00"), observedAt: at("12:15:00") };
-    const reads = await refresh(db, world, earlier, first.observedAt);
-    expect(named(reads, workSnapshotChangesSql)).toEqual([]);
-    expect(named(reads, workSnapshotsSql)).toHaveLength(1);
-    expect(db.query("SELECT event_id FROM overview_work_snapshot").values()).toEqual([[101]]);
-    expect(rowsOf(db)).toEqual(await fullRead(world, earlier));
-  } finally {
-    close();
+  const sameEnd = { to: first.to, observedAt: at("12:15:00") };
+  const earlier = { to: at("11:00:00"), observedAt: at("12:15:00") };
+  for (const [cut, read, events] of [
+    [sameEnd, workSnapshotChangesSql, [[101], [102]]],
+    [earlier, workSnapshotsSql, [[101]]],
+  ] as const) {
+    const { db, close } = model();
+    try {
+      await refresh(db, world, first, null);
+      const reads = await refresh(db, world, cut, first.observedAt);
+      expect(
+        reads.filter(({ sql }) => sql === workSnapshotsSql || sql === workSnapshotChangesSql)
+      ).toEqual([expect.objectContaining({ sql: read })]);
+      expect(db.query("SELECT event_id FROM overview_work_snapshot ORDER BY at").values()).toEqual(
+        events.map((event) => [...event])
+      );
+      expect(rowsOf(db)).toEqual(await fullRead(world, cut));
+    } finally {
+      close();
+    }
   }
 });
 
+// The work tables decide the change read only when they hold the read of the kept preparation.
+// Fails on a writer that always reads in full (the first case reads changes), and on one that
+// reads changes from a kept preparation whose work write is not held: from 12:45 less the margin it
+// misses snapshot 102, written at 12:10.
 test("a kept preparation the work tables hold no read of is read in full", async () => {
-  const world: World = { snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")] };
-  const { db, close } = model();
-  try {
+  const third = { to: at("12:45:00"), observedAt: at("12:45:00") };
+  const fourth = { to: at("13:00:00"), observedAt: at("13:00:00") };
+  const cases = [
+    // The work tables hold the read of the kept preparation.
+    { kept: [first], last: first.observedAt, cut: second, read: workSnapshotChangesSql },
     // The surface kept a write, the check-in's, but the work step never kept one.
-    const reads = await refresh(db, world, second, first.observedAt);
-    expect(named(reads, workSnapshotChangesSql)).toEqual([]);
-    expect(named(reads, workSnapshotsSql)).toHaveLength(1);
-    expect(rowsOf(db)).toEqual(await fullRead(world, second));
-  } finally {
-    close();
+    { kept: [], last: first.observedAt, cut: second, read: workSnapshotsSql },
+    // The work tables hold the read at 12:00, and the kept preparation is a later one.
+    { kept: [first], last: third.observedAt, cut: fourth, read: workSnapshotsSql },
+  ];
+  for (const { kept, last, cut, read } of cases) {
+    const world: World = { snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")] };
+    const { db, close } = model();
+    try {
+      for (const keptCut of kept) await refresh(db, world, keptCut, null);
+      world.snapshots.push(snapshot("TEST-1", 102, at("11:30:00"), "done", at("12:10:00")));
+      const reads = await refresh(db, world, cut, last);
+      expect(
+        reads.filter(({ sql }) => sql === workSnapshotsSql || sql === workSnapshotChangesSql)
+      ).toEqual([expect.objectContaining({ sql: read })]);
+      expect(rowsOf(db)).toEqual(await fullRead(world, cut));
+    } finally {
+      close();
+    }
   }
 });
 
-test("each refresh replaces the issue lives, and an issue that gains its first snapshot keeps no row of its life", async () => {
+// Each refresh reads every life and replaces the life rows. It leaves out the issues with a
+// Dispatch snapshot, kept or read now, by one list of their keys, so the store scans no snapshot
+// for it. Fails on a writer that reads the snapshots in full on each refresh, on one that keeps
+// the life rows of the read before (TEST-9's), on one that scans the snapshots for the lives, and on
+// one that names only the snapshots read now.
+test("each refresh replaces the issue lives, leaving out by their keys the issues with a kept or read snapshot", async () => {
   const world: World = {
-    snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")],
-    lives: [life("TEST-8", [[at("09:00:00"), "todo"]]), life("TEST-9", [[at("09:30:00"), "todo"]])],
+    snapshots: [
+      snapshot("TEST-1", 101, at("10:00:00"), "todo"),
+      snapshot("TEST-2", 201, at("11:00:00"), "todo"),
+    ],
+    lives: [
+      life("TEST-1", [[at("09:00:00"), "todo"]]),
+      life("TEST-8", [[at("09:00:00"), "todo"]]),
+      life("TEST-9", [[at("09:30:00"), "todo"]]),
+    ],
   };
+  const livesRead = (reads: Read[]) =>
+    reads.flatMap(({ sql, params }) =>
+      sql === workLivesKeyedSql ? [params.snapshotKeys] : sql === workLivesSql ? ["scan"] : []
+    );
   const { db, close } = model();
   try {
-    await refresh(db, world, first, null);
+    expect(livesRead(await refresh(db, world, first, null))).toEqual([["TEST-1", "TEST-2"]]);
     // TEST-9 gains its first Dispatch record, so the lives read leaves it out; TEST-8's life moves.
     world.snapshots.push(snapshot("TEST-9", 901, at("12:04:00"), "in_progress"));
     world.lives = [
+      life("TEST-1", [[at("09:00:00"), "todo"]]),
       life("TEST-8", [
         [at("09:00:00"), "todo"],
         [at("12:10:00"), "in_progress"],
       ]),
+      life("TEST-9", [[at("09:30:00"), "todo"]]),
     ];
-    await refresh(db, world, second, first.observedAt);
+    const reads = await refresh(db, world, second, first.observedAt);
+    expect(named(reads, workSnapshotsSql)).toEqual([]);
+    expect(livesRead(reads)).toEqual([["TEST-1", "TEST-2", "TEST-9"]]);
     expect(
       db
         .query(
@@ -290,6 +360,7 @@ test("each refresh replaces the issue lives, and an issue that gains its first s
         .values()
     ).toEqual([
       ["TEST-1", "dispatch", "todo"],
+      ["TEST-2", "dispatch", "todo"],
       ["TEST-8", "life", "todo"],
       ["TEST-8", "life", "in_progress"],
       ["TEST-9", "dispatch", "in_progress"],
@@ -326,7 +397,7 @@ test("the comment change read names the kept estimate comments, and adds its ver
       {
         to: second.to,
         observedAt: second.observedAt,
-        lower: first.observedAt - 2 * minute,
+        lower: first.observedAt - storeVisibilityMarginMs,
         previousTo: first.to,
         keptKeys: ["TEST-1"],
         keptIds: [kept],
@@ -340,5 +411,81 @@ test("the comment change read names the kept estimate comments, and adds its ver
     ]);
   } finally {
     close();
+  }
+});
+
+// The store refuses a request whose form field passes its limit, so the comment change read names
+// the kept estimate comments in parts that each fit, and the refresh keeps nothing until every part
+// answered. Fails if the read sends every kept comment in one request, or keeps the parts that
+// answered before one the store refused.
+test("the comment change read names the kept estimate comments in parts under the store's form-field limit, and keeps nothing when one fails", async () => {
+  const author = "11111111-1111-4111-8111-000000000001";
+  const ids = Array.from(
+    { length: 5_000 },
+    (_, index) => `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`
+  );
+  const world: World = {
+    snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")],
+    comments: ids.map((id, index) => ({
+      key: "TEST-1",
+      event: String(1_000 + index),
+      at: at("11:00:00"),
+      observedAt: at("11:00:00"),
+      id,
+      author,
+      body: "ETA: 2026-12-28",
+    })),
+  };
+  const { db, close } = model();
+  try {
+    await refresh(db, world, first, null);
+    const kept = rowsOf(db);
+    world.refusedCommentChange = 1;
+    const refused = await refresh(db, world, second, first.observedAt).then(
+      () => null,
+      (error: Error) => error
+    );
+    expect(refused?.message).toBe("The store refused the request.");
+    expect(rowsOf(db)).toEqual(kept);
+    world.refusedCommentChange = undefined;
+    const reads = named(await refresh(db, world, second, first.observedAt), workCommentChangesSql);
+    expect(reads.length).toBeGreaterThan(1);
+    const field = (value: unknown) => `[${(value as string[]).map((item) => `'${item}'`).join(",")}]`;
+    for (const { params } of reads)
+      for (const name of ["keptKeys", "keptIds"])
+        expect(Buffer.byteLength(field(params[name]))).toBeLessThanOrEqual(formFieldLimitBytes);
+    expect(reads.flatMap(({ params }) => params.keptIds as string[])).toEqual(ids);
+    expect(rowsOf(db)).toEqual(kept);
+  } finally {
+    close();
+  }
+});
+
+// A list of snapshot keys longer than the store's form-field limit would be refused, so that
+// refresh leaves the issues out by a scan of the snapshots instead. Fails on a writer that sends
+// the long list, and on one that always scans: the short list is sent.
+test("an issue-life read whose snapshot keys pass the form-field limit scans the snapshots instead", async () => {
+  const many = Array.from({ length: 12_000 }, (_, index) =>
+    snapshot(`TEST-${100_000 + index}`, 101, at("10:00:00"), "todo")
+  );
+  const lives = [life("TEST-99", [[at("09:00:00"), "todo"]]), life("TEST-100000", [[at("09:00:00"), "todo"]])];
+  for (const [snapshots, read] of [
+    [many.slice(0, 100), workLivesKeyedSql],
+    [many, workLivesSql],
+  ] as const) {
+    const { db, close } = model();
+    try {
+      const reads = await refresh(db, { snapshots: [...snapshots], lives }, first, null);
+      expect(
+        reads
+          .filter(({ sql }) => sql === workLivesSql || sql === workLivesKeyedSql)
+          .map(({ sql }) => sql)
+      ).toEqual([read]);
+      expect(
+        db.query("SELECT DISTINCT issue_key FROM overview_work_snapshot WHERE source = 'life'").values()
+      ).toEqual([["TEST-99"]]);
+    } finally {
+      close();
+    }
   }
 });

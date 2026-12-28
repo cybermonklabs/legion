@@ -6,7 +6,13 @@ import { checkinMigrations } from "../checkin";
 import { workSchema } from "./contract";
 import { readWork, workMigrations, workRefresh } from "./index";
 import { openPrerequisites } from "./read";
-import { type Life, workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
+import {
+  type Life,
+  workCommentsSql,
+  workLivesKeyedSql,
+  workLivesSql,
+  workSnapshotsSql,
+} from "./source";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:24.364Z");
@@ -68,7 +74,9 @@ async function modelWith(
           )
         : sql === workLivesSql
           ? lives
-          : null;
+          : sql === workLivesKeyedSql
+            ? lives.filter(({ key }) => !(params.snapshotKeys as string[]).includes(key))
+            : null;
     if (rows === null) throw new Error("Unrecognized work source query.");
     for (const row of rows) yield decode(row);
   };

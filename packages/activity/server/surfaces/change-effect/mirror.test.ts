@@ -7,7 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { effectResponseSchema } from "./contract";
 import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } from "./mirror";
@@ -509,6 +509,9 @@ type StoreRow = {
   written: number;
   /** When a read first sees the row: after its write when the row reaches a replica late. */
   visible?: number;
+  /** A run's attempt and the rank of its action: the store keeps the row of the highest rank. */
+  attempt?: string;
+  rank?: number;
 };
 
 type SliceParams = {
@@ -633,7 +636,7 @@ test("a refresh after a kept read asks the store for what it wrote since then, f
     { ...asked, since: 0, to: t0, recentFrom: t0 - 16 * day },
     {
       ...asked,
-      since: t0 - 15 * minute,
+      since: t0 - storeVisibilityMarginMs,
       to: t0 + 15 * minute,
       recentFrom: t0 + 15 * minute - 16 * day,
     },
@@ -710,7 +713,7 @@ test("a refresh whose store read failed leaves the next one reading from the las
   slice.close();
   expect(slice.reads.filter((read) => read.kind === "heads").map((read) => read.since)).toEqual([
     0,
-    t0 - 15 * minute,
+    t0 - storeVisibilityMarginMs,
   ]);
   expect(third?.heads).toEqual([sha(3)]);
 });
@@ -743,4 +746,32 @@ test("git runs with no lazy fetch, no prompt and a low-speed limit", async () =>
     signal
   );
   expect(result.stdout.trim().split("\n")).toEqual(["1", "0", "1000", "60"]);
+});
+
+// The store keeps one workflow-run row per attempt, the row of the highest action rank, and merges
+// away the others at a time of its own, with no new write. Here the attempt's completed row was
+// received before the head span and its requested row a day ago: the merge removes the requested
+// row at the second cutoff, so the head leaves the slice then, as a full read at that cutoff says.
+test("a run attempt's head counts only by the receipt of its highest-ranked row", async () => {
+  const start = Date.parse("2026-02-01T00:00:00Z");
+  const completed = start - 16 * day + minute;
+  const rows: StoreRow[] = [
+    { kind: "heads", revision: sha(93), attempt: "93/1", rank: 3, received: completed, written: completed },
+    { kind: "heads", revision: sha(94), attempt: "94/1", rank: 3, received: start - day, written: start - day },
+    { kind: "heads", revision: sha(93), attempt: "93/1", rank: 1, received: start - day, written: start - day },
+  ];
+  const kept = await sliceModel(rows);
+  try {
+    // The completed row of 93 is in the slice at the first cutoff, and out of it at the second.
+    expect(await kept.refreshAt(start)).toEqual({ heads: [sha(93), sha(94)], targets: [] });
+    rows.pop();
+    const cutoff = start + 15 * minute;
+    const fresh = await sliceModel(rows);
+    const full = await fresh.refreshAt(cutoff);
+    fresh.close();
+    expect(full).toEqual({ heads: [sha(94)], targets: [] });
+    expect(await kept.refreshAt(cutoff)).toEqual(full);
+  } finally {
+    kept.close();
+  }
 });

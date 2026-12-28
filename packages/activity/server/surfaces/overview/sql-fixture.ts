@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
-import { createReader } from "../../sources/store";
+import { createReader, storeVisibilityMarginMs } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
@@ -9,8 +9,10 @@ import { migrations, refresh } from "./index";
 import { openPrerequisites } from "./work/read";
 import {
   decodeLife,
+  decodeSnapshot,
   workCommentChangesSql,
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
   workSnapshotChangesSql,
   workSnapshotsSql,
@@ -527,6 +529,7 @@ const sourceNames = new Map<string, string>([
   [workCommentsSql, "work-comments"],
   [workCommentChangesSql, "work-comment-changes"],
   [workLivesSql, "work-lives"],
+  [workLivesKeyedSql, "work-lives"],
 ]);
 
 const parameterShapes: Record<string, RegExp> = {
@@ -791,9 +794,24 @@ export function checkWork({ db, reads }: OverviewFixture) {
     }))
   );
   const livesRead = reads.filter(({ name }) => name === "work-lives");
+  // The lives read leaves out the issues the snapshot read returned, by their keys.
+  const snapshotKeys = [
+    ...new Set(
+      reads
+        .filter(({ name }) => name === "work-snapshots")
+        .flatMap(({ rows }) => rows.map((row) => decodeSnapshot(row).key))
+    ),
+  ].sort();
+  assert.ok(snapshotKeys.includes(waiting));
   assert.deepEqual(
     livesRead.map(({ params }) => params),
-    [{ to: String(cut.to), observedAt: String(cut.observedAt) }]
+    [
+      {
+        to: String(cut.to),
+        observedAt: String(cut.observedAt),
+        snapshotKeys: `[${snapshotKeys.map((key) => `'${key}'`).join(",")}]`,
+      },
+    ]
   );
   const changedFiled = filed(lives.changedAfterCut);
   const unreceivedFiled = filed(lives.unreceived);
@@ -952,7 +970,7 @@ export function checkNextWork({ next, full }: NextFixture) {
   const changes = {
     to: String(nextCut.to),
     observedAt: String(nextCut.observedAt),
-    lower: String(cut.observedAt - 2 * 60_000),
+    lower: String(cut.observedAt - storeVisibilityMarginMs),
     previousTo: String(cut.to),
   };
   const params = (name: string) => next.reads.find((read) => read.name === name)?.params;
@@ -996,11 +1014,11 @@ export function checkNextWork({ next, full }: NextFixture) {
 }
 
 /**
- * The check-in of the refresh after a kept one reads the receipts since that read, less two
- * minutes, with one read of the window: never the reset path that reads all recorded time.
+ * The check-in of the refresh after a kept one reads the receipts since that read, less
+ * `storeVisibilityMarginMs`, with one read of the window: never the reset path that reads all recorded time.
  */
 export function checkNextCheckin({ next }: NextFixture) {
-  const lower = String(cut.observedAt - 2 * 60_000);
+  const lower = String(cut.observedAt - storeVisibilityMarginMs);
   const reads = (name: string) => next.reads.filter((read) => read.name === name);
   assert.deepEqual(
     reads("checkin-history").map(({ params }) => params.lower),

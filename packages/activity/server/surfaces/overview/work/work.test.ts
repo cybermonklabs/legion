@@ -15,7 +15,7 @@ import { workPageSchema, workSchema } from "./contract";
 import { fitInterval, type StudyRow, scoreStudy, testDays } from "./forecast";
 import { readWork, workMigrations, workRefresh, workSection } from "./index";
 import { openPrerequisites } from "./read";
-import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
+import { workCommentsSql, workLivesKeyedSql, workLivesSql, workSnapshotsSql } from "./source";
 
 const directory = temporaryDirectories("overview-work", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
@@ -107,7 +107,7 @@ async function modelWith(
 ) {
   const model = openModel(path, migrations);
   const store: StoreReader = async function* (sql, params, decode) {
-    if (sql === workLivesSql) return;
+    if (sql === workLivesSql || sql === workLivesKeyedSql) return;
     const records =
       sql === workSnapshotsSql ? snapshots : sql === workCommentsSql ? comments : null;
     if (records === null) throw new Error("Unrecognized work source query.");

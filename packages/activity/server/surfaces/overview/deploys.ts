@@ -3,9 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Migration, RefreshStep } from "../../model";
-import type { StoreReader } from "../../sources/store";
+import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
 import { type Git, mirrorPath } from "../change-effect/mirror";
-import { changeOverlapMs } from "./work/storage";
 
 /**
  * The surface name of the production step. It is its own surface, so a refresh that cannot read
@@ -318,7 +317,7 @@ export function deploysStep({
         .get();
       const since =
         last?.observedAt != null && read?.observed === last.observedAt
-          ? last.observedAt - changeOverlapMs
+          ? last.observedAt - storeVisibilityMarginMs
           : null;
       const covered =
         since === null || read === null

@@ -14,6 +14,7 @@ import { migrations, refresh, routes } from "./index";
 import {
   workCommentChangesSql,
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
   workSnapshotChangesSql,
   workSnapshotsSql,
@@ -205,7 +206,13 @@ function overviewStore(failing: () => boolean): StoreReader {
           yield decode(row);
       return;
     }
-    if (sql === workCommentsSql || sql === workCommentChangesSql || sql === workLivesSql) return;
+    if (
+      sql === workCommentsSql ||
+      sql === workCommentChangesSql ||
+      sql === workLivesSql ||
+      sql === workLivesKeyedSql
+    )
+      return;
     if (sql !== checkinHistorySql && sql !== checkinWindowSql)
       throw new Error("The fixture store does not know this query.");
     const windowed = sql === checkinWindowSql;

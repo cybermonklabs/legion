@@ -1,5 +1,9 @@
 import type { Migration, RefreshStep } from "../../../model";
-import type { StoreReader } from "../../../sources/store";
+import {
+  partsWithinFieldLimit,
+  type StoreReader,
+  storeVisibilityMarginMs,
+} from "../../../sources/store";
 import {
   decodeEstimateComment,
   decodeLife,
@@ -7,6 +11,7 @@ import {
   type Life,
   workCommentChangesSql,
   workCommentsSql,
+  workLivesKeyedSql,
   workLivesSql,
   workSnapshotChangesSql,
   workSnapshotsSql,
@@ -109,13 +114,6 @@ function lifeSnapshots(life: Life) {
 }
 
 /**
- * A change read starts this long before the observation of the read the step kept, so a record the
- * store wrote just before that read but showed only after it is still read. The check-in reads its
- * receipts with the same margin.
- */
-export const changeOverlapMs = 120_000;
-
-/**
  * Saves each Dispatch issue snapshot and its prerequisite links, and each owner estimate comment.
  * Dispatch has no estimate field, so an estimate is only an explicit dated statement such as
  * `ETA: 2026-12-28`, never a due date or a reading of prose.
@@ -130,10 +128,14 @@ export const changeOverlapMs = 120_000;
  *
  * After a read the work tables hold (`overview_work_publication`, written with the step's kept
  * preparation, `context.last`), a refresh reads only the snapshots and comment versions that read
- * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`) and adds them to the kept rows.
- * It reads everything again when it has no such read, or when its window end is before that read's.
+ * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`, which names the kept estimate
+ * comments in parts under the store's form-field limit) and adds them to the kept rows. It reads
+ * everything again when it has no such read, or when its window end is before that read's.
  * A life has no write time in the store, so each refresh reads every life and replaces the life
- * rows.
+ * rows. The life read leaves out the issues with a Dispatch snapshot by their keys, the kept ones
+ * and those read now (`workLivesKeyedSql`), so the store scans no snapshot for it; when that list
+ * would pass the store's form-field limit, or is empty, it scans the snapshots instead
+ * (`workLivesSql`).
  */
 export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
@@ -149,7 +151,7 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
           .get();
         const changes =
           last?.observedAt != null && kept?.observed === last.observedAt && kept.cut_to <= cut.to
-            ? { ...params, lower: last.observedAt - changeOverlapMs, previousTo: kept.cut_to }
+            ? { ...params, lower: last.observedAt - storeVisibilityMarginMs, previousTo: kept.cut_to }
             : null;
         const estimates =
           changes === null
@@ -159,27 +161,66 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
                   "SELECT DISTINCT issue_key AS key, id FROM overview_work_comment ORDER BY key, id"
                 )
                 .all();
-        const [snapshots, comments, lives] = await Promise.all([
-          Array.fromAsync(
-            changes === null
-              ? store(workSnapshotsSql, params, decodeSnapshot, signal)
-              : store(workSnapshotChangesSql, changes, decodeSnapshot, signal)
-          ),
-          Array.fromAsync(
-            changes === null
-              ? store(workCommentsSql, params, decodeEstimateComment, signal)
-              : store(
-                  workCommentChangesSql,
-                  {
-                    ...changes,
-                    keptKeys: estimates.map(({ key }) => key),
-                    keptIds: estimates.map(({ id }) => id),
-                  },
-                  decodeEstimateComment,
-                  signal
+        const snapshotRead = Array.fromAsync(
+          changes === null
+            ? store(workSnapshotsSql, params, decodeSnapshot, signal)
+            : store(workSnapshotChangesSql, changes, decodeSnapshot, signal)
+        );
+        // The keys of the issues with a Dispatch snapshot at this cut: those kept and those read now.
+        const keptSnapshotKeys =
+          changes === null
+            ? []
+            : db
+                .query<{ key: string }, []>(
+                  "SELECT DISTINCT issue_key AS key FROM overview_work_snapshot WHERE source = 'dispatch'"
                 )
-          ),
-          Array.fromAsync(store(workLivesSql, params, decodeLife, signal)),
+                .all()
+                .map(({ key }) => key);
+        const readLives = async (read: readonly { key: string }[]) => {
+          const snapshotKeys = [
+            ...new Set([...keptSnapshotKeys, ...read.map(({ key }) => key)]),
+          ].sort();
+          const oneField =
+            snapshotKeys.length > 0 &&
+            Array.from(partsWithinFieldLimit(snapshotKeys, (key) => [key])).length === 1;
+          return Array.fromAsync(
+            oneField
+              ? store(workLivesKeyedSql, { ...params, snapshotKeys }, decodeLife, signal)
+              : store(workLivesSql, params, decodeLife, signal)
+          );
+        };
+        const [snapshots, comments, lives] = await Promise.all([
+          snapshotRead,
+          (async () => {
+            if (changes === null)
+              return Array.fromAsync(store(workCommentsSql, params, decodeEstimateComment, signal));
+            // The kept comments go in parts under the store's form-field limit, one read each. A
+            // part's read also takes every version of a changed estimate comment that another part
+            // names, which the kept rows already hold, so the parts together hold every row of the
+            // read in one request. Nothing is kept until every part answered.
+            const parts =
+              estimates.length === 0
+                ? [estimates]
+                : Array.from(partsWithinFieldLimit(estimates, ({ key, id }) => [key, id]));
+            const rows = [];
+            for (const part of parts)
+              rows.push(
+                ...(await Array.fromAsync(
+                  store(
+                    workCommentChangesSql,
+                    {
+                      ...changes,
+                      keptKeys: part.map(({ key }) => key),
+                      keptIds: part.map(({ id }) => id),
+                    },
+                    decodeEstimateComment,
+                    signal
+                  )
+                ))
+              );
+            return rows;
+          })(),
+          snapshotRead.then(readLives),
         ]);
         return (db) => {
           if (changes === null)

@@ -5,7 +5,7 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
-import type { Params, StoreReader } from "../../sources/store";
+import { type Params, type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
 import {
@@ -780,7 +780,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
     last: cut.observedAt,
     reads,
   });
-  const since = kept - 2 * minute;
+  const since = kept - storeVisibilityMarginMs;
   expect(reads.filter(({ sql }) => sql === currentDeploysSql).map(({ params }) => params)).toEqual([
     { observedAt: laterObserved },
   ]);
@@ -845,7 +845,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
     last: cut.observedAt,
     reads,
   });
-  expect(lowers(reads, mergeCommitsSql)).toEqual([kept - 2 * minute]);
+  expect(lowers(reads, mergeCommitsSql)).toEqual([kept - storeVisibilityMarginMs]);
   expect(
     readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });
@@ -915,7 +915,7 @@ test("a repository the kept merges do not cover has its merges read whole, and a
       .sort();
   expect(lowerOf(reads)).toEqual([
     [[oneApp], 0],
-    [[widgets], kept - 2 * minute],
+    [[widgets], kept - storeVisibilityMarginMs],
   ]);
   expect(
     readProduction(db, [{ repository: oneApp, number: 11 }])?.rows.get(`${oneApp}#11`)
