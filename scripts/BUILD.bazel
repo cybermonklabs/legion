@@ -627,6 +627,19 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_posts_are_comments",
+    size = "small",
+    srcs = ["posts-are-comments.test.ts"],
+    bun_args = [
+        "--timeout=60000",
+        "scripts/posts-are-comments.test.ts",
+    ],
+    data = [":tree"],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_results_many_heads_receipts",
     size = "small",
     srcs = ["e2e/results-many-heads-receipts.test.ts"],

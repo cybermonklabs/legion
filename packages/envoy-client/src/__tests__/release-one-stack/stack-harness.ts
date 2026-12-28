@@ -59,6 +59,7 @@ import {
   startRecordingProxy,
   startRelayFrameHold,
   startStubModel,
+  unpackedPlugin,
   watchAgentStream,
 } from "../../../test/release-one-stack";
 
@@ -159,6 +160,10 @@ interface LaneSetup {
   /** Whether its rows start a base process beside the lane's Dispatch: every server process of a
    *  database must sign cookies with the keys the others hold, so the lane's share one. */
   readonly baseProcess?: boolean;
+  /** Whether its sessions run the plugins of the older build, as a session does that has not
+   *  started again since the release. Their card of a direct post names no way to answer, so the
+   *  stand-in model answers none there. */
+  readonly olderPlugins?: boolean;
 }
 
 /** Each lane, by the name its file carries: `<lane>.live.test.ts`. */
@@ -183,6 +188,8 @@ const LANES = {
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
+  "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
+  "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
 } satisfies Record<string, LaneSetup>;
 
 type Lane = keyof typeof LANES;
@@ -292,6 +299,8 @@ export function createStackHarness(lane: Lane) {
   let issue = "";
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
+  /** The texts of `heldSends` whose send waits at the listener's proxy. */
+  const waitingSends = new Set<string>();
   const heldFrames = new Set<string>();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
@@ -928,16 +937,28 @@ export function createStackHarness(lane: Lane) {
       if (!LEGION_TEST_OMP) {
         throw new Error("LEGION_TEST_OMP names no Oh My Pi binary; the stack's sessions need one");
       }
-      const built = path.join(
-        running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
-        running(
-          process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN,
-          "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
-        )
-      );
+      const scratchPlugin = path.join(scratch, "pi-envoy-plugin");
+      const pluginCopy = setup.olderPlugins
+        ? unpackedPlugin.bind(
+            undefined,
+            path.join(
+              running(process.env.RELEASE_ONE_T0_PI_ENVOY, "RELEASE_ONE_T0_PI_ENVOY"),
+              "pi-envoy.tgz"
+            )
+          )
+        : ownPluginCopy.bind(
+            undefined,
+            path.join(
+              running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+              running(
+                process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN,
+                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
+              )
+            )
+          );
       copies.push(async () => {
         piEnvoy = await phase("pi-envoy plugin copy", async () =>
-          builtPiEnvoy(await ownPluginCopy(built, path.join(scratch, "pi-envoy-plugin")))
+          builtPiEnvoy(await pluginCopy(scratchPlugin))
         );
       });
     }
@@ -947,7 +968,16 @@ export function createStackHarness(lane: Lane) {
           "LEGION_TEST_CLAUDE names no Claude Code binary; the stack's sessions need one"
         );
       }
-      const runfile = running(process.env.RELEASE_ONE_CLAUDE_PLUGIN, "RELEASE_ONE_CLAUDE_PLUGIN");
+      const runfile = setup.olderPlugins
+        ? path.join(
+            running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+            running(
+              process.env.BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST,
+              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_T0_CLAUDE_MANIFEST"
+            ),
+            ".."
+          )
+        : running(process.env.RELEASE_ONE_CLAUDE_PLUGIN, "RELEASE_ONE_CLAUDE_PLUGIN");
       copies.push(async () => {
         plugin = await phase("Claude Code plugin copy", () =>
           ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
@@ -1039,18 +1069,22 @@ export function createStackHarness(lane: Lane) {
     }
     if (setup.baseFirst) return;
 
-    answerDirectPosts(model);
+    if (!setup.olderPlugins) answerDirectPosts(model);
     if (setup.rewriteDefine) answerRewriteAndDefine(model);
     const listenerUrl = envoy.envoyUrl;
     if (setup.listenerProxy) {
       envoyProxy = await phase("listener recording proxy", () =>
         startRecordingProxy(() => listenerUrl, {
-          before: ({ path: route, body }) =>
-            route === "/v1/messages/send"
-              ? [...heldSends]
-                  .find(([text]) => body.includes(text))?.[1]
-                  .promise.then(() => "forward" as const)
-              : undefined,
+          before: ({ path: route, body }) => {
+            const held =
+              route === "/v1/messages/send"
+                ? [...heldSends].find(([text]) => body.includes(text))
+                : undefined;
+            if (held === undefined) return undefined;
+            const [text, gate] = held;
+            waitingSends.add(text);
+            return gate.promise.then(() => "forward" as const);
+          },
         })
       );
     }
@@ -1153,6 +1187,7 @@ export function createStackHarness(lane: Lane) {
     scratch,
     cleanup,
     heldSends,
+    waitingSends,
     heldFrames,
     omp,
     claude,

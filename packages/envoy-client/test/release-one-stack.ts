@@ -12,6 +12,7 @@ import {
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
+import { decode } from "@toon-format/toon";
 import type { Server, Subprocess } from "bun";
 import { connect, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
@@ -426,6 +427,56 @@ export function bringsAsOwnTurn(turn: ModelTurn, post: string, body: string): bo
   });
 }
 
+/** What one card of a comment shows an agent of it. */
+export interface CommentCard {
+  readonly type: string;
+  /** The attempt of the mention it delivers; undefined in the comment's ordinary copy. */
+  readonly attempt: number | undefined;
+  readonly editedAt: string | undefined;
+  readonly body: string | undefined;
+}
+
+const ShownCard = z.object({
+  envoy: z.object({
+    dispatch: z.object({
+      type: z.string(),
+      attempt: z.number().optional(),
+      comment: z.string().optional(),
+      edited_at: z.string().optional(),
+      reply: z.string().optional(),
+      payload: z
+        .object({
+          id: z.string().optional(),
+          body: z.string().optional(),
+          edited_at: z.string().optional(),
+        })
+        .optional(),
+    }),
+  }),
+});
+
+/** The cards in `turn`'s request that name comment `post` as the comment they carry, oldest first:
+ *  a reply on an ask names it as `comment`, any other comment as its payload's `id`. Oh My Pi's
+ *  request holds each card as a message of its own, the card's text alone. */
+export function commentCards(turn: ModelTurn, post: string): CommentCard[] {
+  return ownMessages(turn.request.body).flatMap((message) => {
+    const text = messageText(message);
+    if (!text.startsWith("envoy:\n")) return [];
+    const card = ShownCard.safeParse(decode(text));
+    if (!card.success) return [];
+    const { type, attempt, comment, edited_at, reply, payload } = card.data.envoy.dispatch;
+    if ((comment ?? payload?.id) !== post) return [];
+    return [
+      {
+        type,
+        attempt,
+        editedAt: edited_at ?? payload?.edited_at,
+        body: reply ?? payload?.body,
+      },
+    ];
+  });
+}
+
 /** How many times `text` stands in `list`. */
 export function timesIn(list: string, text: string): number {
   return list.split(text).length - 1;
@@ -671,6 +722,19 @@ export async function startOmpSession(
 export async function ownPluginCopy(plugin: string, copy: string): Promise<string> {
   await cp(plugin, copy, { recursive: true, dereference: true });
   return copy;
+}
+
+/** The directory `directory` with the packed plugin `pack` (`bun pm pack`'s tarball) unpacked in
+ *  it, under `package/`. */
+export async function unpackedPlugin(pack: string, directory: string): Promise<string> {
+  await mkdir(directory, { recursive: true });
+  const child = Bun.spawn(["tar", "-xzf", pack, "-C", directory], {
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  if (code !== 0) throw new Error(`tar exited ${code} on ${pack}: ${stderr}`);
+  return directory;
 }
 
 /** The bundle Oh My Pi loads of the pi-envoy package unpacked at `plugin` (under `package/`), as

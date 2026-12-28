@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
-import { createStackHarness, stackEnabled } from "./stack-harness";
+import { bringsAsOwnTurn, commentCards, framesOf } from "../../../test/release-one-stack";
+import { type Attempt, createStackHarness, running, stackEnabled } from "./stack-harness";
 
 interface AnswersItem {
   readonly id: string;
@@ -21,9 +22,15 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     recordedSince,
     row,
     session,
+    stand,
+    turnsOf,
   } = harness;
+  let { frames } = harness;
 
-  beforeAll(() => harness.start());
+  beforeAll(async () => {
+    await harness.start();
+    ({ frames } = harness);
+  });
   afterAll(() => harness.stop(), 5_000);
 
   /** The items of S's answers view, `dispatch answers`'s read, that are posts of `ids`. */
@@ -53,6 +60,54 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
         "the direct post S took, in S's answers view"
       ).toEqual([turnBody]);
       expectNoMessageRoute(mark, "S's takes");
+    }
+  );
+
+  row(
+    "c-direct-post: a Retry of a post that S took arrives as a card in the mode of the Retry, and not as S's own turn",
+    async () => {
+      const mark = recordedSince(0).length;
+      const s = session("S");
+      const target = `session:${s.sid}`;
+      const body = `Drain the canary ${randomUUID()}`;
+      const post = await directPost(s.sid, { body });
+      await answerOfAttempt(post.id, target);
+      await expectTaken(post.id, "S");
+      await s.settled();
+      const retryMark = stand().turns.length;
+
+      for (const [attempt, delivery] of [
+        [2, "steer"],
+        [3, "aside"],
+      ] as const) {
+        expect(
+          await live.asPerson<Attempt>("POST", `/api/v1/comments/${post.id}/deliveries`, {
+            target,
+            delivery,
+          })
+        ).toMatchObject({ attempt, delivery });
+        await until(`S's card of attempt ${attempt}`, () =>
+          turnsOf("S", retryMark).some((turn) =>
+            commentCards(turn, post.id).some((card) => card.attempt === attempt)
+          )
+        );
+      }
+
+      expect(
+        turnsOf("S", retryMark).filter((turn) => bringsAsOwnTurn(turn, post.id, body)).length,
+        "S's requests after its take that bring the post as the person's own words"
+      ).toBe(0);
+      expect(
+        framesOf(running(frames, "the frame capture"), s.sid, post.id).map(
+          (frame) => frame.delivery?.mode
+        )
+      ).toEqual(["steer", "steer", "aside"]);
+      expect((await attemptsOf(post.id)).map((each) => each.accepted_at !== null)).toEqual([
+        true,
+        false,
+        false,
+      ]);
+      expectNoMessageRoute(mark, "the Retry of a post that S took");
     }
   );
 
