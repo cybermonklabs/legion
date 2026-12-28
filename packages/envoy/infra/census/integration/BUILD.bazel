@@ -7,12 +7,8 @@ load("//bazel/go:static_binaries.bzl", "static_binaries")
 static_binaries(
     name = "hubruletest_binaries",
     testonly = True,
-    binaries = {
-        "//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus",
-        "//packages/envoy/infra/cmd/envoy-infra": "envoy-infra",
-    },
+    binaries = {"//packages/envoy/infra/census/integration/operatorcensus": "operatorcensus"},
     configuration_tags = ["hubruletest"],
-    visibility = ["//packages/envoy/infra/cmd/envoy-infra:__pkg__"],
 )
 
 # keep
@@ -30,17 +26,15 @@ go_test(
         ":hubruletest_binaries",  # keep
         "//packages/envoy/infra/census:files_testdata_cli_envelopes_any",  # keep
         "//packages/envoy/infra/census/integration/operatorcensus",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
     env = {
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "binaries": [{
-                    "flags": [
-                        "-tags",
-                        "hubruletest",
-                    ],
-                    "path": "$(rlocationpath :hubruletest_binaries)/envoy-infra",
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
                 }],
                 "command": "envoy-infra",
             },

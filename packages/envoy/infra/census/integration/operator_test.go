@@ -28,8 +28,8 @@ import (
 
 func TestOperatorCensusVerifiesTheRowTheRouteAnswersIt(t *testing.T) {
 	t.Parallel()
-	operatorCensus := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
-	readerCLI := integrationCLI(t, "-tags", "hubruletest")
+	operatorCensus := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
+	readerCLI := integrationCLI(t)
 	r := newRig(t)
 	gate := gateServer(t)
 	_, stranger, err := ed25519.GenerateKey(rand.Reader)
@@ -116,8 +116,8 @@ func readOperatorCensus(t *testing.T, binary string, fixture *censusfixturetest.
 
 func TestEveryAdmittedRoleUsesVerifiedSnapshotsThroughProductionMiddleware(t *testing.T) {
 	t.Parallel()
-	binary := integrationCLI(t, "-tags", "hubruletest")
-	operatorBinary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	binary := integrationCLI(t)
+	operatorBinary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
 	for _, role := range []string{"Google listed reader", "Google operator", "Kubernetes operator", "overlapping Google operator and reader"} {
 		t.Run(role, func(t *testing.T) {
 			r := newRig(t)
@@ -220,7 +220,7 @@ func TestTheReleasedListingRefusesAStockHubInAHold(t *testing.T) {
 
 func TestOperatorLocalKeysStillRefuseABrokerTrustedRow(t *testing.T) {
 	t.Parallel()
-	binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus", Flags: []string{"-tags", "hubruletest"}})
+	binary := integrationBinary(t, cmdtest.Command{Name: "operatorcensus", Dir: "./operatorcensus"})
 	for _, localMatches := range []bool{true, false} {
 		t.Run(fmt.Sprintf("local-key-matches=%v", localMatches), func(t *testing.T) {
 			r := newRig(t)

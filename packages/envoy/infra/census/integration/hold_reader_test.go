@@ -123,9 +123,9 @@ func (h *observedHoldHandler) responses() []holdAnswer {
 	return slices.Clone(h.answers)
 }
 
-func integrationCLI(t *testing.T, flags ...string) string {
+func integrationCLI(t *testing.T) string {
 	t.Helper()
-	return integrationBinary(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra", Flags: flags})
+	return integrationBinary(t, cmdtest.Command{Name: "envoy-infra", Dir: "../../cmd/envoy-infra"})
 }
 
 func integrationBinary(t *testing.T, command cmdtest.Command) string {
@@ -264,7 +264,7 @@ func (r *rig) fixture(t *testing.T, spoil func(map[string]any)) *censusfixturete
 
 func TestStartConsumesVerifiedHoldHandler(t *testing.T) {
 	t.Parallel()
-	binary := integrationCLI(t, "-tags", "hubruletest")
+	binary := integrationCLI(t)
 	r := newRig(t)
 	gate := gateServer(t)
 	for _, tc := range []struct {
