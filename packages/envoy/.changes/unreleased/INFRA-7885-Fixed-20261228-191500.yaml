@@ -13,6 +13,7 @@ body: |-
   of its request counts as failed, so a pass of such attempts leaves the verify lease to another
   process for five seconds. A limited request that a pass puts back because it would end after the
   pass logs an INFO line.
+  Where the job list of a re-run hangs or is slow, the answer to its head now passes it over in time to write the rest of what it read. The list could use up the request's whole time, and then nothing was written.
 time: 2026-12-28T19:15:00Z
 custom:
     Issue: INFRA-7885

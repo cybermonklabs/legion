@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -646,6 +648,78 @@ func TestAJobListThatFailsKeepsNoVerifyAnswerBack(t *testing.T) {
 		t.Fatalf("the verify request read the run's jobs %d times, want 1: the case is not reached", listed)
 	}
 	h.requireNoVerifyRequest(head, "after a verify pass whose list of the run's jobs failed")
+}
+
+func (h *harness) toTheNextDeadline() {
+	h.bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if len(armed) == 0 {
+			return now, false
+		}
+		return armed[0], true
+	})
+}
+
+type turnClock struct {
+	*clocktest.Fake
+	h *harness
+}
+
+func (c turnClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	turn, cancel := c.Fake.WithDeadline(ctx, at)
+	c.h.toTheNextDeadline()
+	return turn, cancel
+}
+
+func (h *harness) jobListHangs() {
+	h.bound = clocktest.New(harnessStart)
+	h.reconciler.passClock = h.bound
+	h.github.stall(rerunJobsPath)
+	h.github.atStall(h.toTheNextDeadline)
+}
+
+func (h *harness) jobListWaitsForItsTurn() {
+	h.bound = clocktest.New(harnessStart)
+	h.reconciler.passClock, h.reconciler.VerifyPace = turnClock{h.bound, h}, 8500*time.Millisecond
+}
+
+func (h *harness) requireJobListPassedOver() {
+	h.t.Helper()
+	if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+		h.t.Fatal("no answer passed the job list over")
+	}
+	if state, _, _ := h.record(); state.Checks["build"].CheckRunID != 201 {
+		h.t.Fatalf("the record holds build as %+v, want the kept run 201: the rest of the read is written", state.Checks["build"])
+	}
+}
+
+func TestAReadRequestPassesAHangingJobListOverInsideItsBudget(t *testing.T) {
+	t.Parallel()
+	h := newHarnessBeforeTheListener(t, verdictAppID)
+	settlements := h.rerunHarnessSettled(false, rerunFirst())
+	h.jobListHangs()
+	h.rerunListed(rerunFailedJobs("success"))
+	h.rerunDelivered(rerunFailedJobs("success"))
+	h.wantRerunHeld(settlements, 10*time.Minute)
+	h.requireJobListPassedOver()
+}
+
+func TestAVerifyRequestPassesASlowJobListOverInsideItsBudget(t *testing.T) {
+	t.Parallel()
+	for name, slow := range map[string]func(*harness){"it hangs": (*harness).jobListHangs, "it waits for its turn": (*harness).jobListWaitsForItsTurn} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			h.rerunHarnessSettled(true, rerunFirst())
+			slow(h)
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			head := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA}
+			h.requestVerify(head)
+			h.verifyPass()
+			h.requireNoVerifyRequest(head, "after a verify pass whose list of the run's jobs took the rest of the budget")
+			h.requireJobListPassedOver()
+		})
+	}
 }
 
 func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {

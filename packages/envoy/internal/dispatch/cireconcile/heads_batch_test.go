@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,65 @@ func TestHeadEvidenceBatchSizeFallbackPreservesItemOrdering(t *testing.T) {
 			st, _ := h.stored(headSHA)
 			if !st.Overflowed || len(st.Suites) != 1 || st.Suites["101"].Conclusion != "success" || len(st.Statuses) != 1 {
 				t.Fatalf("size fallback holds overflowed %v, suites %+v, statuses %+v; want the small suite and status, with only the large suite refused", st.Overflowed, st.Suites, st.Statuses)
+			}
+		})
+	}
+}
+
+type endingWriter struct {
+	Writer
+	end   context.CancelFunc
+	after int
+	calls []string
+}
+
+func (w *endingWriter) made(call string) {
+	w.calls = append(w.calls, call)
+	if len(w.calls) == w.after {
+		w.end()
+	}
+}
+
+func (w *endingWriter) RecordHeadEvidence(ctx context.Context, head contracts.CIHead, suites []contracts.CIObservation, statuses []contracts.StatusObservation) (bool, error) {
+	defer w.made("batch")
+	return w.Writer.RecordHeadEvidence(ctx, head, suites, statuses)
+}
+
+func (w *endingWriter) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
+	defer w.made("suite")
+	return w.Writer.RecordSuite(ctx, observation)
+}
+
+func (w *endingWriter) RecordStatus(ctx context.Context, observation contracts.StatusObservation) (bool, error) {
+	defer w.made("status")
+	return w.Writer.RecordStatus(ctx, observation)
+}
+
+func TestNoWriteOfAHeadsEvidenceStartsOnceItsContextEnded(t *testing.T) {
+	t.Parallel()
+	every := []string{"suite", "batch", "suite", "suite", "status", "status"}
+	for after := range len(every) + 1 {
+		t.Run(fmt.Sprintf("after %d writes", after), func(t *testing.T) {
+			t.Parallel()
+			h := newHeadBatchRig(t)
+			h.seed(1200, nil)
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			writer := &endingWriter{Writer: h.writer, end: end, after: after}
+			_, ok := h.r.record(ctx, writer, h.head, headAnswer{
+				suites: []github.CheckSuite{
+					headBatchSuite(99, "00000000000000000000000000000000000000fe", "success"),
+					headBatchSuite(100, headSHA, strings.Repeat("x", 2048)),
+					headBatchSuite(101, headSHA, "success"),
+				},
+				statuses: []github.RepoStatus{headBatchStatus("ci/build", "success"), headBatchStatus("ci/test", "success")},
+			})
+			want, whole := every, after == 0 || after == len(every)
+			if !whole {
+				want = every[:after]
+			}
+			if !slices.Equal(writer.calls, want) || ok != whole {
+				t.Fatalf("the context ended after write %d: writes %v, whole %t; want %v, %t", after, writer.calls, ok, want, whole)
 			}
 		})
 	}
