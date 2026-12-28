@@ -79,11 +79,9 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 	if got := a.receipt(native.RoleMailCopy{Copy: hidden[0], Seq: copies[0].Seq + 1}); got != native.RoleEndResultDone || r.inMailbox() != 1 {
 		t.Errorf("a receipt for a copy that its holder may not see hears %s and leaves %d copies", got, r.inMailbox())
 	}
-	for range len(pushed) {
-		<-pushed
-	}
+	a.takes(pushed)
 	r.pass()
-	if n := len(pushed); n != 0 {
+	if n := a.takes(pushed); n != 0 {
 		t.Errorf("%d pushes tell the holder of a message that it may not see", n)
 	}
 
@@ -93,14 +91,12 @@ func TestARoleMessageOfAPrivateProjectStaysPrivate(t *testing.T) {
 		t.Errorf("the holder reads %d copies of a project that is still public, want 1", len(got))
 	}
 	r.privateProjects("PRIV", "LATE")
-	for range len(pushed) {
-		<-pushed
-	}
+	a.takes(pushed)
 	if got := a.reads(); len(got) != 0 {
 		t.Errorf("after the project turned private the holder reads %+v", got)
 	}
 	r.pass()
-	if n := len(pushed); n != 0 {
+	if n := a.takes(pushed); n != 0 {
 		t.Errorf("after the project turned private %d pushes tell the holder of its message", n)
 	}
 
