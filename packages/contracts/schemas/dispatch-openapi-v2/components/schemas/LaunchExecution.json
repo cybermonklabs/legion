@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "binding_id": {
+      "type": "string"
+    },
+    "ended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "execution_model": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "binding_id",
+    "team_run"
+  ],
+  "type": "object"
+}

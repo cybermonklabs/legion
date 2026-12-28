@@ -383,6 +383,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     }
     case "workflow.report.accepted":
       return "Run report accepted";
+    case "workflow.task.changed":
+      return `Workflow state changed for task ${event.payload.task}.`;
     case "step.recorded":
     case "plan.recorded":
       return `Event recorded: ${event.type}`;

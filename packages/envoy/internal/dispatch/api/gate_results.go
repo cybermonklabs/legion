@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// GateReader reads a pull request's Dispatch readiness facts outside the API's routes: the
-// newest plan's acceptance:owner steps and the Verification document's before_merge checks.
-// It keeps the API server's GitHub read-through bounds across calls.
+// GateReader reads Dispatch's readiness facts for a pull request: task or
+// positional acceptance and the applicable Verification checks. It also records
+// a proven forward-merge carry for a standing task receipt.
 type GateReader struct {
 	s          *server
 	worker     *conflicts.Client
@@ -62,6 +62,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // for the gate.
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
+// A passing task-form result can record proof that the exact head carried the
+// producer's receipt. Before writing, Dispatch rechecks standing under the issue lock.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	if !commitid.Valid(head) {
@@ -104,11 +106,22 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 		applicable = checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks(atHead)), row.Repo, row.ApplicabilityBranch())
 	}
-	passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
+	var taskResult taskGateResult
+	plan, err := workflowstore.NewestPlan(ctx, g.s.deps.Store.Pool, issueKey)
+	if err == nil && plan.TaskForm() {
+		var workflow *workflowstore.TaskWorkflow
+		workflow, err = g.s.readTaskWorkflow(ctx, issueKey)
+		if err == nil {
+			taskResult, err = g.taskMergeEvidence(ctx, workflow, head, repo, base, number)
+		}
+	} else if err == nil {
+		taskResult.accepted, err = g.acceptanceAt(ctx, issueKey, head, repo, base, number, row.HeadRef)
+	}
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	results.Failing = append(results.Failing, taskResult.failing...)
 	for _, u := range unread {
 		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
 			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
@@ -116,7 +129,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
-	results.AcceptanceRequired, results.AcceptancePassed = true, passed
+	results.AcceptanceRequired, results.AcceptancePassed = true, taskResult.accepted
+	if receipt := taskResult.forwardedReceipt; receipt != "" && row.Open && row.HeadSHA == head &&
+		results.Read && results.AcceptancePassed && len(results.Failing) == 0 {
+		if err := g.recordTaskCarry(ctx, issueKey, receipt, repo, number, base, head); err != nil {
+			return mergebot.IssueResults{}, err
+		}
+	}
 	return results, nil
 }
 
