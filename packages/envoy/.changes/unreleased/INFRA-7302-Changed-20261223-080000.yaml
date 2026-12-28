@@ -11,7 +11,7 @@ body: |-
   their hours-long builds. Each worker process drops the old `<partition>_hnsw` once it serves. A search's
   meaning arms, at the present and, for issues, asks and messages, at a past time, run as a queue of
   small statements on its own connection and up to four helper connections (one for a search of one
-  project) that import its snapshot, at a past time through `store.Pool.BeginImportAtCut`. Each
+  project) that import its snapshot, at a past time through `asof.BeginImport`. Each
   project's slice of a kind is read exactly below its kind's bound (5,100 issue, 6,590 ask-part and
   11,669 message-block copies; 10,000 document- or comment-block copies) and walked through its own
   graph above it, with sorts off, and with the arm's tests, and at a past time the cut, inside the

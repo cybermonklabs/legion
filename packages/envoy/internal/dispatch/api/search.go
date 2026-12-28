@@ -853,7 +853,7 @@ func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.Batc
 	if left < time.Millisecond {
 		return nil, errSearchDeadlinePassed
 	}
-	return r.pool.SendBoundedRead(ctx, left, sql, args...)
+	return asof.SendBoundedRead(ctx, r.pool, left, sql, args...)
 }
 
 func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

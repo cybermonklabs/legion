@@ -429,7 +429,7 @@ func (q *meaningQueue) openHelper(ctx context.Context, snapshot string) (meaning
 	acquiring, stopAcquiring := context.WithTimeout(ctx, cmp.Or(q.s.meaningArmsAcquire, meaningArmsAcquireWait))
 	defer stopAcquiring()
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := q.s.deps.Store.Pool.BeginImportAtCut(acquiring, snapshot, settings...)
+		tx, err := asof.BeginImport(acquiring, q.s.deps.Store.Pool, snapshot, settings...)
 		if err != nil {
 			return nil, nil, err
 		}

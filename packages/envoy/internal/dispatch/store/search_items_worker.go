@@ -1,13 +1,16 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,7 +25,8 @@ func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	return queued, nil
 }
 
-// SearchItemsQueueBatch is the most queue rows one batch of the search items worker takes.
+// SearchItemsQueueBatch is the most queue rows one batch of the drain takes. A batch asks for fewer
+// where the last ones were slow, so a loop over batches goes on by TryDrainSearchItemsQueue's more.
 const SearchItemsQueueBatch = 500
 
 // SearchItemsQueueBatchTarget is how long a batch of the worker may hold the search items lock
@@ -49,44 +53,91 @@ const moveSearchItemToQueueEndQuery = `update search_items_queue set id = defaul
 const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran into its time limit; the worker goes on with fewer rows"
 
 // DrainSearchItemsQueue drains the queue in batches, each a transaction of its own, until one takes
-// fewer rows than it asked for, and answers how many rows it took in all.
-//
-// Each batch asks for the size that the time of the last one leaves (NextTimedBatch,
-// SearchItemsQueueBatchTarget), from one row in a new Store and at most SearchItemsQueueBatch. The
-// Store keeps the size between calls, for every caller in the process. A batch that came back short
-// inside the target leaves the size as it was, since its time says nothing of a full one's.
-//
-// A batch that the statement_timeout ended wrote nothing, and the same rows would end the same batch
-// again, so the drain goes on at once with at most half of them. Where one row alone is ended, its
-// batch moves it to the queue's end before it lets the search items lock go, so no other process
-// takes it first and the rows behind it are next. The drain then fails with an error that names its
-// item. The move queues no row, so it wakes no worker. Any other failure ends the drain and leaves
-// the queue and the size as they were.
+// fewer rows than it asked for, and answers how many rows it took in all. Its batches are sized as
+// the worker's are, and share their size (TryDrainSearchItemsQueue). It waits for the search items
+// lock whoever holds it, and tries for no lease, as its caller must: a search where no worker runs
+// drains the queue before it reads (api's drainSearchItemsBeforeSearch), and has to see the queue
+// empty whoever else drains it.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
 	for {
-		asked := max(int(s.searchItemsQueueRows.Load()), 1)
-		taken, held, err := s.drainSearchItemsQueueBatch(ctx, form, asked)
-		if err != nil && (taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
+		taken, more, _, err := s.drainSizedSearchItemsBatch(ctx, form, false)
+		drained += taken
+		if err != nil || !more {
 			return drained, err
-		}
-		next := nextSearchItemsQueueBatch(asked, taken, held)
-		if err != nil {
-			next = max(min(next, taken/2), 1)
-		}
-		s.searchItemsQueueRows.Store(int64(next))
-		switch {
-		case err != nil && taken == 1:
-			return drained, err
-		case err != nil:
-			slog.Warn(searchItemsBatchEndedLine, "rows", taken, "held", held, "next", next, "error", err)
-		default:
-			drained += taken
-			if taken < asked {
-				return drained, nil
-			}
 		}
 	}
+}
+
+const searchItemsWorkerLease = "search-items-worker"
+
+// SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
+// transaction, between two of its statements, before Postgres ends the session
+// (TryDrainSearchItemsQueue). A process that freezes there (stopped, starved, or cut off without its
+// socket closing) would otherwise keep the worker's lease and the search items lock, and every
+// process's worker would be refused or wait until it came back. It covers only those idle gaps: a
+// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch that
+// waits behind another writer of search_items is not ended. It is far above the longest gap a batch
+// leaves, the time the client takes to name the items a batch read and to build its write, which
+// api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
+const SearchItemsWorkerIdleTimeout = 30 * time.Second
+
+const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
+
+// TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
+// transaction of its own. It answers how many queue rows it took, whether the worker goes on at once
+// with another batch (more), and whether it held the worker's lease, search-items-worker
+// (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers held
+// false at once, having taken no row, changed no size and waited on nothing: that batch drains the
+// queue's head for every process, and a second worker that waited on the search items lock for it
+// would hold a pooled connection, its backend and the waiting statement's snapshot, only to drain what
+// it left.
+//
+// The batch asks for the size that the time of the last one leaves (NextTimedBatch,
+// SearchItemsQueueBatchTarget), from one row in a new Store and at most SearchItemsQueueBatch. The
+// Store keeps the size between calls, for every caller in the process. A batch that came back short
+// inside the target leaves the size as it was, since its time says nothing of a full one's. The time
+// starts once the batch holds the search items lock, so no wait for it counts. more is true where the
+// batch took every row it asked for, however few those were.
+//
+// A batch of several rows that the statement_timeout ended wrote nothing, and the same rows would end
+// the same batch again, so the next asks for at most half of them: it answers no row, more, and no
+// error. Where one row alone is ended, its batch moves it to the queue's end before it lets the lease
+// and the search items lock go, so no other process takes it first and the rows behind it are next.
+// It then fails with an error that names its item. The move queues no row, so it wakes no worker. Any
+// other failure leaves the queue and the size as they were.
+//
+// Holding the lease, the batch takes the search items lock as every writer of search_items does
+// (DrainSearchItemsQueueIn), so it waits behind a transaction that takes that lock without it, and
+// no row read earlier lands over one read later. The lease is taken before the lock, nothing takes
+// them in the other order and a try never waits, so the two cannot deadlock.
+//
+// The transaction sets its idle timeout (SearchItemsWorkerIdleTimeout, or s.SearchItemsWorkerIdle
+// where a test sets one) before it tries for the lease, so no moment of it holds the lease without
+// the timeout.
+func (s *Store) TryDrainSearchItemsQueue(ctx context.Context, form versions.Form) (taken int, more, held bool, err error) {
+	return s.drainSizedSearchItemsBatch(ctx, form, true)
+}
+
+func (s *Store) drainSizedSearchItemsBatch(ctx context.Context, form versions.Form, worker bool) (taken int, more, held bool, err error) {
+	asked := max(int(s.searchItemsQueueRows.Load()), 1)
+	taken, held, took, err := s.drainSearchItemsQueueBatch(ctx, form, asked, worker)
+	if !held || err != nil && (taken == 0 || ReadCancellation(ctx, err) != TimedOut) {
+		return 0, false, held, err
+	}
+	next := nextSearchItemsQueueBatch(asked, taken, took)
+	if err != nil {
+		next = max(min(next, taken/2), 1)
+	}
+	s.searchItemsQueueRows.Store(int64(next))
+	switch {
+	case err != nil && taken == 1:
+		return 0, false, true, err
+	case err != nil:
+		slog.Warn(searchItemsBatchEndedLine, "rows", taken, "held", took, "next", next, "error", err)
+		return 0, true, true, nil
+	}
+	return taken, taken == asked, true, nil
 }
 
 func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
@@ -96,27 +147,36 @@ func nextSearchItemsQueueBatch(asked, taken int, held time.Duration) int {
 	return NextTimedBatch(taken, SearchItemsQueueBatch, held, SearchItemsQueueBatchTarget, false)
 }
 
-func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int) (taken int, held time.Duration, err error) {
+func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Form, rows int, worker bool) (taken int, held bool, took time.Duration, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("begin a search items worker batch: %w", err)
+		return 0, false, 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if worker {
+		idle := cmp.Or(s.SearchItemsWorkerIdle, SearchItemsWorkerIdleTimeout)
+		if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, strconv.FormatInt(idle.Milliseconds(), 10)); err != nil {
+			return 0, false, 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
+		}
+		if held, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !held {
+			return 0, false, 0, err
+		}
+	}
 	if err := lockSearchItems(ctx, tx); err != nil {
-		return 0, 0, err
+		return 0, true, 0, err
 	}
 	locked := s.clk().Now()
-	defer func() { held = s.clk().Now().Sub(locked) }()
+	defer func() { took = s.clk().Now().Sub(locked) }()
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return 0, 0, fmt.Errorf("set the savepoint of a search items worker batch: %w", err)
+		return 0, true, 0, fmt.Errorf("set the savepoint of a batch of the search items queue: %w", err)
 	}
 	batch, failed := DrainSearchItemsQueueIn(ctx, savepoint, form, rows)
 	switch {
 	case failed == nil:
 		if err := savepoint.Commit(ctx); err != nil {
-			return 0, 0, fmt.Errorf("release the savepoint of a search items worker batch: %w", err)
+			return 0, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
 	case batch.Taken == 1 && ReadCancellation(ctx, failed) == TimedOut:
 		err := savepoint.Rollback(ctx)
@@ -124,16 +184,16 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 			_, err = tx.Exec(ctx, moveSearchItemToQueueEndQuery, batch.first.kind, batch.first.id)
 		}
 		if err != nil {
-			return 0, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
+			return 0, true, 0, fmt.Errorf("move %s %s, whose search item the time limit ended alone, to the queue's end: %w", batch.first.kind, batch.first.id, err)
 		}
 		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:
-		return batch.Taken, 0, failed
+		return batch.Taken, true, 0, failed
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return 0, 0, fmt.Errorf("commit a search items worker batch: %w", err)
+		return 0, true, 0, fmt.Errorf("commit a batch of the search items queue: %w", err)
 	}
-	return batch.Taken, 0, failed
+	return batch.Taken, true, 0, failed
 }
 
 // SearchItemsBatch is what one batch of the search items worker took, a batch that failed included.
@@ -148,7 +208,8 @@ type SearchItemsBatch struct {
 // until tx ends, and the queue rows it takes go only with tx's commit. It takes the rows up to the
 // batch's last id, one range of the primary key, and joins no list of them: the queue is almost empty
 // most of the time, and with statistics or a plan from then PostgreSQL can read such a list again for
-// each row of a backlog.
+// each row of a backlog. It tries for no worker's lease, so a caller other than the worker, as
+// cmd/dispatch-seed is, waits for the search items lock whoever holds it.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, rows int) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err

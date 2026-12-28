@@ -361,8 +361,8 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 
 // Every transaction a search of the present opens, keyword or meaning, and a related-item check's,
 // is REPEATABLE READ and read only (beginSearchScan): its statements share one snapshot, and
-// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the store
-// opens every transaction at a cut. The control is a transaction the pool opens with no options,
+// Postgres refuses a write in it (SQLSTATE 25006). A search at a cut is read only as the
+// cut decorator opens every transaction at a cut. The control is a transaction the pool opens with no options,
 // which the same reads must see as READ COMMITTED and writable.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {

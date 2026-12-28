@@ -274,3 +274,53 @@ func TestTheSearchItemsDrainKeepsItsSizeForShortRows(t *testing.T) {
 	comments(600)
 	drain(600, 2)
 }
+
+// A batch's time starts once it holds the search items lock, so a wait behind another writer leaves
+// the size to grow. The store's clock moves only while the batch waits.
+//
+// Negative control: a time that starts before the lock reads a minute, and the next batch asks for
+// one row.
+func TestAWaitForTheSearchItemsLockIsNoPartOfABatchsTime(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	seedSearchItemsProject(t, database)
+	seedSearchItemsIssue(t, database, 1, "The comments' issue")
+	drainSearchItems(t, database)
+	seedSearchItemsExec(t, database, "the comments", `insert into comments (issue_key, author, body) select 'SRCH-1', $1, 'comment ' || n from generate_series(1, 8) n`, searchItemsAlice)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if err := lockSearchItems(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	worker, pid := singleConnection(t, database)
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	worker.locking.Clock = fake
+	worker.searchItemsQueueRows.Store(8)
+	type batch struct {
+		taken      int
+		more, held bool
+		err        error
+	}
+	ended := make(chan batch, 1)
+	go func() {
+		taken, more, held, err := worker.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
+		ended <- batch{taken, more, held, err}
+	}()
+	if early, answered := awaitBlockedBy(t, database, holder.Conn().PgConn().PID(), pid, ended); answered {
+		t.Fatalf("the batch answered %+v while another transaction held the search items lock", early)
+	}
+	fake.Advance(time.Minute)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := testwait.Receive(t, "the batch behind the lock", ended), (batch{taken: 8, more: true, held: true}); got != want {
+		t.Fatalf("the batch answered %+v, want %+v", got, want)
+	}
+	if size := worker.searchItemsQueueRows.Load(); size != 16 {
+		t.Errorf("after a batch of 8 rows that waited a minute for the lock the next asks for %d, want 16", size)
+	}
+}
