@@ -485,9 +485,6 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
-// issueHandoverFactMembers are the handover facts the issue reads and listing rows serve and a write's
-// answer does not (20261227215723_issues_handover_facts; R53: the Legion daemon decides a person's
-// handover from the current row, so the row read carries them).
 var issueHandoverFactMembers = []string{"legion_label_by", "legion_label_seq", "status_seq"}
 
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {

@@ -163,8 +163,6 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
 				client := &eventLogDispatch{}
-				// R53: the approval door decides from the row's status_seq: the last status move, at 3,
-				// came before the approval at 9.
 				client.issues = map[string]dispatch.Issue{whoParked: {Key: whoParked, Status: "backlog", Title: whoParked, Rank: "A", HandedOver: true,
 					Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: whoParkedDoc, LastSeq: 8, StatusSeq: 3}}
 				w := &workflowRuntime{dispatch: client, log: log}

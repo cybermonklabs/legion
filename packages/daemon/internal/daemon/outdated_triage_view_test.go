@@ -41,8 +41,6 @@ func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *t
 	branches.read["acme/widgets"] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, at: time.Now()}
 	shown := shownUnder(key, "triage", "", true)
 	shown.LastSeq = 4
-	// R53: the view carries the facts Dispatch keeps on the row: the person moved the root back to
-	// triage and set the label in one write, at 4, so the view owes their handover.
 	shown.StatusSeq, shown.LegionLabelSeq, shown.LegionLabelBy = 4, 4, "user"
 	client := &eventLogDispatch{}
 	client.issues = map[string]dispatch.Issue{key: shown}

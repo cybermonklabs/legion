@@ -130,8 +130,6 @@ func (r *personHandoverRig) upgradedHandoversStand(genuine, answered, commented,
 		gTodos, aTodos, cTodos := r.daemonTodos(genuine), r.daemonTodos(answered), r.daemonTodos(commented)
 		report = fmt.Sprintf("%s shows %s with todo writes %v; %s shows %s with todo writes %v; %s shows %s with todo writes %v",
 			genuine, g.Status, gTodos, answered, a.Status, aTodos, commented, c.Status, cTodos)
-		// The handed-over root leaves triage once, by the daemon's one todo; the workflow it then
-		// admits may move it on (in_progress, once its architect starts).
 		return g.Status == "triage" || len(gTodos) != 1 || a.Status != "triage" || len(aTodos) != 0 || c.Status != "triage" || len(cTodos) != 0
 	})
 	watched := time.Since(began).Round(time.Millisecond)
