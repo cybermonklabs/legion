@@ -228,8 +228,8 @@ func TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails(t *testing.T) {
 	if err := quotaBootUntilServing(t, cfg, o); !apiBindAttempted || !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("API bind attempted=%t, err=%v; want the already-bound quota port to refuse it", apiBindAttempted, err)
 	}
-	if quota == nil {
-		t.Fatalf("the daemon never took the held quota port %s", address)
+	if quota == nil || quota.Addr().String() != address {
+		t.Fatalf("the daemon did not take the held quota port %s", address)
 	}
 	if err := quota.Close(); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("quota port not released after the API bind failed: closing its listener again = %v, want %v", err, net.ErrClosed)
