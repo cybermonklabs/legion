@@ -71,10 +71,6 @@ type Summary struct {
 
 func (*Summary) AFact() {}
 
-func (s *Summary) String() string {
-	return newProgram(s.Packages).String()
-}
-
 type Package struct {
 	Path       string
 	Name       string
@@ -84,8 +80,6 @@ type Package struct {
 	Imports    []Import
 	Declared   int
 	Clause     Pos
-	CopyLock   string
-	CopyLockAt Pos
 	Bodies     []string
 	Functions  []Function
 	Types      []Type
@@ -108,21 +102,13 @@ type Import struct {
 
 type Function struct {
 	Name           string
-	Receiver       string
 	Declaring      int
 	At             Pos
 	Calls          []Call
-	Statements     []Statement
 	Pools          []Pool
 	Interfaces     []InterfaceStatement
-	Assigned       []int
 	Uses           []ParameterUse
 	Carries        []int
-	RawQueries     []Selector
-	Builds         []Selector
-	Projections    []Literal
-	RuntimeWrites  []RuntimeWrite
-	StoreWrites    []Selector
 	DecisionChecks []Pos
 }
 
@@ -136,14 +122,12 @@ type Call struct {
 	At       Pos
 	Names    Value
 	Var      int
-	Expr     string
 	Passed   []Value
 	PassedAt []int
 	Handed   []int
 	HandedAt []int
 	Field    int
 	Flags    Flags
-	After    []int
 	Args     []Arg
 	Arity    int
 	Inside   []int
@@ -174,35 +158,13 @@ type Hand struct {
 
 type Flags uint8
 
-const (
-	InGo Flags = 1 << iota
-	InDefer
-	Unordered
-	ReadArgs
-)
+const ReadArgs Flags = 1
 
 type Arg struct {
 	Index int
 	Text  string
 	Known bool
 	Param int
-}
-
-type StatementKind uint8
-
-const (
-	AdvisoryLock StatementKind = 1 << iota
-	PendingRow
-	EventInsert
-	// SearchItemsWrite is a write of search_items (SearchItemsWriteStatement), or a pgx.Identifier
-	// that names it as the table a copy goes into (CopiesIntoSearchItems).
-	SearchItemsWrite
-)
-
-type Statement struct {
-	At    Pos
-	Kinds StatementKind
-	Text  string
 }
 
 type Pool struct {
@@ -217,24 +179,6 @@ type SQL struct {
 	Param int
 	Text  string
 	Known bool
-}
-
-type Selector struct {
-	At   Pos
-	Name string
-}
-
-type Literal struct {
-	At   Pos
-	Text string
-	Raw  bool
-}
-
-type RuntimeWrite struct {
-	At    Pos
-	Verb  string
-	Table string
-	Rest  string
 }
 
 type Type struct {

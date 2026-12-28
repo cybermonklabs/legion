@@ -1,8 +1,9 @@
 package docs
 
-func applyCaptured() {}
+var contracts struct{ ExpectsReplyNone bool }
 
-func unclassified() {
-	applyCaptured() //nolint:livecommits
-	applyCaptured() //nolint
+func falseReplies() (bool, bool) {
+	named := contracts.ExpectsReplyNone //nolint:expectsreply
+	bare := contracts.ExpectsReplyNone  //nolint
+	return named, bare
 }

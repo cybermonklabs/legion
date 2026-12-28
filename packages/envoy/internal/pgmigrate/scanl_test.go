@@ -57,3 +57,42 @@ func lexingWork(text string) int {
 	redactedQueryWith(text, hooks)
 	return scanned
 }
+
+func TestLexSQLReadsAUnicodeEscapedNameOrStringAsOneToken(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{`U&"r\006fute"`, `u&"r\006fute"`, `U&'r\006fute'`, `u&'r\006fute'`} {
+		t.Run(text, func(t *testing.T) {
+			var tokens []sqlToken
+			if failure := lexSQL(text, true, func(token sqlToken) { tokens = append(tokens, token) }, nil); failure != -1 {
+				t.Fatalf("lexSQL(%q) failed at byte %d", text, failure)
+			}
+			if len(tokens) != 1 || tokens[0].kind != sqlUnicodeEscape || tokens[0].start != 0 || tokens[0].end != len(text) {
+				t.Errorf("lexSQL(%q) read %+v, want one Unicode-escaped token over all bytes", text, tokens)
+			}
+		})
+	}
+}
+
+func TestLexSQLReportsWhereMalformedTextStarts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text    string
+		failure int
+	}{
+		{`"route`, 0},
+		{` "route`, 1},
+		{`""`, 0},
+		{`U&"route`, 0},
+		{`route /* unfinished`, 6},
+		{`"route" /* unfinished`, 8},
+		{`"route"`, -1},
+		{`"r""oute"`, -1},
+		{` /* complete */ "route" -- complete`, -1},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			if failure := lexSQL(tc.text, true, func(sqlToken) {}, nil); failure != tc.failure {
+				t.Errorf("lexSQL(%q) failed at byte %d, want %d", tc.text, failure, tc.failure)
+			}
+		})
+	}
+}

@@ -56,13 +56,13 @@ package keyedwrite
 
 import (
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -456,7 +456,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	}
 	for _, fn := range functions {
 		for _, call := range fn.Calls {
-			for callee := range copylockorder.Callees(call) {
+			for callee := range callees(call) {
 				index, carries := g.carriers[callee]
 				switch {
 				case !carries:
@@ -469,6 +469,20 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			}
 		}
 	}
+}
+
+var afterFuncPackages = []string{
+	"time",
+	"github.com/sjawhar/envoy/clock",
+	"github.com/sjawhar/envoy/clock/clocktest",
+}
+
+func callees(call *program.CallSite) iter.Seq[*program.Func] {
+	name := call.Callee.Name[strings.LastIndex(call.Callee.Name, ".")+1:]
+	if name == "Go" || (name == "AfterFunc" && slices.Contains(afterFuncPackages, call.Callee.Path)) {
+		return call.Runs()
+	}
+	return call.Targets()
 }
 
 func argumentOf(call *program.CallSite, index int) program.Arg {

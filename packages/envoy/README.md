@@ -105,7 +105,7 @@ run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.m
 repository root).
 
 Plain `go vet ./...` runs none of the code rules under `internal/lint`.
-`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
+`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out, so a change to one of them runs the analyzers again.
 The script needs `jq`, `shasum` and Python 3.
 It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
 Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
