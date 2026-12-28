@@ -41,8 +41,6 @@ const (
 	callBound             = 2 * time.Minute
 	issuerUnavailable     = "ISSUER_UNAVAILABLE"
 
-	formPaths     = "envoy_paths"
-	formReplaces  = "envoy_replaces"
 	replacedNamed = 16
 )
 
@@ -594,10 +592,10 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 		form.Set(oauthwire.FormApprove, "true")
 	}
 	if c.paths != "" {
-		form.Set(formPaths, c.paths)
+		form.Set(oauthwire.FormPaths, c.paths)
 	}
 	if c.replaces != "" && !c.admitted.Load() {
-		form.Set(formReplaces, c.replaces)
+		form.Set(oauthwire.FormReplaces, c.replaces)
 	}
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)

@@ -1,0 +1,14 @@
+# nats-session-path-client-first-refusal-untold: a refused first connection, which nats.go tells no handler of, is not counted.
+# package: ./natscred/
+# must fail: TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal
+--- a/packages/envoy/natscred/session.go
++++ b/packages/envoy/natscred/session.go
+@@ -104,7 +104,7 @@
+ 	c.mu.Lock()
+ 	unanswered := c.refusals.unanswered
+ 	c.mu.Unlock()
+-	if unanswered {
++	if false && unanswered {
+ 		c.failed(nats.ErrAuthorization)
+ 	}
+ 	connected, reconnected, failed := o.ConnectedCB, o.ReconnectedCB, o.ReconnectErrCB

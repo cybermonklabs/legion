@@ -1,0 +1,13 @@
+# nats-session-path-client-failed-trade-repeated: a failed trade for a token to try again is repeated at the next use.
+# package: ./internal/cipherclient/
+# must fail: TestATokenToTryAgainIsAskedForEachHalfMinuteUntilTheProblemIsGone
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -560,7 +560,6 @@
+ 	case ctx.Err() == nil:
+ 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+ 			later := *held
+-			later.renewsAt = c.now().Add(PathAskEvery)
+ 			c.held.Store(&later)
+ 		}
+ 	}

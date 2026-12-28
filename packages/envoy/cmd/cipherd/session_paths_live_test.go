@@ -110,10 +110,13 @@ func (s *pathStand) ask(t *testing.T, session string, asked pathAsked) (int, map
 	return newPlainBroker(s.brokers[0].Addr).callAs(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", s.operatorToken(t), "application/json", string(body))
 }
 
+// pathAskEvery keeps the repeats below the limit of one address's requests.
+const pathAskEvery = 250 * time.Millisecond
+
 // moved asks for the change again until no login on the path before it is left.
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
-	testwait.Until(t, "the end of the path before the change", func() (map[string]any, bool) {
+	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
 		status, answer := s.ask(t, session, asked)
 		if status != http.StatusOK || answer["path"] != asked.To {
 			t.Fatalf("the change of %s to %s = %d %v, want 200 with that path", session, asked.To, status, answer)
