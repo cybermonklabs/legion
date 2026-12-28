@@ -24,6 +24,7 @@ type heldProbe struct {
 	silentConnection
 	held          atomic.Bool
 	asked, answer chan struct{}
+	answered      bool
 }
 
 func newHeldProbe() *heldProbe {
@@ -38,6 +39,9 @@ func (p *heldProbe) Probe(timeout time.Duration) error {
 	if p.held.CompareAndSwap(false, true) {
 		p.asked <- struct{}{}
 		<-p.answer
+	}
+	if p.answered {
+		return nil
 	}
 	return p.silentConnection.Probe(timeout)
 }
@@ -122,10 +126,23 @@ func TestAScanThatEndsWaitsForNoProbeOfItsBatches(t *testing.T) {
 // probe's answer before it returns, so the publisher hands over at once and not a scan later.
 func TestAScanAnotherBatchsFailureEndsStillNamesNATSLost(t *testing.T) {
 	t.Parallel()
-	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	requireEndOnceAnotherBatchFails(t, newHeldProbe(), scanEnd{natsLost: true, failed: true})
+}
+
+// TestAScanAnotherBatchsFailureEndsNamesNoNATSLostWhereItsProbeSucceeds ends a scan in the same way,
+// with a connection that answers the late probe. The scan names the failure alone.
+func TestAScanAnotherBatchsFailureEndsNamesNoNATSLostWhereItsProbeSucceeds(t *testing.T) {
+	t.Parallel()
 	publisher := newHeldProbe()
-	fail := sync.OnceFunc(func() { close(publisher.answer) })
-	defer fail()
+	publisher.answered = true
+	requireEndOnceAnotherBatchFails(t, publisher, scanEnd{failed: true})
+}
+
+func requireEndOnceAnotherBatchFails(t *testing.T, publisher *heldProbe, want scanEnd) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	answer := sync.OnceFunc(func() { close(publisher.answer) })
+	defer answer()
 	tracer := &failsNextStatement{}
 	outbox, scanned := scanUntilItsProbe(ctx, t, tracedStore(t, messageToSend(t), tracer), publisher)
 
@@ -135,9 +152,9 @@ func TestAScanAnotherBatchsFailureEndsStillNamesNATSLost(t *testing.T) {
 		records := len(tracer.matching(batchRecord))
 		return records, records == 1
 	})
-	fail()
+	answer()
 
-	if got, want := testwait.Receive(t, "the scan to return", scanned), (scanEnd{natsLost: true, failed: true}); got != want {
+	if got := testwait.Receive(t, "the scan to return", scanned); got != want {
 		t.Fatalf("the scan ended %+v, want %+v", got, want)
 	}
 }
