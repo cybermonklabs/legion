@@ -65,22 +65,25 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-var daemonKinds = []string{"dispatch", "github", "wake", "ready", "wake-project"}
+var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+
+const projectWakeKind = "wake-project"
 
 func DaemonDurables(project string) []string {
-	names := make([]string, 0, len(daemonKinds)+1)
+	names := make([]string, 0, len(daemonKinds)+2)
 	for _, kind := range daemonKinds {
 		names = append(names, daemonDurablePrefix+project+"-"+kind)
 	}
 	if token, err := listenerwire.LegionProjectToken(project); err == nil {
 		names = append(names, daemonDurablePrefix+token+"-answers")
 	}
-	return names
+	return append(names, ProjectWakeDurable(project))
 }
 
-// Project-wake names need protection before the daemon's selection store accepts them.
+// natsgrant.NewProtectedConsumers names the project wake apart from the rest of DaemonDurables,
+// to keep the order of the hubs' deny lists.
 func ProjectWakeDurable(project string) string {
-	return daemonDurablePrefix + project + "-wake-project"
+	return daemonDurablePrefix + project + "-" + projectWakeKind
 }
 
 func checkDispatchKey(logical string) error {
@@ -100,7 +103,7 @@ func daemonKey(project string) func(logical string) error {
 			}
 		}
 		return fmt.Errorf("%w: %q is no key of the store of %s%s, whose keys are %s%s-<kind> for the kinds %s, or %s%s-answers",
-			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", "), daemonDurablePrefix, token)
+			ErrInvalidKey, logical, daemonFamilyPrefix, project, daemonDurablePrefix, project, strings.Join(daemonKinds, ", ")+", "+projectWakeKind, daemonDurablePrefix, token)
 	}
 }
 
