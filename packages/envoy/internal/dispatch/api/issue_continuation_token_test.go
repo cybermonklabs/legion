@@ -160,7 +160,7 @@ var digestFilterValues = map[string][2]string{
 	"unread":        {"true", "false"},
 	"claim":         {"takeable", "unclaimed"},
 	"roots":         {"true", "false"},
-	"include":       {"steps", "steps,steps"},
+	"include":       {"billing_owner_email", "steps"},
 }
 
 func queryFieldsOf(route apiRoute) map[string]QueryField {

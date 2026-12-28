@@ -60,9 +60,22 @@ func newChangedAfterPageV2(items []issueListItemV2, query pageQuery, through int
 	}
 }
 
-func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps bool) {
+func (s *server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps, billingOwner bool) {
+	s.writeLinkedIssueListPageV2(w, r, page, steps, billingOwner, "")
+}
+
+func (s *server) writeLinkedIssueListPageV2(w http.ResponseWriter, r *http.Request, page issueListPageV2, steps, billingOwner bool, link string) {
 	if steps && len(page.Items) > 0 && !s.addListedIssueSteps(w, r, page.Items) {
 		return
+	}
+	if billingOwner {
+		if err := s.readIssueBillingOwners(r.Context(), page.Items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	if link != "" {
+		w.Header().Add("Link", link)
 	}
 	if reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r)); reader != nil {
 		for index := range page.Items {
@@ -88,6 +101,33 @@ func (s *server) addListedIssueSteps(w http.ResponseWriter, r *http.Request, ite
 		items[index].Steps, items[index].StepCount = &first.Items, &first.Total
 	}
 	return true
+}
+
+func (s *server) readIssueBillingOwners(ctx context.Context, issues []issueListItemV2) error {
+	if len(issues) == 0 {
+		return nil
+	}
+	keys := make([]string, len(issues))
+	byKey := make(map[string]*displaymodel.IssueSummary, len(issues))
+	for index := range issues {
+		issue := &issues[index].IssueSummary
+		issue.BillingOwnerEmail = new(*string)
+		keys[index], byKey[issue.Key] = issue.Key, issue
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select i.key, coalesce(i.assignee, p.default_assignee)
+		from issues i join projects p on p.key = i.project_key
+		where i.key = any($1::text[]) and p.visibility = 'public'`, keys)
+	if err != nil {
+		return err
+	}
+	var key string
+	var email *string
+	_, err = pgx.ForEachRow(rows, []any{&key, &email}, func() error {
+		*byKey[key].BillingOwnerEmail = email
+		return nil
+	})
+	return err
 }
 
 type issueListRowV2 struct {
@@ -1393,6 +1433,7 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 	known         *routeRoster
 	steps         bool
+	billingOwner  bool
 }
 
 func (read v2IssueListRead) text(routes bool) (string, error) {
@@ -1578,7 +1619,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 		if !ok {
 			return
 		}
-		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
+		s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 		return
 	}
 
@@ -1603,7 +1644,7 @@ func (s *server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
 
 var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -1624,21 +1665,22 @@ func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) e
 }
 
 type v2PlainRead struct {
-	texts       v2IssueListTextKey
-	common      []any
-	projects    []string
-	statuses    []string
-	viewer      []byte
-	login       string
-	board       []any
-	moved       bool
-	routeStatus string
-	page        pageQuery
-	listed      *routeRoster
-	roster      []byte
-	fetched     *routeRoster
-	fetchErr    error
-	steps       bool
+	texts        v2IssueListTextKey
+	common       []any
+	projects     []string
+	statuses     []string
+	viewer       []byte
+	login        string
+	board        []any
+	moved        bool
+	routeStatus  string
+	page         pageQuery
+	listed       *routeRoster
+	roster       []byte
+	fetched      *routeRoster
+	fetchErr     error
+	steps        bool
+	billingOwner bool
 }
 
 func (read v2PlainRead) text(count, routes bool) (string, error) {
@@ -1735,7 +1777,7 @@ func (s *server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
 
 func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Request, read v2PlainRead) {
@@ -1764,7 +1806,7 @@ func (s *server) answerPlainRouteStatusListV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps)
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, read.page), read.steps, read.billingOwner)
 }
 
 func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
@@ -1774,11 +1816,12 @@ func changedAfterCursor(examined, largest, horizon int64) (through int64, comple
 	return largest, false
 }
 
-func (s *server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, items []issueListItemV2, query pageQuery, through int64, complete bool) {
+func (s *server) writeChangedAfterPageV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, items []issueListItemV2, through int64, complete bool) {
+	var link string
 	if !complete {
-		w.Header().Add("Link", changedAfterNextLink(r, through))
+		link = changedAfterNextLink(r, through)
 	}
-	s.writeIssueListPageV2(w, r, newChangedAfterPageV2(items, query, through, complete), false)
+	s.writeLinkedIssueListPageV2(w, r, newChangedAfterPageV2(items, read.page, through, complete), false, read.billingOwner, link)
 }
 
 func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, cursor int64) {
@@ -1789,7 +1832,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if cursor >= horizon || (read.filters.Key && len(read.keys) == 0) || read.noProjectSeen {
-		s.writeChangedAfterPageV2(w, r, nil, read.page, horizon, true)
+		s.writeChangedAfterPageV2(w, r, read, nil, horizon, true)
 		return
 	}
 	if !read.filters.Ancestor && !read.filters.Key && len(read.projects) == 1 {
@@ -1837,7 +1880,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		if !ok {
 			return
 		}
-		s.writeChangedAfterPageV2(w, r, items, read.page, through, complete)
+		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
 		return
 	}
 
@@ -1877,7 +1920,7 @@ func (s *server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.writeChangedAfterPageV2(w, r, items, read.page, through, complete)
+	s.writeChangedAfterPageV2(w, r, read, items, through, complete)
 }
 
 func checkV2KeyBound(raw []string) error {
