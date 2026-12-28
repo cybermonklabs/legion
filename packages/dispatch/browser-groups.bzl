@@ -346,6 +346,8 @@ BROWSER_REAL_GROUPS = [
             "e2e/issues-list-access.e2e.ts",
             "e2e/issues-list-controls.e2e.ts",
             "e2e/issues-list-events.e2e.ts",
+            "e2e/issues-list-hidden-order.e2e.ts",
+            "e2e/issues-list-hierarchy.e2e.ts",
             "e2e/issues-list-identity.e2e.ts",
             "e2e/issues-list-inherited-rank.e2e.ts",
             "e2e/issues-list-move.e2e.ts",
