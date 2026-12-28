@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -19,25 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type forkReads struct {
-	read, renderingReused uint64
-}
-
-func readForkReads(service *Service) forkReads {
-	counts := &service.forkTrees
-	return forkReads{
-		read:            counts.read.Load(),
-		renderingReused: counts.renderingReused.Load(),
-	}
-}
-
-func (r forkReads) minus(base forkReads) forkReads {
-	return forkReads{
-		read:            r.read - base.read,
-		renderingReused: r.renderingReused - base.renderingReused,
-	}
-}
 
 type renderingChecks struct {
 	mu       sync.Mutex
@@ -197,19 +180,6 @@ func (m forkReadsMode) requireForkedAs(t *testing.T, ctx context.Context, artifa
 		t.Fatalf("the write forked cold = %t, want %t", write.cold, m.cold)
 	}
 	return write
-}
-
-func committedAnchor(t *testing.T, tree *pmdoc.Node, kind MarkKind, id string) Anchored {
-	t.Helper()
-	r, quote, found := pmdoc.FindMark(tree, string(kind), id)
-	if !found {
-		t.Fatalf("the committed document holds no %s mark %q", kind, id)
-	}
-	blockID, err := pmdoc.BlockIDForRange(tree, r)
-	if err != nil {
-		t.Fatalf("the block holding mark %q: %v", id, err)
-	}
-	return Anchored{Quote: quote, BlockID: blockID}
 }
 
 func requireVersionIsTheCommittedDocument(t *testing.T, service *Service, artifactID string, number int) string {
