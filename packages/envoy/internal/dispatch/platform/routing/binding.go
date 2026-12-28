@@ -52,6 +52,8 @@ type Request struct {
 	// Problem is the server's refusal for an error that a typed handler returned, whose error line
 	// names operation as its site, for api.ProblemFor.
 	Problem func(ctx context.Context, operation string, err error) *Problem
+	// LeaveOut takes members out of an answer at a past time, for the function LeaveOut.
+	LeaveOut func(members ...string)
 }
 
 type requestKey struct{}
@@ -63,6 +65,16 @@ func WithRequest(ctx context.Context, request *Request) context.Context {
 func RequestOf(ctx context.Context) (*Request, bool) {
 	request, ok := ctx.Value(requestKey{}).(*Request)
 	return request, ok
+}
+
+// LeaveOut names members of the answer, as JSON Pointers, that the records at a past time cannot
+// give: the answer omits each and lists it in Dispatch-As-Of-Absent. The operation's policy declares
+// them (Policy.AbsentFields), and a handler calls it before it writes its status. An answer of the
+// present gives every member.
+func LeaveOut(ctx context.Context, members ...string) {
+	if request, ok := RequestOf(ctx); ok && request.LeaveOut != nil {
+		request.LeaveOut(members...)
+	}
 }
 
 // Callers resolves the request's caller in each form a handler asks for. Each value is whatever
