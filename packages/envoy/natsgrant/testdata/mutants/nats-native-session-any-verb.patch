@@ -5,11 +5,11 @@
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
 @@ -23,7 +23,7 @@
- 	if err != nil {
  		return Permissions{}, err
  	}
--	grant.Publish = append(grant.Publish, heartbeat, bus.SessionReplies(sessionID), contracts.AgentStreamFramesSubject(sessionID))
-+	grant.Publish = append(grant.Publish, heartbeat, native.CatchupPrefix+"*.session."+sessionID+"."+contextID, bus.SessionReplies(sessionID), contracts.AgentStreamFramesSubject(sessionID))
- 	grant.Subscribe = append(grant.Subscribe, answers+".>", contracts.AgentStreamControlSubject(sessionID))
+ 	live := liveView(sessionID, bus.SessionReplies(sessionID))
+-	grant.Publish = append(append(grant.Publish, heartbeat), live.Publish...)
++	grant.Publish = append(append(grant.Publish, heartbeat, native.CatchupPrefix+"*.session."+sessionID+"."+contextID), live.Publish...)
+ 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), live.Subscribe...)
  	return built(grant), nil
  }

@@ -69,7 +69,7 @@ func requireSessionFixture(t *testing.T, path string, want sessionFixture) {
 	require.NotEmpty(t, committed.Publish, "%s holds no publish list, so it says nothing about the grant", path)
 	rewrite := "write it again with `go test -run " + t.Name() + " ./natsgrant/ -update`"
 	require.Equal(t, want, committed,
-		"%s is not what natsgrant builds for %q: "+rewrite+", and run the Bun rows that read it (packages/envoy-client/test/nats-server.ts, sessionGrantConfig)",
+		"%s is not what natsgrant builds for %q: "+rewrite+", and run the Bun rows that import it",
 		path, want.SessionID)
 	raw, err := os.ReadFile(path)
 	require.NoError(t, err)

@@ -1245,7 +1245,7 @@ It publishes on no other inbox of a caller, because Dispatch's outbox takes a me
 It asks the server with `$SYS.REQ.USER.INFO` when its own login ends.
 It holds no JetStream request and no notification topic.
 
-Four other grants of `natsgrant` name its subjects, and no static user that Envoy itself makes holds any of them.
+Four other grants of `natsgrant` let a caller send, hold a role or hand a send over, and no static user that Envoy itself makes holds any of them.
 A deployment can write the rules of a static user itself.
 One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
 The four grants:
