@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  On every listener route that takes a session's id, a session or Legion agent of a private project that the
+  On these listener routes, a session or Legion agent of a private project that the
   caller's token does not name gets the answer of one that does not exist: `POST /v1/messages/send`,
   `GET /v1/registry/{session_id}` with each `view` and `include`, `GET /v1/legion/agents/sessions/{session_id}`,
   `GET /v1/sessions/{session_id}/successors` and `GET /v1/interests/{session_id}`. The answer is the same when

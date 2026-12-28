@@ -100,7 +100,6 @@ func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	return h
 }
 
-// readsOf is the requests to a KV bucket that named sessionID while do ran, with its id taken out.
 func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []string {
 	t.Helper()
 	settle := func() {
@@ -128,6 +127,26 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 	drain()
 	do()
 	return drain()
+}
+
+func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
+	t.Helper()
+	conn := testnats.Connect(t, rig.url)
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry on a connection of its own: %v", err)
+	}
+	testwait.Eventually(t, "that registry's copy of the sessions", func() bool {
+		return !slices.ContainsFunc(held, func(id string) bool {
+			_, state := sessions.Lookup(id)
+			return state == session.Gone
+		})
+	})
+	conn.Close()
+	rig.deps.sessions = sessions
+	if rig.deps.handoff != nil {
+		rig.deps.handoff.sessions = sessions
+	}
 }
 
 // TestAHiddenTargetIsAnsweredAsAMissingOne asks each route that takes a session's id from its caller for
@@ -184,18 +203,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		h.deps.handoff.agents = h.deps.legionAgents
 	}
 	sessionsUnanswered := func(t *testing.T, h *hiddenTargetRig) {
-		conn := testnats.Connect(t, h.url)
-		sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionClock(h.harness.sessionClock.Now))
-		if err != nil {
-			t.Fatalf("open the session registry on a connection of its own: %v", err)
-		}
-		testwait.Eventually(t, "that registry's copy of the sessions", func() bool {
-			_, running := sessions.Lookup(hiddenRunning)
-			_, unresponsive := sessions.Lookup(hiddenUnresponsive)
-			return running == session.Live && unresponsive == session.Unresponsive
-		})
-		conn.Close()
-		h.deps.sessions, h.deps.handoff.sessions = sessions, sessions
+		loseSessionBucket(t, h.edgeRig, hiddenRunning, hiddenUnresponsive)
 	}
 	knownNotOpen := func(_ *testing.T, h *hiddenTargetRig) { h.deps.known = new(session.KnownSessions) }
 	noList := func(_ *testing.T, h *hiddenTargetRig) { h.offset.Store(int64(privateProjectsStale + time.Minute)) }
@@ -339,6 +347,36 @@ func TestADaemonsRoleMarkedSendReachesNoHiddenHolder(t *testing.T) {
 		}
 	}
 	h.requireNothingStored(t)
+}
+
+// TestAnEdgeAnswersASessionItDoesNotServeAsAMissingOne: the listener's copy holds the session, and a
+// missing one is read from the bucket, so a bucket that does not answer fails both.
+func TestAnEdgeAnswersASessionItDoesNotServeAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	const caller, foreign = "ses_edge_caller", "ses_pub_running"
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	token := rig.personToken(caller, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, caller), http.StatusOK, "the edge session's registration")
+	rig.placeElsewhere(t, foreign, "PUB")
+	compare := func(when string, want int) {
+		for name, ask := range map[string]func(id string) *httptest.ResponseRecorder{
+			"the send": func(id string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodPost, token, sendRoute, fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the target"}`, id, caller))
+			},
+			"the lookup": func(id string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodGet, token, "/v1/registry/"+id, "")
+			},
+		} {
+			missing, got := ask(noTarget), ask(foreign)
+			requireStatus(t, missing, want, name+" of a missing session, "+when)
+			if told := strings.ReplaceAll(missing.Body.String(), noTarget, foreign); got.Code != want || got.Body.String() != told {
+				t.Errorf("%s, %s of a session the edge does not serve answers %d %s, want %d %s", when, name, got.Code, got.Body.String(), want, told)
+			}
+		}
+	}
+	compare("with no fault", http.StatusNotFound)
+	loseSessionBucket(t, rig, foreign)
+	compare("with the session bucket without an answer", http.StatusServiceUnavailable)
 }
 
 // TestACallerWhoMaySeeATargetPaysForNoReadOfAHiddenOne: the reads that make a hidden session answer as a
