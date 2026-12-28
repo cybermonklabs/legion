@@ -1,6 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type CodexInboxItem,
+  fitStatusLine,
   hookTakeState,
   inboxItemName,
   putInbox,
@@ -107,6 +108,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     if (stopped) return sweeping
     sweeping = sweeping
       .then(async () => {
+        if (stopped) return
         await check().catch((error: unknown) => options.warn(messageFor(error)))
         if (stopped || running || ended) return
         await sweepOnce()
@@ -138,9 +140,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       waiter.resolve()
     }
   }
+  let polled = false
   const timer = setInterval(() => {
-    if (waiting.size === 0) return
-    void sweep()
+    if (waiting.size === 0 || polled) return
+    polled = true
+    void sweep().finally(() => {
+      polled = false
+    })
   }, pollMs)
   timer.unref?.()
 
@@ -170,6 +176,10 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       }
       const sessionId = options.sessionId()
       const directory = options.inboxDirectory(sessionId)
+      if (item.status === true) {
+        await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
+        return
+      }
       const dispatchMessageId = item.dispatchMessageId
       const take = item.take?.sessionId === sessionId ? item.take : undefined
       const plain = dispatchMessageId !== undefined && take?.messageId === dispatchMessageId
