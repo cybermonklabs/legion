@@ -32,7 +32,10 @@ type sightFixture struct {
 	hiddenHandoff             string
 	walkValues, seenValues    map[string]string
 	walkMarkers               []string
-	hiddenNoLonger            func(t *testing.T)
+	hiddenTexts               []string
+	// alsoRead is one more id for each of these patterns.
+	alsoRead       map[string]string
+	hiddenNoLonger func(t *testing.T)
 }
 
 const sightHiddenSession = "session-of-HIDDEN-0001"
