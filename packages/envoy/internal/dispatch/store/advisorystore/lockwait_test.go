@@ -676,6 +676,68 @@ func TestATakeThatWaitsOnAConnectionThatPreparedItsStatementsSendsOneRoundTrip(t
 	}
 }
 
+type probeCaller struct{}
+
+type prepareProbes struct {
+	tracer
+	callers []any
+}
+
+func (p *prepareProbes) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	p.callers = append(p.callers, ctx.Value(probeCaller{}))
+	return ctx
+}
+
+func (*prepareProbes) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+
+// The probe of which statements a connection has not prepared (unprepared) hands each prepare's
+// tracer the caller's context values, so a test's statement guard reads the probe as its own
+// request's, and it sends nothing to Postgres: its context has ended, so pgconn refuses each prepare
+// before it writes. Writes are counted at the socket. The registry's own tracer, which the probes
+// wrap, records no hold from it.
+func TestTheProbeOfUnpreparedStatementsCarriesTheCallersValuesAndSendsNothing(t *testing.T) {
+	t.Parallel()
+	base := testPool(t, false)
+	var writes atomic.Int64
+	probes := &prepareProbes{}
+	config := base.Config()
+	config.ConnConfig.Tracer = probes
+	dial := config.ConnConfig.DialFunc
+	config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return writeCounter{Conn: conn, writes: &writes}, nil
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	must(t, err)
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(t.Context())
+	must(t, err)
+	t.Cleanup(conn.Release)
+	ctx := context.WithValue(t.Context(), probeCaller{}, "the caller")
+	statements := []*pgx.QueuedQuery{{SQL: SaveStatementTimeout}, {SQL: RestoreStatementTimeout}, {SQL: SaveStatementTimeout}}
+	probes.callers = nil
+	before := writes.Load()
+	cold := unprepared(ctx, conn.Conn(), statements)
+	if sent := writes.Load() - before; sent != 0 {
+		t.Fatalf("the probe wrote %d times to the connection, want none", sent)
+	}
+	if want := []string{SaveStatementTimeout, RestoreStatementTimeout}; !slices.Equal(cold, want) {
+		t.Fatalf("the probe of a new connection answered %q unprepared, want %q", cold, want)
+	}
+	if want := []any{"the caller", "the caller"}; !slices.Equal(probes.callers, want) {
+		t.Fatalf("the prepare tracer read the caller's value as %v across the probe's prepares, want %v", probes.callers, want)
+	}
+	if state := tracked(conn.Conn()); len(state.tx) != 0 || len(state.session) != 0 {
+		t.Fatalf("the registry's tracer recorded %d transaction and %d session holds from the probe, want none", len(state.tx), len(state.session))
+	}
+	if conn.Conn().IsClosed() {
+		t.Fatal("the probe closed the connection")
+	}
+}
+
 // A transaction that set its bound equal to the session's default reads as one that set none: the
 // lift cannot tell the two apart, so a take that waits in it lifts the default and waits past it,
 // and the transaction reads that bound again after. One row's connection records its default as
