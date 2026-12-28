@@ -227,11 +227,11 @@ tool_harness_test(
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
-        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
+        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:dispatch_proof_image_built_load"),
     },
     images = [
         "//bazel/images:ci_busybox",
-        "//packages/envoy:smoke_image_built_load",
+        "//packages/envoy:dispatch_proof_image_built_load",
     ],
     services = ["postgres"],
     shard_count = 1,
@@ -364,6 +364,7 @@ bun_build(
 
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "role": "TestARoleWritesEveryKindWithItsOwnToken",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
 }
@@ -432,7 +433,10 @@ DELIVERY_INTENTS_CASES = [
 # keep
 bun_build(
     name = "delivery_intents_driver_bundle",
-    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    srcs = [
+        "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-request-line.ts",
+    ],
     command = [
         "bun",
         "build",

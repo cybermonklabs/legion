@@ -4818,12 +4818,15 @@ function installDelivery(
       ) {
         const route = directSubagents.get(subject);
         const rendered = renderInbound(frame.data, subject.slice(agentPrefix.length), subject);
+        const claimed = ClaimIdentitySchema.safeParse(rendered.envelope);
+        const identity = claimed.success ? claimed.data : undefined;
         if (
           route !== undefined &&
           !rendered.skip &&
           rendered.delivery === undefined &&
           rendered.envelope?.source === "agent" &&
-          rendered.envelope.role === undefined
+          rendered.envelope.role === undefined &&
+          (identity === undefined || ledger?.delivered(identity) !== true)
         ) {
           frame.release();
           try {
@@ -4845,6 +4848,7 @@ function installDelivery(
               throw new Error("the task subagent could not take its direct Envoy message");
             }
             await target.deliver(frame, rendered);
+            if (identity !== undefined) await ledger?.recordDeliveredFor(owner.sessionID, identity);
           } catch (error) {
             if (frame.delivered === 1) {
               logger.warn("envoy: a task subagent could not take its direct Envoy message", {

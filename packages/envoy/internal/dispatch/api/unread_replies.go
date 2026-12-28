@@ -15,7 +15,10 @@ const unreadDirectRepliesCTE = `
 		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
 		union all
 		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
-		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+		from direct_thread
+		join lateral (
+			select id, author, created_at from messages where in_reply_to = direct_thread.id offset 0
+		) m on true
 	),
 	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
 	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping

@@ -10,20 +10,29 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/httpoutage"],
+    deps = [
+        "//packages/envoy/httpoutage",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 go_test(
     name = "listenerwire_test",
     size = "small",
     srcs = [
+        "envelope_blank_fields_test.go",
+        "envelope_send_test.go",
+        "envelope_sources_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
     ],
-    data = ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
+    data = [
+        "//packages/contracts:fixtures/envelope-blank-fields.json",
+        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
+    ],  # keep
     embed = [":listenerwire"],
 )
 
