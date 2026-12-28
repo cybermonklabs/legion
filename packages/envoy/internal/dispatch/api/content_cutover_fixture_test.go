@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -79,6 +80,8 @@ func TestContentCutoverFixtureService(t *testing.T) {
 	if !filepath.IsAbs(output) {
 		t.Fatal("DISPATCH_CONTENT_CUTOVER_FIXTURE_ENV_FILE must be an absolute scratch path")
 	}
+	// storetest judges the statements of this process at its end, and learns from a database of its own which functions they call.
+	storetest.Open(t)
 	service := &contentCutoverService{signers: map[string]contentCutoverSigner{}}
 	stopped := make(chan os.Signal, 1)
 	ossignal.Notify(stopped, syscall.SIGTERM)
