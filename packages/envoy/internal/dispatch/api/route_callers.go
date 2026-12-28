@@ -80,7 +80,7 @@ type callerKindFacts struct {
 	record             bool
 }
 
-func (kind callerKind) facts() callerKindFacts {
+func callerKindFactsOf(kind CallerKind) callerKindFacts {
 	switch kind {
 	case callerUndeclared:
 		return callerKindFacts{name: "callerUndeclared"}
@@ -259,9 +259,29 @@ func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool 
 }
 
 // String is the kind's name as this file declares it.
-func (kind callerKind) String() string {
-	if name := kind.facts().name; name != "" {
-		return name
+func (kind CallerKind) String() string {
+	names := [...]string{
+		CallerUndeclared: "callerUndeclared", CallerNone: "callerNone", CallerSignedIn: "callerSignedIn",
+		CallerBearer: "callerBearer", CallerBrowser: "callerBrowser", CallerPerson: "callerPerson",
+		CallerPersonApprove: "callerPersonApprove", CallerOwnSession: "callerOwnSession",
+		CallerLegionDaemon: "callerLegionDaemon", CallerRoleHolderDaemon: "callerRoleHolderDaemon",
+		CallerResultsToken: "callerResultsToken", CallerAuthor: "callerAuthor", CallerFollower: "callerFollower",
+		CallerProjectRepositoryReader: "callerProjectRepositoryReader", CallerAccessAccount: "callerAccessAccount",
+		CallerServiceAlone: "callerServiceAlone", CallerSubscriptionRemover: "callerSubscriptionRemover",
+		CallerUnscoped: "callerUnscoped", CallerProjectController: "callerProjectController",
+		CallerIssueCreator: "callerIssueCreator", CallerStepWriter: "callerStepWriter",
+		CallerProjectDaemon: "callerProjectDaemon", CallerPageOrBrokerToken: "callerPageOrBrokerToken",
+		CallerExclusionRosterReader: "callerExclusionRosterReader", CallerThePerson: "callerThePerson",
+		CallerPersonalCredential: "callerPersonalCredential", CallerAdmin: "callerAdmin",
+		CallerAdminApprove: "callerAdminApprove", CallerSettings: "callerSettings",
+		CallerSettingsOrController: "callerSettingsOrController", CallerBoxSession: "callerBoxSession",
+		CallerSessionMoveConsumer: "callerSessionMoveConsumer", CallerBrowserSignIn: "callerBrowserSignIn",
+		CallerProvenSession: "callerProvenSession", CallerPrivacyStore: "callerPrivacyStore",
+		CallerSignInPerson: "callerSignInPerson", CallerSignInApprove: "callerSignInApprove",
+		CallerReportSession: "callerReportSession", CallerReportDaemon: "callerReportDaemon",
+	}
+	if int(kind) < len(names) {
+		return names[kind]
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
 }
@@ -278,29 +298,29 @@ type Caller struct {
 	Record string
 }
 
-func (rule callerRule) auth() string {
-	return rule.Kind.facts().auth
+func callerRuleAuth(rule Caller) string {
+	return callerKindFactsOf(rule.Kind).auth
 }
 
-func (rule callerRule) scopes() routeScopeSet {
-	return rule.Kind.facts().scopes
+func callerRuleScopes(rule Caller) Scopes {
+	return callerKindFactsOf(rule.Kind).scopes
 }
 
-func (rule callerRule) alternative() scopeRule {
-	return rule.Kind.facts().alternative
+func callerRuleAlternative(rule Caller) ScopeRule {
+	return callerKindFactsOf(rule.Kind).alternative
 }
 
-func (rule callerRule) refusalCode() apicode.Code {
-	if rule.Kind == callerBearer {
+func callerRuleRefusalCode(rule Caller) apicode.Code {
+	if rule.Kind == CallerBearer {
 		return rule.Refusal
 	}
-	return rule.Kind.facts().code
+	return callerKindFactsOf(rule.Kind).code
 }
 
 func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule) {
-		facts := rule.Kind.facts()
+		facts := callerKindFactsOf(rule.Kind)
 		switch lack := facts.lacks(); {
 		case rule.Kind == callerUndeclared:
 			refused = append(refused, name+": states no caller rule (Caller)")
@@ -315,7 +335,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 			}
 		case !rule.Refusal.IsZero():
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose refusal is its kind's ("+
-				rule.refusalCode().Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
+				callerRuleRefusalCode(rule).Name()+"), and it names the Refusal "+rule.Refusal.Name()+": only a callerBearer rule names its own")
 		case facts.record && rule.Record == "":
 			refused = append(refused, name+": its caller rule is "+facts.name+" and names no Record, the record its refusal names")
 		}
@@ -323,7 +343,7 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		refuse(name, route.Caller)
-		facts := route.Caller.Kind.facts()
+		facts := callerKindFactsOf(route.Caller.Kind)
 		switch oneSession := addressesOneSession(route); {
 		case oneSession && !facts.ownSession && !facts.intoAnotherSession:
 			refused = append(refused, name+": writes into the session its path names, and its caller rule is "+
@@ -363,7 +383,7 @@ func declaredSocket(pattern string) routeDecl {
 }
 
 func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	if facts.noCredential {
 		return next
 	}
@@ -408,7 +428,7 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 
 func (s *server) gateCallerRule(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule := route.Caller
-	facts := rule.Kind.facts()
+	facts := callerKindFactsOf(rule.Kind)
 	if facts.ownSession {
 		if !addressesOneSession(route) {
 			return next
@@ -489,12 +509,12 @@ func (s *server) admittedCredential(w http.ResponseWriter, r *http.Request) (*mo
 }
 
 func (s *server) refuseCaller(w http.ResponseWriter, r *http.Request, rule callerRule) {
-	facts := rule.Kind.facts()
+	facts := callerKindFactsOf(rule.Kind)
 	if facts.refuse != nil {
 		facts.refuse(s, w, r, rule)
 		return
 	}
-	writeError(w, r, rule.refusalCode(), facts.message)
+	writeError(w, r, callerRuleRefusalCode(rule), facts.message)
 }
 
 func refuseBearer(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
@@ -505,7 +525,7 @@ func refuseBearer(_ *server, w http.ResponseWriter, r *http.Request, rule caller
 func refuseRemovalOfAnotherSession(_ *server, w http.ResponseWriter, r *http.Request, rule callerRule) {
 	refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
 		"a session may remove only its own subscription; removing session %s's needs the %s scope",
-		r.PathValue(rule.Kind.facts().path), model.ScopePerson))
+		r.PathValue(callerKindFactsOf(rule.Kind).path), model.ScopePerson))
 }
 
 func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
@@ -521,25 +541,25 @@ func bearerRefusalMessage(refusal apicode.Code) (message string, known bool) {
 }
 
 func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule callerRule) {
-	key := r.PathValue(rule.Kind.facts().path)
+	key := r.PathValue(callerKindFactsOf(rule.Kind).path)
 	daemon := legionDaemonSessionOf(key)
 	switch rule.Kind {
 	case callerRoleHolderDaemon:
-		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
+		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
 			"only a Legion daemon names the sessions that hold the roles of %s: the daemon of project %s, as session %s on a credential that acts for no person or on its own broker token, which holds %s and proves that session, or another project's daemon, as session legion-daemon:<P> with a broker token that holds %s, names P and proves that session.",
 			key, legionProjectOf(key), daemon, model.ScopeLegionStatus, model.ScopeLegionStatus))
 	case callerStepWriter:
-		writeError(w, r, rule.refusalCode(), fmt.Sprintf(
+		writeError(w, r, callerRuleRefusalCode(rule), fmt.Sprintf(
 			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
 			issueDaemonText(rule.Record, key), workflowstore.RoleAcceptance, model.ScopePerson))
 	default:
-		writeError(w, r, rule.refusalCode(), "only "+issueDaemonText(rule.Record, key))
+		writeError(w, r, callerRuleRefusalCode(rule), "only "+issueDaemonText(rule.Record, key))
 	}
 }
 
 func (s *server) socketGate(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	socket := declaredSocket(pattern)
-	if gate := socket.Caller.Kind.facts().socketGate; gate != nil {
+	if gate := callerKindFactsOf(socket.Caller.Kind).socketGate; gate != nil {
 		return gate(s, next)
 	}
 	route := apiRoute{routeRow: routeRow{Method: socket.Method, Pattern: socket.Pattern, Caller: socket.Caller}}

@@ -71,7 +71,7 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
 		}
 	}
-	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
+	if code := callerRuleRefusalCode(rule); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {
 		if seen, ok := public(kind.id); ok && seen.Status == http.StatusForbidden && seen.Code == mount.codeName(code) {
 			if rule.Kind == callerFollower {
 				return decisionFollowerHidden, want.reply().refusedAs(seen.reply()), true
@@ -95,9 +95,9 @@ func (reply callerReply) refusedAs(refusal callerReply) callerReply {
 
 func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, bool)) (callerReply, bool) {
 	rule := mount.rule()
-	code := rule.refusalCode()
+	code := callerRuleRefusalCode(rule)
 	browser, ok := base("cookie")
-	if !ok || code.IsZero() || rule.refusalIsLate(true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
+	if !ok || code.IsZero() || refusalIsLate(rule, true) || browser.Status != http.StatusForbidden || browser.Code != mount.codeName(code) {
 		return callerReply{}, false
 	}
 	return browser.reply(), true
@@ -189,10 +189,10 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 		return "", false
 	}
 	switch {
-	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.alternative() == controllerRule && credential.session:
+	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && callerRuleAlternative(rule) == controllerRule && credential.session:
 		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
 	case reply.code == mount.codeName(apicode.OAuthScopeRequired):
-		for _, scope := range rule.scopes() {
+		for _, scope := range callerRuleScopes(rule) {
 			if reply.challenge == insufficientScopeChallenge(scope) {
 				return "the caller rule, 403 " + reply.code + " of a scope it needs", false
 			}
@@ -200,7 +200,7 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 	case reply.code == mount.codeName(apicode.SessionScope) && rule.Kind == callerOwnSession:
 		return "the caller rule, 403 " + reply.code, false
 	}
-	if code := rule.refusalCode(); !code.IsZero() && reply.code == mount.codeName(code) {
+	if code := callerRuleRefusalCode(rule); !code.IsZero() && reply.code == mount.codeName(code) {
 		if credential.admission == callerAdmits {
 			return "", false
 		}
@@ -421,7 +421,7 @@ const callerMalformedBody = `{"zz`
 const callerSpoiledID = "zz-spoiled-0"
 
 func (mount callerMount) spoiledPath(target string) string {
-	facts := mount.rule().Kind.facts()
+	facts := callerKindFactsOf(mount.rule().Kind)
 	decides := facts.ownSession || facts.path == "session_id"
 	path, query, queried := strings.Cut(target, "?")
 	values := strings.Split(path, "/")
