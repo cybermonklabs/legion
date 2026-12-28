@@ -37,6 +37,8 @@ func TestEachParameterIsDrawnFromTheColumnItsStatementComparesItWith(t *testing.
 			[]uint32{textArray}, []string{"pull_requests.issue[]"}},
 		{"select issue, role from phases where issue in (select key from issues where project = $1) order by issue, role",
 			[]uint32{text}, []string{"issues.project"}},
+		{"select claims.issue from claims join issues on issues.key = claims.issue where issues.project = $1",
+			[]uint32{text}, []string{"issues.project"}},
 		{"select pg_advisory_xact_lock(hashtext($1))", []uint32{text}, []string{"type"}},
 		{"select token from claims where project = $1 limit $2", []uint32{text, int8}, []string{"claims.project", "limit"}},
 		{"select token from claims where $1 = project and $2", []uint32{text, bool8}, []string{"claims.project", "type"}},

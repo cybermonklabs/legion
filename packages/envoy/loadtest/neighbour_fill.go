@@ -41,7 +41,7 @@ const (
 	// and how many hold one whose flag is not its default: nobody reads how many of production's are.
 	// A flag of which a check asks the other value holds both, since the check can refuse each row of one.
 	neighbourRareBytes = 32
-	neighbourRareRows  = 200
+	neighbourRareRows  = 199
 )
 
 type fillTable struct {
@@ -154,8 +154,8 @@ type neighbourFillReport struct {
 	Short       bool   `json:"short,omitempty"`
 	LiveRows    int64  `json:"production_rows,omitempty"`
 	Rewritten   bool   `json:"rewritten,omitempty"`
-	// Wide are the columns that hold the width of production's rows, where it had few updates.
-	Wide      []string `json:"wide,omitempty"`
+	// Wide is the column that holds the width of production's rows, where it had few updates.
+	Wide      string   `json:"wide,omitempty"`
 	Nulled    []string `json:"nulled,omitempty"`
 	Defaulted []string `json:"defaulted,omitempty"`
 	Dropped   []string `json:"dropped_constraints,omitempty"`
@@ -173,6 +173,7 @@ type neighbourFill struct {
 	conn         *pgx.Conn
 	db           neighbourDatabase
 	statements   []neighbourStatement
+	schemaReads  []neighbourStatement
 	batchRows    int64
 	logger       *log.Logger
 	types        map[uint32]fillType
@@ -219,7 +220,7 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 		}
 		for _, c := range t.cols {
 			if c.wide {
-				r.Wide = append(r.Wide, c.name)
+				r.Wide = c.name
 			}
 			if c.null {
 				r.Nulled = append(r.Nulled, c.name)
@@ -651,12 +652,15 @@ func (f *neighbourFill) plannedIssues() int64 {
 	return 0
 }
 
-// markWide marks the columns that hold the width of t's rows: text that no index, key or check reads
-// and no statement compares, and of it what the statements that read t name, where they name any.
-func (f *neighbourFill) markWide(t *fillTable) int64 {
+// markWide marks the column that holds the width of t's rows: text that no index, key or check reads
+// and no statement compares, and of it the first that the fewest statements name, where they name any.
+// One column holds it, since production's read of whole plans touches the blocks of one stored value a row.
+// The statements are those of every database of the schema, whose rows hold their width alike: Query
+// Insights holds so few of one database's that they can name a short column alone.
+func (f *neighbourFill) markWide(t *fillTable) bool {
 	table := regexp.MustCompile(`\b` + regexp.QuoteMeta(t.name) + `\b`)
 	var reads, narrow []string
-	for _, s := range f.statements {
+	for _, s := range f.schemaReads {
 		switch {
 		case !table.MatchString(s.Text):
 		case s.Origin == neighbourSourceOwn && s.MeanBlocks > 0 && s.MeanBlocks < neighbourWideBlocks*s.MeanRows:
@@ -666,7 +670,8 @@ func (f *neighbourFill) markWide(t *fillTable) int64 {
 			reads = append(reads, s.Text)
 		}
 	}
-	var all, named []*fillColumn
+	var wide *fillColumn
+	fewest := math.MaxInt
 	for _, c := range t.cols {
 		typ := f.resolved(c.typOID)
 		if c.generated || c.identity || c.unique || c.indexed || c.null || c.useDef || len(c.values) > 0 || typmodOf(c.typ) > 0 ||
@@ -681,18 +686,23 @@ func (f *neighbourFill) markWide(t *fillTable) int64 {
 		if slices.ContainsFunc(reads, compared.MatchString) || slices.ContainsFunc(narrow, readBy.MatchString) {
 			continue
 		}
-		all = append(all, c)
-		if slices.ContainsFunc(reads, readBy.MatchString) {
-			named = append(named, c)
+		readers := 0
+		for _, text := range reads {
+			if readBy.MatchString(text) {
+				readers++
+			}
+		}
+		if wide == nil || readers > 0 && readers < fewest {
+			wide = c
+		}
+		if readers > 0 {
+			fewest = min(fewest, readers)
 		}
 	}
-	if len(named) > 0 {
-		all = named
+	if wide != nil {
+		wide.wide = true
 	}
-	for _, c := range all {
-		c.wide = true
-	}
-	return int64(len(all))
+	return wide != nil
 }
 
 // neighbourPadRepeats is how many times neighbourPadFixed follows each 32 bytes of a pad that no
@@ -939,7 +949,7 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 				}
 				expr, ok = f.valueExpr(t, c, x)
 				if ok && (c.def == "true" || c.def == "false") && !t.asksOtherFlag(c) {
-					expr = fmt.Sprintf("((((g * %d) / 7) %% %d = 0) <> %s)", c.prime, neighbourRareRows, c.def)
+					expr = fmt.Sprintf("(((g + %d) %% %d = 0) <> %s)", c.prime, neighbourRareRows, c.def)
 				}
 				if ok && c.wide && t.pad > 0 {
 					expr = f.padded(c, expr, t.pad)
@@ -1207,11 +1217,11 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		return nil
 	}
 	if most > 0 && t.churn < neighbourWideChurn && t.target-have-(rows-t.rows)*perRow > t.target/20 {
-		if columns := f.markWide(t); columns > 0 {
+		if f.markWide(t) {
 			from, held, asked, taken := have, t.rows, 0.0, 1.0
 			for t.rows < rows && t.unfilled == "" {
 				want := (t.target-have)/(rows-t.rows) - perRow
-				t.pad = int64(float64(max(0, want)) / float64(columns) / taken)
+				t.pad = int64(float64(max(0, want)) / taken)
 				before := t.rows
 				if err := step(func() error { return live(min(rows-t.rows, max(100, rows/neighbourSpreads))) }); err != nil {
 					return err
@@ -1219,7 +1229,7 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 				if most > 0 {
 					rows = min(rows, most)
 				}
-				if asked += float64(t.pad * columns * (t.rows - before)); asked > 0 {
+				if asked += float64(t.pad * (t.rows - before)); asked > 0 {
 					taken = min(2, max(0.1, float64(have-from-perRow*(t.rows-held))/asked))
 				}
 			}
@@ -1293,7 +1303,9 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 
 // rewrite brings a table whose keys take no more rows to its size by updating every row to itself,
 // again and again in one transaction: the versions that its own transaction leaves stay until it
-// ends, where another's would be pruned and their space used again.
+// ends, where another's would be pruned and their space used again. Each row takes its
+// rewrites in one run, which leaves most versions on the page of the one before and so out of the
+// indexes: a unique index reads every version of a key that it holds at each new one.
 func (f *neighbourFill) rewrite(ctx context.Context, t *fillTable, size func() (int64, error)) error {
 	i := slices.IndexFunc(t.cols, func(c *fillColumn) bool { return !c.generated && !c.identity })
 	if i < 0 {
@@ -1305,13 +1317,14 @@ func (f *neighbourFill) rewrite(ctx context.Context, t *fillTable, size func() (
 	if err != nil {
 		return err
 	}
-	rows, times := t.rows, int64(1)
+	rows, times := min(t.rows, max(1, (t.target-have)*t.rows/max(1, have)+1)), int64(1)
 	for range neighbourRewrites {
 		if have >= t.target {
 			return nil
 		}
-		if _, err := f.conn.Exec(ctx, fmt.Sprintf(`do $fill$ begin for i in 1..%[3]d loop
-			update %[1]s set %[2]s = %[2]s where ctid = any(array(select ctid from %[1]s limit %[4]d)); end loop; end $fill$`, t.ident, set, times, rows)); err != nil {
+		if _, err := f.conn.Exec(ctx, fmt.Sprintf(`do $fill$ declare fill_from tid; fill_at tid;
+			begin for fill_from in select ctid from %[1]s limit %[4]d loop fill_at := fill_from; for i in 1..%[3]d loop
+			update %[1]s set %[2]s = %[2]s where ctid = fill_at returning ctid into fill_at; end loop; end loop; end $fill$`, t.ident, set, times, rows)); err != nil {
 			return err
 		}
 		now, err := size()

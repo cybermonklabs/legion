@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +14,45 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+// TestAListIsFittedByThePlanItsCallsRun: a prepared statement's calls run its general plan, an
+// index scan here that touches a block for each value, where a plan made for the values of a long
+// list reads the whole table once and touches 500 blocks at any length.
+func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, shapeTestAdmin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for _, sql := range []string{
+		"drop schema if exists neighbour_lists_test cascade", "create schema neighbour_lists_test", "set search_path = neighbour_lists_test",
+		"create table entries as select id::bigint, repeat('n', 150) as note from generate_series(1, 20000) id order by md5(id::text)",
+		"alter table entries add primary key (id)", "vacuum analyze entries", "set enable_bitmapscan = off",
+	} {
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	defer conn.Exec(ctx, "drop schema neighbour_lists_test cascade")
+	ids := neighbourPool{columns: []string{"id"}}
+	for id := range int64(neighbourPoolRows) {
+		ids.rows = append(ids.rows, []any{10*id + 1})
+	}
+	s := &neighbourDrivenStatement{
+		s: neighbourStatement{Hash: "list", Text: "select note from entries where id = any($1)", MeanBlocks: 1000},
+		draw: neighbourDraw{list: neighbourArrayValues, pools: map[string]neighbourPool{"entries": ids},
+			params: []neighbourParam{{N: 1, Kind: paramColumn, Table: "entries", Column: "id", Array: true, oid: pgtype.Int8ArrayOID}}},
+	}
+	if err := s.fitLists(ctx, conn, mrand.New(mrand.NewPCG(1, 1))); err != nil || s.run.FirstError != "" {
+		t.Fatal(err, s.run.FirstError)
+	}
+	if s.run.ProbedBlocks < 900 || s.run.ProbedBlocks > 1100 || s.draw.list > 1200 {
+		t.Errorf("a list whose production calls touch 1000 blocks takes %d values that touch %g, want about 1000 of each", s.draw.list, s.run.ProbedBlocks)
+	}
+}
 
 // TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute: on seeded databases, each
 // statement sends in minute m of the measured hour its calls of minute m, every call returning, so

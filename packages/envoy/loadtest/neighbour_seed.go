@@ -251,7 +251,13 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	if _, err := conn.Exec(ctx, "set enable_nestloop = off"); err != nil {
 		return out, err
 	}
-	fill := &neighbourFill{conn: conn, db: d, statements: d.Statements, batchRows: opt.batchRows, logger: opt.logger, versionTable: set.VersionTable}
+	var schemaReads []neighbourStatement
+	for _, other := range opt.profile.Databases {
+		if other.Schema == d.Schema {
+			schemaReads = append(schemaReads, other.Statements...)
+		}
+	}
+	fill := &neighbourFill{conn: conn, db: d, statements: d.Statements, schemaReads: schemaReads, batchRows: opt.batchRows, logger: opt.logger, versionTable: set.VersionTable}
 	out.Tables, out.Indexes, out.NoLoad, err = fill.run(ctx)
 	if err != nil {
 		return out, err

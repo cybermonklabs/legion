@@ -72,11 +72,14 @@ A constraint whose table already holds one of its name, as a partition holds its
 A database the snapshot names as not readable takes a set of no migration, which `neighbour-seed` makes as an empty database, records as `empty` and fills with nothing.
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
-A table that took fewer than 100 updates and deletes for each of its rows holds its size in wide rows instead: its long text columns, those the statements read where they name any.
+A table that took fewer than 100 updates and deletes for each of its rows holds its size in wide rows instead: in one long text column, the first that the fewest statements of its schema's databases name, where they name any.
 A column read by a statement whose mean call touches fewer than two blocks for each row it returns is not one of them, since such a statement cannot fetch a wide value.
+That text is one part random to four parts fixed, which Postgres stores in about a quarter of its length, since a read of a stored row unpacks and sends the whole of it.
+A column that is true or false and has a default holds it in all but one of 199 rows, unless a check asks for the other value.
+Nobody reads production's rows, so both of these are assumptions, and a run's result says so.
 In a daemon's database a row that names an issue names one of `issues`, at that issue's generation, and a row that refers to an issue's plan refers to its latest.
 Plans belong to as many of its issues as production's statement for the issues with a running task returns (`mean_rows`).
-A column whose index on its rows that are not null takes under 32 bytes for each row of the table is null in all but one of 200.
+A column whose index on its rows that are not null takes under 32 bytes for each row of the table is null in all but one of 199.
 Times that a name such as `expires_at` says lie ahead do lie ahead.
 The writes' deletes take at most 5% of a table's rows beyond its inserts, and the rest go to the database's largest table: the snapshot pair's hour shares out the replayed hour's totals, and would otherwise empty a table whose rows production deletes and writes again.
 Before the load starts, `neighbour-drive` explains each statement and records the blocks it touches (`probed_mean_blocks`) beside production's.

@@ -91,14 +91,26 @@ func inferNeighbourParams(text string, oids []uint32, cols neighbourColumns) []n
 	lower := strings.ToLower(text)
 	aliases := map[string]string{}
 	var tables []string
-	for _, m := range paramTableRef.FindAllStringSubmatch(lower, -1) {
-		table := strings.ReplaceAll(m[1], `"`, "")
+	for at := 0; ; {
+		m := paramTableRef.FindStringSubmatchIndex(lower[at:])
+		if m == nil {
+			break
+		}
+		table, alias, end := strings.ReplaceAll(lower[at+m[2]:at+m[3]], `"`, ""), "", m[1]
+		if m[4] >= 0 {
+			alias = strings.Trim(lower[at+m[4]:at+m[5]], `"`)
+			// A keyword here is the next clause's, and join names the next table.
+			if neighbourSQLKeywords[alias] {
+				alias, end = "", m[4]
+			}
+		}
+		at += end
 		if cols[table] == nil {
 			continue
 		}
 		tables = append(tables, table)
 		aliases[table] = table
-		if alias := strings.Trim(m[2], `"`); alias != "" && !neighbourSQLKeywords[alias] {
+		if alias != "" {
 			aliases[alias] = table
 		}
 	}

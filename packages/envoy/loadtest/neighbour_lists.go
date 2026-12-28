@@ -9,14 +9,19 @@ import (
 	mrand "math/rand/v2"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
 	neighbourListFits   = 6
 	neighbourListProbes = 3
+	// neighbourValuePlans is how many calls of a prepared statement Postgres plans for their values
+	// before it weighs its general plan.
+	neighbourValuePlans = 5
 )
 
 var (
@@ -88,15 +93,48 @@ func (s *neighbourDrivenStatement) fitLists(ctx context.Context, conn *pgx.Conn,
 	return nil
 }
 
+// probeBlocks is the mean of the blocks that a few calls of s touch. It prepares the statement as a
+// call does and has it planned for its values as often as Postgres does before it weighs the general
+// plan, so that the probed calls run the plan the driven ones run: the two can touch far different blocks.
 func (s *neighbourDrivenStatement) probeBlocks(ctx context.Context, conn *pgx.Conn, r *mrand.Rand) (float64, error) {
+	oids := make([]uint32, len(s.draw.params))
+	for i, p := range s.draw.params {
+		oids[i] = p.oid
+	}
+	var types []string
+	if err := conn.QueryRow(ctx, `select coalesce(array_agg(format_type(t, null) order by n), '{}')
+		from unnest($1::oid[]) with ordinality as param(t, n)`, oids).Scan(&types); err != nil {
+		return 0, err
+	}
+	declared := ""
+	if len(types) > 0 {
+		declared = " (" + strings.Join(types, ", ") + ")"
+	}
+	if _, err := conn.Exec(ctx, "prepare neighbour_probe"+declared+" as "+s.s.Text); err != nil {
+		return 0, err
+	}
+	defer conn.Exec(context.WithoutCancel(ctx), "deallocate neighbour_probe")
+	for range neighbourValuePlans {
+		call, err := s.probeCall(conn, r)
+		if err != nil {
+			return 0, err
+		}
+		if _, err := conn.Exec(ctx, "explain "+call); err != nil {
+			return 0, err
+		}
+	}
 	var total float64
 	for range neighbourListProbes {
+		call, err := s.probeCall(conn, r)
+		if err != nil {
+			return 0, err
+		}
 		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return 0, err
 		}
 		var raw []byte
-		err = tx.QueryRow(ctx, "explain (analyze, buffers, serialize text, timing off, format json) "+s.s.Text, s.draw.args(r)...).Scan(&raw)
+		err = tx.QueryRow(ctx, "explain (analyze, buffers, serialize text, timing off, format json) "+call).Scan(&raw)
 		if rbErr := tx.Rollback(ctx); err == nil {
 			err = rbErr
 		}
@@ -121,4 +159,23 @@ func (s *neighbourDrivenStatement) probeBlocks(ctx context.Context, conn *pgx.Co
 		}
 	}
 	return total / neighbourListProbes, nil
+}
+
+func (s *neighbourDrivenStatement) probeCall(conn *pgx.Conn, r *mrand.Rand) (string, error) {
+	var values []string
+	for i, v := range s.draw.args(r) {
+		text, err := conn.TypeMap().Encode(s.draw.params[i].oid, pgtype.TextFormatCode, v, nil)
+		if err != nil {
+			return "", err
+		}
+		if text == nil {
+			values = append(values, "null")
+			continue
+		}
+		values = append(values, sqlLiteral(string(text)))
+	}
+	if len(values) == 0 {
+		return "execute neighbour_probe", nil
+	}
+	return "execute neighbour_probe (" + strings.Join(values, ", ") + ")", nil
 }
