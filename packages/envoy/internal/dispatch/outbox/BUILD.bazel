@@ -223,6 +223,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
+        "//packages/envoy/internal/dispatch/platform/writequeue",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/sessionanswers",

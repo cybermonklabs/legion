@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,11 +30,11 @@ with project_issues as (
 	select id, issue_key, created_by from public.artifacts
 	where project_key = $1 and issue_key is null and session_id is null
 ), project_asks as (
-	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + ` as waiting_on_person
+	select a.id, a.asked_of, a.asked_of_by, ` + askrows.AskedOfPersonExpression + ` as waiting_on_person
 	from project_issues i join public.asks a on a.issue_key = i.key
 	join public.projects p on p.key = $1
 	union all
-	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + `
+	select a.id, a.asked_of, a.asked_of_by, ` + askrows.AskedOfPersonExpression + `
 	from project_documents d join public.asks a on a.artifact_id = d.id
 	left join project_issues i on i.key = a.issue_key
 	join public.projects p on p.key = $1

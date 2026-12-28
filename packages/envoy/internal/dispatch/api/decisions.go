@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -152,11 +153,11 @@ func (s *server) issueSpecDocument(ctx context.Context, key string) (model.Artif
 }
 
 func artifactMissing(err error) bool {
-	var apiErr *apiError
+	var apiErr *apicode.Refused
 	if !errors.As(err, &apiErr) {
 		return false
 	}
-	return apiErr.code == apicode.ArtifactNotFound || apiErr.code == apicode.ArtifactReferenceAmbiguous
+	return apiErr.Code == apicode.ArtifactNotFound || apiErr.Code == apicode.ArtifactReferenceAmbiguous
 }
 
 var specOpenQuestionsQuery = `
@@ -179,7 +180,7 @@ func (s *server) specOpenQuestions(
 	var scope *string
 	for rows.Next() {
 		ask, reply, err := scanAskRead(rows, &scope)
-		if undecodable, ok := errors.AsType[*docs.UndecodableAskError](err); ok {
+		if undecodable, ok := errors.AsType[*asks.UndecodableError](err); ok {
 			s.log().Warn("dispatch: an ask whose stored value does not decode is left out of the issue's open questions",
 				"ask", undecodable.AskID, "issue", key, "err", err)
 			continue
@@ -454,7 +455,7 @@ func (s *server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 	var deleted *model.Artifact
 	for index, document := range documents {
 		decision, onNode, err := s.keptDecision(ctx, who, document, blockID)
-		if refused, ok := errors.AsType[*apiError](err); ok && refused.code == apicode.BlockNotFound {
+		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {

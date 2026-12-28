@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -332,11 +333,11 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-var inboxRecipientPersonQuery = `select ` + inboxsql.AskedOfPersonExpression + ` from asks a` + inboxsql.AskedOfPersonJoins + `
+var inboxRecipientPersonQuery = `select ` + askrows.AskedOfPersonExpression + ` from asks a` + askrows.AskedOfPersonJoins + `
 	where a.id = $1 and ` + inboxsql.InboxOpenAsk
 
-var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + inboxsql.AskedOfPersonJoins + `
-	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + inboxsql.AskedOfPersonExpression + ` = $4)`
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + askrows.AskedOfPersonJoins + `
+	where a.id = $2 and ` + inboxsql.InboxListedAsks("$1", "$3") + ` and ` + askrows.AskedOfPersonExpression + ` = $4)`
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {
 	payload, _ := event.Payload.(map[string]any)

@@ -59,7 +59,7 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 	for _, blockID := range blockIDs {
 		if ask, own := rows[blockID]; own {
 			if settlementRetracted(ask) {
-				prior, err := stateBeforeRetraction(ctx, tx, ask.ID)
+				prior, err := asks.BeforeRemoval(ctx, tx, ask.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -134,7 +134,7 @@ func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAns
 
 func asksOfBlocks(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs []string) (map[string]model.Ask, error) {
 	rows, err := tx.Query(ctx, `
-		select `+AskColumns+`
+		select `+asks.Columns+`
 		from asks a where a.block_artifact_id = $1 and a.block_id = any($2::text[])
 	`, artifactID, blockIDs)
 	if err != nil {
@@ -143,7 +143,7 @@ func asksOfBlocks(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs []
 	defer rows.Close()
 	found := make(map[string]model.Ask, len(blockIDs))
 	for rows.Next() {
-		ask, err := ScanAsk(rows)
+		ask, err := asks.Scan(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan an ask of document %s: %w", artifactID, err)
 		}

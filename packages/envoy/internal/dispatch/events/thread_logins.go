@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,4 +74,21 @@ func withThreadLogins(payload any, logins []string) (any, error) {
 		return typed, nil
 	}
 	return nil, fmt.Errorf("event payload %T names no thread_logins", payload)
+}
+
+// MovedLogins adds to logins each person that a write moved something from or to, in the order of
+// their logins.
+func MovedLogins(logins []string, moved ...string) []string {
+	if logins == nil {
+		logins = []string{}
+	}
+	for _, person := range moved {
+		login := model.CanonicalLogin(person)
+		if login == "" || slices.Contains(logins, login) {
+			continue
+		}
+		logins = append(logins, login)
+	}
+	slices.Sort(logins)
+	return logins
 }

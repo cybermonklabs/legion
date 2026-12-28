@@ -460,8 +460,8 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
 		subscription.cancel()
 		t.Fatal("a subscribe after the relay's wait began was served; want it refused SHUTTING_DOWN")
 	}
-	var refusal *apiError
-	if !errors.As(err, &refusal) || refusal.code != apicode.ShuttingDown {
+	var refusal *apicode.Refused
+	if !errors.As(err, &refusal) || refusal.Code != apicode.ShuttingDown {
 		t.Fatalf("a subscribe after the relay's wait began answered %v; want SHUTTING_DOWN", err)
 	}
 	relay.mu.Lock()

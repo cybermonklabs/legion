@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch writes an ask in one place. `internal/dispatch/asks` opens, rewords, ends and hands on an
+  ask, renews and hands back an approval request, moves its anchor and changes its followers, each
+  only under the lock of the ask's owner. What touches an ask and a document at once is a use case
+  in `internal/dispatch/usecases`. No answer, stored row or event changes.
+time: 2026-12-28T08:30:00Z
+custom:
+  Issue: INFRA-8427

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -15,19 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const maxAskOptions = 8
@@ -82,7 +81,7 @@ func validateAskInputLength(value, field string) error {
 	}
 	if units := text.Units16(value); units > maxAskInputUnits {
 		err := capExceededError(field, units, maxAskInputUnits)
-		err.message += fmt.Sprintf(". Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
+		err.Message += fmt.Sprintf(". Shorten the %s to 1,000 characters or fewer (UTF-16 code units). Put supporting facts in the issue or in a document it links to.", field)
 		return err
 	}
 	return nil
@@ -172,22 +171,6 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 
 type askReadBack func(ctx context.Context, q queryer, id string) error
 
-func (readBack askReadBack) read(ctx context.Context, q queryer, id string) error {
-	if readBack == nil {
-		return nil
-	}
-	return readBack(ctx, q, id)
-}
-
-func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id string) error {
-	if readBack == nil {
-		return ledger.Commit(ctx)
-	}
-	return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		return readBack(ctx, tx, id)
-	})
-}
-
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
@@ -249,169 +232,33 @@ func (s *server) openAsk(
 		askedOf = &canonical
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var ask model.Ask
-	var issueSpec *string
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
-		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	rowID := ask.ID
 	var waitingOnPerson string
-	if readBack == nil {
-		waitingOnPerson, err = askWaitingOnPerson(r.Context(), tx, owner, askedOf)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
 	var advice *writeAdvice
-	if owner.IssueKey != nil && status != nil {
-		advice = s.writeAdvice(
-			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{excluded: []string{rowID}}, *status, "ask.opened", true,
-		)
-	}
-	anchor, artifactName, snapshot, err := s.resolveAnchor(documentCtx, tx, owner, input.Anchor, docs.MarkAsk, rowID, actor)
+	written, err := s.askUses().Open(r.Context(), asking.NewAsk{
+		Owner: asking.Owner{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID},
+		Kind:  kind, Question: input.Question, Options: input.Options, Multiple: multiple, Urgency: urgency,
+		AskedOf: askedOf, Quote: input.Anchor, People: bodyPersonMentions(input.Question, s.deps.Origins),
+		Before: func(ctx context.Context, tx pgx.Tx, askID string, status *string) (err error) {
+			if readBack == nil {
+				if waitingOnPerson, err = askWaitingOnPerson(ctx, tx, owner, askedOf); err != nil {
+					return err
+				}
+			}
+			if owner.IssueKey != nil && status != nil {
+				advice = s.writeAdvice(
+					ctx, tx, routeName(ctx), *owner.IssueKey, actor, adviceAsks{excluded: []string{askID}}, *status, "ask.opened", true,
+				)
+			}
+			return nil
+		},
+	}, actor, readBack.inUse())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-
-	options, err := encodeJSON(input.Options)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	author, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorJSON any
-	if anchor != nil {
-		anchorJSON, err = encodeJSON(anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorArtifact *string
-	if anchor != nil {
-		anchorArtifact = &anchor.ArtifactID
-	}
-	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, facts)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, askNode)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
-	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
-		ThreadID: rowID, Kind: "ask", ItemKind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		ID: rowID, At: ask.CreatedAt, Author: actor, Question: true,
-	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
-	var followed graphstore.Uncaused
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
-		return err
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.IssueKey = owner.IssueKey
-	ask.ArtifactID = owner.ArtifactID
-	ask.Author = actor
-	ask.Question = input.Question
-	ask.Options = input.Options
-	ask.Multiple = multiple
-	ask.Urgency = urgency
-	ask.Anchor = anchor
-	ask.State = "open"
-	ask.Kind = kind
-	ask.AskedOf = askedOf
-	if anchor != nil {
-		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
-	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	appended := []*model.Event{}
-	if snapshot != nil {
-		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-		appended = append(appended, snapshotEvent)
-	}
-	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.WaitingOnPerson = waitingOnPerson
-	appended = append(appended, event)
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.OpenedEventID = &event.ID
-	s.publish(r.Context(), appendedEvents(appended...)...)
+	ask := written.Ask
+	ask.WaitingOnPerson, *people = waitingOnPerson, written.People
+	s.publish(r.Context(), written.Events...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(nil, ask.Question, ask.Options)...)
 	source := suggestionSource{kind: "ask", askID: ask.ID, actor: actor}
 	if owner.IssueKey != nil {
@@ -501,77 +348,20 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		asThePerson = &person
 	}
 
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	defer tx.Rollback(r.Context())
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	unlockedAsk, err := s.loadAsk(r.Context(), tx, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if unlockedAsk.BlockID != nil {
-		if document, err := blockArtifactOf(unlockedAsk); err == nil {
-			s.pauseContentWrite(r.Context(), document)
-		}
-	}
-	if err := s.requireOpenOwner(documentCtx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask, document, scope, err := s.readAskForTransition(documentCtx, tx, unlockedAsk.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if err := document.deletedError(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	if ask.State != "open" {
-		writeError(w, r, apicode.AskNotOpen, "only open asks may be edited")
-		return model.Ask{}, false
-	}
-	if ask.Kind == "approval" {
-		writeError(w, r, apicode.AskKindFixed, "an approval ask's question and options are fixed; revise its document, then, once the human has agreed to every point in it, hand the request back with `dispatch request-approval`")
-		return model.Ask{}, false
-	}
-	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
-		if !holdsPerson {
-			writeError(w, r, apicode.NotAuthor,
-				"only the asking session, or a credential holding the person scope, may edit an ask")
-			return model.Ask{}, false
-		}
-		if asThePerson != nil {
-			actor = *asThePerson
-		}
-	}
-
-	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
+	edit := asking.Edit{Question: input.Question, Options: input.Options, Multiple: input.Multiple, Deletes: input.DeleteCount}
 	if input.Urgency != nil {
-		wording.Urgency = &requestedUrgency
+		edit.Urgency = &requestedUrgency
 	}
-	edited := wording.applyTo(ask)
-	if err := validateAskWording(edited.Question, edited.Options); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	ask, previous, event, err := s.writeAskEdit(documentCtx, tx, ledger, ask, scope, wording, actor, nil, input.DeleteCount)
+	reworded, err := s.askUses().Reword(r.Context(), r.PathValue("id"), edit,
+		asking.Editor{Who: actor, HoldsPerson: holdsPerson, AsPerson: asThePerson}, validateAskWording, readBack.inUse())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
-	if err := readBack.commit(r.Context(), ledger, ask.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	s.publish(r.Context(), *event)
+	ask := reworded.Ask
+	s.publish(r.Context(), reworded.Events...)
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
-		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
+		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), reworded.Previous.Question, reworded.Previous.Options)...)
 	return ask, true
 }
 
@@ -586,161 +376,6 @@ func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 		return model.Actor{}, false
 	}
 	return actSessionFromBody(w, r, person, supplied)
-}
-
-type askWording struct {
-	Question         *string
-	Options          *[]model.AskOption
-	Multiple         *bool
-	Urgency          *string
-	QuestionMarkdown bool
-}
-
-func (wording askWording) applyTo(ask model.Ask) model.Ask {
-	if wording.Question != nil {
-		ask.Question = *wording.Question
-	}
-	if wording.Options != nil {
-		ask.Options = *wording.Options
-	}
-	if wording.Multiple != nil {
-		ask.Multiple = *wording.Multiple
-	}
-	if wording.Urgency != nil {
-		ask.Urgency = *wording.Urgency
-	}
-	return ask
-}
-
-func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit, deleteCount *int64) (model.Ask, model.AskEditPrevious, *model.Event, error) {
-	previous := model.NewAskEditPrevious(ask)
-	ask = wording.applyTo(ask)
-	if ask.BlockID != nil {
-		blockArtifact, err := blockArtifactOf(ask)
-		if err != nil {
-			return model.Ask{}, previous, nil, err
-		}
-		edit := docs.AskBlockEdit{
-			Question: wording.Question, Options: wording.Options, Multiple: wording.Multiple, Urgency: wording.Urgency,
-			QuestionMarkdown: wording.QuestionMarkdown,
-		}
-		stored, err := s.deps.Docs.SetAskBlockText(ctx, blockArtifact, *ask.BlockID, edit, actor, documentPrecondition(nil, deleteCount))
-		if err != nil {
-			return model.Ask{}, previous, nil, err
-		}
-		ask.Question = stored.Question
-		if stored.SeveralOptionLists {
-			ask.Options = previous.Options
-		} else {
-			ask.Options = stored.Options
-		}
-		ask.Multiple = stored.Multiple
-		ask.Urgency = stored.Urgency
-	}
-	options, err := encodeJSON(ask.Options)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	editedAt, err := ledger.Now(ctx)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	if err := queueExec(ledger, `
-		update asks
-		set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1
-	`, ask.ID, ask.Question, options, ask.Multiple, ask.Urgency, editedAt); err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	ask.EditedAt = timestampPtr(&editedAt)
-	held, err := refs.AskBlockHeld(ctx, tx, ask)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	indexed := refs.AskIndexedText(ask, held)
-	askChanges, err := s.queueEditedReferences(ctx, tx, ledger, ask.Author, "ask", ask.ID,
-		indexed.Before(previous.Question), indexed.Question)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	askChanges, err = s.queueAskParts(ctx, ledger, ask, indexed, nil, editedAt, true, askChanges)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	// An edit of an ask's words made for a run (store.WithRun, which withinGoingRun puts on a
-	var askNode graphstore.Uncaused
-	if askWordsChanged(previous, ask) {
-		askNode, err = graphstore.PlanChangedForRun(ctx, editedAt, actor, func() (graphstore.Node, error) {
-			project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
-			if err != nil {
-				return graphstore.Node{}, err
-			}
-			return graphstore.AskNode(ask.ID, project, parties, ask.Author, ask.CreatedAt), nil
-		})
-		if err != nil {
-			return model.Ask{}, previous, nil, err
-		}
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueNodes(b, askNode)
-			return nil
-		}); err != nil {
-			return model.Ask{}, previous, nil, err
-		}
-	}
-	payload := model.NewAskEditEventPayload(ask, previous, actor, askChanges, scope)
-	if rewrite != nil {
-		payload.Rewrite, payload.Quiet = rewrite, true
-	}
-	event, err := s.queueStampedEvent(ledger, ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.edited", actor, payload), "ask", ask.ID)
-	if err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
-		return model.Ask{}, previous, nil, err
-	}
-	return ask, previous, event, nil
-}
-
-func blockArtifactOf(ask model.Ask) (string, error) {
-	if ask.BlockArtifactID == nil {
-		return "", fmt.Errorf("ask %q has block id without block artifact", ask.ID)
-	}
-	return *ask.BlockArtifactID, nil
-}
-
-type askDocument struct {
-	found      bool
-	slug, name *string
-	deletedAt  *time.Time
-	deletedBy  []byte
-}
-
-func (document *askDocument) targets() []any {
-	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
-}
-
-func (document *askDocument) deletedError() error {
-	switch {
-	case document == nil:
-		return nil
-	case !document.found:
-		return errorf(apicode.ArtifactNotFound, "artifact not found")
-	}
-	artifact := model.Artifact{Slug: *document.slug, Name: *document.name}
-	var err error
-	if artifact.DeletedAt, artifact.DeletedBy, err = model.DeletedPostMark(document.deletedAt, document.deletedBy); err != nil {
-		return fmt.Errorf("decode the actor that deleted the artifact: %w", err)
-	}
-	return artifactDeletedError(artifact)
-}
-
-func askWordsChanged(previous model.AskEditPrevious, ask model.Ask) bool {
-	return previous.Question != ask.Question || !slices.EqualFunc(previous.Options, ask.Options, func(was, now model.AskOption) bool {
-		return was.Label == now.Label && was.Description == now.Description
-	})
 }
 
 func timestampPtr(value *time.Time) *string {
@@ -872,8 +507,8 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 					'created_at', lr.created_at
 				) end as last_reply,
 				`+inboxsql.WaitingOnExpression+` as waiting_on,
-				`+inboxsql.AskedOfPersonExpression+` as waiting_on_person
-			from mine a`+inboxsql.AskedOfPersonJoins+`
+				`+askrows.AskedOfPersonExpression+` as waiting_on_person
+			from mine a`+askrows.AskedOfPersonJoins+`
 			`+refs.IssuePriorityJoin+inboxsql.LastReplyJoin+`
 			where `+inboxsql.AskOpenOf("a")+` and (i.key is null or i.closed_at is null)
 		)
@@ -1354,48 +989,6 @@ var (
 	askScopeColumn = refs.AskScopeColumn("a", "sp") + `::text`
 	askScopeJoin   = "\n\t" + refs.AskScopeJoin("a", "sp")
 )
-
-func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
-	var block, approval askDocument
-	var scope *string
-	ask, err := scanAskRow(tx.QueryRow(ctx, askForTransitionSelect+askForTransitionFrom, id),
-		append(askDocumentTargets(&block, &approval), &scope)...)
-	if err != nil {
-		return model.Ask{}, nil, "", err
-	}
-	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
-		return model.Ask{}, nil, "", err
-	}
-	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
-}
-
-var (
-	askForTransitionSelect = `
-		select ` + inboxsql.AskRowColumns + `,
-			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
-			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
-			` + askScopeColumn
-	askForTransitionFrom = `
-		` + inboxsql.AskRowFrom + askScopeJoin + `
-		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
-		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
-		where a.id = $1
-	`
-)
-
-func askDocumentTargets(block, approval *askDocument) []any {
-	return append(block.targets(), approval.targets()...)
-}
-
-func documentOfAsk(ask model.Ask, block, approval *askDocument) *askDocument {
-	switch {
-	case ask.BlockArtifactID != nil:
-		return block
-	case ask.Approval != nil:
-		return approval
-	}
-	return nil
-}
 
 func (s *server) attachOpenedEventIDs(
 	ctx context.Context,
