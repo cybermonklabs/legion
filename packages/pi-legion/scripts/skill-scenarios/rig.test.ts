@@ -288,48 +288,36 @@ describe("a setup that fails after install_model_route", () => {
 });
 
 function rigProfile(
-  root: string,
+  rigRoot: string,
   checkout: string,
-  work: string,
+  rigWork: string,
   env: Record<string, string | undefined>
 ) {
-  const result = childSpawn(
-    { ...RIG_STEP, part: "rig.sh cmd_profile probe" },
+  const result = bash(
     [
-      "bash",
-      "-c",
-      [
-        "set -euo pipefail",
-        ...[
-          "fail",
-          "label_dir",
-          "on_exit",
-          "off_exit",
-          "finalize_exit",
-          "drop_unready_keys",
-          "worker_omp_digest",
-          "prebuilt_tree_key",
-          "prebuilt_tree_unchanged",
-          "current_prebuilt",
-          "cmd_profile",
-        ].map(fn),
-        "checkout_commit() { echo fixture-commit; }",
-        "install_model_route() { :; }",
-        "route_model_line() { :; }",
-        'root=$(cd "$1" && pwd -P) work=$3 maps=$3/maps; cmd_profile probe "$2"',
-      ].join("\n"),
-      "-",
-      root,
-      checkout,
-      work,
-    ],
+      "set -euo pipefail",
+      ...[
+        "fail",
+        "label_dir",
+        "on_exit",
+        "off_exit",
+        "finalize_exit",
+        "drop_unready_keys",
+        "worker_omp_digest",
+        "prebuilt_tree_key",
+        "prebuilt_tree_unchanged",
+        "current_prebuilt",
+        "cmd_profile",
+      ].map(fn),
+      "checkout_commit() { echo fixture-commit; }",
+      "install_model_route() { :; }",
+      "route_model_line() { :; }",
+      'root=$(cd "$1" && pwd -P) work=$3 maps=$3/maps; cmd_profile probe "$2"',
+    ].join("\n"),
+    [rigRoot, checkout, rigWork],
     env
   );
-  return {
-    code: result.exitCode,
-    stderr: result.stderr.toString(),
-    profile: path.join(work, "maps/profiles/probe"),
-  };
+  return { ...result, profile: path.join(rigWork, "maps/profiles/probe") };
 }
 
 describe("prebuilt plugin profiles", () => {
@@ -714,13 +702,18 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone an
       .split("\n")
       .filter(Boolean)
       .map((args): string | undefined => args.split(" --tarball ")[1]);
-    return { code: result.code, stderr: result.stderr, tarballs };
+    return {
+      code: result.code,
+      stderr: result.stderr,
+      tarballs,
+      ready: existsSync(path.join(result.profile, "ready")),
+    };
   };
   const supplied = {
     SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
     SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
   };
-  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined] };
+  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined], ready: true };
   expect(profile(historical, {})).toEqual(packsItsOwn);
   expect(profile(historical, supplied)).toEqual(packsItsOwn);
   expect(profile(current, { SKILL_SCENARIOS_REQUIRE_PREBUILT: "" })).toEqual(packsItsOwn);
@@ -735,6 +728,7 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone an
     code: 0,
     stderr: "",
     tarballs: ["pi-envoy", "pi-legion"].map((name) => path.join(plugins, `${name}.tgz`)),
+    ready: true,
   });
   const refusals: { name: string; env: Record<string, string>; refusal: string }[] = [
     {
@@ -742,7 +736,11 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone an
       env: { SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" },
       refusal: "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory",
     },
-    { name: "missing key", env: {}, refusal: "SKILL_SCENARIOS_PREBUILT_KEY is missing" },
+    {
+      name: "missing key",
+      env: { SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins },
+      refusal: "SKILL_SCENARIOS_PREBUILT_KEY is missing",
+    },
     {
       name: "different tree",
       env: { ...supplied, SKILL_SCENARIOS_PREBUILT_KEY: "tree-two" },
@@ -755,6 +753,7 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone an
       code: 1,
       stderr: expect.stringContaining(refusal),
       tarballs: [],
+      ready: false,
     }))
   );
 });

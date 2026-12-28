@@ -31,6 +31,7 @@ With `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, a missing directory or archive, or a 
 When every prebuilt path the controller process test is given is one of its declared Bazel runfiles, it derives the current checkout's tree key and requires the prebuilt programs; given other paths, it passes a supplied `SKILL_SCENARIOS_PREBUILT_KEY` and `SKILL_SCENARIOS_REQUIRE_PREBUILT` to the rig as they are.
 Given none and no `SKILL_SCENARIOS_REQUIRE_PREBUILT=1`, it builds its programs and packs both plugins from its own checkout before the case deadlines start, and derives the key for them.
 A checkout that changes after that cannot use them.
+Under `TEST_SRCDIR`, T36 and T38 also require all seven prebuilt paths to be set, each to a path that exists, as the Bazel targets set them: `SKILL_SCENARIOS_PREBUILT_TEXTS`, `SKILL_SCENARIOS_PREBUILT_LISTENER`, `SKILL_SCENARIOS_PREBUILT_DISPATCH`, `SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS`, `SKILL_SCENARIOS_PREBUILT_CONNECTIONS`, `SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST` and `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
 
 T36 and T38 share the scored-case input set; T37 has the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
