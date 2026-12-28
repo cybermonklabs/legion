@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -315,5 +316,65 @@ func TestALoadPastItsLimitIsServiceUnavailableAndFailsNoRoom(t *testing.T) {
 	}
 	if reported := linesHolding(logs.String(), "reached its own limit"); !strings.Contains(reported, "docs.(*PgVersioned).loadStored (persistence.go:") {
 		t.Errorf("the loads that passed their limit logged %q, want a line with the place", reported)
+	}
+}
+
+func TestACompactionOutwaitsItsFoldSlot(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	database, _, artifactID := newHeldCompactionDocument(t)
+	versioned := NewPgVersioned(storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	}))
+	release := versioned.HoldFoldsForTest()
+	testcleanup.Add(t, release)
+	compacted := make(chan error, 1)
+	go func() {
+		deleted, err := versioned.Compact(context.Background(), artifactID, 1)
+		if err == nil && deleted == 0 {
+			err = errors.New("the compaction deleted no row")
+		}
+		compacted <- err
+	}()
+	testwait.Quiet(t, "the compaction's end", compacted, 3*bound, "its read sits idle in its transaction for a fold slot")
+	release()
+	if err := testwait.Receive(t, "the compaction to end once it has a fold slot", compacted); err != nil {
+		t.Fatalf("a compaction that waited %s for a fold slot: %v, want it to compact", 3*bound, err)
+	}
+}
+
+type slowlyComputedChecks struct {
+	StoredOrderDB
+	compute func()
+}
+
+func (db slowlyComputedChecks) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := db.StoredOrderDB.BeginTx(ctx, options)
+	return slowlyComputedTx{tx, db.compute}, err
+}
+
+type slowlyComputedTx struct {
+	pgx.Tx
+	compute func()
+}
+
+func (tx slowlyComputedTx) Commit(ctx context.Context) error {
+	tx.compute()
+	return tx.Tx.Commit(ctx)
+}
+
+func TestAStoredOrderCheckOutlastsTheIdleLimit(t *testing.T) {
+	t.Parallel()
+	const bound = 400 * time.Millisecond
+	database, _, artifactID := newHeldCompactionDocument(t)
+	short := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
+	})
+	slow := slowlyComputedChecks{short.Pool, func() {
+		testwait.Span(t, 3*bound, "the span is the computing that the check's transaction sits idle for")
+	}}
+	report, err := CheckStoredOrder(context.Background(), slow, artifactID, time.Time{})
+	if err != nil || !report.Checked() {
+		t.Fatalf("a stored-order check that computed for %s: checked %t, %v, want it to end", 3*bound, report.Checked(), err)
 	}
 }

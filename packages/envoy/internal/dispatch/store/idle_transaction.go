@@ -22,6 +22,10 @@ import (
 // waits for a lock runs a statement, so it is not idle. Postgres counts each gap between two statements by itself.
 const IdleTransactionTimeout = 15 * time.Second
 
+// CommandReadIdle is AllowIdle's limit for an operator's command that computes over one read-only snapshot, or writes it out,
+// between its reads. The snapshot holds no lock that a write waits for.
+const CommandReadIdle = 5 * time.Minute
+
 const idleTransactionSetting = "idle_in_transaction_session_timeout"
 
 // AllowIdle lets tx sit idle until it ends while it waits for work that ends by its own limit. The session outlives the

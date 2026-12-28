@@ -110,6 +110,9 @@ func readDecisionsCensus(ctx context.Context, databaseURL string) (graphcensus.D
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		return graphcensus.DecisionsCensus{}, fmt.Errorf("turn statement_timeout off for the decisions census snapshot: %w", err)
 	}
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return graphcensus.DecisionsCensus{}, err
+	}
 	return docs.ReadDecisionsCensus(ctx, tx)
 }
 

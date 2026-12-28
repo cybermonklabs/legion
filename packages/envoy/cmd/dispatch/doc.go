@@ -459,7 +459,9 @@
 // seconds for the load of a document, for a command run's calls, for the writes under a pull
 // request head's lock, for the merge window's read of a head's CI record and for the close of a
 // deleted document's room, 70 seconds for the document's previous writer, and 5 minutes for a
-// compaction's read, which holds no lock that a write waits for.
+// compaction's read. The commands census --store and stored-order compute over what they read, and
+// issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read hold
+// a lock that a write waits for.
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
 // (130 seconds, a setting), a write under a lease's fence and the two passes over the text of versions
 // (10 seconds each) and the task progress worker (half a second).
