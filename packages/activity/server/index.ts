@@ -90,7 +90,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const handlerOptions = {
     revision: settings.ACTIVITY_REVISION,
     guide,
-    asset: (_request: Request, path: string) => assets(path),
+    asset: (request: Request, path: string) => assets(path, request),
   };
   const server = Bun.serve({
     hostname: "127.0.0.1",

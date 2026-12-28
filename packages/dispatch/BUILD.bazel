@@ -61,12 +61,13 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The stylesheet, font and class strings that the activity prototype uses, so that its pages look
-# like Dispatch's pages.
+# The stylesheet, font, class strings and asset compression that the activity prototype uses, so
+# that its pages look like Dispatch's pages and load as Dispatch's do.
 filegroup(
     name = "web_look",
     srcs = [
         "web/src/fonts/inter/InterVariable-subset.woff2",
+        "web/src/precompressed-assets.ts",
         "web/src/styles.css",
         "web/src/theme/shell-classes.ts",
     ],
