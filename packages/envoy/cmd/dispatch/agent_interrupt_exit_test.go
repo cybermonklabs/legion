@@ -89,7 +89,7 @@ func TestShutdownPassesAHeldAgentInterruptAtTheExitDeadlineThenClosesThePool(t *
 			passed <- time.Now()
 			_, err := database.Pool.Exec(context.Background(), "select 1")
 			openAfterPass <- err
-		}, func() {}, background.CloseDetached, background.Running, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		}, func() {}, background.CloseAfterDrain, background.Running, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 
 	testwait.Quiet(t, "the background wait's pass of the held interrupt", passed, time.Until(exitDeadline)-250*time.Millisecond,

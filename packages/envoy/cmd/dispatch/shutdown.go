@@ -79,7 +79,7 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, closeDetached func(), running func() map[string]int,
+	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, closeAfterDrain func(), running func() map[string]int,
 	deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error
 	select {
@@ -92,7 +92,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	armExit(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, closeDetached, running, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, closeAfterDrain, running, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err
@@ -101,7 +101,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, closeDetached func(), running func() map[string]int,
+func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, closeAfterDrain func(), running func() map[string]int,
 	deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
 	drained := make(chan struct{})
 	go func() {
@@ -120,7 +120,7 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	joined, joins := startJoins(drained, waitBackground, waitIntakes, closeDetached)
+	joined, joins := startJoins(drained, waitBackground, waitIntakes, closeAfterDrain)
 	if waitUntilIdle(joined, joins, running, pool, probes) {
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		deregister()
@@ -151,18 +151,18 @@ type shutdownJoin struct {
 	returned <-chan struct{}
 }
 
-func startJoins(drained <-chan struct{}, waitBackground, waitIntakes, closeDetached func()) (<-chan struct{}, []shutdownJoin) {
-	background, intakes, detached := make(chan struct{}), make(chan struct{}), make(chan struct{})
+func startJoins(drained <-chan struct{}, waitBackground, waitIntakes, closeAfterDrain func()) (<-chan struct{}, []shutdownJoin) {
+	background, intakes, afterDrain := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
 		waitBackground()
 		close(background)
 		waitIntakes()
 		close(intakes)
 		<-drained
-		closeDetached()
-		close(detached)
+		closeAfterDrain()
+		close(afterDrain)
 	}()
-	return detached, []shutdownJoin{{"background", background}, {"intakes", intakes}, {"http_drain", drained}, {"detached", detached}}
+	return afterDrain, []shutdownJoin{{"background", background}, {"intakes", intakes}, {"http_drain", drained}, {"after_drain", afterDrain}}
 }
 
 func waitUntilIdle(joined <-chan struct{}, joins []shutdownJoin, running func() map[string]int, pool *store.Pool, bounds silenceBounds) bool {

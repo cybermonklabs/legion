@@ -150,8 +150,8 @@ func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDat
 		Detached   int      `json:"detached"`
 	}
 	if strings.Count(line, stillJoiningWarning) != 1 || json.Unmarshal([]byte(line), &warning) != nil || warning.Level != "WARN" ||
-		!slices.Equal(warning.WaitingFor, []string{"background", "intakes", "detached"}) || warning.Detached != 1 {
-		t.Fatalf("shutdown logged %q, want one WARN waiting for the background, intakes and detached joins with one detached work:\n%s", line, logged.String())
+		!slices.Equal(warning.WaitingFor, []string{"background", "intakes", "after_drain"}) || warning.Detached != 1 {
+		t.Fatalf("shutdown logged %q, want one WARN waiting for the background, intakes and after-drain joins with one detached work:\n%s", line, logged.String())
 	}
 	t.Logf("shutdown logged: %s", line)
 }

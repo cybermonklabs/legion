@@ -101,6 +101,7 @@ func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		served.waitBackground()
+		served.closeAfterDrain()
 		ran := false
 		if served.goReadWorker(func() { ran = true }) {
 			t.Fatal("background wait left production read admission open")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestBackgroundWaitCancelsAHeldSnippetFetchAtTheExitDeadline(t *testing.T) {
+func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
@@ -36,22 +37,39 @@ func TestBackgroundWaitCancelsAHeldSnippetFetchAtTheExitDeadline(t *testing.T) {
 		testwait.Receive(t, "the shared snippet fetch to start", started)
 		deadline := time.Now().Add(store.GitHubSnippetReadTimeout / 3)
 		served.natsExit.arm(deadline)
+		served.waitBackground()
 		waited := make(chan time.Time, 1)
 		go func() {
-			served.waitBackground()
+			served.closeAfterDrain()
 			waited <- time.Now()
 		}()
 		synctest.Wait()
 		select {
 		case at := <-waited:
-			t.Fatalf("waitBackground returned at %s, before the exit deadline %s, while the shared snippet fetch was held", at, deadline)
+			t.Fatalf("closeAfterDrain returned at %s, before the exit deadline %s, while the shared snippet fetch was held", at, deadline)
 		default:
 		}
-		if at := testwait.Receive(t, "waitBackground to return once the exit deadline ended the held snippet fetch", waited); !at.Equal(deadline) {
-			t.Fatalf("waitBackground returned at %s, want at the exit deadline %s, before the fetch's own %s bound", at, deadline, store.GitHubSnippetReadTimeout)
+		if at := testwait.Receive(t, "closeAfterDrain to return once the exit deadline ended the held snippet fetch", waited); !at.Equal(deadline) {
+			t.Fatalf("closeAfterDrain returned at %s, want at the exit deadline %s, before the fetch's own %s bound", at, deadline, store.GitHubSnippetReadTimeout)
 		}
 		if err := testwait.Receive(t, "the held snippet fetch's end", ended); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the held snippet fetch ended with %v, want %v", err, context.Canceled)
+		}
+	})
+}
+
+func TestBackgroundWaitLeavesReadWorkersARequestStartsWhileHTTPDrainsServed(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{})
+		served.waitBackground()
+		answered := served.startBoundedCheck(httptest.NewRequest(http.MethodGet, "/ws/live", nil), func(*http.Request) error { return nil })
+		if err := testwait.Receive(t, "the answer of a credential check a request started while HTTP drains", answered); err != nil {
+			t.Fatalf("a credential check a request started after the background wait answered %v, want it served", err)
+		}
+		served.closeAfterDrain()
+		if served.goReadWorker(func() {}) {
+			t.Fatal("closeAfterDrain left read admission open")
 		}
 	})
 }
@@ -78,7 +96,7 @@ func TestBackgroundRunningCountsEachKindOfDetachedAndReadWorkStillRunning(t *tes
 func TestAKeyedWriteOnceDetachedWorkClosedIsRefusedAsShuttingDownAndClaimsNoKey(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
-	rig.server.background().CloseDetached()
+	rig.server.background().CloseAfterDrain()
 	response := rig.send(t, "a", nil, "alice", "after-close")
 	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SHUTTING_DOWN" {
 		t.Fatalf("a keyed write once detached work closed: status=%d code=%s, want 503 SHUTTING_DOWN", response.Code, code)
@@ -98,7 +116,7 @@ func TestADeliverySweepOnceDetachedWorkClosedSendsNothingAndLeavesTheSideQuestio
 	createTestIssue(t, handler, "SHUT", "An owed side question")
 	document := createProjectDocument(t, handler, "SHUT", "Glossary", "# Glossary\n\nA word.\n").ID
 	id := sweepRig{t: t, database: database}.strandSideQuestions(document, 1, "30 seconds")[0]
-	served.background().CloseDetached()
+	served.background().CloseAfterDrain()
 	if err := served.settleOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("the sweep pass once detached work closed returned %v, want nil", err)
 	}
@@ -118,7 +136,7 @@ func TestARewriteSideQuestionOnceDetachedWorkClosedAnswersNoSideAnswer(t *testin
 	t.Parallel()
 	served := register(http.NewServeMux(), t.Context(), Deps{})
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
-	served.background().CloseDetached()
+	served.background().CloseAfterDrain()
 	answers := served.askRewriteSideQuestion(t.Context(), t.Context(), askRewriteRun{}, reviewer.Subject{}, time.Time{})
 	if side := testwait.Receive(t, "the refused side question's answer", answers); side.answer.Text != "" || side.message != "" {
 		t.Fatalf("the refused side question answered %+v, want no side answer", side)

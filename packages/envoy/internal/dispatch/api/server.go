@@ -1132,12 +1132,13 @@ type RouteMux interface {
 // Wait blocks until every agent listener, every keyed write's handler, every delivery a handler
 // detached from its request (a broadcast's recipients) and the comment lists' warm-up
 // (WarmCommentLists) have settled, and until the hub, every live socket (and every subscription
-// it ran), the relay, the test hooks' listener, every shared GitHub snippet fetch and every read
-// worker have ended. Call it only after lifetime has been cancelled, every agent listener has
-// been closed, and before the database pool closes.
+// it ran), the relay and the test hooks' listener have ended. Its CloseAfterDrain then waits for
+// the detached work, every shared GitHub snippet fetch and every read worker, which requests start
+// until HTTP has drained. Call Wait only after lifetime has been cancelled and every agent listener
+// has been closed, and both before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions, agent interrupts and queued publishes before
-// the server drains HTTP, and cancels the shared GitHub snippet fetches Wait still joins at that
-// deadline. Wait still joins the database work that prepares and settles delivery.
+// the server drains HTTP, and cancels the shared GitHub snippet fetches CloseAfterDrain still
+// joins at that deadline. Wait still joins the database work that prepares and settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1151,7 +1152,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
-		CloseDetached:             s.detached.Close,
+		CloseAfterDrain:           s.closeAfterDrain,
 		Running:                   s.running,
 		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
@@ -1176,17 +1177,17 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// CloseDetached refuses detached work from then on and waits for the detached work still
-	// running. Shutdown calls it once HTTP has drained, so no request is left to start detached
-	// work, and before the database pool closes.
-	CloseDetached func()
-	// Running counts the work still running of each kind that Wait and CloseDetached join, leaving
+	// CloseAfterDrain refuses detached work, GitHub snippet fetches and read workers from then on and
+	// waits for those still running. Shutdown calls it once HTTP has drained, so no request is left
+	// to start any of them, and before the database pool closes.
+	CloseAfterDrain func()
+	// Running counts the work still running of each kind that Wait and CloseAfterDrain join, leaving
 	// out a kind with none, so shutdown can name what it stopped waiting for.
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish, and for the
-	// GitHub snippet fetches Wait joins. Call it once, before draining HTTP.
+	// GitHub snippet fetches CloseAfterDrain joins. Call it once, before draining HTTP.
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
@@ -1254,8 +1255,6 @@ type Background struct {
 // also have the NATS exit deadline, if supplied; no such deadline changes the database work this
 // wait holds the pool open for.
 func (s *server) waitBackground() {
-	stopFetches := context.AfterFunc(s.natsExit.ctx, s.githubSnippets.cancelFetches)
-	defer stopFetches()
 	s.agentListeners.Close()
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1275,6 +1274,12 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
+}
+
+func (s *server) closeAfterDrain() {
+	stopFetches := context.AfterFunc(s.natsExit.ctx, s.githubSnippets.cancelFetches)
+	defer stopFetches()
+	s.detached.Close()
 	s.githubSnippets.running.Close()
 	s.readWork.Close()
 }
