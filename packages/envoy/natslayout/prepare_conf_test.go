@@ -107,6 +107,15 @@ var prepareConfSeeds = []string{
 	"a: [\n  1\n]\n",
 }
 
+func reviewedConfTexts(tb testing.TB) []string {
+	tb.Helper()
+	texts := append([]string(nil), prepareConfSeeds...)
+	for _, name := range coreGoldens {
+		texts = append(texts, readGolden(tb, name))
+	}
+	return texts
+}
+
 func TestPrepareConfMatchesNATSServerReviewedSeeds(t *testing.T) {
 	marked := t.TempDir()
 	for _, name := range markerIncludes {
@@ -120,11 +129,7 @@ func TestPrepareConfMatchesNATSServerReviewedSeeds(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(allowed, hubAuthConfIn), []byte(seedAuthConf), 0o600))
 	empty := t.TempDir()
-	seeds := append([]string(nil), prepareConfSeeds...)
-	for _, name := range coreGoldens {
-		seeds = append(seeds, readGolden(t, name))
-	}
-	for _, text := range seeds {
+	for _, text := range reviewedConfTexts(t) {
 		checkReviewedAgainstNATSServer(t, text, "", natslayout.ConfAllowance{}, marked, empty)
 		checkReviewedAgainstNATSServer(t, text, seedAuthConf, hubShapedAllowance(seedAuthConf), allowed, empty)
 	}
