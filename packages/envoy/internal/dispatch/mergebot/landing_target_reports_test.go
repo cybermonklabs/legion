@@ -57,7 +57,12 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			if merges := github.merges(); len(merges) != row.wantMerges {
 				t.Fatalf("merges = %v, want %d", merges, row.wantMerges)
 			}
-			if row.wantMerges == 0 && len(github.posts()) != 0 {
+			if row.wantOwnFail {
+				want := []string{"post #1 head-1 failure", "post #2 head-2 failure", "post #3 head-3 failure"}
+				if got := github.posts(); !slices.Equal(got, want) {
+					t.Fatalf("rejected group's checks = %v, want %v", got, want)
+				}
+			} else if row.wantMerges == 0 && len(github.posts()) != 0 {
 				t.Fatalf("posted before every member had group proof: %v", github.posts())
 			}
 			var excluded bool
