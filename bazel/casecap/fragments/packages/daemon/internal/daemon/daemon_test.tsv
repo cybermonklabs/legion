@@ -860,7 +860,6 @@
 ["TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished"]	120
 ["TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout"]	120
 ["TestCheckStartNamesTheAccountOfTheDaemonsServiceToken"]	120
-["TestCheckStatesAttemptRetriesOnlyItsOwnBound"]	120
 ["TestCheckoutsAreBoundedByTheirConcurrency"]	120
 ["TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories"]	120
 ["TestClaimsListPodUpdateLine"]	120
@@ -1232,13 +1231,6 @@
 ["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]	120
 ["TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive"]	120
 ["TestTheCatchUpReadsNoRootThatLeftTheWorkflow"]	120
-["TestTheCheckStatesCatchUpAtTheLargestProjectsScale"]	120
-["TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository"]	120
-["TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward"]	120
-["TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot"]	120
-["TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied"]	120
-["TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing"]	120
-["TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost"]	120
 ["TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll"]	120
 ["TestTheClaimIndexBuildIsTriedAgainUntilItIsValid"]	120
 ["TestTheClaimIndexBuildsWhileTheDaemonServes"]	120

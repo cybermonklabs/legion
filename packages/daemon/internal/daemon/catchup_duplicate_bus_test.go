@@ -157,18 +157,11 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 			t.Errorf("boot stage %s ran %d times, want once", stage, occurrences)
 		}
 	}
-	for _, read := range []struct {
-		path string
-		want int
-		why  string
-	}{
-		{"/api/v2/issues/" + a, 1, "one, the roots' catch-up's"},
-		{"/api/v1/issues/" + a + "/events", 2, "two, the roots' catch-up's and the catch-up of check states'"},
-	} {
-		reads := probeReads[read.path]
-		t.Logf("dependency-probe-phase Dispatch reads of %s = %d (snapshot at overrides.supervising, before runBooted/readLinksAtBoot)", read.path, reads)
-		if reads != read.want {
-			t.Errorf("Dispatch reads of %s = %d, want %s across the entire dependency-probe phase", read.path, reads, read.why)
+	for _, path := range []string{"/api/v2/issues/" + a, "/api/v1/issues/" + a + "/events"} {
+		reads := probeReads[path]
+		t.Logf("dependency-probe-phase Dispatch reads of %s = %d (snapshot at overrides.supervising, before runBooted/readLinksAtBoot)", path, reads)
+		if reads != 1 {
+			t.Errorf("Dispatch reads of %s = %d, want one, the roots' catch-up's, across the entire dependency-probe phase", path, reads)
 		}
 	}
 	completions := r.catchUpCompletions(a)

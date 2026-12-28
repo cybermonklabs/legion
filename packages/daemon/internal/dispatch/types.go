@@ -37,7 +37,6 @@ type Client interface {
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
 	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
-	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error)
 	ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	Approval(ctx context.Context, artifactID string) (Approval, error)

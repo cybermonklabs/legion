@@ -164,16 +164,8 @@ func (w *workflowRuntime) catchUpAwaiting(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) catchUpAttempt(parent context.Context) func(context.Context) error {
-	return catchUpAttemptOf(parent, w.catchUpAwaiting)
-}
-
-func (w *workflowRuntime) checkStatesAttempt(parent context.Context) func(context.Context) error {
-	return catchUpAttemptOf(parent, w.catchUpCheckStates)
-}
-
-func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) error) func(context.Context) error {
 	return func(attempt context.Context) error {
-		err := catchUp(attempt)
+		err := w.catchUpAwaiting(attempt)
 		if err != nil && parent.Err() == nil &&
 			errors.Is(attempt.Err(), context.DeadlineExceeded) &&
 			errors.Is(err, context.DeadlineExceeded) && !dispatch.TransportRefusal(err) {
@@ -184,14 +176,15 @@ func catchUpAttemptOf(parent context.Context, catchUp func(context.Context) erro
 }
 
 func (w *workflowRuntime) catchUpWithRetries(ctx context.Context, root catchUpRoot) error {
-	skipped, err := w.readWithRetries(ctx, root.issue.Key, "a root", func(attempt context.Context) error { return w.catchUpRoot(attempt, root) })
+	skipped, err := w.readWithRetries(ctx, root)
 	if !skipped {
 		return err
 	}
 	return w.finishCatchUp(ctx, root, 0)
 }
 
-func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string, read func(context.Context) error) (bool, error) {
+func (w *workflowRuntime) readWithRetries(ctx context.Context, root catchUpRoot) (bool, error) {
+	key := root.issue.Key
 	bound := w.catchUpRootTimeout
 	if bound == 0 {
 		bound = bootTimeoutOf(ctx)
@@ -202,7 +195,7 @@ func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string,
 	}
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, bound)
-		err := read(attemptCtx)
+		err := w.catchUpRoot(attemptCtx, root)
 		cancel()
 		refusal, answered := dispatchAnswered(err)
 		switch {
@@ -216,7 +209,7 @@ func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string,
 		case dispatch.TransportRefusal(err):
 			return false, err
 		case answered && httpoutage.Is(refusal.Status) && attempt < catchUpAttempts:
-			w.log.Warn("boot catch-up reads "+what+" again after Dispatch refused it", "issue", key, "attempt", attempt, "error", err)
+			w.log.Warn("boot catch-up reads a root again after Dispatch refused it", "issue", key, "attempt", attempt, "error", err)
 			select {
 			case <-ctx.Done():
 				return false, ctx.Err()
@@ -224,7 +217,7 @@ func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string,
 			}
 			continue
 		case answered:
-			w.log.Error("boot catch-up skipped "+what+" Dispatch keeps refusing; its live events still reach it", "issue", key,
+			w.log.Error("boot catch-up skipped a root Dispatch keeps refusing; its live events still reach it", "issue", key,
 				"status", refusal.Status, "attempts", attempt, "error", err)
 			return true, nil
 		case dispatch.Unreachable(err):
@@ -232,7 +225,7 @@ func (w *workflowRuntime) readWithRetries(ctx context.Context, key, what string,
 		case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 			return false, &dispatch.TransientError{Err: fmt.Errorf("catch up %s: %w", key, err)}
 		}
-		w.log.Warn("boot catch-up skipped "+what+" it could not read; its live events still reach it", "issue", key, "error", err)
+		w.log.Warn("boot catch-up skipped a root it could not read; its live events still reach it", "issue", key, "error", err)
 		return true, nil
 	}
 }

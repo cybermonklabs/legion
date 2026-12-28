@@ -360,9 +360,6 @@ func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder
 func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
-	return dispatch.EventPage{Last: after}, nil
-}
 func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
 	return nil
 }

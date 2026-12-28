@@ -4063,7 +4063,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_84","go",["TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_73","go",["TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCheckStartNamesTheAccountOfTheDaemonsServiceToken"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_25","go",["TestCheckStartNamesTheAccountOfTheDaemonsServiceToken"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestCheckStatesAttemptRetriesOnlyItsOwnBound"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_81","go",["TestCheckStatesAttemptRetriesOnlyItsOwnBound"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestCheckoutsAreBoundedByTheirConcurrency"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_81","go",["TestCheckoutsAreBoundedByTheirConcurrency"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_50","go",["TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestClaimsListPodUpdateLine"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_109","go",["TestClaimsListPodUpdateLine"]]
@@ -4435,13 +4434,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_94","go",["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_6","go",["TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheCatchUpReadsNoRootThatLeftTheWorkflow"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestTheCatchUpReadsNoRootThatLeftTheWorkflow"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpAtTheLargestProjectsScale"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_90","go",["TestTheCheckStatesCatchUpAtTheLargestProjectsScale"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_93","go",["TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_98","go",["TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_92","go",["TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_94","go",["TestTheCheckStatesCatchUpReadsOnFromTheLastEventAnAttemptApplied"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_97","go",["TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing"]]
-//packages/daemon/internal/daemon:daemon_test	go	["TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_95","go",["TestTheCheckStatesCatchUpWritesThePageCursorAnAttemptLost"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_75","go",["TestTheClaimHelperReadsOneTokenAndTheInventoryStillReadsAll"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheClaimIndexBuildIsTriedAgainUntilItIsValid"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_12","go",["TestTheClaimIndexBuildIsTriedAgainUntilItIsValid"]]
 //packages/daemon/internal/daemon:daemon_test	go	["TestTheClaimIndexBuildsWhileTheDaemonServes"]	120	["//packages/daemon/internal/daemon:daemon_test_shard_10","go",["TestTheClaimIndexBuildsWhileTheDaemonServes"]]
@@ -7304,7 +7296,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestTheBootQueuesTheAttestationsOfOpenRuns"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheBootResetAnswersEachStepWhoseAnswerItMoves"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestTheCheckStatesCursorIsRaisedAndNeverLowered"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep"]	300	-

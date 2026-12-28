@@ -1228,3 +1228,16 @@ func passInput(t *testing.T, ctx context.Context, pool *store.Pool, records *rec
 		t.Fatalf("task a stands %q after its approval, want its last step passed", got)
 	}
 }
+
+func textRows(t *testing.T, pool *store.Pool, query string, args ...any) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("run %q: %v", query, err)
+	}
+	texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read %q: %v", query, err)
+	}
+	return texts
+}

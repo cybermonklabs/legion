@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The daemon no longer reads and applies the `check.state_changed` events of its issues' Dispatch
+  logs before it is Ready, so a long log of check states cannot keep it down. The boot probe
+  `catch up the check states the daemon missed` is gone, and so is the cursor it read from: the
+  daemon no longer reads or writes `issues.check_states_seq` and `issues.check_states_serial`.
+  The live consumer applies check states as before, and tells the implementer about a failed CI job
+  before the suite settles. It is a durable consumer, so a state published while the daemon is down
+  applies after the restart, for as long as the notification stream keeps it (72 hours). An
+  implementer who missed that early message still reads the failure in the message sent when CI
+  settles. The tables and columns stay, so a rollback needs no step, but a release that has the
+  probe reads each issue's log from the last cursor written, before it is Ready.
+time: 2026-12-28T03:26:00Z
+custom:
+  Issue: INFRA-3570

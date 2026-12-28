@@ -466,10 +466,6 @@ func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64)
 	return events, nil
 }
 
-func (r *statusRecorder) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
-	return dispatch.EventPage{Last: after}, nil
-}
-
 type statusEvent struct {
 	seq      int64
 	kind, id string
