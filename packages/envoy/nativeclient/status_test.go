@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -587,6 +588,32 @@ func TestStatusNoLineHoldsAMessagesText(t *testing.T) {
 		}
 		if strings.Contains(statusLogged(r), statusSecret) {
 			t.Errorf("a line holds the text of a message:\n%s", statusLogged(r))
+		}
+	})
+}
+
+func TestStatusNamesAPauseThatOutlastsTheRights(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbCatchup && n == 1 {
+				return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(10 * time.Second)
+		before := r.Status()[0]
+		r.SetRights(rights("other"))
+		after(time.Minute)
+		s := r.Status()[0]
+		if s.Reason != nativeclient.ReasonPause || !s.Since.Equal(before.Since) || !s.NextTry.Equal(before.NextTry) {
+			t.Errorf("after the change the status is %+v, want the pause of before: %+v", s, before)
+		}
+		after(time.Minute)
+		if heard := r.host.heard(reviewer); !slices.Contains(heard, nativeclient.WordStill) || len(r.logs.lines("WARN")) != 1 {
+			t.Errorf("after two minutes the host heard %q and the log has %q, want one word and one warning", heard, r.logs.lines("WARN"))
 		}
 	})
 }

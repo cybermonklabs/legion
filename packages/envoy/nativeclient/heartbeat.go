@@ -318,5 +318,8 @@ func (l *link) farewell(ctx context.Context) (heard bool) {
 		return false
 	}
 	answer, again := beaten(ctx, pending, id)
+	if r := answer.Refusal; r != nil && !again {
+		l.s.log.Warn("the read service refuses the session's goodbye, so the session can look alive for 300 seconds", "reason", r.Code)
+	}
 	return !again && (answer.Refusal != nil || answer.Presence == native.HeartbeatPresenceEnded)
 }

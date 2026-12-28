@@ -420,11 +420,12 @@ func TestCase_C8(t *testing.T) {
 	t.Run("the connection breaks", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			r, broken, answers := setup(t)
-			lost := time.Now()
-			r.svc.lose(nil)
+			before := len(r.svc.sent(native.RoleCallVerbRefuse, reviewer))
+			pushReconnect(r)
+			up := time.Now()
 			after(time.Second)
 			refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
-			if len(refusals) != 2 || refusals[1].At.Sub(lost) > 100*time.Millisecond {
+			if len(refusals) != before+1 || refusals[before].At.Sub(up) > 100*time.Millisecond {
 				t.Errorf("the refusals were %+v, want one more at once on the new connection", refusals)
 			}
 			answers()
@@ -576,5 +577,57 @@ func TestCase_C10(t *testing.T) {
 		h.wants(t, "three")
 		after(time.Second)
 		readingUnread(t, r, reviewer, 0)
+	})
+}
+
+func TestAnAnswerToAnEarlierCallChangesNothing(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(time.Second)
+		first := r.host.of(reviewer)[0]
+		first.answer(nativeclient.NotNow)
+		after(6 * time.Second)
+		if n := len(r.host.of(reviewer)); n != 2 {
+			t.Fatalf("the host got the message %d times, want it again after the pause", n)
+		}
+		first.answer(nativeclient.Handled)
+		after(time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbReceipt, reviewer)); n != 0 {
+			t.Errorf("%d receipts went out on a second answer to the first call, while the second call is open", n)
+		}
+	})
+}
+
+func TestCase_G4(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		refuses := true
+		r.host.answers = func(*given) *nativeclient.Answer {
+			answer := nativeclient.Handled
+			if refuses {
+				answer = nativeclient.Never("no room")
+			}
+			return &answer
+		}
+		r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
+		r.start(t)
+		after(7 * time.Second)
+		given := r.host.of(reviewer)
+		if len(given) != 2 || given[1].Item.PutOffs != 1 {
+			t.Fatalf("the gap was given as %+v, want it a second time with one put off", given)
+		}
+		if lines := r.logs.lines("ERROR"); len(lines) != 1 {
+			t.Errorf("the errors are %q, want one for the gap", lines)
+		}
+		refuses = false
+		after(time.Minute)
+		if n := len(r.host.of(reviewer)); n != 3 {
+			t.Errorf("the gap was given %d times, want 3 and none after it was saved", n)
+		}
 	})
 }

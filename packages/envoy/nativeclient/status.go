@@ -27,24 +27,23 @@ const (
 )
 
 // RoleStatus is what a session knows of one role at a moment.
+//
+// Epoch and HeldSince are of the present hold. Reason says why the role gets no mail, and Since when that came
+// to hold. LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
+// "unreadable", and LastAt when. NextTry is when the next call goes, the zero time for none. WithHost is how
+// many items the host has, Unconfirmed how many answers of the host the service has not confirmed, and
+// NewerFormat how many messages wait for a newer release.
 type RoleStatus struct {
-	Role Role
-	// Held, Epoch and HeldSince are of the present hold.
-	Held      bool
-	Epoch     uint64
-	HeldSince time.Time
-	Reason    Reason
-	// Since is when Reason came to hold.
-	Since time.Time
-	// LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
-	// "unreadable", and LastAt when.
-	LastCall   string
-	LastAnswer string
-	LastAt     time.Time
-	// NextTry is when the next call goes, the zero time for none.
-	NextTry time.Time
-	// WithHost is how many items the host has, Unconfirmed how many answers of the host the service has
-	// not confirmed, and NewerFormat how many messages wait for a newer release.
+	Role        Role
+	Held        bool
+	Epoch       uint64
+	HeldSince   time.Time
+	Reason      Reason
+	Since       time.Time
+	LastCall    string
+	LastAnswer  string
+	LastAt      time.Time
+	NextTry     time.Time
 	WithHost    int
 	Unconfirmed int
 	NewerFormat int
@@ -53,6 +52,7 @@ type RoleStatus struct {
 // stillness is what was said of a role that does not move.
 type stillness struct {
 	service bool // the host was told that nothing is answered
+	at      time.Time
 	host    bool // the log says that the host does not answer
 	next    time.Time
 }
@@ -70,8 +70,10 @@ func (h *holder) unanswered(now time.Time) (oldest *call) {
 	}
 	look(h.asking)
 	look(h.reading)
-	for _, c := range h.ends {
-		look(c)
+	if h.held {
+		for _, c := range h.ends {
+			look(c)
+		}
 	}
 	return oldest
 }
@@ -105,14 +107,21 @@ func (h *holder) watch(now time.Time) {
 	switch {
 	case c != nil:
 		since, waitsFor = c.since, "an answer to "+c.verb
+		if !h.offline.IsZero() && h.offline.Before(since) && !h.movedAt.After(h.offline) {
+			since = h.offline
+		}
 		if paused {
 			waitsFor = "a pause that the service named for " + c.verb
 		}
 	case !h.online && h.wanted && !h.forbidden:
 		since = h.offline
 	}
-	if still := over(since); still != h.still.service && !noRights {
-		h.still.service = still
+	still := over(since)
+	if h.still.service && (c != nil || !h.online) && !h.movedAt.After(h.still.at) {
+		still = true
+	}
+	if still != h.still.service && !noRights {
+		h.still.service, h.still.at = still, now
 		switch {
 		case !still:
 			h.log().Info("the role is answered again")

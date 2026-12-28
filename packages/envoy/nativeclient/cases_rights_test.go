@@ -616,3 +616,28 @@ func TestCase_A9(t *testing.T) {
 		})
 	}
 }
+
+func TestAClaimBeyondTheRightsIsAnsweredWithoutACall(t *testing.T) {
+	t.Parallel()
+	for _, byForce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by force %t", byForce), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.config.Rights = rights("narrow")
+				r.start(t)
+				after(time.Second)
+				tenureHeard(t, r, planner, nativeclient.WordNotAllowed)
+				calls := len(r.svc.sent(native.RoleCallVerbClaim, planner)) + len(r.svc.sent(native.RoleCallVerbRead, planner))
+				tenureClaim(t, r, planner, byForce)
+				after(time.Second)
+				tenureHeard(t, r, planner, nativeclient.WordNotAllowed, nativeclient.WordNotAllowed)
+				if n := len(r.svc.sent(native.RoleCallVerbClaim, planner)) + len(r.svc.sent(native.RoleCallVerbRead, planner)); n != calls {
+					t.Errorf("%d calls went out for a role that the rights do not reach", n-calls)
+				}
+				r.SetRights(rights("full"))
+				after(time.Minute)
+				tenureKeeps(t, r, planner, r.svc.leaseOf(planner).epoch)
+			})
+		})
+	}
+}

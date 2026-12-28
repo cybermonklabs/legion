@@ -53,6 +53,7 @@ type holder struct {
 	checkOwn bool      // a claim under wider rights may have won
 	checkNow bool      // a heartbeat's read is due
 	saidAt   time.Time // the last answer on who holds the role
+	movedAt  time.Time // the last answer that decided something
 
 	claimDue  bool
 	claimAt   time.Time
@@ -72,10 +73,13 @@ type holder struct {
 	asking  *call // the one call that asks or changes who holds the role
 	reading *call
 	ends    map[string]*call // receipts and refusals, by copy
-	pauses  map[string]time.Time
+	pauses  map[string]pause
 
 	readWanted bool
 	fromStart  bool
+	more       bool // the last page says that another one follows
+	pushedOn   bool // a push came before the read was through all its pages
+	pushedNow  bool // and none of them was asked for since
 	anewAsked  bool
 	next       uint64
 	startedAt  time.Time
@@ -97,10 +101,14 @@ type lastCall struct {
 
 func newHolder(s *Session, role Role) *holder {
 	h := &holder{
-		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]time.Time{},
+		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]pause{},
 		doneSince: map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
-	h.row = newRow(s.cfg.Host, s.clock, h.wake)
+	h.row = newRow(s.cfg.Host, s.clock, h.wake, func(gap time.Time) {
+		h.post(func() {
+			h.log().Error("the host refuses a gap, which comes again and holds back the mail behind it until the host has saved it", "gap", gap)
+		})
+	})
 	h.offline = h.now()
 	h.status = RoleStatus{Role: role, Reason: ReasonNotHeld, Since: h.offline}
 	return h
@@ -175,17 +183,19 @@ func (h *holder) step() (next time.Time) {
 	}
 	if h.online {
 		if h.asking == nil {
-			h.asking = h.nextAsk(now)
+			if c := h.nextAsk(now); c != nil {
+				h.asking = h.begin(c, now)
+			}
 		}
 		if h.reading == nil && h.mayRead() {
-			h.reading = h.newRead(now)
+			h.reading = h.begin(h.newRead(now), now)
 		}
 		for _, c := range h.calls() {
 			h.send(c, now)
 		}
 	}
 	h.watch(now)
-	if h.ending && h.row.opened() == 0 && len(h.ends) == 0 && h.releasing == 0 {
+	if h.ending && !h.row.busy() && (len(h.ends) == 0 || !h.held) && h.releasing == 0 {
 		h.s.roleEnded(h)
 	}
 
@@ -232,8 +242,11 @@ func (h *holder) nextAsk(now time.Time) *call {
 	case h.askLoss && !h.force:
 		h.askLoss = false
 		return h.newAsk(afterLoss)
+	case h.releasing != 0 && h.leaseless:
+		h.letGo()
+		return h.nextAsk(now)
 	case h.releasing != 0:
-		if now.Before(h.releaseBy) && !h.leaseless && (h.row.opened() > 0 || len(h.ends) > 0) {
+		if now.Before(h.releaseBy) && (h.row.busy() || len(h.ends) > 0) {
 			return nil
 		}
 		h.dropEnds()
@@ -255,7 +268,6 @@ func (h *holder) nextAsk(now time.Time) *call {
 		h.claimDue = false
 		return h.newClaim(h.claimWhy)
 	case h.checkNow:
-		h.checkNow = false
 		return h.newAsk(atHeartbeat)
 	}
 	return nil
@@ -277,8 +289,7 @@ func (h *holder) react(v verdict) {
 	switch v.do {
 	case hold:
 		if v.epoch <= h.dead {
-			// The claim was answered before the role was lost, and the answer came after.
-			h.claimInTurn(now)
+			h.heldTooLate(now)
 			return
 		}
 		h.hold(v.epoch, now)
@@ -302,7 +313,9 @@ func (h *holder) react(v verdict) {
 		h.askLoss = false
 		h.claimInTurn(now)
 	case giveUp:
-		h.giveUp(v.epoch, now)
+		if v.epoch > h.dead {
+			h.giveUp(v.epoch, now)
+		}
 	case claimAgain:
 		h.claimAgain(now)
 	case askHolder:
@@ -312,6 +325,16 @@ func (h *holder) react(v verdict) {
 
 func (h *holder) claimSoon(at time.Time, why purpose) {
 	h.claimDue, h.claimAt, h.claimWhy = true, at, why
+}
+
+// heldTooLate takes the answer to a claim that was served before the role was lost. It does not say who has
+// the role now. Of its own accord the library asks that first, and claims only what the host has asked for.
+func (h *holder) heldTooLate(now time.Time) {
+	lost := !h.lossBy.IsZero()
+	h.askLoss = h.askLoss || lost
+	if h.asked || !lost {
+		h.claimInTurn(now)
+	}
 }
 
 // knowsHolder ends the wait for a word on who holds the role.
@@ -370,7 +393,7 @@ func (h *holder) giveUp(epoch uint64, now time.Time) {
 // flow reads the mailbox from the start and lets its items go to the host.
 func (h *holder) flow() {
 	h.next, h.anewAsked = 0, false
-	h.readWanted, h.fromStart = true, true
+	h.readWanted, h.fromStart, h.more, h.pushedOn = true, true, false, false
 	h.row.flow()
 }
 
@@ -396,7 +419,7 @@ func (h *holder) stopReading() {
 		h.reading.stop()
 		h.reading = nil
 	}
-	h.readWanted, h.fromStart = false, false
+	h.readWanted, h.fromStart, h.more, h.pushedOn = false, false, false, false
 }
 
 // drop ends the hold, before the host or the service hears anything.
@@ -405,6 +428,13 @@ func (h *holder) drop() {
 	h.held, h.leaseless = false, false
 	h.dropEnds()
 	clear(h.newer)
+}
+
+// letGo ends a hold whose lease is gone, so nothing is left to release. The receipts that are owed wait for
+// the next hold: the host has handled those messages, and they need not come again.
+func (h *holder) letGo() {
+	h.suspend()
+	h.held, h.leaseless, h.releasing = false, false, 0
 }
 
 func (h *holder) dropEnds() {
@@ -445,6 +475,10 @@ func (h *holder) forbid(now time.Time) {
 	if held {
 		h.release(epoch, native.RoleReleaseModeRelease, now)
 	}
+	h.tellForbidden()
+}
+
+func (h *holder) tellForbidden() {
 	h.tell(Word{Kind: WordNotAllowed, Reason: "the session's rights do not reach the role's project"})
 }
 
@@ -470,8 +504,7 @@ func (h *holder) claimAgain(now time.Time) {
 		return
 	}
 	if !h.wanted || h.ending {
-		h.drop()
-		h.releasing = 0
+		h.letGo()
 		return
 	}
 	h.suspend()
@@ -523,7 +556,7 @@ func (h *holder) takeAnswers(now time.Time) {
 
 func (h *holder) end(id string, seq uint64, reason *native.DeadLetterReason, now time.Time) {
 	if h.ends[id] == nil {
-		h.ends[id] = h.newEnd(id, seq, reason)
+		h.ends[id] = h.begin(h.newEnd(id, seq, reason), now)
 		h.ends[id].at = now
 	}
 }
@@ -535,8 +568,12 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 		return
 	}
 	h.anewAsked = false
-	h.next = max(a.Next, after)
+	h.next, h.more = max(a.Next, after), a.More
 	h.readWanted = h.readWanted || a.More
+	if h.pushedOn && !a.More {
+		h.pushedOn = false
+		h.readOn(now, h.pushedNow)
+	}
 	var gap *Item
 	if at := time.UnixMilli(int64(a.GapAt)); a.GapAt != 0 && at.After(h.savedGap) {
 		gap = &Item{Role: h.role, Gap: at}
@@ -590,17 +627,22 @@ func (h *holder) claimed(byForce bool) {
 	if h.told != WordHeld {
 		h.told = ""
 	}
+	if h.forbidden {
+		h.tellForbidden()
+		return
+	}
 	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
 		h.releasing = 0
 		if h.held && !h.leaseless {
 			h.flow()
 		}
 	}
+	h.asked = true
 	if !byForce && h.held && !h.leaseless && h.releasing == 0 {
+		h.asked = !h.online || h.asking != nil && h.asking.verb == native.RoleCallVerbClaim
 		h.tell(Word{Kind: WordHeld})
 		return
 	}
-	h.asked = true
 	if byForce {
 		h.force, h.seen, h.seenRead = true, nil, false
 	} else if h.asking == nil || h.asking.verb != native.RoleCallVerbClaim {
@@ -613,8 +655,8 @@ func (h *holder) released(mode string) {
 	h.wanted, h.told, h.claimDue, h.checkOwn = false, "", false, false
 	h.knowsHolder()
 	switch {
-	case h.held && h.leaseless && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim):
-		h.drop()
+	case h.held && h.leaseless && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim || h.asking.open == 0):
+		h.letGo()
 	case h.held:
 		h.row.stop()
 		h.ignorePage()
@@ -624,13 +666,19 @@ func (h *holder) released(mode string) {
 }
 
 func (h *holder) pushed(epoch uint64) {
-	if !h.held || h.leaseless || h.epoch != epoch {
-		return
+	switch {
+	case !h.held || h.leaseless || h.epoch != epoch:
+	case h.reading != nil || h.more:
+		h.pushedOn, h.pushedNow = true, true
+	default:
+		h.readOn(h.now(), true)
 	}
-	h.readWanted = true
-	if h.now().Sub(h.startedAt) >= h.s.times.ReadAnew {
-		h.fromStart = true
-	}
+}
+
+// readOn reads what is new, and from the first copy where the last such read is long ago.
+func (h *holder) readOn(now time.Time, isNew bool) {
+	h.fromStart = h.fromStart || now.Sub(h.startedAt) >= h.s.times.ReadAnew
+	h.readWanted = h.readWanted || h.fromStart || isNew
 }
 
 // beat is the session's regular heartbeat.
@@ -644,9 +692,14 @@ func (h *holder) beat() {
 		// A call that went again was answered just now.
 	case h.held && !h.leaseless && h.wanted && !h.rightsAt.IsZero() && now.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
 		h.claimSoon(now, atHeartbeat)
-	case h.held || !h.claimSent.IsZero() && now.Before(h.claimSent.Add(h.s.times.ClaimLate)):
+	case h.held || h.mayArrive(now):
 		h.checkNow = true
 	}
+}
+
+// mayArrive reports whether a claim of the role can still be on its way.
+func (h *holder) mayArrive(now time.Time) bool {
+	return !h.claimSent.IsZero() && now.Before(h.claimSent.Add(h.s.times.ClaimLate))
 }
 
 // given says whether the session has rights to connect under. Without any, the role waits for no
@@ -659,8 +712,12 @@ func (h *holder) given(rights bool) {
 	}
 }
 
-func (h *holder) disconnected() {
-	h.online, h.link, h.offline = false, nil, h.now()
+// disconnected says that there is no connection. One that did not last and brought the role nothing is none.
+func (h *holder) disconnected(lasted bool) {
+	h.online, h.link = false, nil
+	if lasted || h.movedAt.After(h.offline) {
+		h.offline = h.now()
+	}
 	for _, c := range h.calls() {
 		c.stop()
 	}
@@ -680,7 +737,7 @@ func (h *holder) connected(l *link, changed bool) {
 	}
 	if c := h.asking; c != nil {
 		switch {
-		case h.blind(c):
+		case c.blind && c.sent:
 			h.asking = nil
 			h.askBlindly()
 		case changed:
@@ -694,7 +751,12 @@ func (h *holder) connected(l *link, changed bool) {
 	for _, c := range h.ends {
 		c.again(now)
 	}
-	if h.wanted && !h.forbidden && (h.lossBy.IsZero() || h.asked) && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
+	switch claims := h.asking != nil && h.asking.verb == native.RoleCallVerbClaim; {
+	case h.ending || h.force || h.askBlind || claims:
+	case !h.wanted || h.forbidden:
+		h.checkNow = h.checkNow || h.mayArrive(now)
+	case !h.lossBy.IsZero() && !h.asked:
+	case !h.claimDue || h.claimWhy != afterNoLease:
 		h.claimSoon(now, routine)
 	}
 	if h.held && !h.leaseless && h.releasing == 0 && !h.ending {

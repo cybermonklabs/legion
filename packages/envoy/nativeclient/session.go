@@ -18,41 +18,42 @@ import (
 )
 
 // Times are the periods and limits of a session. A zero field has its value of DefaultTimes.
+//
+// Repeat is the wait before a call without an answer goes again, and doubles up to RepeatMost. PauseLeast is
+// the shortest wait after an answer that names one. ClaimMost is the longest wait between two claims of the
+// session's own accord, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long
+// a claim can still be on its way, and a heartbeat's time. ReadAnew is how old the last read from the first
+// message is when a push brings the next one. LossWithin is when the host hears at the latest that a role is
+// lost. Still is after how long a role that does not move is told and logged.
+//
+// Heartbeat is the period of the session's heartbeat, HeartbeatAnswer how long one waits for its answer, and
+// HeartbeatMost the longest pause before one that was not taken goes again. The last two together part two
+// heartbeats at most while none is taken, and the read service counts on 40 seconds.
+//
+// Dial bounds one whole dial. A connection that stood for less than Lasting counts as a dial that failed. End
+// is how long an end, or a release, waits for the host's answers and their receipts, and Farewell how long an
+// end then waits for the answer to the session's last heartbeat.
 type Times struct {
-	// Repeat is the wait before a call without an answer goes again. It doubles up to RepeatMost.
-	Repeat, RepeatMost time.Duration
-	// PauseLeast is the shortest wait after an answer that names one.
-	PauseLeast time.Duration
-	// ClaimMost is the longest wait between two claims of the session's own accord, and ClaimQuiet how
-	// long after the last one the next goes at once.
-	ClaimMost, ClaimQuiet time.Duration
-	// ClaimLate is how long a claim can still be on its way.
-	ClaimLate time.Duration
-	// ReadAnew is how old the last read from the start is when a push brings the next one.
-	ReadAnew time.Duration
-	// LossWithin is when the host hears at the latest that a role is lost.
-	LossWithin time.Duration
-	// Still is after how long a role that does not move is told and logged.
-	Still time.Duration
-	// Heartbeat is the period of the session's heartbeat, HeartbeatAnswer how long one waits for its
-	// answer, and HeartbeatMost the longest pause before one that was not taken goes again. The last two
-	// together part two heartbeats at most while none is taken, and the read service counts on 40 seconds.
+	Repeat, RepeatMost                        time.Duration
+	PauseLeast                                time.Duration
+	ClaimMost, ClaimQuiet                     time.Duration
+	ClaimLate                                 time.Duration
+	ReadAnew                                  time.Duration
+	LossWithin                                time.Duration
+	Still                                     time.Duration
 	Heartbeat, HeartbeatAnswer, HeartbeatMost time.Duration
-	// Dial bounds one whole dial.
-	Dial time.Duration
-	// End is how long an end, or a release, waits for the host's answers and their receipts, and
-	// Farewell how long an end then waits for the answer to the session's last heartbeat.
-	End, Farewell time.Duration
+	Dial, Lasting                             time.Duration
+	End, Farewell                             time.Duration
 }
 
 // DefaultTimes are the times that the shared rules of role mail name.
 func DefaultTimes() Times {
 	return Times{
 		Repeat: 5 * time.Second, RepeatMost: 5 * time.Minute, PauseLeast: time.Second,
-		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 11 * time.Minute, ReadAnew: time.Minute,
+		ClaimMost: time.Minute, ClaimQuiet: time.Minute, ClaimLate: 12 * time.Minute, ReadAnew: time.Minute,
 		LossWithin: 5 * time.Second, Still: 2 * time.Minute,
 		Heartbeat: 90 * time.Second, HeartbeatAnswer: 10 * time.Second, HeartbeatMost: 30 * time.Second,
-		Dial: 20 * time.Second, End: 10 * time.Second, Farewell: 5 * time.Second,
+		Dial: 20 * time.Second, Lasting: 10 * time.Second, End: 10 * time.Second, Farewell: 5 * time.Second,
 	}
 }
 
@@ -62,7 +63,7 @@ func (t Times) withDefaults() Times {
 		{&t.Repeat, &d.Repeat}, {&t.RepeatMost, &d.RepeatMost}, {&t.PauseLeast, &d.PauseLeast}, {&t.ClaimMost, &d.ClaimMost},
 		{&t.ClaimQuiet, &d.ClaimQuiet}, {&t.ClaimLate, &d.ClaimLate}, {&t.ReadAnew, &d.ReadAnew}, {&t.LossWithin, &d.LossWithin},
 		{&t.Still, &d.Still}, {&t.Heartbeat, &d.Heartbeat}, {&t.HeartbeatAnswer, &d.HeartbeatAnswer},
-		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
+		{&t.HeartbeatMost, &d.HeartbeatMost}, {&t.Dial, &d.Dial}, {&t.Lasting, &d.Lasting}, {&t.End, &d.End}, {&t.Farewell, &d.Farewell},
 	} {
 		*f.own = cmp.Or(*f.own, *f.standard)
 	}
@@ -70,24 +71,24 @@ func (t Times) withDefaults() Times {
 }
 
 // Config is what a Session is started with.
+//
+// Session is the session's id, and ClientInstanceID names this process of it: a new one for each start of the
+// program. PreviousSession is the session that this one replaces in the same process, or empty. Roles are the
+// roles that the host wants from the start. Presence is what the session's heartbeat says of it. The session
+// sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
+// out. Clock and Log are clock.Real and slog.Default where they are nil.
 type Config struct {
-	// Session is the session's id, and ClientInstanceID names this process of it: a new one for each
-	// start of the program.
 	Session          string
 	ClientInstanceID string
-	// PreviousSession is the session that this one replaces in the same process, or empty.
-	PreviousSession string
-	// Roles are the roles that the host wants from the start.
-	Roles  []Role
-	Host   Host
-	Rights Rights
-	Dial   Dial
-	// Presence is what the session's heartbeat says of it. The session sets the two ids.
-	Presence func() native.Presence
-	Times    Times
-	// Clock and Log are clock.Real and slog.Default where they are nil.
-	Clock clock.Clock
-	Log   *slog.Logger
+	PreviousSession  string
+	Roles            []Role
+	Host             Host
+	Rights           Rights
+	Dial             Dial
+	Presence         func() native.Presence
+	Times            Times
+	Clock            clock.Clock
+	Log              *slog.Logger
 }
 
 // Session is a session of an agent on the native path: it stays present, holds the roles that its host
@@ -208,25 +209,31 @@ func (s *Session) holders() []*holder {
 
 // Claim asks for a role, which the host then holds until it releases it or hears WordLost. After that
 // word only another Claim brings it back, or one that had no answer yet: WordHeld can follow WordLost.
-// byForce takes the role from whoever holds it at that moment.
+// byForce takes the role from whoever holds it at that moment. It fails once End or Close was called.
 func (s *Session) Claim(role Role, byForce bool) error {
 	if err := checkRole(role); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	ending := s.ending
+	s.mu.Unlock()
 	h := s.holder(role)
-	if h == nil {
+	if ending || h == nil {
 		return errEnded
 	}
 	h.post(func() { h.claimed(byForce) })
 	return nil
 }
 
-var errEnded = errors.New("nativeclient: the session has ended")
+var errEnded = errors.New("nativeclient: the session is ending or has ended")
 
-// Release gives a role up, so that another session can take it at once.
+// Release gives a role up, so that another session can take it. It returns at once. The role goes once the
+// host has answered the items of it that it has and the service has taken the receipts, and after Times.End
+// at the latest.
 func (s *Session) Release(role Role) { s.giveUp(role, native.RoleReleaseModeRelease) }
 
-// HandBack gives a role back: it becomes free after a while, in which this session can claim it again.
+// HandBack gives a role back in the same way: it becomes free after a while, in which this session can
+// claim it again.
 func (s *Session) HandBack(role Role) { s.giveUp(role, native.RoleReleaseModeHandBack) }
 
 func (s *Session) giveUp(role Role, mode string) {
@@ -298,7 +305,7 @@ func (s *Session) stayConnected() {
 			continue
 		}
 		lost := make(chan error, 1)
-		l := &link{s: s, rights: rights, change: change, failures: map[string]bool{}}
+		l := &link{s: s, rights: rights, failures: map[string]bool{}}
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, Events{
 			Push: s.pushed,
@@ -319,12 +326,12 @@ func (s *Session) stayConnected() {
 			tries++
 			continue
 		}
-		tries = 0
 		l.conn = conn
+		began, broken := s.clock.Now(), false
 		s.up(l, last >= 0 && change != last)
 		last = change
 		for s.ctx.Err() == nil {
-			if err, broken := s.await(lost, 0); broken {
+			if err, broken = s.await(lost, 0); broken {
 				s.log.Info("the session's connection is lost", "error", err)
 				break
 			}
@@ -332,7 +339,15 @@ func (s *Session) stayConnected() {
 				break
 			}
 		}
-		s.down(l)
+		lasted := s.clock.Now().Sub(began) >= s.times.Lasting
+		s.down(l, lasted)
+		switch {
+		case lasted:
+			tries = 0
+		case broken:
+			s.await(nil, s.quickWait(tries))
+			tries++
+		}
 	}
 }
 
@@ -381,14 +396,14 @@ func (s *Session) up(l *link, changed bool) {
 	l.work.Go(func() { s.tick(ctx) })
 }
 
-func (s *Session) down(l *link) {
+func (s *Session) down(l *link, lasted bool) {
 	s.mu.Lock()
 	s.link = nil
 	s.mu.Unlock()
 	l.stop()
 	l.conn.Close()
 	for _, h := range s.holders() {
-		h.post(h.disconnected)
+		h.post(func() { h.disconnected(lasted) })
 	}
 	l.work.Wait()
 }
@@ -479,7 +494,6 @@ type link struct {
 	s      *Session
 	conn   Connection
 	rights Rights
-	change int
 	stop   context.CancelFunc
 	work   sync.WaitGroup
 

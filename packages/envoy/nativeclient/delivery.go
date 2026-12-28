@@ -31,6 +31,8 @@ type entry struct {
 	order uint64 // its place: twice a copy's place in the mailbox, and one more for a gap behind it
 	run   uint64
 	state entryState
+	given uint64    // counts the calls that gave it to the host
+	never bool      // the host has refused it, though it is a gap
 	since time.Time // when the host first got it
 }
 
@@ -47,6 +49,8 @@ type row struct {
 	clock clock.Clock
 	// changed tells the role's loop that an answer came or that the row took its last waiting item.
 	changed func()
+	// refused tells it that the host refused a gap, once for each gap.
+	refused func(time.Time)
 	kick    chan struct{}
 
 	mu      sync.Mutex
@@ -65,8 +69,8 @@ type row struct {
 	anew bool
 }
 
-func newRow(host Host, c clock.Clock, changed func()) *row {
-	return &row{host: host, clock: c, changed: changed, kick: make(chan struct{}, 1)}
+func newRow(host Host, c clock.Clock, changed func(), refused func(time.Time)) *row {
+	return &row{host: host, clock: c, changed: changed, refused: refused, kick: make(chan struct{}, 1)}
 }
 
 func (r *row) wake() {
@@ -80,14 +84,14 @@ func (r *row) wake() {
 // started.
 func (r *row) serve(ctx context.Context) {
 	for ctx.Err() == nil {
-		word, next, rest := r.next()
+		word, next, given, rest := r.next()
 		switch {
 		case word != nil:
 			r.host.Tell(*word)
 			continue
 		case next != nil:
-			if err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, a) }); err != nil {
-				r.answer(next, NotNow)
+			if err := r.host.Give(ctx, next.item, func(a Answer) uint64 { return r.answer(next, given, a) }); err != nil {
+				r.answer(next, given, NotNow)
 			}
 			continue
 		}
@@ -108,22 +112,22 @@ func (r *row) serve(ctx context.Context) {
 	}
 }
 
-// next is what the host gets now: a word, or an item that this starts. With neither, rest is how long
-// the row still rests, or 0.
-func (r *row) next() (word *Word, started *entry, rest time.Duration) {
+// next is what the host gets now: a word, or an item that this starts, with the number of the call that
+// gives it. With neither, rest is how long the row still rests, or 0.
+func (r *row) next() (word *Word, started *entry, given uint64, rest time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.words) > 0 {
 		first := r.words[0]
 		r.words = r.words[1:]
-		return &first, nil, 0
+		return &first, nil, 0, 0
 	}
 	if r.rests {
 		if slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open && e.order > r.restFrom }) {
-			return nil, nil, 0
+			return nil, nil, 0, 0
 		}
 		if rest = r.lastAnswer.Add(putOffPause).Sub(r.clock.Now()); rest > 0 {
-			return nil, nil, rest
+			return nil, nil, 0, rest
 		}
 		r.rests = false
 		for _, e := range r.entries {
@@ -133,7 +137,7 @@ func (r *row) next() (word *Word, started *entry, rest time.Duration) {
 		}
 	}
 	if !r.flows || r.anew {
-		return nil, nil, 0
+		return nil, nil, 0, 0
 	}
 	calls := 0
 	for _, e := range r.entries {
@@ -143,25 +147,34 @@ func (r *row) next() (word *Word, started *entry, rest time.Duration) {
 	}
 	at := slices.IndexFunc(r.entries, func(e *entry) bool { return e.state == waiting })
 	if calls >= mostOpen || at < 0 {
-		return nil, nil, 0
+		return nil, nil, 0, 0
 	}
 	e := r.entries[at]
 	e.state = open
+	e.given++
 	if e.since.IsZero() {
 		e.since = r.clock.Now()
 	}
 	e.item.PutOffs = r.putOffs
 	r.changed()
-	return nil, e, 0
+	return nil, e, e.given, 0
 }
 
-// answer takes in the host's answer to e and returns how many "not now"s the role has had.
-func (r *row) answer(e *entry, a Answer) uint64 {
+// answer takes in the host's answer to the call given of e and returns how many "not now"s the role has
+// had. A gap has no sender to hear a refusal, so nothing but Handled ends it.
+func (r *row) answer(e *entry, given uint64, a Answer) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	at := slices.Index(r.entries, e)
-	if at < 0 || e.state != open {
+	if at < 0 || e.state != open || e.given != given {
 		return r.putOffs
+	}
+	if e.item.Copy == nil && !a.handled && a != NotNow {
+		a = NotNow
+		if !e.never {
+			e.never = true
+			r.refused(e.item.Gap)
+		}
 	}
 	r.lastAnswer = r.clock.Now()
 	switch {
@@ -277,6 +290,13 @@ func (r *row) holds() bool {
 
 func (r *row) holdsLocked() bool {
 	return slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state != open })
+}
+
+// busy reports whether the host has an item, or an answer of it is not taken in yet.
+func (r *row) busy() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.answers) > 0 || slices.ContainsFunc(r.entries, func(e *entry) bool { return e.state == open })
 }
 
 // opened reports how many items the host has.

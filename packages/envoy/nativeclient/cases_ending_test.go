@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -543,10 +544,9 @@ func TestCase_E3_AClaimIsOnItsWay(t *testing.T) {
 				after(late)
 				releases := r.svc.sent(native.RoleCallVerbRelease, reviewer)
 				if run.another {
-					if len(releases) != 1 {
-						t.Fatalf("%d releases went out, want one", len(releases))
+					if len(releases) != 0 {
+						t.Errorf("the releases are %+v, want none for a lease that is gone", releases)
 					}
-					pushWithin(t, "the release goes after the claim", releases[0].At.Sub(claims[1].At), late, late+3*lag)
 					if l := r.svc.leaseOf(reviewer); l.session != otherSession || l.free {
 						t.Errorf("the lease is %+v, want the other session's", l)
 					}
@@ -574,4 +574,63 @@ func TestCase_E3_AClaimIsOnItsWay(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestNoClaimGoesOutOnceTheEndHasBegun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer, tester)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(tester, "one")
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbClaim && q.Role == reviewer && n == 2 {
+				return &treatment{answer: unavailable(q.Verb, 4*time.Second)}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Second)
+		pushReconnect(r)
+		after(time.Second)
+		claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
+		go r.End(t.Context())
+		after(time.Second)
+		if err := r.Claim(planner, false); err == nil {
+			t.Error("a claim while the session ends was taken")
+		}
+		after(20 * time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbClaim, reviewer)); n != claims {
+			t.Errorf("%d claims went out after the end began", n-claims)
+		}
+	})
+}
+
+func TestCase_E4(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb != native.HeartbeatVerb || q.beat.End == "" {
+				return nil
+			}
+			return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+				RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
+			}))}
+		}
+		r.start(t)
+		after(time.Second)
+		r.End(t.Context())
+		if lines := r.logs.lines("WARN"); len(lines) != 1 || !strings.Contains(lines[0], string(native.HeartbeatRefusalBadRequest)) || !strings.Contains(lines[0], "300 seconds") {
+			t.Errorf("the warnings are %q, want one with the service's reason and how long the session can look alive", lines)
+		}
+		ends := 0
+		for _, q := range r.svc.sent(native.HeartbeatVerb, nativeclient.Role{}) {
+			if q.beat.End != "" {
+				ends++
+			}
+		}
+		if ends != 1 {
+			t.Errorf("the end went out %d times, want once", ends)
+		}
+	})
 }
