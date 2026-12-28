@@ -847,6 +847,14 @@ export function isSummarization(request: Request): boolean {
   );
 }
 
+/** Calls a tool that Oh My Pi mounts, in the form its request names: a write to `xd://`, or a command of `bash`. */
+export function mountedCall(request: Request, name: string, input: Record<string, unknown>): Block {
+  const json = JSON.stringify(input);
+  return systemText(request).includes("xd://")
+    ? call("write", { path: `xd://${name}`, content: json })
+    : call("bash", { command: `${name} --json '${json.replaceAll("'", "'\\''")}'` });
+}
+
 export function systemText(request: Request): string {
   const { system } = request.body;
   if (typeof system === "string") return system;

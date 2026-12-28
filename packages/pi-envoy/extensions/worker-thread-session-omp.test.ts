@@ -196,6 +196,7 @@ test.skipIf(omp === undefined && !onActions)(
       "  maxConcurrency: 16",
       "tools:",
       "  xdev: false",
+      "  commands: false",
     ]);
 
     const frames: object[] = [];

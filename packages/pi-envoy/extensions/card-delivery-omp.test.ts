@@ -5,6 +5,7 @@ import * as path from "node:path";
 import {
   call,
   isSummarization,
+  mountedCall,
   newestMessage,
   type Request,
 } from "@legion/pi-shared/test/omp-harness";
@@ -74,9 +75,7 @@ test.skipIf(skip)(
       "the watcher starts with the write tool",
       (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
     );
-    child.reply([
-      call("write", { path: "xd://envoy_subscribe", content: JSON.stringify({ topics: [topic] }) }),
-    ]);
+    child.reply([mountedCall(child.request, "envoy_subscribe", { topics: [topic] })]);
     const followed = await session.nextTurn(
       "the watcher receives the subscription result",
       (turn) => childTurn(turn) && conversation(turn.request).includes('"tool_result"')
