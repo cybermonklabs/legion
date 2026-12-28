@@ -441,7 +441,6 @@ Those changes must be in the patch before native Bazel evaluates the merged grap
   These tell Go which directories to ignore when it finds packages.
 
 The transform deletes `go.mod`, `go.sum`, `go.work` and `go.work.sum` at each folded root, and deletes the repository-root `go.work` and `go.work.sum`.
-CI's map test cannot check the head that this leaves: `//tools/moves/registry:gazelle_cache` and `//tools/moves/registry:registry_format_test` read the root `go.work`, and neither builds without it.
 Modules not listed in `sources` keep their module and workspace files.
 The new root `go.mod` comes from `go mod edit`, with the highest folded Go and toolchain versions, the maximum required version of each outside module, and no requirement of a folded module.
 The union of the folded `tool` directives survives; tool paths inside a folded module get the same prefix rewrite as imports.
