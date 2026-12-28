@@ -81,11 +81,12 @@ func (s *server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 		return
 	}
-	if input.Visibility != nil && *input.Visibility == model.ProjectPrivate {
+	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
+	if private {
 		writeError(w, r, apicode.PrivateSwitchUnavailable, "a switch to private is not yet available in this release")
 		return
 	}
-	s.writeProjectAccess(w, r, by, "", func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, "", private, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
 		if input.Visibility != nil {
@@ -131,7 +132,7 @@ func (s *server) writeProjectAccessPerson(w http.ResponseWriter, r *http.Request
 	if remove {
 		removed = person
 	}
-	s.writeProjectAccess(w, r, by, removed, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
+	s.writeProjectAccess(w, r, by, removed, false, func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error) {
 		if !remove {
 			answer, event, err := access.AddPrincipal(ctx, tx, s.deps.Events, key, access.PrincipalPerson, person, by)
 			return answer, []model.Event{event}, err
@@ -189,7 +190,7 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 	return true
 }
 
-func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
+func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string, hides bool,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
 	tx, err := s.begin(ctx)
@@ -202,7 +203,7 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	var appended []model.Event
 	refused := false
 	err = store.AsOwner(ctx, tx, store.OwnerManagesProjectAccess, func(tx pgx.Tx) error {
-		owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
+		owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed, hides)
 		if !s.mayChangeAccess(w, r, by, owner, err) {
 			refused = true
 			return nil

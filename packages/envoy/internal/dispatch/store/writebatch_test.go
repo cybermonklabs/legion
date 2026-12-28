@@ -291,7 +291,7 @@ func TestDeferredOwnerStatementsKeepTheirScopeAndRunLast(t *testing.T) {
 			t.Fatalf("system rows after deferred work = %v, want [1 2 3]", got)
 		}
 		var role string
-		if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil || role == RequestRole {
+		if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil || IsRequestRole(role) {
 			t.Fatalf("system role after deferred work = %q, error %v", role, err)
 		}
 	})

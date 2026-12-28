@@ -208,6 +208,14 @@ func TestAHiddenProjectStaysInACopy(t *testing.T) {
 	if got, err := copied.existingProjects(asBob, requests.Pool); err != nil || !slices.Equal(got, want) {
 		t.Errorf("on the pool, bob's copy keeps %v, %v; want %v", got, err, want)
 	}
+	seedExec(t, rig.database, "an agent of the private project", `insert into agent_sessions (id, project_key, placed_by_broker) values ('agent-in-a-copy', $1, true)`, privateTestProject)
+	var named goingCopyProtection
+	if err := named.addAgents([]byte(`[{"kind":"session","id":"agent-in-a-copy"},{"kind":"session","id":"agent-without-a-row"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := named.existingProjects(asBob, requests.Pool); err != nil || !slices.Equal(got, []string{privateTestProject}) {
+		t.Errorf("a copy that names an agent keeps %v, %v; want the project that is stored for the agent, %s", got, err, privateTestProject)
+	}
 	tx, err := requests.Pool.Begin(asBob)
 	if err != nil {
 		t.Fatal(err)
@@ -217,7 +225,7 @@ func TestAHiddenProjectStaysInACopy(t *testing.T) {
 		t.Errorf("in a transaction, bob's copy keeps %v, %v; want %v", got, err, want)
 	}
 	var seen []string
-	if err := tx.QueryRow(asBob, copiedProjectsQuery, copied.projects).Scan(&seen); err != nil || !slices.Equal(seen, []string{brokerTestProject}) {
+	if err := tx.QueryRow(asBob, copiedProjectsQuery, copied.projects, []string{"agent-in-a-copy"}).Scan(&seen); err != nil || !slices.Equal(seen, []string{brokerTestProject}) {
 		t.Errorf("control: with bob's own rights the same question answers %v, %v; want %s alone", seen, err, brokerTestProject)
 	}
 }

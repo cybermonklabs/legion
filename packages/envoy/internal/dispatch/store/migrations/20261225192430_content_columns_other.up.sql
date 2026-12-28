@@ -4,7 +4,7 @@ alter table "public"."agent_sessions" add column if not exists "project_key" tex
 alter table "public"."answer_agreements" add column if not exists "project_key" text;
 alter table "public"."architecture_snapshots" add column if not exists "project_key" text;
 alter table "public"."architecture_sources" add column if not exists "project_key" text;
-alter table "public"."artifact_deletions" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
+alter table "public"."artifact_deletions" add column if not exists "subject_project" text, add column if not exists "owner" text, add column if not exists "parties" text[];
 alter table "public"."artifact_retirements" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
 alter table "public"."artifact_reviews" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "writer_project" text, add column if not exists "writer_person" text, add column if not exists "writer_recorded" boolean, add column if not exists "writer_decides" boolean, add column if not exists "writer_project_known" boolean, add column if not exists "writer_origin" text, add column if not exists "recipient_project" text;
 alter table "public"."artifact_version_counts" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
@@ -79,7 +79,6 @@ alter table "public"."legion_event_parts" add column if not exists "project" tex
 alter table "public"."legion_observations" add column if not exists "project" text;
 alter table "public"."legion_reads" add column if not exists "project" text;
 alter table "public"."legion_settings" add column if not exists "project" text;
-alter table "public"."meaning_vectors" add column if not exists "project_key" text;
 alter table "public"."message_block_state" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 alter table "public"."message_deliveries" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 alter table public.message_deliveries add column error_author jsonb;
@@ -109,9 +108,6 @@ alter table public.request_keys add column source_id text;
 alter table "public"."route_roster" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
 alter table "public"."search_coverage_issues" add column if not exists "project_key" text;
 alter table "public"."search_items" add column if not exists "subject_project" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
-alter table "public"."search_term_queue" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
-alter table "public"."search_term_stats" add column if not exists "project_key" text;
-alter table "public"."search_term_totals" add column if not exists "project_key" text;
 alter table "public"."search_text_versions" add column if not exists "project_key" text;
 alter table "public"."search_text_versions_spec" add column if not exists "project_key" text;
 alter table "public"."session_owners" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
@@ -129,6 +125,6 @@ alter table "public"."user_ask_snooze" add column if not exists "project_key" te
 alter table "public"."user_document_reads" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "writer_project" text, add column if not exists "writer_person" text, add column if not exists "writer_recorded" boolean, add column if not exists "writer_decides" boolean, add column if not exists "writer_project_known" boolean, add column if not exists "writer_origin" text, add column if not exists "recipient_project" text;
 alter table "public"."user_issue_state" add column if not exists "project_key" text;
 alter table "public"."user_threads" add column if not exists "subject_project" text, add column if not exists "owner" text, add column if not exists "parties" text[];
-alter table "public"."word_questions" add column if not exists "project" text, add column if not exists "owner" text, add column if not exists "parties" text[];
+alter table "public"."word_questions" add column if not exists "project" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 alter table "public"."write_suggestions" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[], add column if not exists "target_project_keys" text[], add column if not exists "target_owner_required" boolean, add column if not exists "target_parties" text[], add column if not exists "copied_project_keys" text[], add column if not exists "copied_owner_required" boolean, add column if not exists "copied_parties" text[];
 alter table public.write_suggestions add column suggested_project_key text;

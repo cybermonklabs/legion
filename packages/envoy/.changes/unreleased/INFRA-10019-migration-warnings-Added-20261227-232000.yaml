@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch and the secrets broker log each warning that a database migration raises, with the migration's file name. When this release takes rights from the server's request role, it first waits up to 30 seconds for the transactions that are open. If some are still open then, the release goes on, and a warning says how many there are and how long the oldest has been open. A request in such a transaction can fail while the release rolls out.
+time: 2026-12-27T23:20:00Z
+custom:
+  Issue: INFRA-10019

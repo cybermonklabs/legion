@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -176,11 +177,11 @@ func TestNewestReviewAsApprovalReadsTheOrderTheReviewsCommittedIn(t *testing.T) 
 
 func newestApprovalOf(t *testing.T, database *store.Store, artifactID string, version int) *supersededApproval {
 	t.Helper()
-	approval, err := newestReviewAsApproval(context.Background(), database.Pool, "", artifactID, version)
+	review, err := docs.NewestReview(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatalf("read the newest review: %v", err)
 	}
-	return approval
+	return supersededBy(review, version)
 }
 
 func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {

@@ -34,6 +34,7 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := openRequestPool(ctx, system.Pool, asRequestRole, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +171,7 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -323,6 +325,7 @@ func TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -436,6 +439,7 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 		insert into issues (key, project_key, number, title, created_by, rank)
 			select 'PUB-' || n, 'PUB', n, case n when 2 then 'Astrolabe' else 'Sextant' end, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(2, 400) n;
 		analyze issues`)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -575,6 +579,7 @@ func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedHiddenInheritance(t, system)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -644,6 +649,7 @@ func TestThePrivacyConditionSeesAPrivateProjectAPolicyHides(t *testing.T) {
 	execFixture(t, ctx, system, "hide private projects from requests", `
 		alter table projects enable row level security;
 		create policy public_projects on projects for select to dispatch_app using (visibility = 'public')`)
+	turnRowSecurityOnForTest(t, system)
 	request, err := OpenRequestPool(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)

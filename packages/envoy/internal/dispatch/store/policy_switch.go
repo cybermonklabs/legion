@@ -1,0 +1,236 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ErrRowSecurityNotReady refuses a write that would hide rows from somebody while a request can still run without the
+// row policies. The text around it names database logins, so an answer to a caller needs words of its own.
+var ErrRowSecurityNotReady = errors.New("nothing can be hidden yet")
+
+type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
+
+// rowSecurityConditions are what has to hold before row security is turned on. Each answers what is missing, in words
+// for the operator, and nothing where it holds.
+var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, keyChecksMissing}
+
+// keyChecksMissing refuses always: no migration has added the checks that hold each stored key, and a check that does
+// not exist counts as not validated.
+func keyChecksMissing(context.Context, Queryer) ([]string, error) {
+	return []string{"the database has no validated checks of the stored keys"}, nil
+}
+
+// LockRestriction takes the lock that a write which hides rows from somebody holds until it commits, and that turning
+// row security on or off takes too. It has to be the first lock of its transaction: access.SetMemberKind takes the
+// locks of projects after it, so a write that takes them in the other order can deadlock with that one.
+func LockRestriction(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-privacy-answer'), 0)`); err != nil {
+		return fmt.Errorf("take the lock of a write that hides rows: %w", err)
+	}
+	return nil
+}
+
+// RequireRowSecurity takes LockRestriction for tx and answers ErrRowSecurityNotReady while a request can still run
+// without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
+// before it was seen to be on. tx itself counts as such a transaction.
+func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
+	var isolation string
+	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
+		return fmt.Errorf("read the isolation of a write that hides rows: %w", err)
+	}
+	if isolation != "read committed" {
+		return fmt.Errorf("%w: a %s transaction reads the switch as it was before the lock", ErrRowSecurityNotReady, isolation)
+	}
+	if err := LockRestriction(ctx, tx); err != nil {
+		return err
+	}
+	return AsOwner(ctx, tx, OwnerReadsAccess, func(tx pgx.Tx) error {
+		_, gaps, err := switchGaps(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if len(gaps) > 0 {
+			return fmt.Errorf("%w: %s", ErrRowSecurityNotReady, gaps[0])
+		}
+		return nil
+	})
+}
+
+// RowSecurityGaps answers since when row security is on, null while it is off, and all that Dispatch finds in the way of
+// the first private project or limited person, in words for the operator. RequireRowSecurity asks for less: it holds back
+// what would show a hidden row, and the rest is for the operator to wait for.
+func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []string, err error) {
+	return s.rowSecurityGaps(ctx, rowSecurityConditions)
+}
+
+const gapsBesideConditionsSQL = `select
+	array(select 'row security has been on for less than 24 hours'::text from public.row_security_switch where seen_at > now() - interval '24 hours')
+	|| array(select 'the record of who used each session has no start, which the first limited person needs'::text
+		where not exists (select from public.session_history_complete))`
+
+func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCondition) (since *time.Time, gaps []string, err error) {
+	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var err error
+		if since, gaps, err = switchGaps(ctx, tx); err != nil {
+			return err
+		}
+		missing, err := missingConditions(ctx, tx, conditions)
+		if err != nil {
+			return err
+		}
+		var beside []string
+		if err := tx.QueryRow(ctx, gapsBesideConditionsSQL).Scan(&beside); err != nil {
+			return fmt.Errorf("read what the first hidden row waits for: %w", err)
+		}
+		gaps = slices.Concat(gaps, missing, beside)
+		return nil
+	})
+	return since, gaps, err
+}
+
+func switchGaps(ctx context.Context, tx pgx.Tx) (since *time.Time, gaps []string, err error) {
+	var seen *time.Time
+	if err := tx.QueryRow(ctx, `select turned_on_at, seen_at from public.row_security_switch`).Scan(&since, &seen); err != nil {
+		return nil, nil, fmt.Errorf("read the switch of row security: %w", err)
+	}
+	if since == nil {
+		return nil, []string{"row security is off"}, nil
+	}
+	if seen == nil {
+		return since, []string{"turning row security on is not finished: run `envoy-dispatch row-security on` again"}, nil
+	}
+	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+		return nil, nil, fmt.Errorf("read the open transactions afresh: %w", err)
+	}
+	if err := tx.QueryRow(ctx, transactionsFromBeforeSQL, *seen).Scan(&gaps); err != nil {
+		return nil, nil, fmt.Errorf("read the open transactions: %w", err)
+	}
+	return since, gaps, nil
+}
+
+// transactionsFromBeforeSQL names the open transactions that began at $1 or before it, of each login that may take the
+// request role or works as the tables' owner. PostgreSQL shows a start only to a role with the rights of that login,
+// and one that is null counts as before: a comparison alone would pass over it.
+const transactionsFromBeforeSQL = `with in_transaction as materialized (
+	select pid from pg_locks where locktype = 'virtualxid'
+)
+select array(
+	select format('process %s of the login %s is in a transaction %s', a.pid, a.usename, coalesce(
+		'from ' || to_char(a.xact_start at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), 'whose start cannot be read'))
+	from pg_stat_activity a
+	where a.datname = current_database()
+		and (pg_has_role(a.usesysid, '` + RequestRole + `', 'member')
+			or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.projects'::regclass), 'member'))
+		and (a.xact_start <= $1
+			or a.xact_start is null and a.state is distinct from 'idle' and a.pid in (select pid from in_transaction))
+	order by a.xact_start nulls first, a.pid
+)`
+
+func missingConditions(ctx context.Context, q Queryer, conditions []rowSecurityCondition) ([]string, error) {
+	var missing []string
+	for _, condition := range conditions {
+		named, err := condition(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		missing = append(missing, named...)
+	}
+	return missing, nil
+}
+
+// TurnRowSecurityOn puts the requests of each later transaction under the row policies, and answers since when they
+// are. Where a condition does not hold it changes nothing and answers what is missing.
+//
+// It writes the switch, and once that has committed a second transaction writes seen_at: a transaction that begins
+// between a time taken earlier and the commit does not see the switch. A call that finds the first write without the
+// second makes the second.
+func (s *Store) TurnRowSecurityOn(ctx context.Context) (since time.Time, missing []string, err error) {
+	return s.turnRowSecurityOn(ctx, rowSecurityConditions)
+}
+
+func (s *Store) turnRowSecurityOn(ctx context.Context, conditions []rowSecurityCondition) (since time.Time, missing []string, err error) {
+	var seen bool
+	err = s.changeRowSecurity(ctx, func(tx pgx.Tx) error {
+		var on *time.Time
+		if err := tx.QueryRow(ctx, `select turned_on_at, seen_at is not null from public.row_security_switch`).Scan(&on, &seen); err != nil {
+			return fmt.Errorf("read the switch of row security: %w", err)
+		}
+		if on != nil {
+			since = *on
+			return nil
+		}
+		var err error
+		if missing, err = missingConditions(ctx, tx, conditions); err != nil || len(missing) > 0 {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `update public.row_security_switch set turned_on_at = clock_timestamp(), seen_at = null
+			returning turned_on_at`).Scan(&since); err != nil {
+			return fmt.Errorf("turn row security on: %w", err)
+		}
+		return nil
+	})
+	if err != nil || len(missing) > 0 || seen {
+		return since, missing, err
+	}
+	return since, nil, s.noteRowSecuritySeen(ctx, since)
+}
+
+func (s *Store) noteRowSecuritySeen(ctx context.Context, since time.Time) error {
+	return s.changeRowSecurity(ctx, func(tx pgx.Tx) error {
+		noted, err := tx.Exec(ctx, `update public.row_security_switch set seen_at = coalesce(seen_at, clock_timestamp())
+			where turned_on_at = $1`, since)
+		if err != nil {
+			return fmt.Errorf("note that row security is on: %w", err)
+		}
+		if noted.RowsAffected() == 0 {
+			return errors.New("row security was turned off before turning it on was finished")
+		}
+		return nil
+	})
+}
+
+// TurnRowSecurityOff lets the requests of each later transaction run without the row policies. Where a project is
+// private or being made so, or a person is limited, it changes nothing and answers which.
+func (s *Store) TurnRowSecurityOff(ctx context.Context) (hidden []string, err error) {
+	err = s.changeRowSecurity(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select
+			array(select 'the project ' || key || ' is private' from public.projects where visibility = 'private' order by key collate "C")
+			|| array(select 'the project ' || newest.project_key || ' is being made private' from (
+					select distinct on (project_key) project_key, state from public.project_privacy_preparations
+					order by project_key, revision desc) newest
+				where newest.state in ('preparing', 'committed')
+					and not exists (select from public.projects p where p.key = newest.project_key and p.visibility = 'private')
+				order by newest.project_key collate "C")
+			|| array(select 'the person ' || email || ' is limited' from public.people where member_kind = 'restricted' order by email collate "C")`,
+		).Scan(&hidden); err != nil {
+			return fmt.Errorf("read what is hidden from somebody: %w", err)
+		}
+		if len(hidden) > 0 {
+			return nil
+		}
+		written, err := tx.Exec(ctx, `update public.row_security_switch set turned_on_at = null, seen_at = null`)
+		if err != nil {
+			return fmt.Errorf("turn row security off: %w", err)
+		}
+		if written.RowsAffected() == 0 {
+			return errors.New("public.row_security_switch holds no row, so row security stays on")
+		}
+		return nil
+	})
+	return hidden, err
+}
+
+func (s *Store) changeRowSecurity(ctx context.Context, change func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := LockRestriction(ctx, tx); err != nil {
+			return err
+		}
+		return change(tx)
+	})
+}

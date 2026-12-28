@@ -1108,9 +1108,9 @@ func (s *server) finishIssueListing(
 		if !ok {
 			return nil, false
 		}
-		now := s.clock().Now()
-		for index := range issues {
-			roster.judge(&issues[index], now)
+		if err := roster.judge(r.Context(), s.deps.Store.Pool, len(issues), func(index int) *displaymodel.IssueSummary { return &issues[index] }, s.clock().Now()); err != nil {
+			s.writeHandlerError(w, r, err)
+			return nil, false
 		}
 	}
 	if routeStatus != "" {
@@ -1687,7 +1687,11 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || issueClaimSession(read.Claim) != "" {
-		roster := s.shownRosterOrUnknown(r.Context())
+		roster, err := s.shownRosterOrUnknown(r.Context()).judging(r.Context(), s.deps.Store.Pool, read.Claim)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		read.IssueRouteReach = roster.reach(read.Route)
 		read.IssueClaimLiveness = roster.claimLiveness(read.Claim, time.Now())
 	}
@@ -1778,7 +1782,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	read := issueDetail{
 		Issue: parts.issue, Blocks: parts.blocks, Progress: parts.progress, PullRequest: parts.pullRequest,
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
-		ApprovalGate: issueApprovalGate(ctx, parts.issue, parts.gatedSteps, parts.artifacts),
+		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
 	if requested.referencedByCount {
 		read.ReferencedByCount = &parts.referencedByCount
@@ -1788,8 +1792,8 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
-	read.Artifacts = artifactReadsWithVersionCounts(ctx, parts.artifacts, parts.versionCounts, reader)
-	read.OpenAsks = issueOpenAsksOf(ctx, parts.asks, parts.replies, reader)
+	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
+	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
 	}
@@ -1953,11 +1957,11 @@ type issueOpenAsk struct {
 	LastReply *model.AskLastReply `json:"last_reply"`
 }
 
-func issueOpenAsksOf(ctx context.Context, asks []model.Ask, replies map[string]model.AskLastReply, reader *displayTreeReader) []issueOpenAsk {
+func issueOpenAsksOf(asks []model.Ask, replies map[string]model.AskLastReply, reader *displayTreeReader) []issueOpenAsk {
 	openAsks := make([]issueOpenAsk, len(asks))
 	for index, ask := range asks {
 		openAsks[index].shapedAsk.Ask = ask
-		openAsks[index].shapedAsk.shape(ctx, reader)
+		openAsks[index].shapedAsk.shape(reader)
 		if reply, ok := replies[ask.ID]; ok {
 			openAsks[index].LastReply = &reply
 		}

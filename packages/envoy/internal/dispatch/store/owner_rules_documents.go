@@ -18,7 +18,8 @@ const OwnerReadsVersionAddress OwnerRule = "resolve the address of a visible fil
 const OwnerMaintainsDocumentAnchors OwnerRule = "maintain the anchors of a document's asks and comments"
 
 // OwnerMaintainsDocumentWork reads and changes only a permitted document write's compaction
-// and settlement markers. Those server-owned rows must stay hidden from ordinary request SQL.
+// and settlement markers and the search words it owes. Those server-owned rows must stay hidden
+// from ordinary request SQL.
 const OwnerMaintainsDocumentWork OwnerRule = "maintain an authorized document's owed work"
 
 // OwnerChecksResultsRepository checks the default repository of the project already admitted

@@ -27,10 +27,13 @@ const statusCommentAuthor = `((t.author->>'kind' = 'system' and t.author->>'id' 
 const partlyHiddenStatusComment = statusCommentAuthor + `
        and not (select public.dispatch_search_sees_every_project())`
 
+// PostgreSQL calls a function that is the argument of unnest while it plans, once for each place that reads the table,
+// so the projects come from a subquery of their own.
 var requestRowViewer = RowSecurityViewer{
-	Projects: "(select public.dispatch_viewer_projects())",
-	Open:     "(select public.dispatch_viewer_open())",
-	Parties:  "(select public.dispatch_viewer_parties())",
+	Projects:  "(select public.dispatch_viewer_projects())",
+	Open:      "(select public.dispatch_viewer_open())",
+	Parties:   "(select public.dispatch_viewer_parties())",
+	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
 }
 
 func requestReadSQL(name, parameters, arguments, returns, settings, body string) string {
@@ -75,12 +78,8 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	totals, err := RowSecurityPredicate(classes, "search_term_totals", "t", requestRowViewer)
-	if err != nil {
-		return "", err
-	}
 	return requestReadSQL("dispatch_search_term_counts", "project text, words text[]", "text, text[]",
-		"table (word text, ndoc integer, items integer, refreshed_at timestamptz)", "\nset enable_seqscan = off", fmt.Sprintf(
+		"table (word text, ndoc integer, items integer, refreshed_at timestamptz, uncounted uuid[])", "\nset enable_seqscan = off", fmt.Sprintf(
 			`  with hidden as materialized (
     select t.id, t.search
       from public.comments t
@@ -89,7 +88,8 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
        and t.%[3]s = project
        and (select i.project_key from public.issues i where i.key = t.issue_key) = project
   ), taken as materialized (
-    select case when k.entry is null then k.search else held.old_search end as search
+    select k.id, case when k.entry is null then k.search else held.old_search end as search,
+           k.entry is not null and held.old_search is null as uncounted
       from (select named.id, min(named.entry) as entry, (array_agg(named.search) filter (where named.entry is null))[1] as search
               from (select h.id, null::bigint as entry, h.search from hidden h
                     union all
@@ -103,16 +103,17 @@ func searchTermCountsSQL(classes RowSecurityList) (string, error) {
       join (select distinct word from unnest(words) word) asked on asked.word = u.lexeme
      group by u.lexeme
   )
-  select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer, t.items, t.refreshed_at
+  select w.word, greatest(s.ndoc - coalesce(g.n, 0), 0)::integer, t.items, t.refreshed_at,
+         array(select k.id from taken k where k.uncounted)
     from public.search_term_totals t
     cross join unnest(words) w(word)
     left join public.search_term_stats s on s.project_key = t.project_key and s.lexeme = w.word
     left join given g on g.lexeme = w.word
    where t.project_key = project
-     and (%[4]s)
+     and t.project_key = any((%[4]s)::text[])
      and ((select public.dispatch_viewer_open())
           or exists (select from public.key_fills f where f.table_name = 'comments' and f.done_at is not null))`,
-			partlyHiddenStatusComment, comments, classes["comments"].KeyColumn(), totals)), nil
+			partlyHiddenStatusComment, comments, classes["comments"].KeyColumn(), requestRowViewer.Projects)), nil
 }
 
 func everySearchItemReadableSQL() string {
@@ -121,9 +122,10 @@ func everySearchItemReadableSQL() string {
 }
 
 // RowSecurityTextSearchSQL renders the owner-run functions that search a text index for a request, and those that count
-// a project's words without what the request may not read. The match operator is not leakproof, so a policy on the
-// table takes its index from any search that the request runs itself. The counts look a queued write up with "is true"
-// around the condition, which keeps it a hashed lookup: a join can read the hidden comments once for each queued write.
+// a project's words without what the request may not read, and name the comments whose words the counts do not hold yet.
+// The match operator is not leakproof, so a policy on the table takes its index from any search that the request runs
+// itself. The counts look a queued write up with "is true" around the condition, which keeps it a hashed lookup: a join
+// can read the hidden comments once for each queued write.
 func RowSecurityTextSearchSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	for _, search := range textSearches {

@@ -3,10 +3,10 @@
 -- the caller is a limited member or does not see every project. It is stable, so its checks and its counts
 -- read the calling statement's one snapshot.
 --
--- The filtered count needs facts that row security hides: whether the counts are filled, and how many
--- listed sessions the caller sees. These scalar facts disclose no item identity.
+-- The filtered count needs a fact that row security hides: how many listed sessions the caller sees. The number
+-- discloses no item identity.
 create function public.dispatch_search_coverage(identity text)
-returns table (delta_rows bigint, filled boolean, kind text, indexed boolean, items bigint, current bigint, failed bigint, oldest bigint)
+returns table (delta_rows bigint, kind text, indexed boolean, items bigint, current bigint, failed bigint, oldest bigint)
 language plpgsql stable security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
@@ -47,35 +47,35 @@ begin
              from classes other where other.kind = k.kind and other.matched and not other.dead and other.items > 0 and (identity = '' or other.model <> identity))) end as oldest_at
         from covered k left join classes c on c.kind = k.kind group by k.kind
     )
-    select (select count(*) from deltas), exists(select from public.search_coverage_filled f where f.id),
+    select (select count(*) from deltas),
       c.kind, c.indexed, c.items, c.current, c.failed, floor(extract(epoch from now() - c.oldest_at))::bigint
       from counts c
     union all
-    select (select count(*) from deltas), exists(select from public.search_coverage_filled f where f.id),
+    select (select count(*) from deltas),
       k.kind, false, coalesce((select sum(c.items)::bigint from classes c where c.kind = k.kind), 0), 0::bigint, 0::bigint, null::bigint
       from (values ('component'::text), ('document_version'), ('result'), ('handoff')) k(kind)
     union all
-    select (select count(*) from deltas), exists(select from public.search_coverage_filled f where f.id),
+    select (select count(*) from deltas),
       'session'::text, false, coalesce((select jsonb_array_length(r.sessions)::bigint from public.route_roster r), 0), 0::bigint, 0::bigint, null::bigint;
 end
 $$;
 revoke all on function public.dispatch_search_coverage(text) from public;
 grant execute on function public.dispatch_search_coverage(text) to dispatch_app;
 
+-- "offset 0" keeps the viewer a row of its own: PostgreSQL would otherwise ask for it again for each listed session.
 create function public.dispatch_search_coverage_facts()
-returns table (filled boolean, sessions bigint)
+returns table (sessions bigint)
 language sql stable security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
-  select exists (select from public.search_coverage_filled f where f.id),
-    (select count(*)
+  select (select count(*)
        from public.route_roster r cross join lateral jsonb_array_elements(r.sessions) listed
       where (viewer.open and not viewer.private)
          or public.session_clause_visible(listed.value ->> 'session_id', viewer.argument, true))
     from (select public.dispatch_viewer_open() as open,
                  public.dispatch_privacy_active() as private,
                  jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
-                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument) viewer
+                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument offset 0) viewer
 $$;
 revoke all on function public.dispatch_search_coverage_facts() from public;
 grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;
