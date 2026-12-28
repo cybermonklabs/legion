@@ -542,7 +542,7 @@ func (s *RepairStep) searchStoredAnswer(ctx context.Context, o lanerepair.Object
 	}()
 	for reads := 0; search.next <= search.end; reads++ {
 		if reads == receiptAnswerSearchReads {
-			return false, false, nil
+			return false, search.start.IsZero(), nil
 		}
 		var m bus.StoredMessage
 		switch {
