@@ -155,7 +155,7 @@ func readArchive(t *testing.T, archives []string, current identity, opts modelre
 	}
 	defer f.Close()
 	reader := tar.NewReader(f)
-	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s\nquint %s\nquint-evaluator %s",
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1\nquint %s\nquint-evaluator %s",
 		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed, current.quint, current.evaluator)
 	header, err := reader.Next()
 	if err != nil {

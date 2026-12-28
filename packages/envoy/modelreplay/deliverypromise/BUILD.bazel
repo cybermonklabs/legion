@@ -41,6 +41,7 @@ _OUTCOME_TRACES = [
             "//bazel/tools:quint_evaluator_row",
             "//bazel/tools:quint_row",
             "@tar",
+            "@tar//:files",
         ],
     )
     for module in _OUTCOME_TRACES

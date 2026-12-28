@@ -27,8 +27,8 @@ bounded() {
     printf 'outcome-trace.sh: module %s: %s did not start within %d s\n' "$module" "$what" "$bound" >&2
     exit 1
   fi
-  out=$(timeout --kill-after=10 "$left" "$@" 2>&1) || status=$?
-  if [[ $status -eq 124 || $status -eq 137 ]]; then
+  out=$(timeout -s KILL "$left" "$@" 2>&1) || status=$?
+  if [[ $status -eq 137 && $SECONDS -ge $bound ]]; then
     printf 'outcome-trace.sh: module %s: %s did not finish within %d s; its process group was killed:\n%s\n' "$module" "$what" "$bound" "$out" >&2
     exit 1
   fi
@@ -52,15 +52,15 @@ if [[ $evaluator != "$home/rust-evaluator-v$evaluator_version/quint_evaluator" |
   exit 1
 fi
 
-options="$model --main=$module --n-traces=1 --max-samples=$samples --max-steps=$steps --seed=$seed"
+flags=(--main="$module" --n-traces=1 --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
+options="$model ${flags[*]}"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 [[ $scratch == /* ]] || scratch=$PWD/$scratch
 status=0
 cd -- "${model%/*}"
-QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "quint run $options" "$quint" run "${model##*/}" --mbt \
-  --out-itf="$scratch/trace_{seq}.itf.json" --n-traces=1 --max-samples="$samples" --max-steps="$steps" --seed="$seed" \
-  --n-threads=1 --backend=rust --verbosity=1 --main="$module" || status=$?
+QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "quint run $options" "$quint" run "${model##*/}" \
+  --out-itf="$scratch/trace_{seq}.itf.json" "${flags[@]}" || status=$?
 cd -- "$OLDPWD"
 log=$out
 if [[ $log == *"Fetching Rust evaluator"* || $log == *"Downloading Apalache"* ]]; then
@@ -80,5 +80,5 @@ fi
   "$scratch/trace_0.itf.json" >"$scratch/trace.json"
 mv -- "$scratch/trace.json" "$scratch/trace_0.itf.json"
 printf '%s\nquint %s\nquint-evaluator %s\n' "$options" "$version" "$evaluator_version" >"$scratch/options.txt"
-"$tar" --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 -cf "$archive" \
+"$tar" --dereference --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 -cf "$archive" \
   -C "$scratch" options.txt -C "$PWD/${model%/*}" "${model##*/}" -C "$scratch" trace_0.itf.json
