@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,6 +23,8 @@ const (
 	threadScaleGrowth          = 10
 	threadScaleRowsPerThread   = 4
 	threadScaleReader          = "alice"
+	threadScaleThreadsPerWrite = 50
+	threadScaleWriters         = 4
 )
 
 const threadScaleSlack = 32
@@ -210,21 +214,37 @@ func seedThreadScaleConversation(t *testing.T, shape *threadScaleShape) (string,
 	return root, []string{first, nested, beside}
 }
 
+type threadScaleWrite struct {
+	what, statement string
+	from, to        int
+	written         int64
+	err             error
+}
+
 func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	t.Helper()
 	ctx := context.Background()
 	from, to := shape.issueThreads+1, size.issueThreads
+	var writes []*threadScaleWrite
 	for _, seed := range []struct{ what, statement string }{
 		{"comment threads", threadScaleIssueComments},
 		{"message threads", threadScaleIssueMessages},
 	} {
-		var written int64
-		if err := shape.database.Pool.QueryRow(ctx, seed.statement, shape.issue, from, to).Scan(&written); err != nil {
-			t.Fatalf("write the issue's other %s %d to %d: %v", seed.what, from, to, err)
+		for first := from; first <= to; first += threadScaleThreadsPerWrite {
+			writes = append(writes, &threadScaleWrite{what: seed.what, statement: seed.statement,
+				from: first, to: min(first+threadScaleThreadsPerWrite-1, to)})
 		}
-		if want := int64(threadScaleRowsPerThread * (to - from + 1)); written != want {
-			t.Fatalf("wrote %d rows of the issue's other %s %d to %d, want %d", written, seed.what, from, to, want)
-		}
+	}
+	var next atomic.Int64
+	var writers sync.WaitGroup
+	defer writers.Wait()
+	for range threadScaleWriters {
+		writers.Go(func() {
+			for at := next.Add(1) - 1; at < int64(len(writes)); at = next.Add(1) - 1 {
+				write := writes[at]
+				write.err = shape.database.Pool.QueryRow(ctx, write.statement, shape.issue, write.from, write.to).Scan(&write.written)
+			}
+		})
 	}
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
@@ -232,6 +252,15 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		root := post(fmt.Sprintf("Remark %d on the runbook.", g), "", authors[g%len(authors)])
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
+	}
+	writers.Wait()
+	for _, write := range writes {
+		if write.err != nil {
+			t.Fatalf("write the issue's other %s %d to %d: %v", write.what, write.from, write.to, write.err)
+		}
+		if want := int64(threadScaleRowsPerThread * (write.to - write.from + 1)); write.written != want {
+			t.Fatalf("wrote %d rows of the issue's other %s %d to %d, want %d", write.written, write.what, write.from, write.to, want)
+		}
 	}
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
