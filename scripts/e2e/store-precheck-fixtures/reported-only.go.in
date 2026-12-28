@@ -2,12 +2,7 @@ package daemon
 
 import (
 	"net/http"
-	"os"
-	"os/exec"
-	"strconv"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,25 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-func fixtureDump(t *testing.T, dsn string) {
-	t.Helper()
-	out, bin := os.Getenv("STORE_PRECHECK_FIXTURE_DUMP"), os.Getenv("STORE_PRECHECK_FIXTURE_PG_DUMP")
-	if out == "" || bin == "" {
-		t.Fatal("STORE_PRECHECK_FIXTURE_DUMP and STORE_PRECHECK_FIXTURE_PG_DUMP name the dump to write and the pg_dump that writes it")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse the store's address: %v", err)
-	}
-	dump := exec.Command(bin, "--format=custom", "--no-owner", "--no-privileges",
-		"--host", config.Host, "--port", strconv.Itoa(int(config.Port)), "--username", config.User,
-		"--dbname", config.Database, "--file", out)
-	if text, err := dump.CombinedOutput(); err != nil {
-		t.Fatalf("pg_dump: %v\n%s", err, text)
-	}
-	t.Logf("dumped %s to %s", config.Database, out)
-}
 
 func TestFixtureReportedOnly(t *testing.T) {
 	cfg := testConfig(t)

@@ -711,7 +711,6 @@ expect_versions() {
 }
 
 case_daemons=()
-migration_lock_pid=''
 daemon_launch() {
   local label=$1 kind=$2 project=$3 database=$4 tree bin contract state
   case $kind in
@@ -798,15 +797,8 @@ daemon_start() {
   daemon_serves "$1"
 }
 daemon_serves() {
-  local label=$1 pid port i
-  pid=$(daemon_pid "$label")
-  port=$(daemon_port "$label")
-  for ((i = 0; i < 120; i++)); do
-    health_answers "$port" && { note "[$case_name] $label serves"; return 0; }
-    kill -0 "$pid" 2>/dev/null || fail "$label exited before it served; see $case_dir/logs/$label.log"
-    sleep 1
-  done
-  fail "$label did not serve within 120 seconds"
+  daemon_served "$1" || fail "$1 did not serve; see $case_dir/logs/$1.log and the case's notes"
+  note "[$case_name] $1 serves"
 }
 daemon_served() {
   local label=$1 pid port status=0 i
@@ -920,10 +912,6 @@ case_exit() {
   set +e
   if [ "$status" != 0 ] && [ -z "$(jq -s 'map(select(.status == "unknown" and (.control | not))) | length | select(. > 0)' "$case_work/checks.jsonl")" ]; then
     record_check unknown "the case stopped at an unexpected command (exit $status): ${case_failed_at:-unknown}"
-  fi
-  if [ -n "$migration_lock_pid" ]; then
-    migration_lock_end
-    wait "$migration_lock_pid" 2>/dev/null
   fi
   for label in "${rig_session_apps[@]}"; do
     rig_session_end "$label"
@@ -1273,42 +1261,23 @@ case_boot_late_finding() {
   daemon_stop old_b 0
 }
 migration_lock_app='store-precheck rig: migration lock'
-migration_lock_held() {
-  [ "$(sql "$1" "select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-    where l.locktype = 'advisory' and l.database = (select oid from pg_database where datname = current_database())
-      and l.classid = 0 and l.objid = 1208001 and l.objsubid = 1 and l.granted and a.application_name = '$migration_lock_app'")" = 1 ]
-}
 migration_lock_take() {
-  local db=$1 i
-  psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" -d "$db" >"$case_work/migration-lock.log" 2>&1 <<SQL &
-set application_name = '$migration_lock_app';
-select pg_advisory_lock(1208001);
-select pg_sleep(3600);
-SQL
-  migration_lock_pid=$!
-  for ((i = 0; i < 100; i++)); do
-    migration_lock_held "$db" && { case_note "the rig's session holds the migration lock (1208001)"; return 0; }
-    sleep 0.2
-  done
-  fail "the rig's session did not take the migration lock (1208001) within 20 seconds; see $case_work/migration-lock.log"
-}
-migration_lock_end() {
-  sql postgres "select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '$migration_lock_app'" >/dev/null
+  rig_session_start "$migration_lock_app" "$1" "select pg_advisory_lock(1208001); select pg_sleep(3600);"
+  rig_session_await "$1" "$migration_lock_app" "l.locktype = 'advisory' and l.classid = 0 and l.objid = 1208001 and l.objsubid = 1" "the migration lock (1208001)"
 }
 migration_lock_release() {
-  migration_lock_end
-  wait "$migration_lock_pid" || true
-  migration_lock_pid=''
+  rig_session_end "$migration_lock_app"
   case_note "the rig ended its session and so released the migration lock"
 }
-migration_lock_awaited() {
-  local label=$1 db=$2 pid i
+this_database="(select oid from pg_database where datname = current_database())"
+migration_lock_awaited="exists (select 1 from pg_locks where locktype = 'advisory' and database = $this_database
+  and classid = 0 and objid = 1208001 and objsubid = 1 and not granted)"
+boot_waits_for() {
+  local label=$1 db=$2 condition=$3 pid i
   pid=$(daemon_pid "$label")
   for ((i = 0; i < 600; i++)); do
     kill -0 "$pid" 2>/dev/null || return 1
-    [ "$(sql "$db" "select count(*) from pg_locks where locktype = 'advisory'
-      and database = (select oid from pg_database where datname = current_database())
-      and classid = 0 and objid = 1208001 and objsubid = 1 and not granted")" = 0 ] || return 0
+    [ "$(sql "$db" "select $condition")" != t ] || return 0
     sleep 0.2
   done
   return 1
@@ -1406,7 +1375,7 @@ case_boot_late_writer() {
   before=$(readback "the versions the control store records before the candidate's boot" "$cdb" "$q_versions")
   migration_lock_take "$cdb"
   daemon_launch cand_c candidate PROOF "$cdb"
-  check "cand_c: the candidate's boot passed its precheck and waits for the migration lock the rig holds" migration_lock_awaited cand_c "$cdb"
+  check "cand_c: the candidate's boot passed its precheck and waits for the migration lock the rig holds" boot_waits_for cand_c "$cdb" "$migration_lock_awaited"
   migration_lock_release
   daemon_serves cand_c
   after=$(readback "the versions the control store records after the candidate's boot" "$cdb" "$q_versions")
@@ -1434,7 +1403,7 @@ case_boot_late_writer() {
     jq -ne --argjson newest "$newest" --argjson before "$before" '($newest | length) > 1 and $newest != ($before | reverse)'
   migration_lock_take "$db"
   boot_launch cand PROOF "$db"
-  check "cand: the candidate's boot passed its precheck and waits for the migration lock the rig holds" migration_lock_awaited cand "$db"
+  check "cand: the candidate's boot passed its precheck and waits for the migration lock the rig holds" boot_waits_for cand "$db" "$migration_lock_awaited"
   daemon_start old_b old OTHER "$db"
   migration_lock_release
   boot_settle cand "$db"
@@ -1488,18 +1457,6 @@ rig_session_await() {
 }
 rig_session_end() {
   sql postgres "select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '$1'" >/dev/null
-}
-boot_waits_on_table() {
-  local label=$1 db=$2 table=$3 version=$4 pid i
-  pid=$(daemon_pid "$label")
-  for ((i = 0; i < 600; i++)); do
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ "$(sql "$db" "select exists (select 1 from pg_locks l where l.locktype = 'relation' and not l.granted
-        and l.database = (select oid from pg_database where datname = current_database()) and l.relation = to_regclass('public.$table'))
-      and exists (select 1 from schema_version where version = $version)")" != t ] || return 0
-    sleep 0.2
-  done
-  return 1
 }
 old_cli() {
   local label=$1 step=$2 dir config status=0
@@ -1579,9 +1536,8 @@ apply_versions_on_copy() {
   for v in $(jq -r 'sort[]' <<<"$versions"); do
     file=$(find "$dir" -maxdepth 1 -name "${v}_*.up.sql" -print)
     [ -n "$file" ] && [ "$(printf '%s\n' "$file" | wc -l)" = 1 ] || fail "the candidate tree holds no single migration of version $v"
-    { printf 'begin;\n'; cat "$file"; printf '\n;\ninsert into schema_version (version) values (%s);\ncommit;\n' "$v"; } |
-      oracle_psql -d "$db" >/dev/null 2>"$case_work/apply-versions.err" ||
-      fail "the candidate's $(basename "$file") did not apply to the reference store; see $case_work/apply-versions.err"
+    apply_on_copy "$db" "$file" "$v" ||
+      fail "the candidate's $(basename "$file") did not apply to the reference store; see $case_work/apply-on-copy.err"
   done
 }
 store_versions_are() {
@@ -1643,7 +1599,9 @@ case_boot_refused_mid_run() {
   rig_session_start "$pause_app" "$db" "begin; lock table pod_resumes in access share mode; select pg_sleep(3600);"
   rig_session_await "$db" "$pause_app" "l.locktype = 'relation' and l.relation = 'public.pod_resumes'::regclass" "an access share lock on pod_resumes"
   boot_launch cand PROOF "$db"
-  boot_waits_on_table cand "$db" pod_resumes "$below" ||
+  boot_waits_for cand "$db" "exists (select 1 from pg_locks l where l.locktype = 'relation' and not l.granted
+      and l.database = $this_database and l.relation = to_regclass('public.pod_resumes'))
+    and exists (select 1 from schema_version where version = $below)" ||
     fail "cand did not come to wait for pod_resumes, which $dropped drops, with $below recorded"
   case_note "cand applied the candidate versions through $below and waits inside $dropped for the rig's lock on pod_resumes"
   rig_session_start "$other_app" "$db" "select pg_advisory_lock(hashtextextended('legion.daemon:OTHER', 0)); select pg_sleep(3600);"
@@ -1719,13 +1677,9 @@ case_boot_refused_mid_run() {
 
 fixture_refusing='[]' fixture_legacy=null fixture_legacy_version='' fixture_obsolete='' fixture_reported=0
 oracle_psql() { psql -X -q -v ON_ERROR_STOP=1 -h "$pg_sock" -p 5432 -U "$superuser" "$@"; }
-oracle_copy() {
-  local db=$1 var=$2 label=$3 copy_name
-  copy_name="precheck_oracle_$(hex8)"
-  sentinel "database:$case_name:$label" "$copy_name"
-  no_session_on "$db" || fail "a session was still connected to the store after 20 seconds, so the $label could not copy it"
-  sql postgres "create database \"$copy_name\" template \"$db\"" >/dev/null
-  printf -v "$var" '%s' "$copy_name"
+apply_on_copy() {
+  { printf 'begin;\n'; cat "$2"; printf '\n;\ninsert into schema_version (version) values (%s);\ncommit;\n' "$3"; } |
+    oracle_psql -d "$1" >/dev/null 2>"$case_work/apply-on-copy.err"
 }
 pending_applied=0
 apply_pending_on_copy() {
@@ -1738,9 +1692,8 @@ apply_pending_on_copy() {
     v=$((10#${name%%_*}))
     [ -z "$below" ] || [ "$v" -lt "$below" ] || break
     [ -z "${recorded[$v]:-}" ] || continue
-    { printf 'begin;\n'; cat "$dir/$name"; printf '\n;\ninsert into schema_version (version) values (%s);\ncommit;\n' "$v"; } |
-      oracle_psql -d "$scratch" >/dev/null 2>"$case_work/apply-pending.err" ||
-      fail "the candidate's $name did not apply to a copy of the store after the $pending_applied earlier candidate migrations it did not record; see $case_work/apply-pending.err"
+    apply_on_copy "$scratch" "$dir/$name" "$v" ||
+      fail "the candidate's $name did not apply to a copy of the store after the $pending_applied earlier candidate migrations it did not record; see $case_work/apply-on-copy.err"
     pending_applied=$((pending_applied + 1))
     [ -z "$after" ] || "$after" "$scratch" "$v" </dev/null
   done < <(find "$dir" -maxdepth 1 -name '*.up.sql' -printf '%f\n' | sort -t_ -k1,1n)
@@ -1774,7 +1727,7 @@ class_effect_oracle() {
   shift
   effect_classes=("$@") effect_first=() effect_last=() effect_taken='[]' effect_measured=null
   [ "${#effect_classes[@]}" -gt 0 ] || fail "class_effect_oracle was given no class"
-  oracle_copy "$db" scratch effect-oracle
+  copy_database scratch effect-oracle "$db"
   for class in "${effect_classes[@]}"; do
     [ -n "${cold_class_rows[$class]:-}" ] || fail "class_effect_oracle: the cold check has no class $class"
     now=$(effect_read "$scratch" "$class")
@@ -1797,7 +1750,7 @@ class_effect_oracle() {
 legacy_wait_oracle() {
   local db=$1 file=$2 version scratch status row found='[]' i
   version=$(basename "$file" | cut -d_ -f1)
-  oracle_copy "$db" scratch legacy-oracle
+  copy_database scratch legacy-oracle "$db"
   apply_pending_on_copy "$scratch" "$version"
   for ((i = 0; ; i++)); do
     [ "$i" -lt 1000 ] || fail "the candidate's $(basename "$file") stopped at 1000 rows of a copy of the store and the oracle gave up"

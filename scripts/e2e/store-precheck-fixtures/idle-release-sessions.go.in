@@ -3,9 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"os"
-	"os/exec"
-	"strconv"
 	"testing"
 	"time"
 
@@ -46,25 +43,6 @@ func (r *fixtureTeardownRuntime) ReleaseIssue(ctx context.Context, issue, tree s
 		return false, err
 	}
 	return released, nil
-}
-
-func fixtureDump(t *testing.T, dsn string) {
-	t.Helper()
-	out, bin := os.Getenv("STORE_PRECHECK_FIXTURE_DUMP"), os.Getenv("STORE_PRECHECK_FIXTURE_PG_DUMP")
-	if out == "" || bin == "" {
-		t.Fatal("STORE_PRECHECK_FIXTURE_DUMP and STORE_PRECHECK_FIXTURE_PG_DUMP name the dump to write and the pg_dump that writes it")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse the store's address: %v", err)
-	}
-	dump := exec.Command(bin, "--format=custom", "--no-owner", "--no-privileges",
-		"--host", config.Host, "--port", strconv.Itoa(int(config.Port)), "--username", config.User,
-		"--dbname", config.Database, "--file", out)
-	if text, err := dump.CombinedOutput(); err != nil {
-		t.Fatalf("pg_dump: %v\n%s", err, text)
-	}
-	t.Logf("dumped %s to %s", config.Database, out)
 }
 
 func TestFixtureIdleReleaseSessions(t *testing.T) {

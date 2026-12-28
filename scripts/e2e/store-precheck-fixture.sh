@@ -40,7 +40,11 @@ case $case_name in
   *) fixture_usage ;;
 esac
 driver=$drivers/$case_name.go.in
+shared=$drivers/shared/fixture_dump.go.in
 [ -f "$driver" ] || { echo "store-precheck-fixture.sh: no driver $driver" >&2; exit 2; }
+[ -f "$shared" ] || { echo "store-precheck-fixture.sh: no shared driver file $shared" >&2; exit 2; }
+package_clause=$(sed -n '1{/^package [a-z][a-z0-9_]*$/p;}' "$driver")
+[ -n "$package_clause" ] || { echo "store-precheck-fixture.sh: the first line of $driver is no package clause" >&2; exit 2; }
 
 for tool in go git tar jq sha256sum; do
   command -v "$tool" >/dev/null || { echo "store-precheck-fixture.sh: $tool is required" >&2; exit 2; }
@@ -79,22 +83,17 @@ fixture_fail() {
   fixture_note "FAIL: $1"
   exit 1
 }
-fixture_proc_start() {
-  local stat
-  local -a fields
-  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
-  read -r -a fields <<<"${stat##*) }"
-  printf '%s' "${fields[19]:-}"
-}
+# shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh
+. "$root/scripts/e2e/lib/process-tree.sh"
 fixture_stop_postgres() {
   local i
   [ -n "$pg_pid" ] || return 0
   "$pg_bin/pg_ctl" --pgdata "$pg_data" --mode fast --wait --timeout 60 stop >/dev/null 2>&1 || true
   for ((i = 0; i < 100; i++)); do
-    [ "$(fixture_proc_start "$pg_pid")" = "$pg_start" ] || break
+    [ "$(proc_start "$pg_pid")" = "$pg_start" ] || break
     sleep 0.2
   done
-  if [ "$(fixture_proc_start "$pg_pid")" = "$pg_start" ]; then
+  if [ "$(proc_start "$pg_pid")" = "$pg_start" ]; then
     kill -KILL "$pg_pid" 2>/dev/null || true
   fi
   pg_pid=''
@@ -120,6 +119,7 @@ producer_tree=$(git -C "$root" rev-parse "$commit^{tree}")
 [ -d "$tree/packages/daemon/$package" ] || fixture_fail "the tree of $commit holds no packages/daemon/$package"
 added=$tree/packages/daemon/$package/zz_store_precheck_fixture_test.go
 cp -- "$driver" "$added"
+{ printf '%s\n' "$package_clause"; tail -n +2 "$shared"; } >"$tree/packages/daemon/$package/zz_store_precheck_fixture_dump_test.go"
 
 fixture_note "$case_name: building the driver into $package's test binary"
 go_version=$(go version)
@@ -162,7 +162,7 @@ EOF
 "$pg_bin/pg_ctl" --pgdata "$pg_data" --log "$work/postgres.log" --wait --timeout 120 start >/dev/null ||
   fixture_fail "pg_ctl start failed: $(tail -n 20 "$work/postgres.log")"
 pg_pid=$(head -n 1 "$pg_data/postmaster.pid")
-pg_start=$(fixture_proc_start "$pg_pid")
+pg_start=$(proc_start "$pg_pid")
 [ -n "$pg_start" ] || fixture_fail "the postmaster $pg_pid exited at once"
 psql_as() {
   local user=$1 db=$2
@@ -289,11 +289,13 @@ jq -n --arg case "$case_name" --arg commit "$commit" --arg sha "$dump_sha" --arg
 entry=$(jq -n --arg case "$case_name" --arg sha "$dump_sha" --argjson bytes "$dump_bytes" --arg project "$project" \
   --arg commit "$commit" --arg release "$release" --arg tree "$producer_tree" --arg package "$package" --arg test "$test" \
   --arg driver "scripts/e2e/store-precheck-fixtures/$case_name.go.in" --arg driver_sha "$(fixture_sha256 "$driver")" \
+  --arg shared_sha "$(fixture_sha256 "$shared")" \
   --arg checkout "$(git -C "$root" rev-parse HEAD)" --argjson binaries "$binaries" --arg go "$go_version" \
   --arg command "$invocation" --arg driver_command "$driver_command" --arg server "PostgreSQL $server" \
   --argjson versions "$versions" --argjson readback "$readback" --arg at "$(fixture_now)" --argjson seconds "$(($(date +%s) - started))" \
   '{case: $case, file: ($case + ".dump"), sha256: $sha, bytes: $bytes, readback_file: ($case + ".readback.json"), project: $project,
     producer: ({commit: $commit, tree: $tree, package: $package, test: $test, driver: $driver, driver_sha256: $driver_sha,
+      shared: "scripts/e2e/store-precheck-fixtures/shared/fixture_dump.go.in", shared_sha256: $shared_sha,
       checkout: $checkout, go: $go} + (if $release == "" then {} else {release: $release} end)),
     binaries: $binaries, command: $command, driver_command: $driver_command, server: $server,
     dump_command: "pg_dump --format=custom --no-owner --no-privileges (run by the driver before its test drops the database)",
