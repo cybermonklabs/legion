@@ -56,14 +56,12 @@
 // apart from other searches and gives a reader no way back to the text. A read of a route that
 // reads in more than one form carries the form it was read in (NoteReadShape), which the route
 // builds from what it parsed its query into, never from the query's text. An issue list's line
-// names the form of its advances filter and never the priority it names (NoteAdvancesForm), and
-// the page of a continued list, continuation=first or continuation=later, and never its page_token
-// (continuationPage). A streamed answer's line names what the stream reported of itself
-// (StartStream): when it took its pooled connection and how long it held it, how many blocks it
-// fetched, how long its first byte took where it read a row after that byte, and the cause of an
-// early end. A dashboard page's line carries the build the page names (web_build): its request
-// header, or the one query parameter its live socket names it in, since a browser sets no header
-// on a websocket.
+// names the form of its advances filter and never the priority it names (NoteAdvancesForm). A
+// streamed answer's line names what the stream reported of itself (StartStream): when it took its
+// pooled connection and how long it held it, how many blocks it fetched, how long its first byte
+// took where it read a row after that byte, and the cause of an early end.
+// A dashboard page's line carries the build the page names (web_build): its request header, or the
+// one query parameter its live socket names it in, since a browser sets no header on a websocket.
 // A replies read's inbox_state and inbox_page are words the route chose from its parsed query,
 // never the query's text. The text in the line a caller wrote - the method, the path, the Host, the
 // session id a bearer names, the address a proxy forwarded, the user agent and the page's build -
