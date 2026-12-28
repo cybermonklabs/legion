@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,30 +98,30 @@ func newPreloadService(t *testing.T, markdown string) (*Service, *store.Store, *
 	return service, database, loads, artifactID
 }
 
-func applyLoadedEdit(service *Service, loaded context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, beforeCommit func()) (EditOutcome, error) {
+func applyLoadedEdit(service *Service, loaded context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, beforeCommit func()) (EditOutcome, *Ledger, error) {
 	tx, err := service.store.Pool.Begin(loaded)
 	if err != nil {
-		return EditOutcome{}, fmt.Errorf("begin the edit's transaction: %w", err)
+		return EditOutcome{}, nil, fmt.Errorf("begin the edit's transaction: %w", err)
 	}
 	defer tx.Rollback(loaded)
 	joined, ledger := service.Join(loaded, tx)
 	defer ledger.Discard()
 	outcome, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition)
 	if err != nil {
-		return outcome, err
+		return outcome, ledger, err
 	}
 	if _, err := service.SnapshotVersion(joined, artifactID, preloadedAgent); err != nil {
-		return outcome, err
+		return outcome, ledger, err
 	}
 	beforeCommit()
-	return outcome, ledger.Commit(loaded)
+	return outcome, ledger, ledger.Commit(loaded)
 }
 
 func editUnderTheLock(t *testing.T, service *Service, loads *countedLoads, loaded context.Context, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) (EditOutcome, int64) {
 	t.Helper()
 	before := loads.loads.Load()
 	var underLock int64
-	outcome, err := applyLoadedEdit(service, loaded, artifactID, ops, precondition, func() { underLock = loads.loads.Load() - before })
+	outcome, _, err := applyLoadedEdit(service, loaded, artifactID, ops, precondition, func() { underLock = loads.loads.Load() - before })
 	if err != nil {
 		t.Fatalf("the edit after the load before the lock: %v", err)
 	}
@@ -243,7 +244,7 @@ func TestAnEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 			}
 
 			if between.deleted && !between.checkOff {
-				_, err := applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), nil, func() {})
+				_, _, err := applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), nil, func() {})
 				if !errors.Is(err, ErrDocumentDeletedSinceRead) {
 					t.Fatalf("the edit made before the delete and the restore answered %v, want ErrDocumentDeletedSinceRead", err)
 				}
@@ -363,7 +364,7 @@ func TestEditsWithoutAPreconditionLoadOneAtATime(t *testing.T) {
 		}
 		defer release()
 		loaded := service.LoadBeforeLock(context.Background(), artifactID)
-		_, err = applyLoadedEdit(service, loaded, artifactID, replaceOp(find, with), nil, func() {})
+		_, _, err = applyLoadedEdit(service, loaded, artifactID, replaceOp(find, with), nil, func() {})
 		edits <- err
 	}
 	wg.Add(2)
@@ -386,5 +387,52 @@ func TestEditsWithoutAPreconditionLoadOneAtATime(t *testing.T) {
 	}
 	if got, want := storedMarkdown(t, database, artifactID), "Able paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n"; got != want {
 		t.Fatalf("the store holds %q, want %q", got, want)
+	}
+}
+
+func TestAColdEditJudgesItsTextAfterItsCommit(t *testing.T) {
+	t.Parallel()
+	for _, late := range []bool{false, true} {
+		name := "the head is the edit's own append"
+		if late {
+			name = "a write lands after the edit's append"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			if late {
+				service.beforePublish = func(*liveWrite) {
+					if err := AppendStoredChangeForTest(context.Background(), database, artifactID, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+						fragment.Delete(txn, 1, 1)
+						return nil
+					}); err != nil {
+						t.Errorf("the write after the edit's append: %v", err)
+					}
+				}
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			var committed int64
+			_, ledger, err := applyLoadedEdit(service, loaded, artifactID, replaceOp("Bravo", "Baker"), nil, func() { committed = loads.loads.Load() })
+			if err != nil {
+				t.Fatalf("the edit: %v", err)
+			}
+			afterCommit := loads.loads.Load() - committed
+			lost, verdict := ledger.LostOps(artifactID)
+			if !late {
+				if afterCommit != 0 {
+					t.Errorf("the check after the commit loaded the stored document %d times, want none: the stored head is the edit's own append, so the document the edit wrote is the stored one", afterCommit)
+				}
+				if !verdict || len(lost) != 0 {
+					t.Fatalf("the edit's lost operations = %v (verdict %t), want none", lost, verdict)
+				}
+				return
+			}
+			if afterCommit != 1 {
+				t.Errorf("the check after the commit loaded the stored document %d times, want once: a write landed after the edit's append", afterCommit)
+			}
+			if !verdict || !slices.Equal(lost, []int{0}) {
+				t.Fatalf("the edit's lost operations = %v (verdict %t), want [0]: the write after its append removed its text", lost, verdict)
+			}
+		})
 	}
 }
