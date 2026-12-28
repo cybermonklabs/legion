@@ -20,6 +20,10 @@ create table merge_bot_first_readiness (
     primary key (repo, number)
 );
 
+grant select (repo, number, first_ready_at, first_ready_group, rank, first_unknown_at,
+    first_unknown_group, first_unknown_reason, first_rank_at, first_rank, first_ready_staging,
+    first_rank_group, first_rank_staging) on public.merge_bot_first_readiness to dispatch_reader;
+
 create function merge_bot_readiness_sightings(members jsonb, left_out jsonb)
 returns table(number integer, ready boolean, unknown_reason text, rank jsonb)
 language sql immutable as $$
@@ -81,12 +85,14 @@ insert into merge_bot_first_readiness
 select * from merge_bot_first_readiness_history(null,null);
 
 alter table merge_bot_judgements add column first_group_at timestamptz;
+grant select (first_group_at) on public.merge_bot_judgements to dispatch_reader;
 update merge_bot_judgements j set first_group_at=g.pass_at
 from pg_temp.merge_bot_first_group_times g where j.repo=g.repo;
 
 -- The constant default changes the catalog alone.
 -- squawk-ignore adding-field-with-default
 alter table pull_request_heads add column merge_bot_readiness_history_incomplete boolean not null default false;
+grant select (merge_bot_readiness_history_incomplete) on public.pull_request_heads to dispatch_reader;
 
 create function merge_bot_record_first_readiness(source_repo text, source_group uuid, source_staging uuid, seen_at timestamptz, members jsonb, left_out jsonb)
 returns void language sql as $$
