@@ -40,6 +40,24 @@ const eventStoreQuietAfter = 10 * time.Second
 
 const eventStoreFirstPendingVersion = "20261224013000"
 
+func openEventStorePostgres(t *testing.T) *store.Store {
+	t.Helper()
+	// PostgreSQL supplies the fixture; the boot migration proof is for ClickHouse.
+	if os.Getenv(storetest.DatabaseURLEnv) != "" {
+		return storetest.Open(t)
+	}
+	database, err := store.Open(t.Context(), telemetrytest.DispatchDatabaseURL(t))
+	if err != nil {
+		t.Fatalf("open Dispatch's database: %v", err)
+	}
+	storetest.WithTestDeadline(t, database)
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatalf("apply Dispatch's migrations: %v", err)
+	}
+	return database
+}
+
 func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.WithoutCI = true
@@ -253,14 +271,6 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if step2.owners != 2 || step2.content == 0 || step2.content >= step2.owners {
 		t.Errorf("step 7: step 2 returned %d owners and %d content keys, want two owners and more than none and fewer content keys than owners: two in_progress events of one content under two event ids", step2.owners, step2.content)
 	}
-}
-
-func openEventStorePostgres(t *testing.T) *store.Store {
-	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Fatalf("%s is unset; run this test with its Bazel PostgreSQL service", storetest.DatabaseURLEnv)
-	}
-	return storetest.Open(t)
 }
 
 func recordedVersions(t *testing.T, store *telemetrytest.Store) []string {
