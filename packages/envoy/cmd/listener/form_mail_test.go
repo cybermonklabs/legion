@@ -845,6 +845,30 @@ func TestAHandoversLastPassCopiesTheMailBeforeAnUnreadableMessage(t *testing.T) 
 	rig.requireKept(t, "after the pass", want)
 }
 
+// TestAHandoversLastPassFailsWhereItsNewestMessageCannotBeRead holds the last pass of a hand-over
+// whose first read of the former holder's newest message a former leader answers from a stream that
+// ends before the record. The pass fails there, though the true leader answers each later read, and
+// the next sweep takes the message.
+func TestAHandoversLastPassFailsWhereItsNewestMessageCannotBeRead(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	former := newFormerLeader(t, url)
+	rig := newFormMailRig(t, url, former.reads.URL(), "form-mail-newest-"+id.New()[:8])
+	stored := rig.expiredHandover(t)
+	want := rig.store(t, contracts.LegacyAgentSubject(rig.previous))
+	former.end.Store(stored.Sequence - 1)
+	former.infos.Misdirect(0, 1, former.inbox+".info")
+
+	result, err := runTakeoverPass(testwait.Context(t), rig.harness.config, stored)
+
+	if !errors.Is(err, bus.ErrStreamWentBack) || result.record.Record.Finished {
+		t.Errorf("the pass whose newest message a former leader answered left %+v, %v; want a failure and its record unfinished", result.record.Record, err)
+	}
+	rig.requireKept(t, "after the pass")
+	sweepOnce(testwait.Context(t), rig.harness.config)
+	rig.requireKept(t, "after the next sweep", want)
+}
+
 // TestAPassTakesAMessageThatIsYoungerThanItsWholeStreamsEnd holds a pass of a whole stream whose last
 // message carries an earlier time than the one before it, as after a change of leader. The message
 // looks younger than each list, and the pass takes it.
