@@ -98,17 +98,19 @@ func TestTheReportNamesWhatTheMixAndTheRunDoNotShare(t *testing.T) {
 	t.Parallel()
 	run, input, given := mixedRun(map[string][]answer{"GET /api/v1/issues": {jsonAnswer(200, `[]`)}})
 	given.plan.Mixed, given.plan.LeftOut = 5, sidebyside.LeftOut{Routes: 3, Answers: 70, PathValues: 12, CallerKinds: 2, QueryForms: 4}
-	given.plan.Routes = append(given.plan.Routes, sidebyside.PlanRoute{Method: "GET", Pattern: "/api/github/rest/"})
+	given.plan.Routes = append(given.plan.Routes, sidebyside.PlanRoute{Method: "GET", Pattern: "/api/github/rest/"},
+		sidebyside.PlanRoute{Method: "GET", Pattern: "/api/v2/moved-away"})
 	input = append(input, sidebyside.Mount{Method: "GET", Pattern: "/api/v2/lenses", Driven: true}, sidebyside.Mount{Method: "POST", Pattern: "/api/v1/_test/x", Hook: true})
 	got := reportOf(run, input, given, nil)
-	if len(got.Elsewhere) != 1 || got.Elsewhere[0].What != "GET /api/github/rest/" || got.Elsewhere[0].Why == "" {
-		t.Errorf("the mix's routes sent nothing are %+v, want GET /api/github/rest/ with its reason", got.Elsewhere)
+	if len(got.Elsewhere) != 2 || got.Elsewhere[0].What != "GET /api/github/rest/" || got.Elsewhere[1].What != "GET /api/v2/moved-away" ||
+		got.Elsewhere[0].Why == "" || got.Elsewhere[1].Why == "" {
+		t.Errorf("the mix's routes sent nothing are %+v, want GET /api/github/rest/ and the route no server of the run serves, each with its reason", got.Elsewhere)
 	}
 	if !slices.Equal(got.Unmixed, []string{"GET /api/v2/lenses"}) {
 		t.Errorf("the routes the mix does not hold are %q, want GET /api/v2/lenses", got.Unmixed)
 	}
 	summary := got.markdown()
-	for _, named := range []string{"2 of the mix's 5 routes", "1 of them served here", "3 routes", "70 answers", "12 path values", "2 caller kinds", "4 query forms"} {
+	for _, named := range []string{"3 of the mix's 5 routes", "1 of them served here", "3 routes", "70 answers", "12 path values", "2 caller kinds", "4 query forms"} {
 		if !strings.Contains(summary, named) {
 			t.Errorf("the summary does not say %q of what the plan leaves out:\n%s", named, summary)
 		}

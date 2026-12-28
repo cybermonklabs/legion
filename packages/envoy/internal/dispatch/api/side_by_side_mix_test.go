@@ -1,6 +1,8 @@
 package api
 
 import (
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -18,8 +21,57 @@ import (
 // twentieth is one request.
 const mixRequests = 20
 
-// mixes is whether the recorder sends the world the plan's requests: the default server's.
-func (w sideBySideWorld) mixes() bool { return w.server == callerServer{} }
+// mixes is whether the recorder sends the world the plan's requests: the worlds of the default server.
+// The one whose projects are private refuses the callers that list no project, which production's
+// public projects answer, and the one whose projects are public answers them.
+func (w sideBySideWorld) mixes() bool { return !w.server.hooks && !w.server.issueCreateScope }
+
+// mixWriter is how a session comes to make a write whose drive makes its target for a person: as is the
+// caller, where it is not the session of the request; own the statement that gives the session the
+// record, $1 the id or the key the path names and $2 the session's actor; body what it sends.
+type mixWriter struct {
+	as, own string
+	body    func(session string) map[string]any
+}
+
+// mixWriters are the writes that a mix's sessions are answered 2xx and that refuse a session what the
+// drive made.
+var mixWriters = map[string]mixWriter{
+	"PATCH /api/v1/asks/{id}":      {own: `update asks set author = $2::jsonb where id = $1::uuid`},
+	"PATCH /api/v1/comments/{id}":  {own: `update comments set author = $2::jsonb where id = $1::uuid`},
+	"DELETE /api/v1/comments/{id}": {own: `update comments set author = $2::jsonb where id = $1::uuid`},
+	"POST /api/v1/results/{id}/retract": {own: `update issues set claimed_by = $2::jsonb, claimed_at = now()
+		where key = (select issue_key from check_results where id = $1::uuid)`},
+	"DELETE /api/v1/issues/{key}/claim": {own: `update issues set claimed_by = $2::jsonb, claimed_at = now() where key = $1`,
+		body: func(session string) map[string]any {
+			return map[string]any{"actor": map[string]any{"kind": "session", "id": session}}
+		}},
+	"PUT /api/v1/projects/{key}/controller": {as: "daemon", body: func(session string) map[string]any {
+		return map[string]any{"session": session, "status_session": session, "revision": 1}
+	}},
+	"PATCH /api/v1/priorities/{id}": {as: callerSessionOfPerson},
+}
+
+// writesAsSession answers the caller and the request of a session that makes the write.
+func (w *callerWorld) writesAsSession(t *testing.T, mount callerMount, writer mixWriter, kind capturedCaller, built callerBuilt) (capturedCaller, callerBuilt) {
+	t.Helper()
+	if writer.as != "" {
+		kind = sideBySideCaller(t, writer.as)
+	}
+	session := cmp.Or(built.target.session, w.session)
+	if writer.own != "" {
+		actor, err := json.Marshal(model.Actor{Kind: "session", ID: session})
+		if err != nil {
+			t.Fatalf("encode the actor of %s: %v", session, err)
+		}
+		named := mount.pathValues(built.send.target)
+		seedExec(t, w.database, "what "+mount.name()+" writes given to "+session, writer.own, cmp.Or(named["id"], named["key"]), string(actor))
+	}
+	if writer.body != nil {
+		built.send.body, built.send.raw, built.send.contentType = writer.body(session), nil, ""
+	}
+	return kind, built
+}
 
 // mixItems are, for each wildcard by the path before it, the statement that lists the seed's items
 // it can name in the order they were made. A statement that takes arguments takes the values of the
@@ -101,20 +153,24 @@ func (w *callerWorld) mixedTarget(t *testing.T, mount callerMount, target string
 }
 
 // mixCaller is the caller that stands for a mix's caller kind on the mount: of the kind's callers, the
-// first whose valid request the mount answered, else the first.
-func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) (capturedCaller, bool) {
+// first whose valid request the mount answered 2xx (admitted), else the first. A kind the run does not
+// know has none.
+func mixCaller(t *testing.T, kind string, answers map[string]sidebyside.Answer) (caller capturedCaller, admitted, known bool) {
 	t.Helper()
 	callers := sidebyside.MixCallers[kind]
 	if len(callers) == 0 {
-		return capturedCaller{}, false
+		return capturedCaller{}, false, false
 	}
 	for _, id := range callers {
 		if answer, sent := answers[id]; sent && answer.Status/100 == 2 {
-			return sideBySideCaller(t, id), true
+			return sideBySideCaller(t, id), true, true
 		}
 	}
-	return sideBySideCaller(t, callers[0]), true
+	return sideBySideCaller(t, callers[0]), false, true
 }
+
+// mixSessions are the caller kinds of a mix that name a session.
+var mixSessions = []string{"session", "broker-token", "shared-token"}
 
 // mix sends the route's planned requests (sidebyside.PlanRoute.Requests), each with the query and the
 // body of the route's valid request. A read names the seed's item of each rank. A write names the
@@ -147,18 +203,22 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 	type tagged struct {
 		built  callerBuilt
 		caller string
+		kind   capturedCaller
 		tag    string
 	}
 	var tags []tagged
 	missing := map[sidebyside.Unmade]bool{}
 	for at, planned := range route.Requests(mixRequests) {
 		detail := planned.Caller
-		kind, known := mixCaller(t, planned.Caller, answers)
+		kind, admitted, known := mixCaller(t, planned.Caller, answers)
 		if !known {
 			missing[sidebyside.Unmade{Kind: sidebyside.KindMix, Detail: "a caller kind the plan does not know", Reason: "the mix names a caller kind that sidebyside.MixCallers does not hold"}] = true
 			continue
 		}
 		built := targetOf(planned, at)
+		if writer, held := mixWriters[mount.name()]; held && !admitted && slices.Contains(mixSessions, planned.Caller) {
+			kind, built = w.writesAsSession(t, mount, writer, kind, built)
+		}
 		if planned.Search != "" {
 			detail += ", " + planned.Search
 			target, reason := mixedSearch(mount, built.send.target, built.target.project, w.cut, planned.Search)
@@ -175,7 +235,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 			if earlier >= 0 {
 				detail += ", conditional"
 				read := tags[earlier]
-				built, kind = read.built, sideBySideCaller(t, mixCallerID(t, read.caller, answers))
+				built, kind = read.built, read.kind
 				built.send.header = built.send.header.Clone()
 				if built.send.header == nil {
 					built.send.header = http.Header{}
@@ -191,7 +251,7 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		rec.sends(kind.id)
 		selected.send(t, bound, presented)
 		if tag := rec.answered.Header.Get("Etag"); !mount.socket && tag != "" && rec.answered.Status == http.StatusOK && !planned.Conditional {
-			tags = append(tags, tagged{built: built, caller: planned.Caller, tag: tag})
+			tags = append(tags, tagged{built: built, caller: planned.Caller, kind: kind, tag: tag})
 		}
 	}
 	if !mount.writes() {
@@ -205,12 +265,6 @@ func (rec *sideBySideRecording) mix(t *testing.T, w *callerWorld, mount callerMo
 		}
 	}
 	rec.cannot(mount.name(), slices.Collect(maps.Keys(missing))...)
-}
-
-func mixCallerID(t *testing.T, kind string, answers map[string]sidebyside.Answer) string {
-	t.Helper()
-	caller, _ := mixCaller(t, kind, answers)
-	return caller.id
 }
 
 // mixedSearch gives a search's target a shape of the mix's, where the route declares the keys the
@@ -298,5 +352,31 @@ func TestTheRecorderSendsAPlansRequestsInItsShares(t *testing.T) {
 	targets, _, statuses, planned = count(send(newCallerWrites(t, callerServer{}, service, iap, callerQuiet), write))
 	if planned != mixRequests || len(targets) < 5 || statuses[http.StatusCreated] < 16 {
 		t.Errorf("%d writes name %v and are answered %v, want %d of 5 targets or more, 201 but for the two with no credential", planned, targets, statuses, mixRequests)
+	}
+}
+
+// A drive makes a write's target for a person. A session that production answers 2xx on such a write owns
+// the record there, so the recorder gives it the target and the write is answered 2xx here too.
+func TestTheRecorderSendsAMixedSessionsWriteToARecordTheSessionMayWrite(t *testing.T) {
+	t.Parallel()
+	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	mounts := slices.Sorted(maps.Keys(mixWriters))
+	answered := map[string]map[int]int{}
+	lines, _ := recordMounts(t, w, mounts, func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+		rec.mix(t, w, mount, request, sidebyside.PlanRoute{Method: mount.method, Pattern: mount.pattern, Callers: map[string]float64{"session": 1}},
+			rec.callers(t, w, mount, request))
+	})
+	for _, line := range lines {
+		if line.Kind == sidebyside.KindMix && line.Setup == 0 && line.Sent() {
+			if answered[line.Mount] == nil {
+				answered[line.Mount] = map[int]int{}
+			}
+			answered[line.Mount][line.Answer.Status/100]++
+		}
+	}
+	for _, mount := range mounts {
+		if answered[mount][2] == 0 {
+			t.Errorf("%s answers a session's planned requests, by status class, %v; want a 2xx", mount, answered[mount])
+		}
 	}
 }

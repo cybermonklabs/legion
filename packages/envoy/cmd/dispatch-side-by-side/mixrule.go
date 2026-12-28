@@ -88,9 +88,11 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 		name := route.Name()
 		mixed[name] = true
 		if !served[name] {
-			if why, known := sidebyside.MixedElsewhere[name]; known {
-				r.Elsewhere = append(r.Elsewhere, notCovered{What: name, Why: why})
+			why, known := sidebyside.MixedElsewhere[name]
+			if !known {
+				why = "it is none of the routes the run was given: the base mounts no such route, or --route leaves it out"
 			}
+			r.Elsewhere = append(r.Elsewhere, notCovered{What: name, Why: why})
 			continue
 		}
 		of := mixedRoute{Route: name, Answered: map[string]int{}, Mixed: route.Statuses}
