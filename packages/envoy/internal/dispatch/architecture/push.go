@@ -100,7 +100,7 @@ func (i *Importer) Saved(project, repo, branch string) {
 	if !i.HasApp() {
 		return
 	}
-	i.recordEvent(EnabledSource{Project: project, Repo: repo}, branch, eventSave)
+	_, _, _ = project, repo, branch
 }
 
 func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
