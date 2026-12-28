@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,8 +44,9 @@ var sessionForms = []string{
 // row an older build left; an event that reached any form of a session's destination sends it
 // nothing again and owes it nothing; the publish of an event whose write recorded no recipients
 // writes the row of the session or the role for a copy an earlier batch recorded in any form, and
-// none for an address that batch was refused at; and a comment's copy and a delivery intent's lane
-// are decided for the session their subject names.
+// none for an address that batch was refused at; a comment's copy and a delivery intent's lane are
+// decided for the session their subject names; and a copy behind an earlier event that owes a role's
+// topic waits for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	nodes := []struct{ form, kind, id string }{
@@ -215,6 +217,35 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 		if holds := sessionHoldsRole(deps, contracts.RoleTopicPrefix+namedLegion); holds != nil {
 			t.Errorf("the copy rule for a lane keyed on a role's topic reads a session")
+		}
+	})
+
+	t.Run("the copy rule asks who holds the role that every form of an owed role topic names", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		earlier, comment, _ := earlierEventAndComment(t, database, events.NewBroker())
+		for _, owed := range nodes {
+			if owed.kind != graphstore.KindRole {
+				continue
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update events set owed_keys = array[$2], owed_seq = (select last_seq from issues where key = 'T-1') where id = $1
+			`, earlier.ID, owed.form); err != nil {
+				t.Fatalf("record the earlier event owing %s: %v", owed.form, err)
+			}
+			var asked []string
+			by, err := copyrule.Holder(ctx, database.Pool, comment.ID, contracts.LegacyAgentSubject(namedSession), func(_ context.Context, role string) bool {
+				asked = append(asked, role)
+				return role == owed.id
+			})
+			if err != nil {
+				t.Fatalf("read the copy rule behind %s: %v", owed.form, err)
+			}
+			if by == nil || by.EventID != earlier.ID || !slices.Equal(asked, []string{owed.id}) {
+				t.Errorf("behind an earlier event that owes %s, the copy waits behind %s after asking who holds %q, want event %d after asking for %q",
+					owed.form, describeHolder(by), asked, earlier.ID, owed.id)
+			}
 		}
 	})
 }

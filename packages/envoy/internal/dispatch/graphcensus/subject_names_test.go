@@ -3,13 +3,16 @@ package graphcensus
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -17,7 +20,9 @@ import (
 // a published fallback copy and a comment event's destination on each: its old-form agent subject,
 // its form under project TEST and Dispatch's form. The census's session row side (recordedSessions)
 // holds the session once, never TEST.<session>, and the sizing's bus_delivery and fallback_delivery
-// terms count every copy, as the delivered graph writes a delivered_to tuple for each.
+// terms count every copy, as the delivered graph writes a delivered_to tuple for each. A role's topic
+// is counted where the graph writes a tuple for it: by the claim it names, and by the length of that
+// claim, not of the name under its project.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -73,6 +78,30 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 		if counted != len(forms) {
 			t.Errorf("the %s term counts %d copies, want %d, one on each form", kind.Name, counted, len(forms))
+		}
+	}
+
+	longest := strings.Repeat("r", graphstore.MaxAddressBytes)
+	for _, role := range []struct {
+		topic string
+		want  bool
+	}{
+		{contracts.RoleTopicPrefix + "legion-test-x-planner", true},
+		{contracts.RoleSubject("TEST", "legion-test-x-planner"), true},
+		{contracts.RoleSubject("PRIV", "lead-reviewer"), true},
+		{contracts.RoleSubject(contracts.NoProject, longest), true},
+		{contracts.RoleSubject(contracts.NoProject, longest+"r"), false},
+		{contracts.RoleTopicPrefix + "*", false},
+		{contracts.RoleTopicPrefix, false},
+	} {
+		var reaches bool
+		if err := database.Pool.QueryRow(ctx, `select `+reachesANode("$1::text"), role.topic).Scan(&reaches); err != nil {
+			t.Fatalf("read whether the sizing counts a copy to %.60s: %v", role.topic, err)
+		}
+		claim, named := subjectnames.RoleClaim(role.topic)
+		if written := named && graphstore.AddressFits(claim); reaches != role.want || written != role.want {
+			t.Errorf("a copy to the role topic %.60s of %d bytes: the sizing counts it %t and the delivered graph writes it %t, want %t",
+				role.topic, len(role.topic), reaches, written, role.want)
 		}
 	}
 }
