@@ -661,7 +661,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	lined := chosen
 	unswapped := unswappedCredential(holdsPlaceholder, way, isGitHubHost(info.host, s.gitHubAPIHost), r.Header)
 	if unswapped != "" {
-		installation, lined.slot = 0, ""
+		installation = 0
 	}
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
