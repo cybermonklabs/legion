@@ -893,22 +893,34 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
-		select tablename from pg_tables
-		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations')
+		select t.tablename, c.oid::bigint, c.relkind = 'r' from pg_tables t
+		join pg_class c on c.oid = format('%I.%I', t.schemaname, t.tablename)::regclass
+		where t.schemaname = 'public'
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type fingerprinted struct {
+		name string
+		oid  int64
+		heap bool
+	}
+	listed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fingerprinted, error) {
+		var table fingerprinted
+		return table, row.Scan(&table.name, &table.oid, &table.heap)
+	})
 	if err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
-	if len(tables) == 0 {
+	if len(listed) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	digests := make([]string, len(tables))
-	for index, table := range tables {
+	tables := make([]string, len(listed))
+	digests := make([]string, len(listed))
+	for index, listing := range listed {
+		table := listing.name
+		tables[index] = table
 		rows := pgx.Identifier{table}.Sanitize() + " t"
 		switch table {
 		case "events":
@@ -921,6 +933,9 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 				'next_attempt_at'] as written from delivery_intents i) t`
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
+		if listing.heap {
+			digests[index] = fmt.Sprintf(`case when pg_relation_size(%d::oid::regclass) = 0 then '0:0' else %s end`, listing.oid, digests[index])
+		}
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
