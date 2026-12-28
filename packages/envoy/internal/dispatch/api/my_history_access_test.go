@@ -34,7 +34,7 @@ func seedHiddenReviews(t *testing.T, tour *routeTour, f *sightFixture) {
 func historyIssue(t *testing.T, handler http.Handler) func(project, parent string) model.Issue {
 	return func(project, parent string) model.Issue {
 		t.Helper()
-		body := map[string]any{"project": project, "title": project + " work under " + parent, "spec": "A spec", "force": true}
+		body := map[string]any{"project": project, "title": project + " work under its parent", "spec": "A spec", "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
