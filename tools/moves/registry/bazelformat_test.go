@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -143,7 +144,9 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 
 // TestRegistryHeadTreeHoldsEachHeadPackage holds the head's tree to the head's packages, as
 // @legion_workspace_packages lists them to the head's root package: a macro of that package that
-// reads the list, such as private_name_tests, sees in the tree what it sees in the head.
+// reads the list, such as private_name_tests, sees in the tree what it sees in the head. A package
+// that a patch in the tree names holds the head's own BUILD file and not an empty one, since the
+// patched module's rules read that package's targets.
 func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") == "" {
 		t.Skip("run //tools/moves/registry:registry_format_test, which gives this test the head's tree and the head's package list")
@@ -157,7 +160,8 @@ func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
 		want[p] = true
 	}
 	have := map[string]bool{}
-	for name := range headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE")) {
+	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
+	for name := range files {
 		if base := path.Base(name); base != "BUILD.bazel" && base != "BUILD" {
 			continue
 		}
@@ -185,7 +189,30 @@ func TestRegistryHeadTreeHoldsEachHeadPackage(t *testing.T) {
 			len(missing), len(want), missing[:min(10, len(missing))], len(extra), extra[:min(10, len(extra))])
 	}
 	t.Logf("the head's tree holds each of the head's %d packages and no other", len(want))
+
+	patched := map[string]string{}
+	for name, text := range files {
+		if path.Ext(name) != ".patch" {
+			continue
+		}
+		for _, line := range strings.Split(text, "\n") {
+			if !strings.HasPrefix(line, "+") {
+				continue
+			}
+			for _, label := range patchLabel.FindAllStringSubmatch(line, -1) {
+				patched[label[1]] = name
+			}
+		}
+	}
+	for dir, patch := range patched {
+		if files[path.Join(dir, "BUILD.bazel")] == "" {
+			t.Errorf("%s names the package //%s, whose BUILD.bazel the head's tree holds empty or not at all", patch, dir)
+		}
+	}
+	t.Logf("the head's tree holds the BUILD file of each of the %d packages that its patches name", len(patched))
 }
+
+var patchLabel = regexp.MustCompile(`@//([^:"']*)`)
 
 func headTree(t *testing.T, archive string) map[string]string {
 	t.Helper()
