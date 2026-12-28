@@ -1,0 +1,33 @@
+# nats-session-path-login-pool-lends-a-silent-connection-again: a connection whose read got no answer goes back to the pool, so it refuses one sign-in after another.
+# package: ./cmd/cipherd/
+# must fail: TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -15,6 +15,7 @@
+ 	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
++	"github.com/jackc/pgx/v5/pgproto3"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/store"
+@@ -115,6 +116,19 @@
+ 		}
+ 		return nil
+ 	}
++	config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
++		database := conn.PgConn()
++		database.Frontend().SendQuery(&pgproto3.Query{String: "select 1"})
++		if err := database.Frontend().Flush(); err != nil {
++			return false, err
++		}
++		for {
++			answer, err := database.ReceiveMessage(ctx)
++			if _, done := answer.(*pgproto3.ReadyForQuery); done || err != nil {
++				return true, err
++			}
++		}
++	}
+ 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
