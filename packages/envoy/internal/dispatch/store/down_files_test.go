@@ -215,6 +215,7 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
+	defer splitTotal(t)()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
