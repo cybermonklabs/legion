@@ -38,26 +38,27 @@ func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filter
 }
 
 type issueContinuationRow struct {
-	id      uuid.UUID
-	owner   string
-	route   string
-	path    string
-	filters string
+	id       uuid.UUID
+	owner    string
+	route    string
+	path     string
+	filters  string
+	projects []string
 }
 
-func newIssueContinuationRow(r *http.Request, owner string) issueContinuationRow {
+func newIssueContinuationRow(r *http.Request, owner string, sees []string) issueContinuationRow {
 	var id uuid.UUID
 	_, _ = rand.Read(id[:])
 	return issueContinuationRow{
 		id: id, owner: owner, route: r.Pattern, path: r.PathValue("key"),
-		filters: continuation.FilterDigest(v2QueryValues(r)),
+		filters: continuation.FilterDigest(v2QueryValues(r)), projects: sees,
 	}
 }
 
-const issueContinuationRowArguments = 5
+const issueContinuationRowArguments = 6
 
 func (row issueContinuationRow) arguments() []any {
-	arguments := [issueContinuationRowArguments]any{row.id.String(), row.owner, row.route, row.path, row.filters}
+	arguments := [issueContinuationRowArguments]any{row.id.String(), row.owner, row.route, row.path, row.filters, row.projects}
 	return arguments[:]
 }
 
@@ -66,9 +67,8 @@ type continuedFirstPage struct {
 	expires *time.Time
 }
 
-func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, owner string) {
+func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead, row issueContinuationRow) {
 	ctx := r.Context()
-	row := newIssueContinuationRow(r, owner)
 	var page continuedFirstPage
 	var items []issueListItemV2
 	var ok bool
@@ -272,7 +272,7 @@ func keepRouteStatusList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, c
 		if err != nil {
 			return continuedFirstPage{}, nil, err
 		}
-		if page.expires, err = keepIssueList(ctx, tx, text, append([]any{kept, read.viewer}, row.arguments()...)); err != nil {
+		if page.expires, err = keepIssueList(ctx, tx, text, append([]any{kept}, row.arguments()...)); err != nil {
 			return continuedFirstPage{}, nil, err
 		}
 	}
@@ -289,13 +289,13 @@ func keepIssueList(ctx context.Context, tx pgx.Tx, text string, arguments []any)
 	return &expires, nil
 }
 
-const issueContinuedColumns = `i.key, i.project_key, i.status, i.rank, i.created_at`
+const issueContinuedColumns = `i.key, i.status, i.rank, i.created_at`
 
 func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 	param := nextParameters(3)
 	limit := param()
 	return `with ` + issueContinuedFiltered("issues i", "", issueContinuedColumns, issuePlainIndexFiltersV2(oneProject)) + `, ` +
-		issueContinuedKeyWrite(param, limit, order, false)
+		issueContinuedKeyWrite(param, limit, order)
 }
 
 func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, routes bool) string {
@@ -311,7 +311,7 @@ func issueStoredContinuedV2Query(oneProject, pinned bool, order v2Order, drops, 
 		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order)
 }
 
 func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2IssueFilterTerms, routes bool, order v2Order) string {
@@ -337,7 +337,7 @@ func issueContinuedListingV2Query(f v2IssueFilterSet, pinned bool, terms v2Issue
 		return issueFilteredRoutesText(with, order)
 	}
 	limit := param()
-	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order, true)
+	return `with recursive ` + with + `, ` + issueContinuedKeyWrite(param, limit, order)
 }
 
 func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
@@ -357,19 +357,11 @@ var issueListArmsOverSets = issueListArms{
 		  and ` + issueBoardOpenAsksArmV2 + issueBoardWalkArmsV2("$19", "$23", "$24", "$25", "$22", "$20"),
 }
 
-const issueContinuationFilteredProjects = `array(select p.key from projects p where exists (select 1 from filtered i where i.project_key = p.key) order by p.key)`
-
-func issueContinuedKeyWrite(param func() string, limit string, order v2Order, projectsInPass bool) string {
-	projects, inPass := issueContinuationFilteredProjects, ""
-	if projectsInPass {
-		projects = "l.projects"
-		inPass = `,
-		       coalesce(array_agg(distinct i.project_key collate "C" order by i.project_key collate "C"), '{}'::text[]) as projects`
-	}
+func issueContinuedKeyWrite(param func() string, limit string, order v2Order) string {
 	return `listed as materialized (
-		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys` + inPass + `
+		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys
 		from filtered i
-	), ` + issueContinuationWrite(param, limit, projects) + `
+	), ` + issueContinuationWrite(param, limit) + `
 	select cardinality(l.keys),
 	       coalesce(l.keys[1:` + limit + `], '{}'::text[]),
 	       (select c.expires_at from continuation c)
@@ -378,20 +370,14 @@ func issueContinuedKeyWrite(param func() string, limit string, order v2Order, pr
 }
 
 func issueRouteStatusContinuedV2Query() string {
-	return `with kept as materialized (
-		select k.key, i.project_key, k.place
-		from unnest($1::text[]) with ordinality as k(key, place)
-		join issues i on i.key = k.key
-		where ` + access.ProjectClause("i.project_key", "$2") + `
-	), listed as materialized (
-		select coalesce(array_agg(k.key order by k.place), '{}'::text[]) as keys
-		from kept k
-	), ` + issueContinuationWrite(nextParameters(2), "", `array(select distinct k.project_key from kept k order by k.project_key)`) + `
+	return `with listed as materialized (
+		select $1::text[] as keys
+	), ` + issueContinuationWrite(nextParameters(1), "") + `
 	select c.expires_at from continuation c
 `
 }
 
-func issueContinuationWrite(param func() string, more, projects string) string {
+func issueContinuationWrite(param func() string, more string) string {
 	const (
 		chunkSize    = continuation.ChunkSize
 		midSize      = 10 * chunkSize
@@ -399,15 +385,14 @@ func issueContinuationWrite(param func() string, more, projects string) string {
 		midPerTop    = topSize / midSize
 		chunksPerMid = midSize / chunkSize
 	)
-	id, owner, route, path, filters := param(), param(), param(), param(), param()
+	id, owner, route, path, filters, projects := param(), param(), param(), param(), param(), param()
 	where := ""
 	if more != "" {
 		where = "\n\t\twhere cardinality(l.keys) > " + more
 	}
 	return fmt.Sprintf(`continuation as (
 		insert into issue_continuations (id, owner, route, path, filters, projects, total, created_at, expires_at)
-		select %[1]s::uuid, %[2]s::text, %[3]s::text, %[4]s::text, %[5]s::text,
-		       %[6]s,
+		select %[1]s::uuid, %[2]s::text, %[3]s::text, %[4]s::text, %[5]s::text, %[6]s::text[],
 		       cardinality(l.keys),
 		       now(), now() + interval '%[7]d seconds'
 		from listed l%[8]s
@@ -435,7 +420,7 @@ func issueContinuationWrite(param func() string, more, projects string) string {
 const (
 	pageTokenInvalidMessage = `page_token names no part of a list this route answered: follow the Link rel="next" the page before it answered as it is, or read the list again from its first page with continuation=true`
 	pageTokenExpiredMessage = "this continued list expired 15 minutes after its first page: read the list again from its first page with continuation=true"
-	pageTokenLostMessage    = "this continued list keeps an issue you may no longer read: read the list again from its first page with continuation=true"
+	pageTokenLostMessage    = "this continued list cannot go on for you: read the list again from its first page with continuation=true"
 	pageTokenCallerMessage  = "page_token names a list another caller read: read the list from its first page with continuation=true yourself"
 	pageTokenFiltersMessage = `page_token names a list read with other filters or options: send the query of the Link rel="next" the page before it answered as it is, or read the list with these filters from its first page with continuation=true`
 )
@@ -468,13 +453,13 @@ func (header issueContinuationHeader) refusal(r *http.Request, token continuatio
 		return apicode.PageTokenExpired, pageTokenExpiredMessage, true
 	case *header.owner != owner:
 		return apicode.PageTokenCaller, pageTokenCallerMessage, true
+	case !viewer.All && slices.ContainsFunc(header.projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) }):
+		return apicode.PageTokenExpired, pageTokenLostMessage, true
 	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key") ||
 		token.Place == 0 || int64(token.Place) >= int64(*header.total):
 		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
 	case *header.filters != continuation.FilterDigest(v2QueryValues(r)):
 		return apicode.PageTokenFilters, pageTokenFiltersMessage, true
-	case !viewer.All && slices.ContainsFunc(header.projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) }):
-		return apicode.PageTokenExpired, pageTokenLostMessage, true
 	}
 	return
 }

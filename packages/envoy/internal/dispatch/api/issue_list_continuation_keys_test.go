@@ -43,9 +43,6 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('KEEP', 'Keep', 'alice')`); err != nil {
-		t.Fatalf("create the project KEEP: %v", err)
-	}
 	list := make([]string, keptKeysListSize)
 	for place := range list {
 		list[place] = fmt.Sprintf("KEEP-%06d", place+1)
@@ -53,12 +50,12 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	param := nextParameters(0)
 	limit := param()
 	text := `with ` + issueContinuedFiltered(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
-		`'KEEP-' || lpad(n::text, 6, '0') as key, 'KEEP'::text as project_key, 'todo'::text as status, 'U'::text as rank,
+		`'KEEP-' || lpad(n::text, 6, '0') as key, 'todo'::text as status, 'U'::text as rank,
 		       timestamptz '2026-12-01 00:00:00+00' as created_at`, "") + `, ` +
-		issueContinuedKeyWrite(param, limit, v2OrderStatus, true)
+		issueContinuedKeyWrite(param, limit, v2OrderStatus)
 	row := issueContinuationRow{
 		id: uuid.New(), owner: issuelistseed.Login(1), route: "GET /api/v2/issues", path: "",
-		filters: continuation.FilterDigest(url.Values{}),
+		filters: continuation.FilterDigest(url.Values{}), projects: []string{"KEEP"},
 	}
 	var total int
 	var firstKeys []string
@@ -278,8 +275,8 @@ func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 // issuelistseed.Scale(120)'s 120 issues on GET /api/v2/projects/PS/issues at limit=20 and, once its
 // second page has answered 200, deletes one issue of that page, the first of them no issue hangs
 // under, with its events and its pins. The same page then answers 410 PAGE_TOKEN_EXPIRED with the
-// message of a list that keeps an issue the caller may no longer read (the short read by key that
-// inKeptOrder answers), no member of the list and no rel="next".
+// message of a list that cannot go on for its caller (the short read by key that inKeptOrder
+// answers), no member of the list and no rel="next".
 func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -1061,9 +1061,9 @@ var (
 	// or beside continuation=true: the token's place is the page's offset.
 	PageTokenOffset = v2Only("PAGE_TOKEN_OFFSET", http.StatusBadRequest)
 	// PageTokenExpired is a page_token whose list is past its expiry, 15 minutes after its first
-	// page, whether or not the server still holds it, or whose list holds an issue the caller may
-	// no longer read: the list is gone for the caller, as a 410 says, and the reader starts again
-	// from the first page.
+	// page, whether or not the server still holds it, whose first page's reader saw a project the
+	// caller does not see now, or whose list holds an issue the caller may no longer read: the list
+	// is gone for the caller, as a 410 says, and the reader starts again from the first page.
 	PageTokenExpired = v2Only("PAGE_TOKEN_EXPIRED", http.StatusGone)
 
 	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the

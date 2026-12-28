@@ -108,8 +108,7 @@ insert into duty_passes (lease, boundary, period_ns) values (:'passkey', date_tr
 -- The measured continuation, 2,700 keys of 25 projects in 11 chunks, written as the first page's
 -- statement writes one (issueContinuationWrite): the list's keys as one array in `listed`, the row,
 -- and the key rows cut from the array in three levels of slices (20,000, 2,500 and 250 keys),
--- between two reads of pg_stat_wal. The script holds no projects table, so the row's projects are
--- the keys' own project prefixes, the projects the statement reads for these keys.
+-- between two reads of pg_stat_wal. The row's projects are the 25 that its reader sees.
 select pg_stat_force_next_flush();
 select pg_temp.wal('before');
 with listed as materialized (
@@ -118,7 +117,9 @@ with listed as materialized (
 ), continuation as (
   insert into issue_continuations (id, owner, route, path, filters, projects, total, created_at, expires_at)
   select :'cid'::uuid, 'person-0', 'GET /api/v2/issues', '', encode(sha256(convert_to('', 'UTF8')), 'hex'),
-         array(select distinct split_part(k, '-', 1) from unnest(l.keys) as k order by 1), cardinality(l.keys),
+         array['P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'P09', 'P10', 'P11', 'P12', 'P13',
+               'P14', 'P15', 'P16', 'P17', 'P18', 'P19', 'P20', 'P21', 'P22', 'P23', 'P24', 'P25'],
+         cardinality(l.keys),
          now(), now() + interval '900 seconds'
     from listed l
    where cardinality(l.keys) > 250

@@ -225,8 +225,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"that does not decode, names no continuation, names another route or project path, or names a place outside "+
 	"its list is 400 PAGE_TOKEN_INVALID; a token another filter set or moved option made is 400 PAGE_TOKEN_FILTERS; "+
 	"a token another caller made is 400 PAGE_TOKEN_CALLER; and a token whose list expired 15 minutes after its "+
-	"first page or holds an issue the caller may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader "+
-	"starts again from the first page. While a changed_after read has changed_complete false, its answer carries "+
+	"first page, was first read with access to a project the caller may not read now, or holds an issue the caller "+
+	"may no longer read is 410 PAGE_TOKEN_EXPIRED, after which the reader starts again from the first page. "+
+	"While a changed_after read has changed_complete false, its answer carries "+
 	`Link: <...>; rel="next" with changed_after set to changed_through; continuation=true or page_token beside `+
 	"changed_after is 400 INVALID_QUERY. A continued list keeps the order its first page's sort names; a later "+
 	"page that sends another sort is 400 PAGE_TOKEN_FILTERS.",
@@ -742,7 +743,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			read.continued.stored = namesPriority || namesAdvances
 			read.continued.drops = namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
 		}
-		s.answerContinuedIssueListV2(w, r, read, owner)
+		s.answerContinuedIssueListV2(w, r, read, newIssueContinuationRow(r, owner, viewer.Sees))
 		return
 	case filterSet.hasFilter():
 		s.answerFilteredIssueListV2(w, r, read)
