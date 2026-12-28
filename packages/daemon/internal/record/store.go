@@ -968,6 +968,8 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 			and coalesce(attested.payload->>'attester_block_id', '') = coalesce(outbox.payload->>'attester_block_id', '')
 			and attested.id < outbox.id))`)
 
+// A task ends before its close enters the outbox. Let the notice finish before the
+// close can end the architect's session, including when delivery has a retry pending.
 var (
 	taskFinishedClose = builtSQL(`(outbox.kind in (` + sqlText(string(OutboxKindIssueSuspend)) + `, ` + sqlText(string(OutboxKindLingerClose)) + `)
 		or (outbox.kind = $3 and outbox.payload->>'op' in ('end_session', 'issue_close') and coalesce(outbox.payload->>'role', '') = 'architect'))`)
