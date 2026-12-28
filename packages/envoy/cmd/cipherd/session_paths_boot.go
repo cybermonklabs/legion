@@ -3,11 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
@@ -60,22 +59,43 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) erro
 }
 
 type sessionPaths struct {
-	store sessionpath.Store
-	rules sessionpath.Rules
-	text  string
+	store   sessionpath.Store
+	rules   sessionpath.Rules
+	text    string
+	metrics *natscallout.Metrics
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths) sessionPaths {
-	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install}
+func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, metrics *natscallout.Metrics) sessionPaths {
+	return sessionPaths{store: sessionpath.Store{Pool: pool, Schema: schema}, rules: settings.Rules, text: settings.Install, metrics: metrics}
+}
+
+func (p sessionPaths) reading(ctx context.Context) func(sessionpath.Path, error) {
+	ended := p.metrics.Reading(ctx, natscallout.ReadPath)
+	return func(path sessionpath.Path, err error) {
+		result := natscallout.ReadOK
+		if path != "" && !path.Known() {
+			result = natscallout.BadRow
+		}
+		ended(result, err)
+	}
 }
 
 func (p sessionPaths) inTokens() oauth.PathSettings {
 	return oauth.PathSettings{
 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
-			return p.store.Tell(ctx, p.rules, r)
+			reading := p.reading(ctx)
+			told, err := p.store.Tell(ctx, p.rules, r)
+			reading(told.Path, err)
+			return told, err
 		},
 		Stored: func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-			return p.store.Stored(ctx, p.rules, l)
+			if p.rules.Offer == sessionpath.Restoring {
+				return p.store.Stored(ctx, p.rules, l)
+			}
+			reading := p.reading(ctx)
+			standing, err := p.store.Stored(ctx, p.rules, l)
+			reading("", err)
+			return standing, err
 		},
 		Install: p.text,
 	}
@@ -90,7 +110,13 @@ func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformToken
 }
 
 func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-	return p.store.Admit(ctx, p.rules, login)
+	if p.rules.Offer == sessionpath.Restoring {
+		return p.store.Admit(ctx, p.rules, login)
+	}
+	reading := p.reading(ctx)
+	admission, refused, err := p.store.Admit(ctx, p.rules, login)
+	reading(admission.Path, err)
+	return admission, refused, err
 }
 
 func (p sessionPaths) log() {
@@ -102,10 +128,27 @@ func (p sessionPaths) log() {
 	slog.Info("session mail paths", "profiles", offers[p.rules.Offer], "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
-func connectionLabel(ctx context.Context, pool *pgxpool.Pool, schema string) (func(kind, id string) string, error) {
-	var key []byte
-	if err := pool.QueryRow(ctx, `select key from `+pgx.Identifier{schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
-		return nil, fmt.Errorf("read the key of the connections' labels: %w", err)
+func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	failing := false
+	for {
+		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
+		err := p.store.Sweep(sweeping)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			slog.Warn("broker: delete the mail paths that count as none", "error", err)
+		case err == nil && failing:
+			slog.Info("broker: the mail paths that count as none are deleted again")
+		}
+		failing = err != nil
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
-	return natscallout.NewLabel(key)
 }

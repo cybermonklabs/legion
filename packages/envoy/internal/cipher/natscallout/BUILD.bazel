@@ -109,6 +109,7 @@ go_test(
         "proof_frontier_test.go",
         "protected_test.go",
         "queue_test.go",
+        "reads_test.go",
         "redial_test.go",
         "refusal_log_test.go",
         "report_test.go",
