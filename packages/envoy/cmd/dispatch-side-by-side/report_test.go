@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -28,7 +30,7 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 			{Request: 2, Where: "table asks column words", Row: "id=1", Base: `"a"`, Head: `"b"`},
 		},
 	}
-	got := newReport(input, []string{"asks", "duty_holds", "events", "issues", "projects"}, run)
+	got := newReport(input, []string{"asks", "duty_holds", "events", "issues", "projects"}, run, scope{})
 	wantUnsent := []notCovered{
 		{What: "GET /api/v2/hidden", Why: "no drive holds a request for it"},
 		{What: "PUT /api/v2/asks/{id}/hold", Why: "the recorder built no request for it"},
@@ -66,6 +68,87 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 	}
 }
 
+// A subject limits what the report names as not covered to its own routes and tables, and the
+// fields of its own tables; a difference on any route is reported whole.
+func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *testing.T) {
+	t.Parallel()
+	input := []sidebyside.Mount{
+		{Method: "GET", Pattern: "/api/v2/asks", Driven: true},
+		{Method: "POST", Pattern: "/api/v2/asks", Writes: true, Driven: true},
+		{Method: "GET", Pattern: "/api/v2/issues", Driven: true},
+	}
+	run := &runLog{
+		Requests:    []sidebyside.Request{{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Writes: true}},
+		Changed:     map[string]bool{},
+		Differences: []difference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
+	}
+	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input, []string{"asks", "doc_updates", "issues"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := newReport(input, []string{"asks", "doc_updates", "issues"}, run, of)
+	if want := []notCovered{{What: "GET /api/v2/asks", Why: "the recorder built no request for it"}}; !slices.Equal(got.NotSent, want) {
+		t.Errorf("routes sent nothing: %+v, want only the subject's %+v", got.NotSent, want)
+	}
+	if want := []string{"asks"}; !slices.Equal(got.UnchangedTables, want) {
+		t.Errorf("tables no request changed: %q, want only the subject's %q", got.UnchangedTables, want)
+	}
+	for _, field := range got.LeftOut {
+		if strings.Contains(field.What, "doc_updates") {
+			t.Errorf("the fields left out name %q, a field of a table outside the subject", field.What)
+		}
+	}
+	if !slices.ContainsFunc(got.LeftOut, func(field notCovered) bool { return field.What == "header Date" }) {
+		t.Errorf("the fields left out name no header Date, which every answer leaves out: %+v", got.LeftOut)
+	}
+	if len(got.Differences) != 1 || got.Differences[0].Where != "table issues column title" {
+		t.Errorf("differences: %+v, want the difference in issues, a table outside the subject", got.Differences)
+	}
+	if summary := got.markdown(); !strings.Contains(summary, "Subject `asks`") {
+		t.Errorf("the summary does not name its subject:\n%s", summary)
+	}
+}
+
+// A subject's route that names no mount, or a table the run does not have, is refused, as a
+// mistyped one.
+func TestASubjectThatNamesNothingIsRefused(t *testing.T) {
+	t.Parallel()
+	input := []sidebyside.Mount{{Method: "GET", Pattern: "/api/v2/asks", Driven: true}}
+	for _, text := range []string{
+		`{"name":"asks","routes":["GET /api/v2/askz"],"tables":["asks"]}`,
+		`{"name":"asks","routes":["GET /api/v2/asks"],"tables":["askz"]}`,
+		`{"name":"asks","routes":["GET /api/v2/asks"],"tables":["asks"],"other":1}`,
+	} {
+		if _, err := readSubject(writeSubject(t, text), input, []string{"asks"}); err == nil {
+			t.Errorf("the subject %s was read, want it refused", text)
+		}
+	}
+}
+
+// A report of a run that --route filtered says so at its top, so that it cannot pass for a record.
+func TestAFilteredRunsReportSaysSoAtItsTop(t *testing.T) {
+	t.Parallel()
+	input := []sidebyside.Mount{{Method: "GET", Pattern: "/api/v2/asks", Driven: true}}
+	run := &runLog{Changed: map[string]bool{}}
+	summary := newReport(input, nil, run, scope{filter: []string{"GET /api/v2/asks"}}).markdown()
+	head, _, _ := strings.Cut(summary, "**No difference.**")
+	if !strings.Contains(head, "--route") || !strings.Contains(head, "no record") {
+		t.Errorf("the summary's top does not say that --route filtered the run:\n%s", summary)
+	}
+	if whole := newReport(input, nil, run, scope{}).markdown(); strings.Contains(whole, "no record") {
+		t.Errorf("the summary of an unfiltered run says it is no record:\n%s", whole)
+	}
+}
+
+func writeSubject(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "subject.json")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *testing.T) {
 	t.Parallel()
 	input := []sidebyside.Mount{
@@ -82,7 +165,7 @@ func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *
 			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: absent},
 		},
 	}
-	got := newReport(input, nil, run)
+	got := newReport(input, nil, run, scope{})
 	if want := []notCovered{{What: "GET /api/v2/broken", Why: "its drive failed to build its request"}}; !slices.Equal(got.NotSent, want) {
 		t.Errorf("routes sent nothing: %+v, want %+v", got.NotSent, want)
 	}
@@ -126,7 +209,7 @@ func TestTheReportLeadsWithTheFirstDifferenceAndCountsTheCascadeAfterIt(t *testi
 			{Request: 3, Where: "table graph_tuples column source_event", Row: "seq=1470", Base: "59", Head: "58"},
 		},
 	}
-	got := newReport(input, nil, run)
+	got := newReport(input, nil, run, scope{})
 	var first []string
 	for _, found := range got.First {
 		first = append(first, found.Where)

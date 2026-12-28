@@ -18,13 +18,22 @@
 // Usage:
 //
 //	go run ./cmd/dispatch-side-by-side --base <checkout> --head <checkout> --out <dir>
-//		[--database-url <url>] [--route '<METHOD> <pattern>']... [--module <note>]
+//		[--database-url <url>] [--subject <file>] [--route '<METHOD> <pattern>']...
 //
-// --route repeats: * in a pattern stands for any run of characters, and the method ANY for every
-// method. --module names a note of .dispatch/architecture: the routes whose route file lies under
-// its paths, at the base or the head. With neither, every route. --database-url is a Postgres
-// server's URL whose login may create databases, by default DISPATCH_TEST_DATABASE_URL. The exit is
-// 0 where the run found no difference, 1 where it found one, and 2 where it could not run.
+// The run sends every route a drive holds. --subject names a JSON file of the subject a pull request
+// moves, {"name": "<name>", "routes": ["<METHOD> <pattern>", ...], "tables": ["<table>", ...]}: the
+// report then names only the subject's routes sent nothing, its tables no request changed and the
+// fields of its tables left out, and every difference whatever route it is on; with no subject, it
+// names them for every route and table. --route filters the routes the run sends, for debugging: *
+// in a pattern stands for any run of characters, and the method ANY for every method; the report of
+// a filtered run says at its top that it is no record. --database-url is a Postgres server's URL
+// whose login may create databases, by default DISPATCH_TEST_DATABASE_URL. The exit is 0 where the
+// run found no difference, 1 where it found one, and 2 where it could not run.
+//
+// Where a read of the subject has a rule for who may see a row that looks at something other than
+// the project, such as a session, a party or an author, the subject writes two steps in the form of
+// tourSteps() for that route: one whose As may see the row and one whose As may not. The recorder
+// sends them as it sends every step, and needs no step of its own for it.
 package main
 
 import (
@@ -53,9 +62,9 @@ import (
 )
 
 type options struct {
-	base, head, out, databaseURL, module string
-	routes                               []string
-	recordBound, worldBound, bootBound   time.Duration
+	base, head, out, databaseURL, subject string
+	routes                                []string
+	recordBound, worldBound, bootBound    time.Duration
 }
 
 func main() {
@@ -71,8 +80,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&opts.head, "head", "", "the checkout of the pull request's head")
 	flags.StringVar(&opts.out, "out", "", "the directory the run writes its logs, its record and its report to")
 	flags.StringVar(&opts.databaseURL, "database-url", os.Getenv("DISPATCH_TEST_DATABASE_URL"), "a Postgres server's URL whose login may create databases")
-	flags.StringVar(&opts.module, "module", "", "a note of .dispatch/architecture whose routes the run sends")
-	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends; repeat it")
+	flags.StringVar(&opts.subject, "subject", "", "a JSON file of the subject's name, routes and tables, to which the report's lists of what it did not cover keep")
+	flags.Var(&routes, "route", "'<METHOD> <pattern>' of the routes the run sends, a filter for debugging; repeat it")
 	flags.DurationVar(&opts.recordBound, "record-bound", 4*time.Hour, "the longest the base's binary may take to record the requests")
 	flags.DurationVar(&opts.worldBound, "world-bound", 30*time.Minute, "the longest the base's binary may take to record the drives of one world")
 	flags.DurationVar(&opts.bootBound, "boot-bound", 30*time.Minute, "the longest each side's binary may take to serve its worlds")
@@ -165,13 +174,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err != nil {
 		return report{}, err
 	}
-	var module map[string]bool
-	if opts.module != "" {
-		if module, err = moduleRoutes([]string{opts.base, opts.head}, opts.module, mounts); err != nil {
-			return report{}, err
-		}
-	}
-	selected, err := selectRoutes(mounts, opts.routes, module)
+	selected, err := selectRoutes(mounts, opts.routes)
 	if err != nil {
 		return report{}, err
 	}
@@ -217,6 +220,13 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err := b.serve(ctx, opts, record, binaries, env, progress, log); err != nil {
 		return report{}, err
 	}
+	var of scope
+	if opts.subject != "" {
+		if of, err = readSubject(opts.subject, mounts, b.tables); err != nil {
+			return report{}, err
+		}
+	}
+	of.filter = opts.routes
 	keys, origins := map[string]*ecdsa.PrivateKey{}, map[string]string{}
 	for name, text := range record.Keys {
 		if keys[name], err = parseKey(text); err != nil {
@@ -245,7 +255,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err := writeJSON(filepath.Join(opts.out, "windows.json"), spans); err != nil {
 		return report{}, err
 	}
-	found := newReport(selected, b.tables, log)
+	found := newReport(selected, b.tables, log, of)
 	found.Base, found.Head = baseCommit, headCommit
 	found.Matched = matchedNotHeldEqual
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {

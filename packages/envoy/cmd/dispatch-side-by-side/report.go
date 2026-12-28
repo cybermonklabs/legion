@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -83,6 +86,8 @@ func placeOf(where string) string {
 type report struct {
 	Base            string            `json:"base"`
 	Head            string            `json:"head"`
+	Subject         string            `json:"subject,omitempty"`
+	Filter          []string          `json:"filter,omitempty"`
 	Worlds          []string          `json:"worlds"`
 	Requests        int               `json:"requests"`
 	SetupRequests   int               `json:"setup_requests"`
@@ -104,8 +109,67 @@ type report struct {
 	Tally []tallied `json:"tally"`
 }
 
-func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
-	var r report
+// scope is what the report names as not covered: the subject's routes and tables, or every route
+// and table where no subject is given, and the --route filter the run was sent under, if any.
+// Differences are reported whole, whatever route they are on.
+type scope struct {
+	subject string
+	routes  map[string]bool
+	tables  map[string]bool
+	filter  []string
+}
+
+// subjectFile is the --subject file: the subject's name, its routes as --route names them, and its
+// tables.
+type subjectFile struct {
+	Name   string   `json:"name"`
+	Routes []string `json:"routes"`
+	Tables []string `json:"tables"`
+}
+
+// readSubject reads the --subject file. A route that names no mount, or a table the run does not
+// have, is refused, as a mistyped one.
+func readSubject(path string, mounts []sidebyside.Mount, tables []string) (scope, error) {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return scope{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	var file subjectFile
+	if err := decoder.Decode(&file); err != nil {
+		return scope{}, fmt.Errorf("decode the subject %s: %w", path, err)
+	}
+	if file.Name == "" || len(file.Routes) == 0 || len(file.Tables) == 0 {
+		return scope{}, fmt.Errorf("the subject %s names no name, route or table", path)
+	}
+	routes, err := selectRoutes(mounts, file.Routes)
+	if err != nil {
+		return scope{}, fmt.Errorf("the subject %s: %w", path, err)
+	}
+	of := scope{subject: file.Name, routes: map[string]bool{}, tables: map[string]bool{}}
+	for _, mount := range routes {
+		of.routes[mount.Name()] = true
+	}
+	for _, table := range file.Tables {
+		if !slices.Contains(tables, table) {
+			return scope{}, fmt.Errorf("the subject %s names the table %q, which the servers' databases do not hold", path, table)
+		}
+		of.tables[table] = true
+	}
+	return of, nil
+}
+
+func (of scope) route(name string) bool { return of.routes == nil || of.routes[name] }
+
+// table holds a table, or a column or member of a table written table.column.
+func (of scope) table(name string) bool {
+	table, _, _ := strings.Cut(name, ".")
+	return of.tables == nil || of.tables[table]
+}
+
+func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope) report {
+	r := report{Subject: of.subject, Filter: of.filter}
 	sent := map[string]*routeCount{}
 	callers := map[string]map[string]bool{}
 	worlds := map[string]bool{}
@@ -145,6 +209,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 			r.Sent = append(r.Sent, *count)
 			continue
 		}
+		if !of.route(mount.Name()) {
+			continue
+		}
 		why := "the recorder built no request for it"
 		if reason, ok := run.Unbuilt[mount.Name()]; ok {
 			why = reason
@@ -155,7 +222,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 		r.NotSent = append(r.NotSent, notCovered{What: mount.Name(), Why: why})
 	}
 	for _, table := range tables {
-		if _, out := leftOutTables[table]; !out && !run.Changed[table] {
+		if _, out := leftOutTables[table]; !out && !run.Changed[table] && of.table(table) {
 			r.UnchangedTables = append(r.UnchangedTables, table)
 		}
 	}
@@ -166,7 +233,9 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
 	}
 	for table, why := range leftOutTables {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
+		if of.table(table) {
+			r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
+		}
 	}
 	for member, why := range leftOutAnswerMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
@@ -175,15 +244,21 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog) report {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of a published envelope", Why: why})
 	}
 	for column, why := range leftOutColumns {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "column " + column, Why: why})
+		if of.table(column) {
+			r.LeftOut = append(r.LeftOut, notCovered{What: "column " + column, Why: why})
+		}
 	}
 	for column, members := range leftOutColumnMembers {
 		for member, why := range members {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of column " + column, Why: why})
+			if of.table(column) {
+				r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of column " + column, Why: why})
+			}
 		}
 	}
 	for column, spec := range segmentedColumns {
-		r.LeftOut = append(r.LeftOut, notCovered{What: "the transaction ids in column " + column, Why: spec.why})
+		if of.table(column) {
+			r.LeftOut = append(r.LeftOut, notCovered{What: "the transaction ids in column " + column, Why: spec.why})
+		}
 	}
 	slices.SortFunc(r.LeftOut, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
 	for _, route := range slices.Sorted(maps.Keys(run.Owed)) {
@@ -248,9 +323,17 @@ func (r report) markdown() string {
 	line := func(format string, args ...any) { fmt.Fprintf(&text, format+"\n", args...) }
 	line("# Side-by-side run")
 	line("")
+	if len(r.Filter) > 0 {
+		line("**Filtered by --route (`%s`): only the routes it names were sent, so this report is no record of a run.**", strings.Join(r.Filter, "`, `"))
+		line("")
+	}
 	line("Base `%s`, head `%s`: %d requests to %d routes (%d of them a drive's Setup sent), in %d worlds.", r.Base, r.Head, r.Requests,
 		len(r.Sent), r.SetupRequests, len(r.Worlds))
 	line("")
+	if r.Subject != "" {
+		line("Subject `%s`: the routes sent nothing, the tables no request changed and the fields left out below are the subject's; the differences are every route's.", r.Subject)
+		line("")
+	}
 	if len(r.ServedOtherwise) > 0 {
 		line("**%d requests the base answered otherwise than the recorder: the run is not as its drives meant.**", len(r.ServedOtherwise))
 		line("")
@@ -300,7 +383,7 @@ func (r report) markdown() string {
 			line("- %s: %s", item.What, item.Why)
 		}
 	}
-	section("Routes of the input sent nothing", r.NotSent)
+	section("Routes sent nothing", r.NotSent)
 	line("")
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))
 	line("")

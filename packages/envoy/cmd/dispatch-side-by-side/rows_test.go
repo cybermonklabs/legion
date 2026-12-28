@@ -123,7 +123,7 @@ func TestAColumnOnTheLeftOutListIsNotComparedAndTheReportNamesIt(t *testing.T) {
 		t.Fatalf("got %+v, want the query, which the list does not leave out", other)
 	}
 	var named []string
-	for _, item := range newReport(nil, nil, &runLog{}).LeftOut {
+	for _, item := range newReport(nil, nil, &runLog{}, scope{}).LeftOut {
 		named = append(named, item.What)
 	}
 	if !slices.Contains(named, "column related_checks.keyword_ms") || !slices.Contains(named, "column doc_updates.update") {

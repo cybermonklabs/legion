@@ -18,7 +18,6 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/dispatch/routefile",
         "//packages/envoy/internal/dispatch/sidebyside",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",

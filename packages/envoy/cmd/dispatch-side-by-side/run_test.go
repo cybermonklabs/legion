@@ -255,7 +255,7 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 				"the mark's trigger runs once and the replayed event takes the side's next number", side(which), marked, tagged, woken, events)
 		}
 	}
-	if replayed := newReport(nil, nil, log).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
+	if replayed := newReport(nil, nil, log, scope{}).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
 		t.Fatalf("the report names %+v as replayed, want the drive of GET /notes/{id}", replayed)
 	}
 }
@@ -311,7 +311,7 @@ func TestASetupRequestThatDiffersIsNamedByItsOwnPositionAndTheStepGetsEachSidesI
 	if left.found.Load() != 1 || right.found.Load() != 1 {
 		t.Fatalf("the step found the note %d times on the base and %d on the head, want once on each: it names each side's own id", left.found.Load(), right.found.Load())
 	}
-	charged := newReport(nil, nil, log).Differences[0]
+	charged := newReport(nil, nil, log, scope{}).Differences[0]
 	if charged.Setup != 1 || charged.Step != "read a note" || charged.Route != "GET /notes/{id}" {
 		t.Fatalf("the report charges the difference to %+v, want the first Setup request of the step read a note", charged)
 	}
