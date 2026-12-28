@@ -30,13 +30,17 @@ func createTestRun(t *testing.T, pool *store.Pool, login string) Run {
 }
 
 func createRun(ctx context.Context, pool *store.Pool, login string, continues *string) (Run, error) {
+	return createRunOn(ctx, pool, nil, login, continues)
+}
+
+func createRunOn(ctx context.Context, pool *store.Pool, page *Context, login string, continues *string) (Run, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return Run{}, err
 	}
 	defer tx.Rollback(ctx)
 	run, err := Create(ctx, tx, NewRun{
-		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Level: "standard", Mode: "ask", Continues: continues,
+		ID: uuid.NewString(), Login: login, Words: "Pelicans in spring", Level: "standard", Mode: "ask", Continues: continues, Context: page,
 	}, Grant{Kind: "header", Login: login})
 	if err != nil {
 		return Run{}, err
@@ -80,6 +84,41 @@ func TestFollowUpRequiresTheOwnersLatestEndedRun(t *testing.T) {
 	}
 	if _, err := createRun(ctx, pool, "alice", &first.ID); !errors.Is(err, ErrNotLatest) {
 		t.Fatalf("create a second child of an ended run: %v", err)
+	}
+}
+
+func TestARunInAProjectThatItsPersonLostStillHoldsItsPlace(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	execTest(t, database.Pool, `insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full')`)
+	execTest(t, database.Pool, `insert into projects (key, name, default_assignee, owner, visibility) values ('LOST', 'Lost', 'bob', 'bob', 'private')`)
+	pool := storetest.Request(t, database).Pool
+	member := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true, Sees: []string{"LOST"}})
+	outsider := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	first, err := createRun(member, pool, "alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Stop(t.Context(), database.Pool, first.ID, "alice", "stopped by its person"); err != nil {
+		t.Fatal(err)
+	}
+	lost, err := createRunOn(member, pool, &Context{Project: "LOST"}, "alice", &first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(outsider, pool, lost.ID, "alice"); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("the person reads the run of the project that they lost: %v, so this test proves nothing", err)
+	}
+	if _, err := createRun(outsider, pool, "alice", &first.ID); !errors.Is(err, ErrNotLatest) {
+		t.Errorf("continue a run that a hidden run continues: %v, want %v", err, ErrNotLatest)
+	}
+	for range queuedPerPerson - 1 {
+		if _, err := createRunOn(member, pool, &Context{Project: "LOST"}, "alice", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := createRun(outsider, pool, "alice", nil); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("start a run beside a full queue of hidden runs: %v, want %v", err, ErrQueueFull)
 	}
 }
 
