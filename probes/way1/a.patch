@@ -1,0 +1,169 @@
+diff --git a/bazel/go/vet_internal.bzl b/bazel/go/vet_internal.bzl
+new file mode 100644
+index 00000000000..9deffefb70f
+--- /dev/null
++++ b/bazel/go/vet_internal.bzl
+@@ -0,0 +1,100 @@
++"""The vet findings of a package whose tests are dear to compile, read without compiling them.
++
++A test's vet twin (vet.bzl) lints its internal and its external test files. The lint of the external files
++reads the package compiled with its internal test files, and rules_go asks for that compile even where the
++test has no external file. vet_findings asks the twin for the findings of the internal files alone, which need
++no compile of the tests, and fails on an external test file, which it would leave unread.
++
++The vet then no longer reports what only the compiler finds in a test file, such as a wrong //go:embed. A
++test target that builds the file does. Use it where some test target builds each test file.
++"""
++
++# A file without the package's own clause on a line by itself is refused too: Go allows comments around a clause.
++_CHECK = """set -eu
++out=$1 label=$2 package=$3
++shift 3
++external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@") || [ $? -eq 1 ]
++other=$(grep -LxF "package $package" -- "$@") || [ $? -eq 1 ]
++for file in $(printf '%s\\n' $external $other | sort -u); do
++  echo "$file: $label vets only files with the line 'package $package'. A test that uses the package from outside goes into ${label%%:*}/integration." >&2
++done
++[ -z "$external$other" ]
++: > "$out"
++"""
++
++def _vet_findings_impl(ctx):
++    findings = ctx.attr.twin[OutputGroupInfo].nogo_fix.to_list()
++    internal = [directory for directory in findings if directory.basename.endswith(".internal_nogo")]
++    if len(internal) != 1:
++        fail("%s: wanted one directory of internal findings from %s, found %s" % (ctx.label, ctx.attr.twin.label, findings))
++
++    checked = ctx.actions.declare_file(ctx.label.name + ".checked")
++    ctx.actions.run_shell(
++        inputs = ctx.files.srcs,
++        outputs = [checked],
++        arguments = [
++            checked.path,
++            "//%s:%s" % (ctx.label.package, ctx.label.name),
++            ctx.label.package.rpartition("/")[2],
++            ctx.actions.args().add_all(ctx.files.srcs),
++        ],
++        command = _CHECK,
++        mnemonic = "VetExternalTests",
++        use_default_shell_env = True,
++    )
++    return [OutputGroupInfo(nogo_fix = depset(
++        internal + [checked],
++        transitive = [target[OutputGroupInfo].nogo_fix for target in ctx.attr.others],
++    ))]
++
++_vet_findings = rule(
++    implementation = _vet_findings_impl,
++    attrs = {
++        "others": attr.label_list(providers = [OutputGroupInfo]),
++        "srcs": attr.label_list(allow_files = [".go"], mandatory = True),
++        "twin": attr.label(mandatory = True, providers = [OutputGroupInfo]),
++    },
++)
++
++def _vet_findings_targets_impl(name, visibility, srcs, twin):
++    _vet_findings(
++        name = name,
++        testonly = True,
++        srcs = srcs,
++        # The kinds that vet_targets (vet.bzl) gathers.
++        others = sorted([
++            ":" + target["name"]
++            for target in native.existing_rules().values()
++            if target["kind"] in ["go_library", "nogo_test_findings"] and target["name"] != twin.name
++        ]),
++        tags = ["manual"],
++        twin = twin,
++        visibility = visibility,
++    )
++
++_vet_findings_targets = macro(
++    implementation = _vet_findings_targets_impl,
++    attrs = {
++        "srcs": attr.label_list(allow_files = [".go"], mandatory = True, configurable = False),
++        "twin": attr.label(mandatory = True, configurable = False),
++    },
++    finalizer = True,
++)
++
++def vet_findings(name, test, visibility = None):
++    """The findings of every Go library and test of this package, for go_vet's data in place of :vet_inputs.
++
++    Args:
++      name: the target's name.
++      test: the go_test whose tests no vet compiles. It is declared above and has no external test file.
++      visibility: who may read the findings.
++    """
++    twin = native.existing_rule(test + "_vet")
++    if not twin:
++        fail("//%s:%s: %s has no vet twin above" % (native.package_name(), name, test))
++    _vet_findings_targets(
++        name = name,
++        srcs = list(twin["srcs"]),
++        twin = ":" + test + "_vet",
++        visibility = visibility,
++    )
+diff --git a/packages/daemon/BUILD.bazel b/packages/daemon/BUILD.bazel
+index bd18cd128b0..32c61caf26a 100644
+--- a/packages/daemon/BUILD.bazel
++++ b/packages/daemon/BUILD.bazel
+@@ -4,7 +4,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")  # keep
+ load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
+ load("//bazel/go:defs.bzl", "all_files")  # keep
+ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+-load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
++load("//bazel/go:vet.bzl", "go_vet", "vet_module", "vet_tag_sources")  # keep
+ load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
+ load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+ load("//bazel/sh:defs.bzl", "harness_test")
+@@ -146,15 +146,26 @@ harness_test(
+     tags = ["block-network"],
+ )
+ 
++_DAEMON = "packages/daemon/internal/daemon"
++
++# What :vet_inputs_tree holds, but for the package whose tests no vet compiles.
++_VETTED = [
++    "//%s:vet_inputs" % package
++    for package, _ in PACKAGES
++    if vet_module(package) == "packages/daemon" and package != _DAEMON
++] + ["//%s:vet_findings" % _DAEMON]
++
+ # keep
+ go_vet(
+     name = "go_vet_e2e",
++    data = _VETTED,
+     variants = {"host": ["e2e"]},
+ )
+ 
+ # keep
+ go_vet(
+     name = "go_vet_darwin",
++    data = _VETTED,
+     tag_set_test_tags = ["cpu:2"],
+     tag_sources = vet_tag_sources(PACKAGES),
+     variants = {"darwin_arm64": vet_tag_sets()},
+diff --git a/packages/daemon/internal/daemon/BUILD.bazel b/packages/daemon/internal/daemon/BUILD.bazel
+index 28f58506f9c..417685c2cd0 100644
+--- a/packages/daemon/internal/daemon/BUILD.bazel
++++ b/packages/daemon/internal/daemon/BUILD.bazel
+@@ -1,6 +1,7 @@
+ load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
+ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
++load("//bazel/go:vet_internal.bzl", "vet_findings")  # keep
+ load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
+ 
+ # gazelle:build_tags composed_review_hold_writer
+@@ -451,3 +452,10 @@ filegroup(
+     ],
+     visibility = ["//packages/pi-legion:__pkg__"],
+ )
++
++# keep
++vet_findings(
++    name = "vet_findings",
++    test = "daemon_test",
++    visibility = ["//packages/daemon:__pkg__"],
++)
