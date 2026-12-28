@@ -102,7 +102,12 @@ func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream strin
 func SetBack(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string, old testnats.StreamSnapshot) {
 	t.Helper()
 	Delete(t, conn, stream)
-	if err := testnats.RestoreStream(testwait.Context(t), conn, stream, old); err != nil {
+	members := make([]*nats.Conn, len(cluster.Servers))
+	for i, server := range cluster.Servers {
+		members[i] = testnats.Connect(t, server.URL())
+		defer members[i].Close()
+	}
+	if err := testnats.RestoreStream(testwait.Context(t), conn, stream, old, members...); err != nil {
 		t.Fatal(err)
 	}
 	js := jetStream(t, conn)

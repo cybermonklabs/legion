@@ -20,10 +20,10 @@ const (
 	passAtOnce = 16
 )
 
-// Run does a pass at once and then each minute, until its context ends.
+// Run does a pass at once and then one each PassEvery, until its context ends.
 func (e *Engine) Run(ctx context.Context) {
-	minute := time.NewTicker(passEvery)
-	defer minute.Stop()
+	due := time.NewTicker(e.passEvery)
+	defer due.Stop()
 	for {
 		if err := e.Pass(ctx); err != nil && ctx.Err() == nil {
 			e.logger.ErrorContext(ctx, "the minute pass was not whole", "error", err)
@@ -31,7 +31,7 @@ func (e *Engine) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-minute.C:
+		case <-due.C:
 		}
 	}
 }

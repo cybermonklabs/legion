@@ -5,9 +5,16 @@ import (
 	"log/slog"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
 // OpenBucket opens one bucket as Open does, and counts no signal.
 func OpenBucket(ctx context.Context, conn *nats.Conn, bucket string) (*Bucket, error) {
 	return openBucket(ctx, conn, bucket, nil, slog.Default())
+}
+
+// ProjectsIn reads the private projects in list as Open does, and has judged none yet.
+func ProjectsIn(list *Bucket) roleservice.Projects {
+	return &projects{list: list, logger: slog.Default(), kept: map[string]judged{}}
 }

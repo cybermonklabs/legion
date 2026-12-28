@@ -236,6 +236,10 @@ func (p *programs) stopListener(t *testing.T) {
 		p.listener.Terminate(t)
 		p.listener.WaitExit(t, "SIGTERM")
 	}
+	testwait.Until(t, "the hub to route no send to the stopped listener", func() (error, bool) {
+		_, err := p.admin.Request(native.RolePassSubject, nil, time.Second)
+		return err, errors.Is(err, nats.ErrNoResponders)
+	})
 }
 
 func (p *programs) awaitReady(t *testing.T, name, base string) {

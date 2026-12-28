@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  `decodeFrame(headers, body)` takes the received message's body beside its headers, and refuses a
-  body on a withheld gap (`forbidden_body`): each caller passes the message's data.
-time: 2026-12-20T04:30:00Z
-custom:
-    Issue: INFRA-8631
