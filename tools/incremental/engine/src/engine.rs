@@ -397,12 +397,11 @@ impl<'a> Engine<'a> {
         end: &End,
         withdrawn: &Withdrawn,
     ) -> std::result::Result<(Rc<Record>, Observer), String> {
-        // A record that this run wrote is the newest: that of its run, or one that states anew what a kept one rests on.
+        // A unit that ran has the record that this run wrote; one that was kept, the record that it was kept on. Only a unit
+        // with an asker gets a record that states anew what a kept one rests on, and such a unit has no set.
         let held = self.held.get(unit);
         let record = match end {
-            End::Kept(_) | End::Restored(_) => {
-                self.made_now.get(unit).cloned().or_else(|| held.and_then(|held| held.record.clone()))
-            }
+            End::Kept(_) | End::Restored(_) => held.and_then(|held| held.record.clone()),
             End::Ran(..) => self.made_now.get(unit).cloned(),
             End::Failed(..) | End::CannotRun(_) => None,
         };
@@ -1824,7 +1823,8 @@ impl<'a> Engine<'a> {
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
         let records = std::mem::take(&mut self.pending);
-        let written: Vec<String> = records.iter().map(|record| record.unit.clone()).collect();
+        let ran = records.iter().filter(|record| record.of.is_none()).map(|record| record.unit.clone());
+        let ran: Vec<String> = ran.collect();
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
         for record in records {
             match of_maker.iter_mut().find(|(maker, _)| *maker == record.maker) {
@@ -1834,7 +1834,7 @@ impl<'a> Engine<'a> {
         }
         of_maker.into_iter().try_for_each(|(maker, records)| self.store.write(&maker, records))?;
         // A record that is written is newer than all others of its unit.
-        for unit in written {
+        for unit in ran {
             if let Some(record) = self.store.records(&unit).first() {
                 self.made_now.insert(unit, record.clone());
             }
