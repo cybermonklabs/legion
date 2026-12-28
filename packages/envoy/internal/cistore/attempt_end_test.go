@@ -465,3 +465,121 @@ func TestASuiteOfAnotherAppCountedAtZeroWaitsForNoAttemptsEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestALaterPassReplacesTheRunsOfASuiteThatEndedAtACountOfZero(t *testing.T) {
+	t.Parallel()
+	const empty, later, completed = "501", "502", "2026-11-19T15:10:28Z"
+	for i, tc := range []struct {
+		name, conclusion, ended, workflow string
+		want                              RunCounts
+	}{
+		{"the count is the attempt's own", "success", completed, ".github/workflows/ci.yaml", RunCounts{Passed: 1}},
+		{"the count is later than the attempt's end", "success", "2026-11-19T15:10:27Z", ".github/workflows/ci.yaml", RunCounts{Passed: 1, Unresolved: 1}},
+		{"the later run is skipped", "skipped", completed, ".github/workflows/ci.yaml", RunCounts{Cancelled: 1, Skipped: 1}},
+		{"the later run is of another workflow", "success", completed, ".github/workflows/names.yaml", RunCounts{Passed: 1, Cancelled: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4700+i)
+			r.attempt(h, empty, 1, "2026-11-19T15:07:03Z")
+			r.record(concludedRun(h, "private-names", 101, empty, "cancelled", "08:00", "10:00"),
+				suiteObservation(h, empty, contracts.GithubActionsAppID, "completed", "startup_failure", completed))
+			r.attemptEnds(h, empty, 1, tc.ended)
+			if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+				SuiteID: later, Event: "pull_request", Path: tc.workflow, RunID: "48668130", Attempt: 1, RunStartedAt: "2026-11-19T15:20:00Z"}); err != nil {
+				t.Fatal(err)
+			}
+			r.record(concludedRun(h, "private-names", 201, later, tc.conclusion, "21:00", "22:00"), completedSuite(h, later, 1, "2026-11-19T15:22:01Z"))
+			r.wantSettled(h, 1, tc.want, "after a later run of the check")
+		})
+	}
+}
+
+func TestAJobOfAnOlderRunThatWaitedReplacesNoResultOfANewerRun(t *testing.T) {
+	t.Parallel()
+	const older, newer = "501", "502"
+	for i, tc := range []struct {
+		name  string
+		zero  bool
+		rerun bool
+		want  RunCounts
+	}{
+		{"the newer run is whole", false, false, RunCounts{Passed: 1, Failed: 1}},
+		{"the newer run ended at a count of zero", true, false, RunCounts{Passed: 1, Failed: 1}},
+		{"the older run then runs again in full", false, true, RunCounts{Passed: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4720+i)
+			r.attempt(h, older, 1, "2026-11-19T15:00:00Z")
+			r.attempt(h, newer, 1, "2026-11-19T15:05:00Z")
+			failed := completedSuite(h, newer, 1, "2026-11-19T15:08:00Z")
+			if tc.zero {
+				failed = suiteObservation(h, newer, contracts.GithubActionsAppID, "completed", "startup_failure", "2026-11-19T15:08:00Z")
+			}
+			r.record(concludedRun(h, "names", 104, newer, "failure", "06:00", "08:00"), failed)
+			r.attemptEnds(h, newer, 1, "2026-11-19T15:08:00Z")
+			r.record(concludedRun(h, "names", 101, older, "success", "20:00", "22:00"), completedSuite(h, older, 1, "2026-11-19T15:22:00Z"))
+			r.attemptEnds(h, older, 1, "2026-11-19T15:22:00Z")
+			if tc.rerun {
+				r.attempt(h, older, 2, "2026-11-19T15:30:00Z")
+				r.job(h, 201, 2)
+				r.record(concludedRun(h, "names", 201, older, "success", "31:00", "32:00"), completedSuite(h, older, 1, "2026-11-19T15:32:00Z"))
+				r.attemptEnds(h, older, 2, "2026-11-19T15:32:00Z")
+			}
+			r.wantSettled(h, 1, tc.want, "after the older run's job, which had waited for a runner")
+		})
+	}
+}
+
+func TestAnUnfinishedJobOfAnEarlierAttemptIsOver(t *testing.T) {
+	t.Parallel()
+	const docs, ci = "501", "502"
+	for i, tc := range []struct {
+		name, started string
+		attempt       int
+		settles       bool
+	}{
+		{"started before the rerun", "2026-11-19T15:01:00Z", 0, true},
+		{"placed in the second of three attempts, with no start", "", 2, true},
+		{"with no start and no place", "", 0, false},
+		{"started after the rerun", "2026-11-19T15:10:30Z", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, h := newMissedRig(t), missedHead(4740+i)
+			flow := func(suite string, n int, started, ended string) {
+				t.Helper()
+				if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+					SuiteID: suite, Event: "pull_request", Path: ".github/workflows/" + suite + ".yaml", RunID: "9" + suite, Attempt: n, RunStartedAt: started, RunEndedAt: ended}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			flow(ci, 1, "2026-11-19T15:00:00Z", "2026-11-19T15:06:00Z")
+			r.record(concludedRun(h, "test", 702, ci, "failure", "01:00", "05:00"), completedSuite(h, ci, 1, "2026-11-19T15:06:00Z"))
+			if tc.attempt > 0 {
+				r.job(h, 601, tc.attempt)
+			}
+			r.record(actionsRun(h, "test", 601, docs, tc.started, ""), completedSuite(h, docs, 1, "2026-11-19T15:06:00Z"))
+			flow(docs, 1, "2026-11-19T15:00:00Z", "2026-11-19T15:06:00Z")
+			flow(docs, 2, "2026-11-19T15:10:00Z", "2026-11-19T15:11:00Z")
+			ended := "2026-11-19T15:11:00Z"
+			if tc.attempt == 2 {
+				ended = "2026-11-19T15:21:00Z"
+				flow(docs, 3, "2026-11-19T15:20:00Z", ended)
+			}
+			r.record(suiteObservation(h, docs, contracts.GithubActionsAppID, "completed", "cancelled", ended))
+			if !tc.settles {
+				if got := r.settle(h); got != 0 {
+					t.Fatalf("beside a job that may still run the head published %d settlements, want none", got)
+				}
+				return
+			}
+			sum := r.wantSettled(h, 1, RunCounts{Failed: 1, Unresolved: 1}, "after a rerun that got no job")
+			if len(sum.FailingChecks) != 1 || sum.FailingChecks[0].URL != "https://example-host/runs/702" || sum.Running.Count != 0 || sum.Queued.Count != 0 {
+				t.Fatalf("the settlement links %+v with %+v running and %+v queued; want run 702 failing and none unfinished",
+					sum.FailingChecks, sum.Running, sum.Queued)
+			}
+		})
+	}
+}

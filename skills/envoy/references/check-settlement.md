@@ -64,7 +64,7 @@ Read `check_run_details` before you choose the words or counts of a notice.
    If a newer `generation` changes only name-level fields, store it and send no notice.
 
 An entry is `unresolved` when the record cannot show whether another run replaced it.
-The listener publishes a rerun only after its own end is recorded and GitHub's run count for its suite is met, and a job that the rerun kept counts only once its attempt is recorded.
+The listener publishes a rerun only after its own end is recorded and GitHub's run count for its suite is met, and a job that the rerun kept counts only once Dispatch has read its attempt from GitHub.
 A check run that a workflow posted through the API belongs to no attempt: a rerun does not replace it, a newer posted run of its name in the same suite does.
 Across workflow runs, the runs of one check name replace those of another workflow run only with the same workflow file and event, when every replacing run started later than every replaced one and none was skipped or neutral.
 Earlier listeners send none of these fields, and earlier readers ignore them.

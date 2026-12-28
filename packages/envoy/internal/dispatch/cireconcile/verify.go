@@ -234,8 +234,10 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // read, it would delete every read request of the head unread for verifyForget. Any other failure
 // of the list has the head read again after the backoff, and is passed over in the same way at its
 // rerunJobsTries-th failure since the head was last read whole, so a list that keeps failing is
-// read only as long as the listener asks. A verify request passes it over at once: the settlement it holds
-// back waits on no job's attempt. A rate limit is never passed over.
+// read only as long as the listener asks. Until then the read writes nothing, so what else it
+// found, such as the end of another run, waits for those tries too. A verify request passes the
+// list over at once: the settlement it holds back waits on no job's attempt. A rate limit is never
+// passed over.
 //
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
 // (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify

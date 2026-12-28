@@ -1172,20 +1172,17 @@ func (r HeadRecord) HoldsSuite(suiteID string) bool {
 	return r.state.HoldsSuite(suiteID)
 }
 
-// ShortReruns names each check suite whose newest attempt, above the first, is short of the runs
-// GitHub counts in it (gapsOf), with the id of its workflow run, "" where the record does not know
-// it. It names none where a run has not ended, a hidden one included, a run's suite is missing, or a
-// suite's newest attempt still runs. A suite whose run count or completion is unknown hides none:
-// the same read brings those. A re-run that keeps jobs of the attempt before holds its head so: GitHub gives
-// each job it keeps a new id in the new attempt and sends no webhook of it, so the record learns
-// those runs and their attempt from a read of the run's jobs alone.
+// ShortReruns names each check suite whose newest attempt, above the first, has completed short of
+// the runs GitHub counts in it (gapsOf), with the id of its workflow run, "" where the record does
+// not know it, whatever else the head waits for. A re-run that keeps jobs of the attempt before is
+// short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it, so
+// the record learns those runs and their attempt from a read of the run's jobs alone.
 func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
-	if !readyWithRuns(r.state, observedRuns(r.state, currentRuns(r.state))) {
-		return nil
-	}
 	runs := map[string]string{}
-	for _, suite := range shortReruns(gapsOf(r.state, suiteRuns(r.state, verdictApp))) {
-		runs[suite] = r.state.SuiteFacts[suite].RunID
+	for _, gap := range gapsOf(r.state, suiteRuns(r.state, verdictApp)) {
+		if gap.reason == heldSuiteShort && gap.attempt > 1 {
+			runs[gap.suite] = r.state.SuiteFacts[gap.suite].RunID
+		}
 	}
 	return runs
 }

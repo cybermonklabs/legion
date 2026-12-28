@@ -460,7 +460,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record a writer of the release before left: %v", err)
 	}
-	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !SettlementReady(st) {
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !settlesInTheReleaseBefore(st) {
 		t.Fatalf("the record a writer of the release before left is not ready, want it ready as the older rule reads it: %+v", st)
 	}
 
@@ -475,7 +475,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if st.LastEventAt == lastEventAt {
 		t.Fatalf("the write of the suite waiting for approval left the record's last event at %d, want it moved", lastEventAt)
 	}
-	if older := asTheOlderListenerReads(t, s, h); SettlementReady(older) {
+	if older := asTheOlderListenerReads(t, s, h); settlesInTheReleaseBefore(older) {
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
@@ -496,6 +496,18 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {
 		t.Fatalf("the approved suite is written %+v, want status completed, conclusion failure", suite)
 	}
+}
+
+func suiteGaps(st State) []suiteGap {
+	return gapsOf(st, suiteRuns(st, ""))
+}
+
+func settlesInTheReleaseBefore(st State) bool {
+	runs := make([]projectedRun, 0, len(st.Checks))
+	for _, check := range st.Checks {
+		runs = append(runs, projectedRun{Check: check})
+	}
+	return readyWithRuns(st, runs) && len(suiteGaps(st)) == 0
 }
 
 func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
@@ -769,32 +781,48 @@ func TestAWorkflowWithNoJobYetHoldsTheCommitUntilItEnds(t *testing.T) {
 	}
 	first := []contracts.CIObservation{actionsRun(h, "test", 101, "501", "2026-11-19T15:30:00Z", "2026-11-19T15:35:00Z"), completedSuite(h, "501", 1, "2026-11-19T15:36:00Z")}
 	for _, tc := range []struct {
-		name string
-		end  []contracts.CIObservation
-		want RunCounts
+		name  string
+		ended string
+		end   []contracts.CIObservation
+		want  RunCounts
 	}{
-		{"its job fails", []contracts.CIObservation{failed, completedSuite(h, "502", 1, "2026-11-19T15:46:00Z")}, RunCounts{Passed: 1, Failed: 1}},
-		{"it is cancelled before its first job", []contracts.CIObservation{none("cancelled")}, RunCounts{Passed: 1}},
-		{"it fails at its start", []contracts.CIObservation{none("startup_failure")}, RunCounts{Passed: 1}},
+		{"its job fails", "", []contracts.CIObservation{failed, completedSuite(h, "502", 1, "2026-11-19T15:46:00Z")}, RunCounts{Passed: 1, Failed: 1}},
+		{"it is cancelled before its first job", "", []contracts.CIObservation{none("cancelled")}, RunCounts{Passed: 1}},
+		{"it fails at its start", "", []contracts.CIObservation{none("startup_failure")}, RunCounts{Passed: 1}},
+		{"it is cancelled before its first job, and its suite's completion is lost", "2026-11-19T15:46:00Z", nil, RunCounts{Passed: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newMissedRig(t)
 			r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
 			r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
 			r.record(first...)
-			if got := r.settle(h); got != 0 || !SettlementReady(getState(t, r.store, h.owner, h.repo, h.number, h.sha)) {
-				t.Fatalf("beside a workflow with no job the head published %d settlements, want none, with the readiness that merges read unchanged", got)
+			if got := r.settle(h); got != 0 {
+				t.Fatalf("beside a workflow with no job the head published %d settlements, want none", got)
 			}
 			r.record(tc.end...)
-			if got := r.settle(h); got != 1 || *r.settled().RunCounts != tc.want {
-				t.Fatalf("once the workflow ended the head published %d settlements, the last counting %+v; want one counting %+v", got, r.settled().RunCounts, tc.want)
+			if tc.ended != "" {
+				r.attemptEnds(h, "502", 1, tc.ended)
 			}
+			r.wantSettled(h, 1, tc.want, "once the workflow ended")
 			r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
 			if got := r.settle(h); got != 1 {
 				t.Fatalf("the ended workflow's start came late and the head published %d settlements, want no more", got)
 			}
 		})
 	}
+	t.Run("a rerun of it has no end", func(t *testing.T) {
+		r := newMissedRig(t)
+		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")
+		r.attempt(h, "502", 1, "2026-11-19T15:29:00Z")
+		r.attemptEnds(h, "502", 1, "2026-11-19T15:30:00Z")
+		r.attempt(h, "502", 2, "2026-11-19T15:31:00Z")
+		r.record(first...)
+		if got := r.settle(h); got != 0 {
+			t.Fatalf("beside a rerun with no job and no end the head published %d settlements, want none", got)
+		}
+		r.attemptEnds(h, "502", 2, "2026-11-19T15:46:00Z")
+		r.wantSettled(h, 1, RunCounts{Passed: 1}, "once the rerun ended")
+	})
 	t.Run("its event names no attempt", func(t *testing.T) {
 		r := newMissedRig(t)
 		r.attempt(h, "501", 1, "2026-11-19T15:29:00Z")

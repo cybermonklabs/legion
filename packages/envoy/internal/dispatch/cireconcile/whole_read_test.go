@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,13 +13,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-const workflowRunsPath = "/repos/" + gitHubRepository + "/actions/runs"
+const (
+	workflowRunsPath = "/repos/" + gitHubRepository + "/actions/runs"
+	pullOfRerun      = 7
+)
 
 func workflowRun(id, suiteID int64, event, path string, attempt int, startedAt string) object {
 	return object{
@@ -882,4 +887,110 @@ func TestAReadThatListsTheSuiteBeforeTheRerunEndedTiesNoEarlierCompletionToIt(t 
 	}) {
 		t.Fatalf("the read recorded the attempts %+v, want the rerun's own end", read.SuiteFacts["900"].Attempts)
 	}
+}
+
+func TestARecordMadeAfterARerunSettlesOnceAReadPlacesItsJobs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		verify, marked bool
+		quiet, within  time.Duration
+		passed         int
+	}{
+		{"by Dispatch's read, verification true", true, false, 9 * time.Minute, 4 * time.Minute, 1},
+		{"by Dispatch's read, verification false", false, false, 9 * time.Minute, 4 * time.Minute, 1},
+		{"by another App's webhook, verification true", true, true, 0, rerunSettlesIn, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessBeforeTheListener(t, verdictAppID)
+			settlements := h.rerunHarnessSettled(row.verify, rerunFirst())
+			rerun := rerunAllJobs("failure")
+			h.rerunListed(rerun)
+			h.rerunDelivered(rerun)
+			h.wantRerunSettled(settlements, rerunSettlesIn, 1, 1, 2)
+
+			h.expireRecord(gitHubRepository, pullOfRerun, headSHA)
+			if row.marked {
+				if err := h.listener.Record(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: "271000",
+					CheckName: "scan", CheckRunID: 900, URL: "https://example-host/runs/900", Status: "completed", Conclusion: "success",
+					StartedAt: "2026-11-05T03:00:00Z", CompletedAt: "2026-11-05T03:01:00Z", ObservedAt: "2026-11-05T03:01:00Z"}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.pass()
+			}
+			if made, _, held := h.record(); !held || made.Webhook != row.marked || len(made.JobAttempts) != 0 {
+				t.Fatalf("the new record: held %t, marked by a webhook %t, with the attempts %v; want one with no job's attempt", held, made.Webhook, made.JobAttempts)
+			}
+			h.wantRerunHeld(settlements, row.quiet)
+			h.wantRerunSettled(settlements, row.within, row.passed, 1, 2)
+		})
+	}
+}
+
+func TestARerunSettlesWhereTheEndOfAnEarlierAttemptsJobWasLost(t *testing.T) {
+	t.Parallel()
+	unended := func(j *rerunJob) { j.conclusion, j.ended = "", "" }
+	for _, row := range []struct {
+		name  string
+		rerun rerunAttempt
+	}{
+		{"the failed jobs run again", rerunFailedJobs("failure")},
+		{"every job runs again", rerunAllJobs("failure")},
+		{"every job runs again and one job's attempt is lost", rerunAllJobs("failure").but("build", func(j *rerunJob) { j.noteLost = true })},
+	} {
+		for _, verify := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, verification %t", row.name, verify), func(t *testing.T) {
+				t.Parallel()
+				h := newHarnessBeforeTheListener(t, verdictAppID)
+				h.verify = verify
+				h.startListener()
+				h.pass()
+				h.listHead()
+				settlements := h.subscribe()
+				h.rerunListed(row.rerun)
+				h.rerunDelivered(rerunFirst().but("build", unended))
+				h.rerunDelivered(row.rerun)
+				h.wantRerunSettled(settlements, rerunSettlesIn, 1, 1, 2)
+			})
+		}
+	}
+}
+
+func TestAReadPlacesTheJobsARerunKeptWhileAnotherWorkflowRuns(t *testing.T) {
+	t.Parallel()
+	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+		const slow = "48668200"
+		other := func(ended string) {
+			t.Helper()
+			run := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: slow,
+				Event: "pull_request", Path: ".github/workflows/slow.yaml", RunID: "48668201", Attempt: 1, RunStartedAt: "2026-11-05T02:50:00Z", RunEndedAt: ended}
+			job := contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, AppID: contracts.GithubActionsAppID,
+				CheckName: "slow", CheckRunID: 901, SuiteID: slow, URL: "https://github.com/" + gitHubRepository + "/actions/runs/48668201/job/901",
+				Status: "in_progress", StartedAt: "2026-11-05T02:51:00Z", ObservedAt: "2026-11-05T02:51:00Z"}
+			if ended != "" {
+				job.Status, job.Conclusion, job.CompletedAt, job.ObservedAt = "completed", "success", ended, ended
+			}
+			if err := errors.Join(h.listener.RecordSuiteEvent(h.ctx, run), h.listener.Record(h.ctx, job)); err != nil {
+				t.Fatal(err)
+			}
+			if ended == "" {
+				return
+			}
+			if err := h.listener.RecordSuite(h.ctx, contracts.CIObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA, SuiteID: slow,
+				AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: ended, SuiteLatestRuns: 1}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		other("")
+		h.rerunListed(rerunFailedJobs("failure"))
+		h.rerunDelivered(rerunFailedJobs("failure"))
+		h.wantRerunHeld(settlements, 13*time.Minute)
+		if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+			t.Fatalf("while the other workflow ran GitHub was asked for the re-run's jobs %d times, want once", listed)
+		}
+		other("2026-11-05T03:10:00Z")
+		h.wantRerunSettled(settlements, listenerDebounce+time.Minute, 2, 1, 2)
+	})
 }

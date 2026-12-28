@@ -30,25 +30,12 @@ type suiteGap struct {
 	attempt int
 }
 
-// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
-// and the record holds every check of its commit, which an overflowed one does not. It is exported
-// for a reader of the bucket in another package, and reads one run of each name and no verdict App.
-// The listener's own rule differs both ways: it also holds a head for a run of a repeated name, for
-// a finished suite whose run count GitHub never gave or whose completion is not known to be its
-// newest attempt's (completionOf), and, while no run or status of the commit failed and no run was
-// cancelled, for a workflow that has started and has neither a run nor its suite's completion on record;
-// and where its verdict App is GitHub Actions (WithVerdictApp) it settles some records this calls not ready.
+// SettlementReady reports whether the listener settles st, by the listener's own rule (publishable),
+// for a reader of the bucket in another package: Dispatch's record watch marks a write that brings no
+// settlement. It names no verdict App (WithVerdictApp), which changes the answer only where that App
+// is GitHub Actions.
 func SettlementReady(st State) bool {
-	return namesReady(st) && suitesWhole(st)
-}
-
-func namesReady(st State) bool {
-	runs := make([]projectedRun, 0, len(st.Checks))
-	for _, check := range st.Checks {
-		runs = append(runs, projectedRun{Check: check})
-	}
-	return readyWithRuns(st, runs)
+	return publishable(st, "")
 }
 
 func readyWithRuns(st State, runs []projectedRun) bool {
@@ -61,10 +48,6 @@ func readyWithRuns(st State, runs []projectedRun) bool {
 		}
 	}
 	return true
-}
-
-func suitesWhole(st State) bool {
-	return len(suiteGaps(st)) == 0
 }
 
 func membershipGaps(st State, current []projectedRun, verdictApp string) []suiteGap {
@@ -86,7 +69,9 @@ func membershipGaps(st State, current []projectedRun, verdictApp string) []suite
 	}
 	if verdictApp != contracts.GithubActionsAppID && !knownFailure(st, current) {
 		for id, facts := range st.SuiteFacts {
-			if _, held := st.Suites[id]; !held && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
+			_, held := st.Suites[id]
+			_, ended := readTime(attemptOf(facts, newestAttemptOf(st, id, nil)).EndedAt)
+			if !held && !ended && len(runs[id]) == 0 && len(facts.Attempts) > 0 {
 				gaps = append(gaps, suiteGap{suite: id, reason: heldSuiteMissing})
 			}
 		}
@@ -150,10 +135,6 @@ func completionOf(st State, suite Suite, runs []Check) completion {
 		return completionLater
 	}
 	return completionOwn
-}
-
-func suiteGaps(st State) []suiteGap {
-	return gapsOf(st, suiteRuns(st, ""))
 }
 
 func gapsOf(st State, runs map[string][]Check) []suiteGap {

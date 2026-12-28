@@ -110,11 +110,12 @@ func projectedOf(st State, all []Check) runView {
 		}
 		suite := suites[run.SuiteID]
 		outside := suite.attempt > 1 && placedAttempt(st, run) != suite.attempt
-		if outside && suite.whole && suite.follows(st, run) {
+		earlier := outside && suite.follows(st, run)
+		if earlier && suite.whole {
 			superseded = append(superseded, run.CheckRunID)
 			continue
 		}
-		over := suite.outlived(run)
+		over := suite.outlived(run) || earlier && unfinished(run)
 		selected = append(selected, projectedRun{Check: run, unresolved: outside || suite.doubted || over, over: over})
 	}
 	sortRuns(selected)
@@ -404,7 +405,8 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 }
 
 func replaces(next, old actionsSuite) bool {
-	return next.whole && old.whole && next.sourced() && next.path == old.path && next.event == old.event
+	return next.whole && (old.whole || old.empty) && next.sourced() && next.path == old.path && next.event == old.event &&
+		!old.began.IsZero() && next.began.After(old.began)
 }
 
 func startsAfter(runs []projectedRun, next, old []int) bool {

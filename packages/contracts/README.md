@@ -332,9 +332,11 @@ Skipped, neutral, and unresolved runs do not prove successful execution.
 
 For Actions, recorded members of the newest attempt are current.
 While that attempt's membership or completion is incomplete, other recorded runs of its suite are unresolved and settlement waits.
-GitHub sends no `workflow_job` message for a job that a rerun keeps and does not run again, so a commit whose rerun keeps jobs gets in most cases no settlement for that rerun.
+GitHub sends no `workflow_job` message for a job that a rerun keeps and does not run again.
+Once every job that ran again has ended, the listener asks Dispatch to read the rerun's jobs from GitHub, which gives each kept job its attempt, and the settlement of that rerun waits for this read.
 Once the attempt is complete and whole, its members include copied jobs from a partial rerun and exclude earlier attempts, except where GitHub counts no run in it: a rerun without a job says nothing of the earlier runs, which stay unresolved.
 A run of no recorded attempt is excluded only where its recorded start, a queued run's included, or its end where it has none, is before the newest attempt's start; any other is unresolved, and holds the settlement while it is queued or running, unless its suite's count of zero lets it go.
+An unfinished run of an earlier attempt has lost its end, since GitHub starts a new attempt only once the workflow run has completed: until the newest attempt is whole it is unresolved, and it holds nothing.
 An attempt after the first is complete only once the end of its workflow run is recorded and its suite's completion is not older than that end, since the completion of an earlier attempt can arrive after the rerun has started.
 A completion that is the recorded end of an earlier attempt is never the later one's; any other can be up to 2 seconds older than the end where the end of the attempt before is recorded too.
 A suite that GitHub counts at zero beside recorded jobs needs that end at any attempt.
@@ -346,9 +348,11 @@ A run count from a listing does not replace the one that the record holds for th
 A posted run fills no place in a rerun's run count, since it could stand there for a job that the rerun kept; so a rerun whose count includes a posted run gets no settlement.
 A first attempt settles only once GitHub's own run count for its completed suite says that the record holds every member; a completed suite with no recorded count holds the settlement, and a supplied count of zero is complete where the record holds no job of it.
 A posted run counts there too, so it can stand in for a job whose result was lost.
-A workflow run that has started and has no job yet holds the settlement until the completion of its check suite is recorded or something of the commit has failed: a listed run that failed or was cancelled, or a commit status, the merge window's and the merge bot's own runs apart.
+A workflow run that has started and has no job yet holds the settlement until its end or the completion of its check suite is recorded or something of the commit has failed: a listed run that failed or was cancelled, or a commit status, the merge window's and the merge bot's own runs apart.
 Where the recorded facts of a suite show only attempt 1, neither of two runs of one name in it replaces the other.
-Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
+Across workflow runs of one file and trigger event, a whole group of one check name replaces another only when its workflow run's newest attempt started later than the other's, every replacing start is strictly later than every replaced start and the replacing group has no skipped or neutral member.
+A group in a suite that GitHub counts at zero can be replaced in the same way, where that count is the end of its own attempt.
+A job that waited for a runner can start after the jobs of a newer workflow run, and replaces nothing of it.
 Missing, equal, or overlapping starts do not establish that replacement, and a queued run has no start for it, whatever time it carries; workflow run ids never establish execution order.
 Missing attempt or workflow-source facts leave ambiguous runs unresolved until later observations supply them.
 For other Apps, the newest run per check name and App is current.
@@ -376,7 +380,7 @@ A commit can have a second record, under another name of its repository, and eac
 That happens where the repository or its owner is renamed, or the repository moves to another owner, between two results of the commit, a change of letter case alone included, and where the repository's name has a capital letter and Dispatch stored the commit's statuses under the lower-case name before the commit had a check suite.
 With `ENVOY_CI_VERIFY` on, Dispatch reads the commit from GitHub into the record before that record settles, but an unchanged snapshot that was already verified settles again with no new read; with it off, a record without the failure can settle as all passed.
 A subscriber hears only the name that it asks for.
-`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure; its `workflowJobs` entry for the kept job stands for a place recorded from any source, since no webhook brings one.
+`fixtures/checks-settlement/distinct-workflow-runs.json` holds an emitted settlement with a same-named failed and successful run, and `rerun-of-failed-jobs.json` the settlements of a first attempt and of the rerun that replaced its failure; its `workflowJobs` entry for the kept job stands for the attempt that Dispatch's read of the rerun's jobs records, since no webhook brings one.
 
 `check_runs`, the six status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility fields.
 A check whose newest run has no end on record under its name, because it was replaced or goes by another name now, keeps that run in `check_runs`, with no conclusion, and stands in the group of a failed run of its name that the settlement reports, else of a cancelled one, else of the newest finished one, an unresolved pass apart, and with none in `skipped`: never in `running` or `queued`, since an earlier daemon reads a run in none of the groups `failed`, `cancelled` and `skipped` as a success.

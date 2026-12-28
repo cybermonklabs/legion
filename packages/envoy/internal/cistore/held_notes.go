@@ -71,7 +71,7 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule
 // (contracts.ReviewerVerdictDecision) under its suite (State.DroppedRuns), so the suite still
-// counts the run (suitesWhole): onto the record of the run's pull request, made where there is
+// counts the run (heldInAttempt): onto the record of the run's pull request, made where there is
 // none, or, for a run that names no pull request (Number empty), onto every record the store holds
 // of its commit, as RecordHeld writes it. It keeps each record's webhook mark and gives way at the
 // record's bounds as NoteJobAttempt does. Completing membership can change the reporting snapshot.

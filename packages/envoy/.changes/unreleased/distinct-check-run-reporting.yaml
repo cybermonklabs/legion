@@ -2,13 +2,13 @@ kind: Fixed
 body: |-
   Check settlements retain distinct current same-named runs, report run-level
   counts and failed-run links, and wait for hidden running jobs and incomplete
-  newest attempts. Workflow replacement requires complete groups and strictly
-  later recorded starts. A record now keeps the end of each attempt of a workflow
+  newest attempts. Workflow replacement requires complete groups, a workflow run that
+  started later, and strictly later recorded starts of its jobs. A record now keeps the end of each attempt of a workflow
   run, and a rerun settles only once its own end is recorded, so the late end of an
   earlier attempt no longer stands for it. A record without that end, as an earlier
   build wrote it, asks for a read of GitHub that brings it. A job that a rerun kept
-  counts as its member once its attempt is recorded, for which GitHub sends no
-  message. A check run that a workflow posted belongs to no attempt, and no rerun
+  counts as its member once a read of the rerun's jobs has recorded its attempt,
+  since GitHub sends no message for it. A check run that a workflow posted belongs to no attempt, and no rerun
   replaces it. Legacy name-level fields and required-check decisions keep their
   existing policy.
   A record whose run list an earlier writer left incomplete settles with each
@@ -25,7 +25,7 @@ body: |-
   Settlements name the runs that others replaced in superseded_run_ids. A head whose
   completed suite has no run count from GitHub waits for one, held as "suite's run
   count unknown". A workflow that has started and has no job yet holds its head
-  until the completion of its check suite is recorded, or until a run or a commit
+  until its end or the completion of its check suite is recorded, or until a run or a commit
   status of the head has failed or a run was cancelled. A held head asks through the held-head backoff for that count, for
   a suite's end and for a run that the suite counts, also where no webhook wrote its
   record. The reconciler's listing now records that count. A record keeps the

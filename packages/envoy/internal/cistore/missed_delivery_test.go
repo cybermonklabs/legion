@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -240,7 +241,7 @@ func recordRunDelivery(t *testing.T, r *missedRig, h head, run contracts.CIObser
 	r.record(observations...)
 }
 
-func recordWorkflowDelivery(t *testing.T, r *missedRig, h head, suite, name string, id, attempt int) {
+func recordWorkflowDelivery(t *testing.T, r *missedRig, h head, suite, name string, id, attempt int, started ...string) {
 	t.Helper()
 	body := map[string]any{
 		"repository": map[string]any{"name": h.repo, "owner": map[string]any{"login": h.owner}},
@@ -248,7 +249,7 @@ func recordWorkflowDelivery(t *testing.T, r *missedRig, h head, suite, name stri
 		"workflow_run": map[string]any{
 			"id": id, "name": name, "check_suite_id": suite, "head_sha": h.sha,
 			"event": "pull_request", "path": ".github/workflows/" + name + ".yaml",
-			"run_attempt": attempt, "run_started_at": "2026-11-19T15:39:00Z",
+			"run_attempt": attempt, "run_started_at": cmp.Or(append(started, "2026-11-19T15:39:00Z")...),
 			"pull_requests": []any{map[string]any{"number": h.number}},
 		},
 	}
