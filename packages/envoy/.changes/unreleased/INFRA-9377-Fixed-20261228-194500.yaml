@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A second unsubscribe of an agent, made while the first still waits, now names every topic that the
+  listener's answered reads show. Before, where the listener answered for one spelling of the issue's
+  topic and failed for the other, the new request left out the topic that Dispatch had just read.
+time: 2026-12-28T19:45:00Z
+custom:
+  Issue: INFRA-9377
