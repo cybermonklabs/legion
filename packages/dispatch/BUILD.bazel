@@ -1360,20 +1360,30 @@ _MULTIPROCESS_PHASES = [
     (
         "define_repeated_recovery",
         ["define-repeated-recovery"],
-        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
-        [],
+        [
+            "e2e/define-lost-answer.multiprocess.e2e.ts",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     ),
     (
         "disk_stall",
         ["disk-stall"],
-        ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
-        ["cc"],
+        [
+            "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
+            ":fsync-stall.so",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     ),
     (
         "sign_in",
         ["sign-in"],
-        ["e2e/signin.multiprocess.e2e.ts"],
-        [],
+        [
+            "e2e/signin.multiprocess.e2e.ts",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     ),
 ] + [
     (
@@ -1383,8 +1393,13 @@ _MULTIPROCESS_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
-        [_MULTIPROCESS_RELEASE],
-        [],
+        # The template holds a database migrated with this run's web build, the pair's build A
+        # (:web_dist in _BUILT_RUNFILES).
+        [
+            _MULTIPROCESS_RELEASE,
+            ":layout_postgres_template",
+        ],
+        ["tar"],
     )
     for shard, filter_flag, pattern in _RELEASE_WEB_PHASES
 ]
@@ -1404,7 +1419,9 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
+        } if ":fsync-stall.so" in inputs else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
@@ -1570,6 +1587,13 @@ cc_binary(
     name = "cross-build-chromium-netlink.so",
     testonly = True,
     srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
+)
+
+cc_binary(
+    name = "fsync-stall.so",
+    testonly = True,
+    srcs = ["e2e/fsync-stall.c"],
     linkshared = True,
 )
 

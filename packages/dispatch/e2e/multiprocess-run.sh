@@ -31,7 +31,9 @@ case "${1:-}" in
     ;;
   disk-stall)
     [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
     export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+    export DISPATCH_E2E_PG_STALL_LIBRARY="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY:?the target must declare the fsync stall library}"
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" e2e/read-marker-disk-stall.multiprocess.e2e.ts
     ;;
@@ -46,6 +48,7 @@ case "${1:-}" in
     ;;
   define-repeated-recovery)
     [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
     exec bun run e2e:multiprocess:run -- \
       --project=chromium --output "$output" --grep 'Define ends after 3 model processes stop$' \
       e2e/define-lost-answer.multiprocess.e2e.ts
@@ -53,6 +56,7 @@ case "${1:-}" in
   sign-in)
     [[ $# == 1 ]] || exit 2
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     exec bunx playwright test --config e2e/playwright.config.ts \
       --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
@@ -71,6 +75,7 @@ case "${1:-}" in
     source e2e/tools/dispatch-release-chromium.sh
     export DISPATCH_E2E_MODELS=fake
     export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_SUPERVISED_STACK=web
+    export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?the target must declare the prebuilt PostgreSQL cluster}"
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
     exec bun e2e/cross-build-driver.ts --config e2e/playwright.config.ts \
       --project=chromium --output "$output" "$2" "$3" e2e/two-builds.multiprocess.e2e.ts

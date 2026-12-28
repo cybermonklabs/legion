@@ -453,10 +453,10 @@ async function startPrivateCluster(
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
   signal?: AbortSignal,
-  database = databaseName
+  database = databaseName,
+  what = database === databaseName ? "the restored Postgres" : "the fresh Postgres"
 ): Promise<StackDatabase> {
   const url = socketUrl("postgres", database, dir);
-  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
   // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
@@ -620,7 +620,11 @@ function binariesProvider(
             stopReaping(key);
           };
           const privateData = join(scratch, "pgdata");
-          const databaseSource = previousArchive ? "restored earlier-B" : "fresh web";
+          const databaseSource = previousArchive
+            ? "restored earlier-B"
+            : templateArchive === undefined
+              ? "fresh web"
+              : "prebuilt web";
           console.error(
             `e2e/harness-postgres.ts: ${databaseSource} PostgreSQL data in ${privateData}`
           );
@@ -630,6 +634,21 @@ function binariesProvider(
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
               db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
+            } else if (templateArchive !== undefined) {
+              // The template took this run's migrations with build A's web build
+              // (e2e/build-layout-postgres.sh); B publishes its own when it starts.
+              mkdirSync(privateData);
+              await execFileAsync("tar", ["-xf", templateArchive, "-C", privateData], { signal });
+              db = await startPrivateCluster(
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal,
+                databaseName,
+                "the prebuilt Postgres"
+              );
             } else {
               const initialize = new Supervisor();
               const abort = () => initialize.interrupt();
@@ -676,7 +695,10 @@ function binariesProvider(
         }
         if (templateArchive !== undefined) {
           mkdirSync(data);
-          await execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal });
+          await Promise.all([
+            execFileAsync("tar", ["-xf", templateArchive, "-C", data], { signal }),
+            stall?.built(),
+          ]);
         } else {
           template ??= makeTemplate(signal);
           await execFileAsync("cp", ["-a", await template, data]);

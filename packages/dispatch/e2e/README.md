@@ -464,7 +464,8 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
 ```
 
 `DISPATCH_E2E_PG_STALL_DIR`, an absolute directory that is empty or does not
-exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`
+exist yet, makes either provider build `e2e/fsync-stall.c` into it with `cc`,
+or copy there the built library `DISPATCH_E2E_PG_STALL_LIBRARY` names,
 and start the server with that library preloaded: while `stalled` exists in the
 directory, every `fsync` and `fdatasync` of the server waits, as on a disk that
 has stopped answering. The harness makes the directory readable by every user
@@ -569,7 +570,8 @@ and `e2e_multiprocess_two_builds_3_roll_to_b`. The latter also tests tab focus a
 404 response for a missing asset.
 Each target uses Bazel's declared Chromium and starts its own PostgreSQL from Bazel's declared binaries.
 Bazel builds the library their Chromium preloads (`:cross-build-chromium-netlink.so`) once, for these targets and the cross-build targets below.
-`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library that the harness compiles at each start.
+`//packages/dispatch:e2e_multiprocess_disk_stall` alone runs the read-mark test, whose disk stall needs a second library, `:fsync-stall.so`, which Bazel builds once and the harness copies into the stall directory.
+The disk-stall, three-loss Define and sign-in targets start from the prebuilt, migrated cluster (`:layout_postgres_template`).
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 
@@ -692,7 +694,10 @@ Runs outside Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets require a lazy file unique to each
 declared web build before running Playwright. They then run two current server
-executables with different web distributions and a fresh database. The web
+executables with different web distributions on a copy of the prebuilt cluster
+(`:layout_postgres_template`), which took this run's migrations with build A's
+web build, so only B publishes its build when it starts. Runs outside Bazel
+start from a fresh database. The web
 comparison does not use the earlier-binary archive. Both the direct walk and the
 open tab kept across a rollout check the search bar's answer with the stand-in
 model enabled by `DISPATCH_E2E_MODELS=fake`. If the web build emits separate
@@ -821,7 +826,7 @@ bazel test //packages/dispatch:e2e_verified_github
 ```
 
 Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
-`//packages/dispatch:e2e_multiprocess_sign_in` runs the sign-in spec alone.
+`//packages/dispatch:e2e_multiprocess_sign_in` runs the sign-in spec alone, on the prebuilt, migrated cluster (`:layout_postgres_template`).
 
 
 ### The alone and embedder targets
