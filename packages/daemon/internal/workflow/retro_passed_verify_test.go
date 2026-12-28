@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -24,9 +25,21 @@ func loadedTasks(t *testing.T, rig *waitRig) map[string]coreworkflow.Task {
 	return tasks
 }
 
+const companionAcceptance = "finish"
+
 func mergeOwnPullRequest(rig *waitRig) {
 	rig.t.Helper()
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, MergeSHA: waitRootMerge, HeadSHA: headOne})
+	t := rig.t
+	if _, found := tasksOf(t, rig.pool, rig.engine, waitRoot)[companionAcceptance]; !found {
+		return
+	}
+	onStored(t, rig.pool, rig.engine, waitRoot, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		return rig.engine.StartReady(ctx, tx, issue, "m", claim.RoleMerger)
+	})
+	fact := rootsSignOff(t, rig.pool, rig.engine, waitRoot)
+	fact.Task = companionAcceptance
+	mustTake(t, "the owner's sign-off on the companion work after m merged", rig.fact(fact))
 }
 
 func reportRetro(rig *waitRig, retroClaim claim.Token, generation uint64) intake.Result {
@@ -34,7 +47,7 @@ func reportRetro(rig *waitRig, retroClaim claim.Token, generation uint64) intake
 		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
 }
 
-func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, prs ...record.PullRequest) (*waitRig, claim.Token, uint64) {
+func walkedMergeBesideTasks(t *testing.T, others []planTask, companionSinks []string, prs ...record.PullRequest) (*waitRig, claim.Token, uint64) {
 	t.Helper()
 	pool := attestationPool(t)
 	engine := returnEngine()
@@ -44,7 +57,10 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 	own.HeadSHA = headOne
 	seedPR(t, pool, own)
 	key, gen := root.Key, root.Generation
-	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, keyed(t, "m", "", []string{"implementer", "reviewer"}))))
+	merger := keyed(t, "m", "", []string{"implementer", "reviewer"})
+	merger.Merges = true
+	initial := ownersPlan(t, key, gen, 1, merger)
+	mustTake(t, "version 1", apply(planID(key, gen, 1), initial))
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	assertAttestationRun(t, pool, key, gen)
 	(&retroRig{pool: pool, engine: engine, apply: apply}).walkTo(t, key, phase.Merging)
@@ -54,38 +70,58 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open on its agent's claim", key, retro, found)
 	}
 
-	roles := plan.BuiltinRoles()
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		ctx, store := t.Context(), record.NewStore()
+	tasks := []plan.Task{merger}
+	var agents []string
+	for _, task := range others {
+		needs := task.needs
+		if len(others) == 1 {
+			needs = []string{merger.ID}
+		}
+		companion := keyed(t, task.id, "", task.steps, needs...)
+		companion.MergeVeto = len(others) == 1
+		for i, agent := range task.agents {
+			companion.Steps[i].Key = string(agent)
+			agents = append(agents, string(agent))
+		}
+		tasks = append(tasks, companion)
+	}
+	if len(others) > 1 {
+		needs := append(slices.Clone(companionSinks), merger.ID)
+		finish := keyed(t, companionAcceptance, "", []string{"acceptance:owner"}, needs...)
+		finish.MergeVeto = true
+		tasks = append(tasks, finish)
+	}
+	if len(agents) > 0 {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(t.Context(), `insert into plan_key_names (issue, name, agent_key, generation)
+				select $1, name, name, $2 from unnest($3::text[]) as name`, key, int64(gen), agents)
+			return err
+		})
+	}
+	version := ownersPlan(t, key, gen, 2, tasks...)
+	version.Held = intake.HeldPlanOf(initial.Plan)
+
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		store := record.NewStore()
+		given, refusal, err := engine.versionRefusal(ctx, tx, version)
+		if err != nil {
+			return err
+		}
+		if refusal != nil {
+			t.Fatalf("version 2 adding companion work was refused: %+v", refusal)
+		}
+		if _, err := engine.writeVersion(ctx, tx, version, given); err != nil {
+			return err
+		}
 		stored, err := store.Plan(ctx, tx, key, gen)
 		if err != nil {
 			return err
 		}
-		version := stored.Version
-		version.Version = 2
-		var rows []record.PlanTask
-		var steps []record.PlanStep
-		for _, task := range stored.Tasks {
-			task.PlanVersion = version.Version
-			if task.Task == "m" {
-				task.Needs = mNeeds
-			}
-			rows = append(rows, task)
-			steps = append(steps, stored.Steps[task.Task]...)
-		}
 		for _, task := range others {
-			rows = append(rows, record.PlanTask{Issue: key, Generation: gen, Task: task.id, PlanVersion: version.Version, BlockText: "Do " + task.id + ".",
-				Needs: task.needs, State: task.state, Place: task.place})
-			for i, word := range task.steps {
-				role, agentKey, together := stepWord(word)
-				steps = append(steps, record.PlanStep{Issue: key, Generation: gen, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
-					Type: roles[role].Type, Agent: task.agents[i], Together: together})
+			row, _ := stored.TaskOf(task.id)
+			if err := store.MoveTask(ctx, tx, row.ID, task.place, task.state); err != nil {
+				return err
 			}
-		}
-		if err := store.PutPlan(ctx, tx, version, rows, steps); err != nil {
-			return err
-		}
-		for _, task := range others {
 			if !task.state.StepsPassed() {
 				continue
 			}
@@ -93,7 +129,24 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 			if err := store.SetPassedHead(ctx, tx, key, gen, task.id, head); err != nil {
 				return err
 			}
-			if err := store.SetJoinedHeads(ctx, tx, key, gen, task.id, head, nil); err != nil {
+		}
+		stored, err = store.Plan(ctx, tx, key, gen)
+		if err != nil {
+			return err
+		}
+		for _, task := range others {
+			if !task.state.StepsPassed() {
+				continue
+			}
+			var inputs map[string]string
+			if !stored.Implements(task.id) {
+				var ready bool
+				inputs, ready = stored.JoinInputs(task.id)
+				if !ready {
+					t.Fatalf("the passed companion %s has no current input heads", task.id)
+				}
+			}
+			if err := store.SetJoinedHeads(ctx, tx, key, gen, task.id, "head-"+task.id, inputs); err != nil {
 				return err
 			}
 		}
@@ -111,8 +164,30 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 	}
 	standAsRows(t, pool, key)
 	if m := tasksOf(t, pool, engine, key)["m"]; m.State != record.TaskRunning || m.Place != (record.TaskPlace{Kind: record.PlaceMerge}) ||
-		!slices.Equal(m.Needs, mNeeds) {
-		t.Fatalf("m after version 2 = %s at %+v needing %v, want still running at its merge, needing %v", m.State, m.Place, m.Needs, mNeeds)
+		!slices.Equal(m.Needs, merger.Needs) {
+		t.Fatalf("m after version 2 = %s at %+v needing %v, want still running at its merge, needing %v", m.State, m.Place, m.Needs, merger.Needs)
 	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, store := t.Context(), record.NewStore()
+		stored, err := store.Plan(ctx, tx, key, gen)
+		if err != nil {
+			return err
+		}
+		pull, err := store.MergePullRequestRow(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		evidence, err := store.Attestations(ctx, tx, key, gen)
+		if err != nil {
+			return err
+		}
+		m, _ := stored.TaskOf(merger.ID)
+		if pull == nil || pull.Task != m.Task || pull.Number != waitRootNumber || pull.HeadSHA != headOne ||
+			m.PassedHead != headOne || !stored.ReadStandsOnPull(m, pull, evidence) ||
+			!stored.IndependentPassStandsAt(m.Task, headOne, evidence) {
+			t.Fatalf("m's merge requires its native read and current independent pass at %s: m=%+v pull=%+v evidence=%+v", headOne, m, pull, evidence)
+		}
+		return nil
+	})
 	return &waitRig{t: t, pool: pool, now: stepClock, engine: engine, apply: apply}, claim.Token(retro.agent), gen
 }
