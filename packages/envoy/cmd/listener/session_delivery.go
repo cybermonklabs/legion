@@ -62,6 +62,8 @@ type sessionDeliveryOutcome struct {
 	consumerStart uint64
 	ackFloor      uint64
 	heard         uint64
+	streamFirst   uint64
+	streamLast    uint64
 	floor         relayConsumerFloor
 	// toldResume is the registration's resume point whose gap this answer tells: its next sequence
 	// is below the stream's first, and the session's entry records no telling of it
@@ -747,7 +749,10 @@ func versionPart(version string, i int) (int, bool) {
 // again by the next registration, at the start that one was answered (keptCreate). d is the
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
-func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (sessionDeliveryOutcome, *deliveryRefusal, func()) {
+//
+// Whether a start or a resume point below the stream's first sequence is a gap is for
+// sessionRelays.frontGap to say, as it is for every other place that compares the two.
+func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body listenerwire.SubscribeRequest, topics []string, wasStopped bool, told *session.ToldResumePoint) (result sessionDeliveryOutcome, refused *deliveryRefusal, release func()) {
 	delivery := subscribeDelivery(body)
 	if !delivery.Consumer && !readsUnaskedRelay(body) {
 		return sessionDeliveryOutcome{}, &deliveryRefusal{
@@ -791,6 +796,12 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}); err != nil {
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, lostWaitEnded(ctx, err)), noUnlock
 	}
+	gapFirst := firstSeq
+	defer func() {
+		result.streamFirst = gapFirst
+		result.streamLast = lastSeq
+	}()
+	relays := m.expiryRelays()
 	var startSeq uint64
 	var toldResume *session.ToldResumePoint
 	epoch := delivery.Epoch
@@ -801,16 +812,23 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 			startSeq++
 		}
 		point := session.ToldResumePoint{StreamID: streamID, Seq: *resume.Seq}
-		if startSeq < firstSeq && (told == nil || *told != point) {
+		if relays.frontGap(body.SessionID, streamID, *resume.Seq, firstSeq, confirmedGap(body)) && !relays.frontTold(body, point, told) {
 			toldResume = &point
 		}
+	}
+	startGap := func(start bus.SessionConsumerStart) bus.SessionConsumerStart {
+		start.Gap = start.Gap && relays.frontGap(body.SessionID, streamID, start.AckFloor, start.FirstSeq, confirmedGap(body))
+		if start.Gap {
+			gapFirst = max(gapFirst, start.FirstSeq)
+		}
+		return start
 	}
 	unlock, err := m.locks.lockWithin(ctx, body.SessionID)
 	if err != nil {
 		return sessionDeliveryOutcome{}, m.lockRefused(body.SessionID, err), noUnlock
 	}
 	if creating := m.inFlight(body.SessionID); creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
@@ -834,7 +852,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
-		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(creating.start))
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
@@ -849,7 +867,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	} else {
 		answered = create.Start
 	}
-	gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, answered)
+	gap, err := m.resumeGap(ctx, body.SessionID, resume, toldResume, streamID, lastSeq, startGap(answered))
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten

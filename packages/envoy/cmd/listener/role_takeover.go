@@ -840,7 +840,7 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
+func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
 	if m.cfg.edge != nil {
 		return roleFrameResult{}
 	}
@@ -885,6 +885,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			return giveBack("its copy to the role's kept lane did not store", err)
 		}
 	}
+	m.settleWithheld(sessionID, streamID, msg.StreamSeq)
 	ended := true
 	if err := msg.Ack(); err != nil {
 		ended = false

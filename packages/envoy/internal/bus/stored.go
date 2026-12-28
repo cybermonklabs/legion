@@ -33,6 +33,7 @@ type StoredMessage struct {
 	Data          []byte
 	MsgID         string
 	Keep          Keep
+	TTL           string
 	HeaderBlock   []byte
 	serverWritten bool
 }
@@ -342,17 +343,20 @@ func cutLast(subject string) (before, after string, found bool) {
 	return subject[:i], subject[i+1:], true
 }
 
-// StoredMessageExists reports whether the notification stream still holds the message at stream
+// StoredMessageExists reports whether the notification stream answers with the message at stream
 // sequence seq, with one STREAM.MSG.GET that names that sequence alone and asks for no headers:
-// true when the server answers that message, false when it answers that it holds none there
-// (nats.ErrMsgNotFound), which it answers for a sequence a DeleteMsg removed, one below the
-// stream's first and one past its last. Only the answer's sequence and API error are decoded.
+// true when the server answers that message, false when it answers nats.ErrMsgNotFound. Only the
+// answer's sequence and API error are decoded.
 //
-// Every other answer is an error, so a caller never reads a removal from a read that proved
-// nothing: the stream's other API errors as *nats.APIError, an answer that names another sequence
-// or none, and NextStoredMessage's transport errors (ErrPublishDenied, ErrRequestLostWithConnection,
-// ErrReconnecting, ctx's error), since the read goes through requestRead as every
-// stored-message read does.
+// A false answer never proves the message absent on its own: nats-server v2.15.4 gives the same
+// answer for a load error and from a leader that lost its quorum (stored_header_block.go). A
+// caller proves expiry or absence only by a bound read after the miss, such as the stream's first
+// sequence above seq.
+//
+// Every other answer is an error: the stream's other API errors as *nats.APIError, an answer that
+// names another sequence or none, and NextStoredMessage's transport errors (ErrPublishDenied,
+// ErrRequestLostWithConnection, ErrReconnecting, ctx's error), since the read goes through
+// requestRead as every stored-message read does.
 func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, error) {
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
@@ -456,6 +460,7 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
 			header = decoded
 			stored.MsgID = header.Get(nats.MsgIdHdr)
+			stored.TTL = header.Get(nats.MsgTTLHdr)
 			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 				stored.serverWritten = serverWroteHeaders(header)
 			}
