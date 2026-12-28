@@ -351,7 +351,7 @@ func selectPaths(paths []string, keep func(string) bool) []byte {
 	return []byte(strings.Join(kept, "\x00"))
 }
 
-func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, error) {
+func (r gitRepo) collect(mode, base, head string, pack *os.File) (projection, error) {
 	var data projection
 	ranges, err := r.comparisons(mode, base, head)
 	if err != nil {
@@ -471,7 +471,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	return data, nil
 }
 
-func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error {
+func (r gitRepo) writePack(out *os.File, trees, commits map[string]bool) error {
 	ids := slices.Sorted(maps.Keys(trees))
 	for _, commit := range slices.Sorted(maps.Keys(commits)) {
 		ids = append(ids, "--shallow "+commit, commit)
@@ -483,10 +483,13 @@ func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error 
 	if err := cmd.Run(); err != nil {
 		return gitError(args, err)
 	}
-	return nil
+	_, err := r.read("index-pack", "--no-rev-index", "-o", indexOf(out.Name()), out.Name())
+	return err
 }
 
-func project(checkout string, pack io.Writer) (projection, error) {
+func indexOf(pack string) string { return strings.TrimSuffix(pack, ".pack") + ".idx" }
+
+func project(checkout string, pack *os.File) (projection, error) {
 	var data projection
 	base := os.Getenv("LEGION_BASE_SHA")
 	if kind, set := os.LookupEnv("CI_COMPARISON_KIND"); set {
@@ -555,6 +558,9 @@ func run(checkout, out string) error {
 	pack, err := os.Create(filepath.Join(out, "trees.pack"))
 	if err != nil {
 		return err
+	}
+	if err := os.WriteFile(indexOf(pack.Name()), nil, 0o644); err != nil {
+		return errors.Join(err, pack.Close())
 	}
 	data, err := project(checkout, pack)
 	if err := errors.Join(err, pack.Close()); err != nil {

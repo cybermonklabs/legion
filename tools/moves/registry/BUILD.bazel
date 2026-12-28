@@ -93,6 +93,7 @@ go_test(
         "//tools/moves/internal/registryinputs",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
+        "@registry_inputs//:trees.idx",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
@@ -162,6 +163,7 @@ registry_format_report(
     testonly = True,
     srcs = [
         "@registry_head_bazel//:repository_cache",
+        "@registry_inputs//:trees.idx",
         "@registry_inputs//:trees.pack",
     ],
     data = {

@@ -445,6 +445,7 @@ func writePack(t *testing.T, dir, path string, trees ...string) {
 	if err := errors.Join(runErr, out.Close()); err != nil {
 		t.Fatalf("git pack-objects: %v", err)
 	}
+	testrepo.Git(t, dir, "index-pack", "--no-rev-index", "-o", strings.TrimSuffix(path, ".pack")+".idx", path)
 }
 
 func fixtureModules(t *testing.T) string {

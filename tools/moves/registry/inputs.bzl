@@ -14,7 +14,7 @@ load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "ci_tools_row", 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
 _BUILD = """\
-exports_files(["comparison.json", "trees.pack", "unused"])
+exports_files(["comparison.json", "trees.idx", "trees.pack", "unused"])
 """
 
 def _registry_inputs_impl(rctx):
@@ -28,6 +28,7 @@ def _registry_inputs_impl(rctx):
         if kind != None and kind != "none":
             fail("registry_inputs: CI_COMPARISON_KIND must be none, got %r" % kind)
         rctx.file("comparison.json", '{"state": "%s"}\n' % ("none" if kind == "none" else "unset"), executable = False)
+        rctx.file("trees.idx", "", executable = False)
         rctx.file("trees.pack", "", executable = False)
     else:
         if "CI_COMPARISON_KIND" in environment:
