@@ -126,11 +126,6 @@ If a run commits its baseline but fails or stops before finishing the subsequent
 With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 
-`baseline_prove_test` runs in the full suite.
-For the Bazel proof, repository loading fetches the pinned history and verifies both archives and their Go dependencies.
-An offline build action compiles the historical drivers.
-The test runs these binaries against its own PostgreSQL server.
-
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
 Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.

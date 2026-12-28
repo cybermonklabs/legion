@@ -823,6 +823,11 @@ judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under
 A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
 app's pages and files write no request line, so they are not timed.
 
+`envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
+labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
+`code`. A read that fails counts under the form that it tried, and one refused before a form was
+chosen is not counted.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.

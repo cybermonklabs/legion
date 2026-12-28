@@ -68,12 +68,11 @@ notifications.github.<owner>.<repo>.readiness                an event that can c
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its github_body
 ```
 
-An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription names that
+An agent session receives `ci`, `stream` and `body` topics only when its subscription names that
 kind. For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those
-kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness` or `….body`. A
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>` or `….body`. A
 wildcard in the owner or repository position does not replace the kind name. The Legion daemon names
-`stream.>` for each repository it reads; Dispatch's intake excludes those kinds, but for
-`stream.<n>.merge_conflict` and `readiness`. While its NATS grant
+`stream.>` for each repository it reads; Dispatch's intake excludes those kinds. While its NATS grant
 refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`; it then
 receives the `body` copies too and acknowledges each without reading it.
 
