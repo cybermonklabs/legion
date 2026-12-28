@@ -1,0 +1,97 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+load(":targets.bzl", "TESTS")  # keep
+
+_CASE_CAPS = "//bazel/casecap/fragments:packages/envoy/internal/storeaudit/storeaudit_test.tsv"
+
+_PROGRAMS = {
+    "calloutd": "//packages/envoy/internal/testnats/cmd/calloutd",
+    "envoy-dispatch": "//packages/envoy/cmd/dispatch:dispatch_audited",
+    "envoy-infra": "//packages/envoy/infra/cmd/envoy-infra",
+    "envoy-listener": "//packages/envoy/cmd/listener:listener_audited",
+    "nats-server": "//bazel/tools:nats_server_2_15_4",
+}
+
+go_test(
+    name = "storeaudit_test",
+    size = "small",
+    srcs = [
+        "audit_test.go",
+        "cluster_test.go",
+        "events_test.go",
+        "fill_test.go",
+        "judge_test.go",
+        "launch_test.go",
+        "listener_test.go",
+        "processes_test.go",
+        "readers_test.go",
+        "records_test.go",
+        "report_test.go",
+        "run_test.go",
+        "toplevel_test.go",
+        "verdicts_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([test for test, _, _ in TESTS]),
+    ],  # keep
+    case_caps = _CASE_CAPS,  # keep
+    data = ["targets.bzl"] + _PROGRAMS.values(),  # keep
+    deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath %s)" % label,
+            }],
+            "command": command,
+        }
+        for command, label in _PROGRAMS.items()
+    ])},  # keep
+    shared_inner = True,  # keep
+    tags = ["manual"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],  # keep
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/processhub",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "storeaudit_test_shard_%d" % (n + 1),
+        size = "medium",
+        timeout = "moderate",
+        of = "storeaudit_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        case_caps = _CASE_CAPS,
+        deadline = seconds,
+        services = ["postgres"] if database else [],
+        shared = True,
+        tags = [
+            "cpu:2",
+            "manual",
+            "resources:memory:2500",
+        ],
+    )
+    for n, (test, seconds, database) in enumerate(TESTS)
+]

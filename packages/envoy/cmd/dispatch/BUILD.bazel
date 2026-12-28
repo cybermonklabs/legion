@@ -213,6 +213,15 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_audited",
+    embed = [":dispatch_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
 dispatch_test_servers()
 
 # keep
