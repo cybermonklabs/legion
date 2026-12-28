@@ -151,7 +151,7 @@ func childStartWait(answer *legionIssueResponse, admission *legion.Admission) (w
 	}
 	_, _, queued := admission.Place(answer.Issue)
 	switch {
-	case len(admission.BlockersOf(answer.Issue)) != 0:
+	case admission.IsBlocked(answer.Issue):
 		return "dependency", ""
 	case queued:
 		return "capacity", ""
