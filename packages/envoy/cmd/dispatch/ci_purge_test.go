@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -393,6 +394,32 @@ func TestCIPurgeWaitsForTheCopyLanesWatchAndWritesOnlyTheCopiesNoRowNames(t *tes
 	if want := "2..2? 2..2o 3..4 5..5o"; rows != want {
 		t.Errorf("after the purge of 2..5 the gap rows are %q, want %q: the purge writes the copies the watch's row 3..4 does not name, and the marker at 2 names none", rows, want)
 	}
+}
+
+// The purge's wait for the copy lane's position row lifts the role's default statement_timeout for
+// that statement alone, as each lock-only wait of the server does: a watch holds the row across its
+// read of the hub, which can outlast that default.
+//
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheCIPurgesWaitForTheCopyLanesWatchWaitsPastTheRolesDefault(t *testing.T) {
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into ci_event_positions (durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, stream_epoch)
+		values ($1, 0, 1, now(), now(), 7)`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	plan := bus.CIPurgePlan{Epoch: 7, Cutoff: 6, At: at, Gap: &bus.CIPurgeGap{First: 2, Last: 5, From: at.Add(-time.Minute)}}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{{
+		Name: "the copy lane's position row (recordCIPurgeGap)",
+		Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition)
+			return err
+		},
+		Wait: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := recordCIPurgeGap(ctx, tx, plan)
+			return err
+		},
+	}})
 }
 
 type purgeOutputFunc func([]byte) (int, error)

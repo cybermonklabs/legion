@@ -9,6 +9,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -79,11 +81,9 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		return 1
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if gap := plan.Gap; gap != nil {
-		_, err = tx.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
-			values ($1, $2, $3, $4, $5, $5, true, false)`,
-			plan.Epoch, int64(gap.First), int64(gap.Last), gap.From, plan.At)
-		if err != nil {
+	var written []string
+	if plan.Gap != nil {
+		if written, err = recordCIPurgeGap(ctx, tx, plan); err != nil {
 			fmt.Fprintf(errOut, "ci-purge: write gap: %v\n", err)
 			return 1
 		}
@@ -100,6 +100,9 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		fmt.Fprintln(out, "ci-purge: no pending CI messages found in the inspected range")
 	} else {
 		fmt.Fprintf(out, "ci-purge: committed the gap %d..%d; messages in it may already be acknowledged out of order\n", plan.Gap.First, plan.Gap.Last)
+		if whole := fmt.Sprintf("%d..%d", plan.Gap.First, plan.Gap.Last); len(written) != 1 || written[0] != whole {
+			fmt.Fprintf(out, "ci-purge: gap rows of the stream epoch already named some of its copies; it wrote the rows [%s]\n", strings.Join(written, " "))
+		}
 	}
 	if err = operator.CheckCIPurgePlan(ctx, plan); err != nil {
 		fmt.Fprintf(errOut, "ci-purge: gap rows retained; %v\n", err)
@@ -111,4 +114,30 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 	}
 	fmt.Fprintf(out, "ci-purge: purged stream messages before sequence %d\n", plan.Cutoff)
 	return 0
+}
+
+// recordCIPurgeGap writes the purge's gap (plan.Gap) as closed operator rows of the copies in it
+// that no gap row of the stream epoch names yet, and returns their ranges. The rows of an epoch that
+// name their copies are disjoint, so each copy counts once; a row of unknown extent names none. The
+// copy lane's watch reads and writes the epoch's rows under its position row, so the purge takes
+// that row first, in the order the watch takes them (ci_event_positions, then ci_event_gaps), and
+// reads the rows that watch wrote; a watch may hold the row past the role's default
+// statement_timeout, so the wait lifts it (store.ExecLockWait). Where the lane has no position row,
+// no watch writes the rows, and the lock takes none.
+func recordCIPurgeGap(ctx context.Context, tx pgx.Tx, plan bus.CIPurgePlan) ([]string, error) {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`,
+		bus.DispatchCICopiesPosition); err != nil {
+		return nil, fmt.Errorf("wait for the copy lane's watch: %w", err)
+	}
+	rows, err := tx.Query(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge, unmeasured)
+		select $1, lower(piece), upper(piece) - 1, $4, $5, $5, true, false
+		from unnest(int8multirange(int8range($2, $3, '[]')) - (
+			select coalesce(range_agg(int8range(first_seq, last_seq, '[]')), '{}') from ci_event_gaps
+			where stream_epoch = $1 and not unmeasured and first_seq <= last_seq)) as piece
+		returning first_seq || '..' || last_seq`,
+		plan.Epoch, int64(plan.Gap.First), int64(plan.Gap.Last), plan.Gap.From, plan.At)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

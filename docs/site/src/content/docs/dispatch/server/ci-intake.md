@@ -67,9 +67,15 @@ The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
 A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
-A retention prefix or an unproved tail that a `ci-purge` row of the same stream epoch fully covers is that row's loss: the intake writes no row for it and extends none.
-`envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
+A `ci-purge` row, a range the durable proved, an unproved tail, and a span an unattributable jump or a narrowed filter passed over each name their copies, and the rows of a stream epoch that name their copies are disjoint.
+Each such finding, and each `ci-purge` gap, first takes away the copies a row of its epoch already names, and writes only the pieces left, each a row of its own; a finding whose copies the rows already name writes no row.
+A range the durable proved marks as its proof the part it holds of each row the intake recorded unproved, which it cuts at the proof's ends, and a `ci-purge` row it holds whole; a `ci-purge` row keeps the range the purge wrote.
+It also measures at its anchor each row of unknown extent that an age alarm of an earlier release recorded with the first copy the durable had not acknowledged (`unapplied_from`), where the proof holds that copy, also when another row names it.
+A row of unknown extent (a changed consumer, a re-created stream, an age alarm) names no copy and takes none away.
+The copy lane's watch reads and writes these rows while it holds its position row, and `ci-purge` takes that row before it writes, so neither misses a row the other writes.
+`envoy_dispatch_ci_intake_gap_messages_total` counts each row once, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
+A row that names its copies adds their number, so each copy the rows name counts once; a row of unknown extent adds 1.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
@@ -90,7 +96,7 @@ The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scri
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
+Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records closed gap rows of the copies from the first such copy to the last sequence it purges that no gap row of the stream epoch names yet, with the server's time, before it sends the purge request;
 the span can include messages acknowledged out of order.
 Where the floor already reaches the cutoff, no copy it purges can be unread, and it purges without a gap row.
 Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.

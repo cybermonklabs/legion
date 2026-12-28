@@ -24,7 +24,7 @@ The intake also holds the span the jump passed over until the durable holds no u
 A span the durable delivered in full by then is dropped.
 Any other is recorded as a gap row and a loss range that the durable did not prove (reason `unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream`), so the heads it may hold read as incomplete, never as whole.
 A process that stops while it holds a span loses it; the jump stays counted in the log and the metric.
-Each proved range is a gap row of its own: merged into another open row it would name sequences the durable delivered.
+Each proved range is recorded in gap rows of its own, never merged into another open row, where it would name sequences the durable delivered; it writes only the copies that no other row of its stream epoch names ([CI intake](/legion/dispatch/server/ci-intake/)).
 
 A replaced consumer counts from its own start, so it proves nothing about a copy that left the stream before its first delivery.
 When the intake sees a new consumer, it records a `consumer_recreated` gap row and a loss range that the durable did not prove: from the sequence after the last copy it fetched to the stream's last sequence at that watch.
@@ -40,11 +40,11 @@ A batch it cannot name proves nothing: the intake hands it back, and judges the 
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
 When the durable has nothing left to deliver and the stream reports its first sequence past copies after the last one the lane holds, no later delivery proves those copies lost yet.
-The intake records that tail once, as a gap row of that exact extent and a loss range that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
+The intake records that tail once, as gap rows of the copies of that extent that no other row names and a loss range of the whole extent that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
 A copy that this lane handed back for a retry does not hide the tail once the durable holds nothing for any reader: the tail starts at that copy.
 A jump in the durable's deliveries that the intake cannot attribute is held while another reader may still deliver its copies, for at most the copies' age limit after the delivery that jumped, and the held span is kept with the position, so a holder that takes over the lane records it.
 A leader that reports the first sequence too high gives a tail over copies the stream still holds; while the copy stream retains such a copy, the repair's claim finds it and reads nothing, and the copies that the durable later delivers apply.
-A later delivery that proves the span lost makes that tail's gap row and loss range the durable's proof, so the span counts once.
+A later delivery that proves the span lost records its loss range as the durable's proof, and makes the part of the tail's gap row that it holds the durable's proof too, so each copy of the span counts once.
 
 On the legacy copy durable, on the shared notification stream `ENVOY_NOTIFICATIONS`, the intake still compares its next sequence with the stream's first retained sequence before advancing its committed checkpoint.
 A lower checkpoint proves a lost prefix only in the same stream incarnation.
@@ -124,7 +124,7 @@ a context with no receipt in it had no delivery, so its stored status is current
 A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
 The intake records a gap's extent when the copy durable proves a lost range, and the purge command records the extent of what it removes; a gap recorded for a message of the notification stream left unworked past its age limit, for a consumer or a stream re-created under it, and every gap row a build before this one wrote other than an operator purge's, has an unknown extent.
 The merge window's view of a head stops being current when a covered range moves the gap end back, as when a new gap moves it forward.
-The intake keeps each range the copy durable proved as a gap row of its own extent, so the loss range that records that range can clear it.
+The intake keeps each range the copy durable proved in gap rows that lie inside it and that it merges with no other row, so the loss range that records that range can clear them.
 
 ## How it reads
 

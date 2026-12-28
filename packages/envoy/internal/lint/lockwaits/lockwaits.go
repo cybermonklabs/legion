@@ -174,6 +174,7 @@ const (
 // (site). Each claim is checked from the source (the package doc says how and how far).
 var HelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
+	"cmd/dispatch/ci_purge.go":                                       {"recordCIPurgeGap"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/going_plan_caller.go":                     {"lockGoingWrites"},
@@ -318,8 +319,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"storeCIGaps": {
-			{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured order by id desc limit 1 for update", lockInsideALargerStatement},
-			{"select id, durable_proved from ci_event_gaps where stream_epoch = $1 and first_seq = $2 and last_seq = $3 and not unmeasured and (closed_at is null or not durable_proved) order by durable_proved desc, id desc limit 1 for update", rowLockReadsItsAnswer}},
+			{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and not durable_proved and unmeasured order by id desc limit 1 for update", lockInsideALargerStatement}},
 		"watchCIPositionHolding": {{"select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h where h.name = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
