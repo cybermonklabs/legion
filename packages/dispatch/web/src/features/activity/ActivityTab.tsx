@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
@@ -8,14 +9,7 @@ import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { dangerText, linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -146,13 +140,12 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       ) : null}
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
-            type="button"
+          <Button
+            onClick={heldPress(log.isFetchingNextPage, () => void log.fetchNextPage()).onClick}
+            pending={log.isFetchingNextPage}
           >
             {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
+          </Button>
         </div>
       ) : null}
     </ViewportAnchor>

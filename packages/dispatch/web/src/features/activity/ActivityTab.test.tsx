@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { pressHeld } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -111,6 +112,37 @@ test("ActivityTab's Load older fetches the page before the oldest event it holds
       ).toHaveLength(201)
     );
   } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
+});
+
+test("Load older keeps the focus, says it is busy and sends no second read while the older page is read", async () => {
+  const user = userEvent.setup();
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(400 - index));
+  let reads = 0;
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    if (options?.before === undefined) return firstPage;
+    reads += 1;
+    return older.promise;
+  });
+  const view = renderTab({});
+
+  try {
+    const loadOlder = await screen.findByRole("button", { name: "Load older" });
+    expect(loadOlder).not.toHaveAttribute("aria-busy");
+    await pressHeld(user, loadOlder, { name: "Load older", sent: () => reads });
+    expect(loadOlder).toHaveTextContent("Loading…");
+    expect(loadOlder).toHaveAttribute("aria-busy", "true");
+    await act(async () =>
+      older.resolve(Array.from({ length: 200 }, (_, index) => message(200 - index)))
+    );
+    await waitFor(() => expect(loadOlder).toHaveTextContent("Load older"));
+    expect(loadOlder).not.toHaveAttribute("aria-disabled");
+    expect(loadOlder).not.toHaveAttribute("aria-busy");
+  } finally {
+    older.resolve([]);
     view.unmount();
     getIssueEvents.mockRestore();
   }
