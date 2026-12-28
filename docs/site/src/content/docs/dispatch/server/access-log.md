@@ -34,6 +34,7 @@ Join the token line's `grant_id` to `grant` on the broker's `broker: released a 
 ## Handler error lines
 
 A line with an `error.types` field must never hold the error's message, beyond the fixed words of `error.sentinel` and `error.refusal`, or a Postgres error's detail.
+The caller lookup's WARN line, the restricted-member ERROR line and the GitHub proxy's WARN lines about a GitHub call carry a refusal's structured fields in its place (`apirefusal.LogFields`): `error_types`, `sentinels`, the fields an error of the chain gives of its own, such as a rate limit's status and wait, `pg_code`, `pg_constraint` and `pg_table`, and `site`; they never carry the error's text or GitHub's message.
 A line about a document that does not parse or read back must not quote it.
 That text can be private, and a handler that formats an error with `%v` loses the chain that says which refusal it is.
 To find the request of a handler's error line, match its `route`, where it has one, and the time to an access line of the same process; overlapping requests with one route and one status cannot be told apart.

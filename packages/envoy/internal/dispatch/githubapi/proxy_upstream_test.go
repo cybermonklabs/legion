@@ -25,13 +25,15 @@ const (
 	keptETag     = `"pull-7"`
 )
 
-// proxyReadSequence scripts GitHub's repo read, independently of installation and token calls.
-// The private cache's clock measures age without sleeping or moving the client's token clock.
 func proxyReadSequence(t *testing.T, statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	return proxyReadSequenceLimitedBy(t, func(w http.ResponseWriter) { githubtest.WriteSecondaryLimit(w, "47") }, statuses...)
 }
 
+// proxyReadSequenceLimitedBy scripts GitHub's repo read, independently of installation and token
+// calls, answering each 403 with limit; proxyReadSequence answers it with GitHub's secondary limit
+// and Retry-After 47. The private cache's clock measures age without sleeping or moving the
+// client's token clock.
 func proxyReadSequenceLimitedBy(t *testing.T, limit func(http.ResponseWriter), statuses ...int) (func() *httptest.ResponseRecorder, *time.Time) {
 	t.Helper()
 	client, fake := newProxyRig(t)

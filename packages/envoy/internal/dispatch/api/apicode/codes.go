@@ -71,6 +71,7 @@ var (
 	//carry:part posts_codes.go
 	//carry:part delivery_codes.go
 	//carry:part deploys_codes.go
+	//carry:part identity_codes.go
 	//carry:part documents_codes.go
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -160,6 +161,8 @@ var (
 	// field and its one-based UTF-16 position; it also names the invalid byte. Nothing is written.
 	InvalidUTF8 = both("INVALID_UTF8", http.StatusBadRequest)
 	//carry:part documents_codes.go
+	//carry:part issues_codes.go
+	//carry:part checks_codes.go
 	//carry:part issues_codes.go
 	JSONContentType = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	KeyNotReceiving = both("KEY_NOT_RECEIVING", http.StatusNotFound)
@@ -405,6 +408,7 @@ var (
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
 	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	//carry:part legion_codes.go
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

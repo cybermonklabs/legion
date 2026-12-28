@@ -33,8 +33,7 @@ body: |-
   A stored non-2xx problem does not override a committed operation's recovery point; Define still
   recovers its committed definition after a lost answer instead of repeating a settled failure.
 
-  The new package `github.com/sjawhar/envoy/dispatchwire` exports `Problem` and `QueryKeyUnknown`
-  for a Go client.
+  The new package `github.com/sjawhar/envoy/dispatchwire` exports `Problem` for a Go client.
 time: 2026-12-21T17:00:00Z
 custom:
     Issue: INFRA-7350

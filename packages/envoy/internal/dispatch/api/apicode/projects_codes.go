@@ -47,6 +47,12 @@ var (
 	// AccessAccountRequired refuses an access answer to a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	// PrivacyStoreRequired refuses a privacy-state read or acknowledgement from a caller that is
+	// not a listed privacy store, or an acknowledgement for a store other than the caller's own.
+	PrivacyStoreRequired = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
+	// PrivacyRevisionStale refuses an acknowledgement whose revision is not the project's latest
+	// privacy preparation in the preparing state.
+	PrivacyRevisionStale = both("PRIVACY_REVISION_STALE", http.StatusConflict)
 )
 
 var (

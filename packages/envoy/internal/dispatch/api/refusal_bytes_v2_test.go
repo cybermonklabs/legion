@@ -111,7 +111,11 @@ func requireStrictProblem(t *testing.T, name string, row apiRefusalBytes) {
 	var err error
 	switch body, rich := v2RichRow(name); {
 	case name == "v2/query-key-unknown":
-		var problem dispatchwire.QueryKeyUnknown
+		var problem struct {
+			dispatchwire.Problem
+			Key      string   `json:"key"`
+			Declared []string `json:"declared"`
+		}
 		if !strict([]byte(row.Body), &problem) {
 			return
 		}

@@ -42,11 +42,3 @@ type ProblemStep struct {
 	Applied string `json:"applied"`
 	Key     string `json:"key,omitempty"`
 }
-
-// QueryKeyUnknown is the /api/v2 refusal of a query key the route does not declare: the problem,
-// the key, and every key the route declares, sorted.
-type QueryKeyUnknown struct {
-	Problem
-	Key      string   `json:"key"`
-	Declared []string `json:"declared"`
-}

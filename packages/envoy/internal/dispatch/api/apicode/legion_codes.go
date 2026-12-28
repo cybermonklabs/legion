@@ -63,6 +63,18 @@ var (
 )
 
 var (
+	// ParentApprovalNeedsPerson refuses a parent architect's approval when the child is in another
+	// project, a person's request for changes still stands, or Dispatch cannot confirm that the
+	// proposed requirements, checks, term definitions and parent mappings stay within the architect's
+	// authority. A person must approve the document version.
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	// ParentApproverRequired refuses a parent approval unless the caller is a proven session that
+	// holds the daemon-proven architect claim on the child's parent issue and its credential covers
+	// the parent's project.
+	ParentApproverRequired = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
+)
+
+var (
 	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
 	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
 	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
