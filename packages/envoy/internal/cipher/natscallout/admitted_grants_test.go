@@ -116,8 +116,10 @@ func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 // At each step and in each hold phase, no client this service places in CLIENTS publishes on
 // catch-up's session subjects, a session's own among them: an allow entry that meets them outside a
 // deny covering that meeting is refused. The clients are the service user of every kind config
-// declares, a session and ClickHouse's reader, each as this service answers it. Each grant that this
-// service admits with no step, wherever a step would place its client, is held to the same.
+// declares, a session and ClickHouse's reader, each as this service answers it. While the hold row
+// reads held, the operator's user service is the one such client, and every other is refused held.
+// Each grant that this service admits with no step, wherever a step would place its client, is held
+// to the same.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	requireNoCatchupSession := func(t *testing.T, grant natsgrant.Permissions, whose string) {
@@ -143,6 +145,10 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 				r.setPhase(t, phase)
 				var clients []natslayout.Occupant
 				for _, occupant := range occupants {
+					if phase == natsgrant.OperatorPhaseHeld && occupant != operatorService {
+						r.refusedAs(t, labelHeld, occupant, tag)
+						continue
+					}
 					decision, user, refused := r.placed(t, occupant, tag)
 					require.Nil(t, refused, "%+v under %s", occupant, phase)
 					if user.Audience != "CLIENTS" {
@@ -150,6 +156,10 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 					}
 					clients = append(clients, occupant)
 					requireNoCatchupSession(t, decision.Grant, fmt.Sprintf("%+v under %s", occupant, phase))
+				}
+				if phase == natsgrant.OperatorPhaseHeld {
+					require.Equal(t, []natslayout.Occupant{operatorService}, clients)
+					continue
 				}
 				require.Contains(t, clients, sessionOccupant)
 			}
