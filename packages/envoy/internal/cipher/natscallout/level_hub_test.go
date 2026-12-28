@@ -220,6 +220,8 @@ func TestLoginLevelLoopReadsAConnectionThatItsCallbacksAndNATSBothCallUp(t *test
 	connected, refused = hears(true, nil)
 	require.True(t, connected)
 	require.Zero(t, refused, "a connection that stands ends the refusal")
+	_, refused = hears(false, nats.ErrStaleConnection)
+	require.Zero(t, refused, "the loss of a connection that stood after a refusal is no refusal")
 
 	conn.Close()
 	connected, _ = hears(true, nil)
@@ -432,7 +434,10 @@ func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 		default:
 		}
 	}}).run(t.Context())
-	require.Equal(t, refusedKey, testwait.Receive(t, "the loop to report while the next try is open", answers).refuse)
+	answer := testwait.Receive(t, "the loop to report while the next try is open", answers)
+	require.Equal(t, refusedKey, answer.refuse)
+	_, _, arrived := hub.Connection()
+	require.Equal(t, arrived, answer.at, "a refusal counts from its arrival, not from the loop's look at it")
 }
 
 func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {

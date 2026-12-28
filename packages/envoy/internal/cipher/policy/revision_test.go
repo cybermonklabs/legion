@@ -2171,7 +2171,9 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 				newA.holds.Store(1)
 			case "offer_not_recorded":
 				newA.announceFails = fmt.Errorf("record the offer: %w", context.DeadlineExceeded)
-				if err := currentA.Activate(t.Context(), until); !errors.Is(err, newA.announceFails) {
+				refused := make(chan error, 1)
+				go func() { refused <- currentA.Activate(t.Context(), until) }()
+				if err := testwait.Receive(t, "Activate to refuse the start", refused); !errors.Is(err, newA.announceFails) {
 					t.Fatalf("Activate whose offer could not be recorded = %v; want %v", err, newA.announceFails)
 				}
 				if listed := switched.lists.Load() - lists; listed != 0 {
