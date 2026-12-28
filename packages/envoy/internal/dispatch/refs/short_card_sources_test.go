@@ -41,6 +41,101 @@ func seedReplayRun(t *testing.T, ctx context.Context, q store.Queryer, who model
 	return id
 }
 
+// TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources: a run's node answers its saved frames only while each
+// source of the run exists, and otherwise the withdrawal alone, also to a reader who sees every row.
+func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	const input = `insert into going_request_sources (request_id, kind, item_id) values ($1, $2, $3)`
+	const citation = `insert into going_events (request_id, sequence, name, data)
+		values ($1, 1, 'item', jsonb_build_object('kind', $2::text, 'id', $3::text))`
+	const post = `insert into going_request_posts (request_id, comment_id, message_id)
+		values ($1, case when $2::text = 'comment' then $3::uuid end,
+			case when $2::text = 'message' then $3::uuid end)`
+	const missing = "acce5500-0000-4000-8000-000000000999"
+	for _, one := range []struct {
+		name, statement string
+		kind, id        any
+		stands          bool
+	}{
+		{"uncited issue", input, "issue", "PRIV-1", true},
+		{"uncited document", input, "document", accessPrivateDocument, true},
+		{"uncited ask", input, "ask", accessPrivateAsk, true},
+		{"uncited comment", input, "comment", accessPrivateComment, true},
+		{"uncited message", input, "message", accessPrivateMessage, true},
+		{"citation alone", citation, "issue", "PRIV-1", true},
+		{"comment post alone", post, "comment", accessPrivateComment, true},
+		{"message post alone", post, "message", accessPrivateMessage, true},
+		{"unknown source kind", citation, "artifact", accessPublicDocument, false},
+		{"null source kind", citation, nil, accessPublicDocument, false},
+		{"null source id", citation, "document", nil, false},
+		{"malformed uuid", citation, "document", "not-a-uuid", false},
+		{"malformed ask uuid", citation, "ask", "not-a-uuid", false},
+		{"malformed comment uuid", citation, "comment", "not-a-uuid", false},
+		{"malformed message uuid", citation, "message", "not-a-uuid", false},
+		{"missing issue", input, "issue", "PUB-404", false},
+		{"missing document", input, "document", missing, false},
+		{"missing ask", input, "ask", missing, false},
+		{"missing comment", input, "comment", missing, false},
+		{"missing message", input, "message", missing, false},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			run := seedReplayRun(t, ctx, tx, model.BrowserActor("alice"))
+			if _, err := tx.Exec(ctx, one.statement, run, one.kind, one.id); err != nil {
+				t.Fatalf("record its source: %v", err)
+			}
+			if _, err := tx.Exec(ctx, input, run, "issue", accessIssue); err != nil {
+				t.Fatalf("record the independently readable source: %v", err)
+			}
+			if _, err := tx.Exec(ctx, `insert into going_events (request_id, sequence, name, data) values
+				($1, 2, 'text', '{"text":"saved source-arm data"}'),
+				($1, 3, 'end', '{"words":3,"items":0}')`, run); err != nil {
+				t.Fatal(err)
+			}
+			if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
+				t.Fatalf("write the source-arm interaction and frames: %+v, error %v", written, err)
+			}
+			want := []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]any{"code": "ANSWER_WITHDRAWN"}}}
+			if one.stands {
+				want = []model.GraphFrame{
+					{Sequence: 2, Name: "text", Data: map[string]any{"text": "saved source-arm data"}},
+					{Sequence: 3, Name: "end", Data: map[string]any{"words": json.Number("3"), "items": json.Number("0")}},
+				}
+				if one.statement == citation {
+					want = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]any{"kind": one.kind, "id": one.id}}}, want...)
+				}
+			}
+			check := func(name string, viewer *model.Viewer) {
+				t.Helper()
+				reader := model.BrowserActor("alice")
+				reader.Viewer = viewer
+				if got, err := ShortCardSourcesReadable(ctx, tx, reader, run); err != nil || got != one.stands {
+					t.Errorf("%s: the stream's rule finds the sources readable %t, error %v, want %t", name, got, err, one.stands)
+				}
+				if got, err := interactionFrames(ctx, tx, reader, run); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("%s: frames %+v, error %v, want %+v", name, got, err, want)
+				}
+				node, found, err := Node(ctx, tx, reader, graphstore.KindInteraction, run, false)
+				if err != nil || !found || !reflect.DeepEqual(node.Frames, want) {
+					t.Errorf("%s: the node is found %t with frames %+v, error %v, want %+v", name, found, node.Frames, err, want)
+				}
+			}
+			check("as a member of the private project", accessInsider.Viewer)
+			if _, err := tx.Exec(ctx, `update projects set visibility = 'public' where key = 'PRIV'`); err != nil {
+				t.Fatal(err)
+			}
+			check("with every project public", &model.Viewer{Person: "alice", Open: true, Sees: []string{"PRIV", "PUB"}})
+		})
+	}
+}
+
 func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -127,7 +222,7 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			check := func(readable, answered bool) {
+			check := func(readable bool) []model.GraphFrame {
 				t.Helper()
 				reader := replayReader(t, ctx, database.Pool, model.BrowserActor("alice"))
 				readCtx := store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: reader.Viewer.Sees, Open: reader.Viewer.Open})
@@ -143,24 +238,27 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if strings.Contains(string(encoded), "retained answer words") != answered || (answered && strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
-					t.Fatalf("answered=%t frames=%s", answered, encoded)
+				if strings.Contains(string(encoded), "retained answer words") != readable || (readable && strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
+					t.Fatalf("answered=%t frames=%s", readable, encoded)
 				}
-				if !answered && len(frames) != 0 && (len(frames) != 1 || !strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
+				if !readable && len(frames) != 0 && (len(frames) != 1 || !strings.Contains(string(encoded), "ANSWER_WITHDRAWN")) {
 					t.Fatalf("denied source frames=%s, want no answer or one withdrawal", encoded)
 				}
+				return frames
 			}
 			whilePrivate := func(project string, readable bool) {
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private', owner = 'bob' where key = $1`, project); err != nil {
 					t.Fatal(err)
 				}
-				check(readable, readable)
+				check(readable)
 				if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'public' where key = $1`, project); err != nil {
 					t.Fatal(err)
 				}
 			}
-			check(one.readable, true)
+			if frames := check(one.readable); len(frames) == 0 {
+				t.Fatal("with every project public the run's own person reads no frame, want its answer or the withdrawal")
+			}
 			whilePrivate("OTHER", one.readable)
 			if one.readable && one.arm != "none" {
 				whilePrivate("INPUT", false)

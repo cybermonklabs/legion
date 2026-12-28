@@ -22,25 +22,55 @@ type shortCardSource struct {
 	Sequence *int    `json:"sequence"`
 }
 
+// shortCardSourceRows selects every input, citation and post that the run whose uuid is the SQL expression run retains.
+func shortCardSourceRows(run string) string {
+	return `select kind, item_id as id, false as post, null::integer as sequence from going_request_sources where request_id = ` + run + `
+		union all select data->>'kind', data->>'id', false, sequence from going_events
+			where request_id = ` + run + ` and name = '` + contracts.GoingEventItem + `'
+		union all select 'comment', comment_id::text, true, null::integer from going_request_posts
+			where request_id = ` + run + ` and comment_id is not null
+		union all select 'message', message_id::text, true, null::integer from going_request_posts
+			where request_id = ` + run + ` and message_id is not null`
+}
+
+// shortCardSourceLost is true of a source that names no row, or none that meets the condition which held gives its table.
+// The caller's source carries item_id beside id, since a cast inside a comparison costs a request its index.
+func shortCardSourceLost(held func(table, alias string) string) string {
+	return `(case source.kind
+			when 'issue' then exists (select 1 from issues i where i.key = source.id` + held("issues", "i") + `)
+			when 'document' then exists (select 1 from artifacts a where a.id = source.item_id` + held("artifacts", "a") + `)
+			when 'ask' then exists (select 1 from asks a where a.id = source.item_id` + held("asks", "a") + `)
+			when 'comment' then exists (select 1 from comments c where c.id = source.item_id` + held("comments", "c") + `)
+			when 'message' then exists (select 1 from messages m where m.id = source.item_id` + held("messages", "m") + `)
+			else false end) is not true`
+}
+
+// shortCardSourcesStand is true of a run each of whose sources still exists, for a reader who sees every row.
+func shortCardSourcesStand(run string) string {
+	return `not exists (
+		select 1 from (
+			select listed.kind, listed.id, ` + store.CastableUUID("listed.id") + ` as item_id
+			from (` + shortCardSourceRows(run) + `) listed
+			offset 0
+		) source
+		where ` + shortCardSourceLost(func(string, string) string { return "" }) + `)`
+}
+
 func shortCardSourcesReadable(run, sources, viewer string) string {
+	held := func(table, alias string) string {
+		readable := ` and ` + access.StoredRowReadable(table, alias, viewer)
+		if table == "comments" || table == "messages" {
+			return ` and (not source.post or ` + alias + `.deleted_at is null)` + readable
+		}
+		return readable
+	}
 	return `not exists (
 		select 1 from (
 			select listed.kind, listed.id, listed.post, listed.sequence, ` + store.CastableUUID("listed.id") + ` as item_id
 			from jsonb_to_recordset(` + sources + `::jsonb) listed(kind text, id text, post boolean, sequence integer)
 			offset 0
 		) source
-		where (case source.kind
-			when 'issue' then exists (select 1 from issues i where i.key = source.id
-				and ` + access.StoredRowReadable("issues", "i", viewer) + `)
-			when 'document' then exists (select 1 from artifacts a where a.id = source.item_id
-				and ` + access.StoredRowReadable("artifacts", "a", viewer) + `)
-			when 'ask' then exists (select 1 from asks a where a.id = source.item_id
-				and ` + access.StoredRowReadable("asks", "a", viewer) + `)
-			when 'comment' then exists (select 1 from comments c where c.id = source.item_id and (not source.post or c.deleted_at is null)
-				and ` + access.StoredRowReadable("comments", "c", viewer) + `)
-			when 'message' then exists (select 1 from messages m where m.id = source.item_id and (not source.post or m.deleted_at is null)
-				and ` + access.StoredRowReadable("messages", "m", viewer) + `)
-			else false end) is not true
+		where ` + shortCardSourceLost(held) + `
 			or (case
 				when source.sequence is not null then not exists (select from going_events e
 					where e.request_id = ` + run + ` and e.sequence = source.sequence
@@ -62,15 +92,8 @@ var shortCardAdmitted = sync.OnceValue(func() string {
 })
 
 var shortCardEvidenceSQL = `select source.kind, source.id, source.post, source.sequence from going_requests r
-	cross join lateral (
-		select kind, item_id as id, false as post, null::integer as sequence from going_request_sources where request_id = r.id
-		union all select data->>'kind', data->>'id', false, sequence from going_events
-			where request_id = r.id and name = '` + contracts.GoingEventItem + `'
-		union all select 'comment', comment_id::text, true, null::integer from going_request_posts
-			where request_id = r.id and comment_id is not null
-		union all select 'message', message_id::text, true, null::integer from going_request_posts
-			where request_id = r.id and message_id is not null
-	) source where r.id = ` + store.CanonicalUUID("$1::text") + ` and ` + graphstore.RunAuthorIsSQL("r.author", "$2")
+	cross join lateral (` + shortCardSourceRows("r.id") + `) source
+	where r.id = ` + store.CanonicalUUID("$1::text") + ` and ` + graphstore.RunAuthorIsSQL("r.author", "$2")
 
 func shortCardEvidence(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]byte, int, bool, error) {
 	var admitted bool

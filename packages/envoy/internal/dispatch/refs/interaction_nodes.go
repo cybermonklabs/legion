@@ -102,9 +102,10 @@ type interactionFrameSelections struct {
 
 var interactionFramesSelected = sync.OnceValue(func() interactionFrameSelections {
 	return interactionFrameSelections{
-		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id"),
+		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id")+` or not (`+shortCardSourcesStand("run.id")+`)`,
 			`coalesce(`+graphstore.RunEndingSQL("run.id")+`, `+graphstore.RunNextSequenceSQL("run.id")+`)`),
-		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer"),
+		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer") +
+			` and ` + access.StoreNodeClause("held.project_key", "held.parties", "$9"),
 	}
 })
 
@@ -133,18 +134,19 @@ func interactionFramesSQL(withdrawn, ending string) string {
 // projection (`GET /api/v1/going/requests/{id}/stream`, under the same whole-credential test).
 //
 // A withdrawn run answers what its stream answers, since this read is a second view of the frames
-// the stream decides on and does not decide it again (api's goingWithdrawal): once a comment or an
-// issue message whose text the run gave its model no longer stands (graphstore.RunWithdrawnSQL,
-// the one test the stream reads too), the node's frames are the one frame the stream writes, the
-// withdrawal (graphstore.RunWithdrawal), and none of the frames the run stored, which may quote the
-// post. The withdrawal is encoded as every stored frame is (graphstore.FrameValueSQL over its name
-// and its payload's JSON, graphstore.RunWithdrawalData), at the sequence of the run's stored
-// ending, where the stream writes it; where the run has stored no ending yet, at the sequence the
-// stream's own ending of the run would take (graphstore.RunNextSequenceSQL), and the read writes
-// nothing. The row test, the verdict and the frames are read in one statement, under
-// the one predicate over the run's row, so a reader the run is not answered to reads no withdrawal
-// either. For a reader who does not see every row, a run is withdrawn too while one of its inputs is
-// hidden from them (ShortCardSourcesReadable).
+// the stream decides on (api's goingWithdrawal): the node's frames are then the one frame the stream
+// writes, the withdrawal (graphstore.RunWithdrawal), and none of the frames the run stored. A saved
+// answer can quote an input without citing it, so a run is withdrawn once a comment or an issue
+// message whose text it gave its model no longer stands (graphstore.RunWithdrawnSQL), once any other
+// input or citation of it no longer exists (shortCardSourcesStand) and, for a reader who does not see
+// every row, while one of them is hidden from them (shortCardSourcesReadable). The stream asks the
+// same of each source (ShortCardSourcesReadable). The withdrawal is encoded as every stored frame is
+// (graphstore.FrameValueSQL over its name and its payload's JSON, graphstore.RunWithdrawalData), at
+// the sequence of the run's stored ending, where the stream writes it; where the run has stored no
+// ending yet, at the sequence the stream's own ending of the run would take
+// (graphstore.RunNextSequenceSQL), and the read writes nothing. The row test, the verdict and the
+// frames are read in one statement, under the one predicate over the run's row, so a reader the run
+// is not answered to reads no withdrawal either.
 //
 // A run whose going_requests row is gone answers no frame (graphstore.RunRowGoneSQL). A process of
 // the release before removes that row an hour after the run was asked, and leaves the node live.
