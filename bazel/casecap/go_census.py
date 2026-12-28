@@ -24,6 +24,21 @@ def go_inputs(graph, label):
     return [source for child in inputs for source in go_inputs(graph, child)]
 
 
+GO_BINARIES = {"go_test", "go_test_binary"}
+
+
+def go_binaries(graph, chain):
+    """The Go test binaries the chain names in its srcs or data. A chain that names none runs no
+    Go test binary of this repository, whatever its case-cap tags declare."""
+    return {
+        child
+        for rule in chain
+        for attr in ("srcs", "data")
+        for child in graph.values(rule, attr)
+        if child in graph.rules and graph.rules[child].kind in GO_BINARIES
+    }
+
+
 def go_request(graph, label, chain, architecture):
     rule_args = {}
     try:
@@ -38,11 +53,7 @@ def go_request(graph, label, chain, architecture):
     if graph.rules[label].kind == "go_test":
         executable = label
     else:
-        kinds = {
-            candidate
-            for candidate in data
-            if candidate in graph.rules and graph.rules[candidate].kind in {"go_test", "go_test_binary"}
-        }
+        kinds = go_binaries(graph, chain)
         launch = set()
         for rule in chain:
             launch.update(graph.values(rule, "srcs"))

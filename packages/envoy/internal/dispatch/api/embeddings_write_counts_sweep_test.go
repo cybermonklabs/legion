@@ -31,7 +31,7 @@ func TestTheMaintenancePassSweepsTheEmbeddingsWriteCounts(t *testing.T) {
 		}
 	}
 
-	maintenancePass(ctx, database.Pool, nil, nil)
+	maintenancePass(ctx, database.Pool)
 
 	var at time.Time
 	var n, rows int64

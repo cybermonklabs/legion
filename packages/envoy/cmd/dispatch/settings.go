@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -68,6 +70,38 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		value, set := env.lookup(pool.Setting)
+		if !set {
+			continue
+		}
+		raw := strings.TrimSpace(value)
+		n, err := strconv.Atoi(raw)
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+			problems.invalid(pool.Setting, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value))
+			continue
+		}
+		*pool.Size = new(n)
+	}
+	return sizes
+}
+
+func poolDemand(set roles.Set, sizes store.PoolSizes, problems *settingProblems) int {
+	for _, refused := range sizes.Refusals(set) {
+		problems.invalid(refused.Setting, refused)
+	}
+	var names []string
+	for _, pool := range sizes.Settings() {
+		names = append(names, pool.Setting)
+	}
+	if problems.has(names...) {
+		return 0
+	}
+	return store.ConnectionsFor(set, sizes)
 }
 
 var removedSettings = []removedSetting{

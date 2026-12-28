@@ -123,6 +123,7 @@ type rigOptions struct {
 	dispatchConnections int32
 	withoutPrincipal    bool
 	holdTimingScale     clock.DurationScale
+	measureHoldBound    bool
 }
 
 func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
@@ -199,6 +200,9 @@ func newCredentialsRig(t *testing.T, options rigOptions) *credentialsRig {
 	})
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
+	}
+	if options.measureHoldBound {
+		appCtx.APIDeps().Identity.(identity.CookieIdentity).Membership.Clock = nil
 	}
 	handler := routerFromAppContext(t, appCtx)
 	brokerAccessTimeout := appCtx.APIDeps().AgentSecrets.HTTP.Timeout
