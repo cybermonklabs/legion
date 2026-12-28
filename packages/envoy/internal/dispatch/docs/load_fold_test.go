@@ -251,7 +251,6 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 }
 
 type waitBounds struct {
-	wait       *lockWaitBounds
 	mu         sync.Mutex
 	statements []boundedStatement
 }
@@ -305,9 +304,6 @@ func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 		statements = append(statements, queued.SQL)
 	}
 	w.record(ctx, conn, statements...)
-	if w.wait != nil {
-		return w.wait.TraceBatchStart(ctx, conn, data)
-	}
 	return ctx
 }
 
