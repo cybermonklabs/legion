@@ -421,7 +421,11 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 			}
 		}
 		if held.Run == "" && len(unknown) > 0 {
-			if len(unknown) != 1 || unknown[0].Generation != generation || c.Role != "" && !s.mergeLaunchInFlight(c, unknown[0]) {
+			current := len(unknown) == 1 && unknown[0].Generation == generation
+			if current && c.Role != "" && s.startOwed(issue, c, unknown[0]) {
+				continue
+			}
+			if !current || c.Role != "" && !s.mergeLaunchInFlight(c, unknown[0]) {
 				return nil, fmt.Errorf("%w: session %s of %s has no exact binding or served entry for run %s (%d candidates)", ErrRetainedTaskInput, c.Session, issue, unknown[0].ID(issue), len(unknown))
 			}
 			held = LegacyTaskBinding{Run: unknown[0].ID(issue), Claim: c.Token, Number: c.Generation, Session: c.Session}
@@ -453,6 +457,67 @@ func (s LegacyTaskSource) mergeLaunchInFlight(c LegacyTaskClaim, run LegacyTaskR
 	return d.ID != "" && !d.NewsOnly && d.CheckLook == 0 && d.RetroRun == 0 && d.QueuedAt != nil &&
 		d.Generation == 0 && d.Entry == 0 && d.PhaseAssignmentEntry == 0 && d.Phase == "merging" &&
 		(d.Role == "" || d.Role == c.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
+}
+
+type legacyStartRequest struct {
+	Op           string           `json:"op"`
+	Role         string           `json:"role"`
+	Claim        string           `json:"claim"`
+	Task         string           `json:"task"`
+	PlanTask     string           `json:"planTask"`
+	Generation   int64            `json:"generation"`
+	Phase        string           `json:"phase"`
+	Entry        int64            `json:"entry"`
+	OwnerStep    *json.RawMessage `json:"ownerStep"`
+	WaitID       string           `json:"waitId"`
+	WakeKind     string           `json:"wakeKind"`
+	CheckLook    int              `json:"checkLook"`
+	RetroRun     uint64           `json:"retroRun"`
+	RetroWake    bool             `json:"retroWake"`
+	AfterSignOff bool             `json:"afterSignOff"`
+	News         bool             `json:"news"`
+	ResumeTask   bool             `json:"resumeTask"`
+	ResendEntry  bool             `json:"resendEntry"`
+	FreshSession bool             `json:"freshSession"`
+	Relaunch     bool             `json:"relaunch"`
+	RuleResume   bool             `json:"ruleResume"`
+	Readmission  *json.RawMessage `json:"readmission"`
+}
+
+func (r legacyStartRequest) handedToImport() bool {
+	return r.Op == "start" && r.Task != "" && r.PlanTask != "" && r.Entry > 0 && r.Phase != "" && r.Phase != "retro" &&
+		r.Role != string(claim.RoleArchitect) && r.Role != string(claim.RoleMerger) && r.OwnerStep == nil &&
+		r.WaitID == "" && r.WakeKind == "" && r.CheckLook == 0 && r.RetroRun == 0 && !r.RetroWake && !r.AfterSignOff &&
+		!r.News && !r.ResumeTask && !r.ResendEntry && !r.FreshSession && !r.Relaunch && !r.RuleResume && r.Readmission == nil
+}
+
+func (s LegacyTaskSource) startOwed(issue string, c LegacyTaskClaim, run LegacyTaskRun) bool {
+	if run.Kind != "step" || run.Entry <= 0 || run.Role != c.Role || len(s.Outbox) == 0 ||
+		slices.ContainsFunc(s.Deliveries, func(d LegacyTaskDelivery) bool { return d.Claim == c.Token && d.ConfirmedAt == nil }) {
+		return false
+	}
+	var rows []struct {
+		Kind    string          `json:"kind"`
+		Issue   string          `json:"issue"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	if json.Unmarshal(s.Outbox, &rows) != nil {
+		return false
+	}
+	var starts int
+	for _, row := range rows {
+		var start legacyStartRequest
+		if row.Kind != "supervise" || row.Issue != issue || json.Unmarshal(row.Payload, &start) != nil ||
+			start.Op != "start" || start.Role != run.Role || start.Generation != run.Generation || start.Entry != run.Entry ||
+			start.PlanTask != run.Task || start.Claim != "" && start.Claim != c.Token {
+			continue
+		}
+		if !start.handedToImport() {
+			return false
+		}
+		starts++
+	}
+	return starts == 1
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
