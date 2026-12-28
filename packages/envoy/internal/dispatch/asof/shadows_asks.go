@@ -33,36 +33,25 @@ func AskEventsAtCut(ids, cut string) string {
 func OpenAskCandidates(cut, scope string) string {
 	return askCandidates(cut, scope) + `
 			and (a.state = 'open'
-				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + askCandidateMargin + `)`
+				or coalesce(greatest((a.answer->>'at')::timestamptz, (a.resolution->>'at')::timestamptz), 'infinity') >= ` + cut + ` - ` + rowClockMargin + `)`
 }
 
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from
-// since to an hour after the cut (askCandidateMargin), and none where since is null. It is for a read that asks if there is one: the first that
+// since to an hour after the cut (rowClockMargin), and none where since is null. It is for a read that asks if there is one: the first that
 // existed at the cut answers it, so such a read builds one ask and not each of them.
 func AskCandidatesSince(cut, since, scope string) string {
 	return askCandidates(cut, scope) + `
 			and a.created_at >= ` + since
 }
 
-const askCandidateMargin = `interval '1 hour'`
+const rowClockMargin = `interval '1 hour'`
 
 func askCandidates(cut, scope string) string {
 	return `select a.id from public.asks a
 		left join lateral (select one.project_key from public.issues one where one.key = a.issue_key offset 0) i on true
 		left join lateral (select one.project_key, one.session_id from public.artifacts one where one.id = a.artifact_id offset 0) ar on true
 		where ` + scope + `
-			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
-}
-
-// BlockAskCandidates selects, by the rows as they are now, the id of each ask whose block can have
-// stood at a past time in one of the documents that documents, a condition on the document d, names.
-// A read at the cut joins it to build those asks and no other, and tests what it built. An ask's row
-// names the document its block stands in now. A block moves only between documents of one issue, so
-// the select holds every ask of issue too, the key of the documents' issue, which matches none for
-// documents of no issue.
-func BlockAskCandidates(documents, issue string) string {
-	return `select a.id from public.asks a
-		where a.block_artifact_id = any(array(select d.id from public.artifacts d where ` + documents + `)) or a.issue_key = ` + issue
+			and a.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 func ApprovalAsksNamingDocuments(ids string) string {
@@ -140,6 +129,11 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
+const askBlockDocumentAt = `case
+			when s.payload->'block_artifact'->>'id' is not null then (s.payload->'block_artifact'->>'id')::uuid
+			when coalesce(s.payload->>'block_id', a.block_id) is not distinct from a.block_id then a.block_artifact_id
+		end`
+
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
 	answer := jsonValue(`s.payload->'answer'`)
@@ -161,7 +155,7 @@ func asksShadow(cut string) string {
 		a.kind as kind,
 		` + jsonValue(`s.payload->'approval'`) + ` as approval,
 		s.payload->>'block_id' as block_id,
-		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
+		` + askBlockDocumentAt + ` as block_artifact_id,
 		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
