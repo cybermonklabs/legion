@@ -11,13 +11,14 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# No argument: the build. It reads six variables of the step's environment: $VERSION, the
+# No argument: the build. It reads seven variables of the step's environment: $VERSION, the
 # version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
-# binary links (carried from plan_and_reserve's plan output), with $PI_DISPATCH_VERSION, the
-# pi-dispatch it links beside them when that is set (the plan's pi_dispatch_embed), $LEGION_CONTRACT_ORDER, the stamp
-# of this commit's contract entries in main's merge order (scripts/daemon-contract-order.sh
-# --stamp, carried from the contract_order step), and $GITHUB_SHA and $GITHUB_WORKSPACE, which
-# the runner sets. It reads the targets and writes out/ and assets/ of the checkout.
+# binary links (carried from plan_and_reserve's plan output), $PI_DISPATCH_VERSION, the
+# pi-dispatch it links beside them when that is set (the plan's pi_dispatch_embed),
+# $LEGION_CONTRACT_ORDER, the stamp of this commit's contract entries in main's merge order
+# (scripts/daemon-contract-order.sh --stamp, carried from the contract_order step), and
+# $GITHUB_SHA and $GITHUB_WORKSPACE, which the runner sets. It reads the targets and writes
+# out/ and assets/ of the checkout.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
@@ -31,7 +32,7 @@
 # each main module: in workspace mode each module the go.work uses, whose require lines all feed
 # the one version selection the binary is built with, whether or not a package of it is linked.
 # link / linkd: test-link `./cmd/legion` or `./cmd/legiond` to `/dev/null` with placeholder flags.
-# The inspection modes read none of the build's six variables, $LEGION_CONTRACT_ORDER among them.
+# The inspection modes read none of the build's seven variables, $LEGION_CONTRACT_ORDER among them.
 #
 # Run from the repository root.
 # CI runs the build in release.yaml's legion_build job, at the step "Build legion".

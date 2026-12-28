@@ -1,15 +1,6 @@
 #!/bin/sh
-# dispatch — Dispatch CLI wrapper for @sjawhar/pi-dispatch.
-#
-# Resolves its own path through symlinks before computing the dist/
-# location, so a symlink from a user bin directory (or anywhere else)
-# reaches the right dist/dispatch.js without a shim script in between.
-#
-# Portable: uses only POSIX readlink (no -f), handles relative links
-# and paths with spaces. Works on supported Linux and macOS.
 set -eu
 
-# Resolve $0 through any chain of symlinks.
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink -- "$self") || break
