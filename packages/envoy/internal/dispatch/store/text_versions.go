@@ -272,35 +272,25 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
             else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
-// textVersionsFillWindow is how far behind the newest event the cursor may be for the reach to be
-// computed at all: further behind, the fill is catching up and every cut is refused at the stored
-// reach, and the oldest event above the cursor is not worth a read.
+// textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
+// reach is computed. A larger backlog keeps the stored reach until the fill catches up.
 const textVersionsFillWindow = 5000
 
 const textVersionsStartQuery = `select clock_timestamp(), current_setting('transaction_isolation'),
-       coalesce((select max(id) from public.events), 0) between $1 and $1 + $2`
+       coalesce((select max(id) from public.events), 0) >= $1
+       and not exists (select 1 from public.events where id > $1 order by id offset $2 limit 1)`
 
-// textVersionsUnwrittenQuery answers whether the cursor is at most textVersionsFillWindow ids
-// behind the newest event and at or below it, and then the oldest created_at of the events
-// above it, which the fill has not written. Both are read in one statement and so one snapshot,
-// where every id above the cursor is at most the newest one, so the bound on the ids, which keeps
-// the read to the window's rows whatever the plan, leaves no event out.
-//
-// The events above the cursor are read in a subquery the planner does not flatten, `offset 0`
-// (the fence dispatch/access uses too), so the aggregate reads the primary key's range
-// ($1, $1 + $2] alone, at most textVersionsFillWindow rows. Without the fence, Postgres plans
-// min(created_at) as `order by created_at limit 1` over events_created_at (planagg.c). Either plan
-// can take that read, the plan made for the values and the generic one pgx's cached statement
-// settles on, and the generic one most of all: knowing no value of the range, the planner prices
-// that read as a hit within a few entries of the index, and for a cursor near the newest event it
-// reads the index from its start.
-// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds the plan.
+// textVersionsUnwrittenQuery answers whether at most textVersionsFillWindow rows stand above
+// the cursor, with the cursor at or below the newest id, and their oldest created_at.
+// The ordered limit bounds the primary-key read to the window plus one row even when ids jump,
+// and fences the aggregate from a min(created_at) plan over events_created_at.
+// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds both custom and generic plans.
 const textVersionsUnwrittenQuery = `
-select n.near,
-       case when n.near then (select min(w.created_at)
-                                from (select e.created_at from public.events e
-                                       where e.id > $1 and e.id <= $1 + $2 offset 0) w) end
-  from (select coalesce(max(id), 0) between $1 and $1 + $2 as near from public.events) n`
+select n.near, case when n.near then n.oldest end
+  from (select coalesce((select max(id) from public.events), 0) >= $1
+               and count(*) <= $2 as near, min(w.created_at) as oldest
+          from (select e.created_at from public.events e
+                 where e.id > $1 order by e.id limit $2 + 1) w) n`
 
 // textVersionsReachMargin is the margin the keyword table's reach stays before T0
 // (ComputeTextVersionsReach): 1 s, which covers the moment between a transaction's start and its
@@ -312,14 +302,14 @@ const textVersionsReachMargin = time.Second
 // created_at is at or before T has its rows, an event a transaction still open will commit
 // included. Its bool is false when no value can be computed now, and the stored reach stands:
 // while a backend that can write an event is in a transaction whose start this role cannot read,
-// while the cursor is more than 5,000 ids behind the newest event, and while the cursor is past
+// while more than 5,000 event rows stand above the cursor, and while the cursor is past
 // the newest event, which is a log reset the fill has not met yet.
 //
 // One computation, each step its own statement, in this order:
 //
-//  1. T0, clock_timestamp(), with whether the cursor is in the window, at most 5,000 ids behind
-//     the newest event and at or below it (textVersionsStartQuery). Outside it no value is
-//     computed, and no later step runs.
+//  1. T0, clock_timestamp(), with whether at most 5,000 event rows stand above the cursor
+//     and the cursor is at or below the newest id (textVersionsStartQuery). Otherwise no value
+//     is computed, and no later step runs.
 //  2. pg_stat_clear_snapshot(), so the next read of pg_stat_activity is fresh rather than the
 //     transaction's copy, then A, the oldest xact_start of another backend of this database that
 //     can write an event, and whether one is in a transaction whose start cannot be read
