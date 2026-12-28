@@ -29,7 +29,7 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 				name: "the revision fence", order: docsFenceStep, hold: holdFenceRow, at: "with head as (select ",
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
 			},
-			r.docsBlockNodesStep(),
+			docsBlockNodesStep(),
 			{
 				name: "the person's node", order: docsNodeStep, fenced: true,
 				hold: holdDocsNewNode, at: docsNodeStatement,
@@ -37,18 +37,18 @@ func (r *docsWriterRig) personsRemoval() docsWriter {
 			},
 			{
 				name: "the block rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites(r, "document_blocks"), at: "delete from document_blocks",
+				hold: holdDocsTableWrites("document_blocks"), at: "delete from document_blocks",
 				takes: []docsTableLock{{"document_blocks", docsRowExclusiveMode}},
 			},
 			{
 				name: "the tie rows", order: docsProjectionStep, names: "the block nodes", fenced: true,
-				hold: holdDocsTableWrites(r, "block_refs"), at: "delete from block_refs",
+				hold: holdDocsTableWrites("block_refs"), at: "delete from block_refs",
 				takes: []docsTableLock{{"block_refs", docsRowExclusiveMode}},
 			},
-			r.docsEventAppendStep(),
+			docsEventAppendStep(),
 			{
 				name: "the block index's tuples and the removal", order: docsTupleStep, caused: true, fenced: true,
-				hold: holdDocsTableWrites(r, "graph_tuples"), at: docsTupleStatement,
+				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 			},
 		},

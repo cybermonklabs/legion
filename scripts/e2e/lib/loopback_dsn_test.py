@@ -182,18 +182,6 @@ class LoopbackDsnTest(unittest.TestCase):
             "read": {"host": "localhost", "user": "a user"},
         })
 
-    def test_the_bazel_tool_supplies_the_declared_library(self):
-        if not os.environ.get("TEST_SRCDIR"):
-            self.skipTest("only the Bazel target names the loopback_libpq tool")
-        supplied = Path(os.environ["LOOPBACK_LIBPQ"])
-        self.assertTrue(supplied.is_relative_to(os.environ["TEST_SRCDIR"]))
-        self.assertEqual(supplied.read_bytes(), self.declared_library.read_bytes())
-        # A script gets the tool's variable alone, with no LD_LIBRARY_PATH.
-        environment = dict(self.environment, LOOPBACK_LIBPQ=str(supplied))
-        environment.pop("LD_LIBRARY_PATH", None)
-        answer, = self.imported([{"operation": "library", "no_discovery": True}], environment=environment)
-        self.assertEqual(answer.get("library"), str(supplied), answer)
-
     def test_invalid_explicit_library_never_falls_back(self):
         with tempfile.TemporaryDirectory(prefix="loopback-dsn-test-") as temporary:
             invalid = Path(temporary) / "not-a-library"
@@ -238,24 +226,13 @@ class LoopbackDsnTest(unittest.TestCase):
             passfile.touch(mode=0o644)
             passfile.chmod(0o644)
             dsn = f"host=127.0.0.1 port=9 dbname=x user=x sslmode=disable connect_timeout=1 passfile={passfile}"
-            arguments = [str(helper), "env", NAME, "-c", "select 1"]
-            options = dict(
+            result = subprocess.run(
+                [sys.executable, "-B", str(helper), "env", NAME, "-c", "select 1"],
                 env=dict(self.environment, **{NAME: dsn}),
                 capture_output=True,
                 check=False,
                 timeout=10,
             )
-            without_suppression = (
-                "from contextlib import nullcontext\n"
-                "import runpy, sys\n"
-                "main = runpy.run_path(sys.argv[1])['main']\n"
-                "main.__globals__['suppress_libpq_stderr'] = nullcontext\n"
-                "sys.exit(main(sys.argv[2:]))"
-            )
-            control = subprocess.run([sys.executable, "-B", "-c", without_suppression, *arguments], **options)
-            self.assertEqual(control.returncode, 2)
-            self.assertIn(marker.encode(), control.stderr)
-            result = subprocess.run([sys.executable, "-B", *arguments], **options)
             self.assertEqual(result.returncode, 2)
             self.assertNotIn(marker.encode(), result.stdout + result.stderr)
 

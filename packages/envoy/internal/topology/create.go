@@ -22,7 +22,7 @@ func (e *UnansweredCreate) Unwrap() error { return e.err }
 
 func unanswered(change Change, err error) error {
 	var answer *APIError
-	if errors.As(err, &answer) && !answer.momentary() ||
+	if errors.As(err, &answer) && answer.ErrCode != ErrCodeTemporarilyUnavailable ||
 		bus.RequestUnsent(err) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
 		return err
 	}

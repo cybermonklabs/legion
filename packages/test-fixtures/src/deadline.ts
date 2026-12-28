@@ -154,16 +154,6 @@ export function realTimeDeadline(caller: string): {
   return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
 }
 
-export function useBazelDeadline(caller: string, marginMs = 0): void {
-  const end = process.env["LEGION_DEADLINE_END"];
-  if (end === undefined || !/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
-    throw new Error(
-      `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so ${caller} has no deadline`
-    );
-  }
-  process.env["LEGION_PROOF_DEADLINE_MS"] = String(Number(end) * 1_000 - marginMs);
-}
-
 export function deadlineFor(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (runner.inBunTest) {

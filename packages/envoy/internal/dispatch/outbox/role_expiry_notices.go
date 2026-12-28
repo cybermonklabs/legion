@@ -35,16 +35,11 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
-		stored, searched, err := deps.KeptLanes.NextKeptMessage(ctx, keptExpiryNotices, after, stream.searched)
-		further := searched.Through != stream.searched.Through
-		stream.searched = searched
+		stored, err := deps.KeptLanes.NextStoredMessage(ctx, keptExpiryNotices, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return false, false
 		}
 		if err != nil {
-			if further && ctx.Err() == nil && !errors.Is(err, bus.ErrUnreadableSubject) {
-				return true, false
-			}
 			if !lostToContextEnd(ctx, err) {
 				slog.Error("dispatch outbox: read the expiry notices", "after", after, "error", err)
 			}
@@ -106,9 +101,8 @@ func keptExpiryStart(ctx context.Context, deps Deps, instance uuid.UUID, stream 
 }
 
 type keptStreamRead struct {
-	id       string
-	at       time.Time
-	searched bus.KeptSearch
+	id string
+	at time.Time
 }
 
 func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, force bool) error {
@@ -119,7 +113,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	if err != nil {
 		return err
 	}
-	r.id, r.at = id, time.Now()
+	*r = keptStreamRead{id: id, at: time.Now()}
 	return nil
 }
 
@@ -403,15 +397,12 @@ type laneCopy struct {
 }
 
 func laneCopyAt(ctx context.Context, reader KeptLaneReader, role string, seq uint64, want bus.KeptCopyKind, sourceEventID, dedupeKey string) (laneCopy, error) {
-	stored, err := reader.NextStoredMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, role), bus.KeptTopicPrefix+">", seq)
-	if errors.Is(err, natsgo.ErrMsgNotFound) {
+	stored, err := reader.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+	if errors.Is(err, natsgo.ErrMsgNotFound) || err == nil && stored.Sequence != seq {
 		return laneCopy{state: laneCopyNone}, nil
 	}
 	if err != nil {
 		return laneCopy{}, fmt.Errorf("read role %s's kept lane at %d: %w", role, seq, err)
-	}
-	if owner, _, kept := bus.ParseKeptRoleSubject(stored.Subject); stored.Sequence != seq || !kept || owner != role {
-		return laneCopy{state: laneCopyNone}, nil
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil {

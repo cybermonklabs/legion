@@ -1149,7 +1149,6 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	s.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		gate.release()
-		drainToGiveUp(t, s)
 		if err := s.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

@@ -50,7 +50,7 @@ Each item below names a flag, then what it means.
 - `--tarball <file>`
 
   optional: a tarball made by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), installed without packing again.
-  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS` only with a matching source-tree key.
+  The skill-scenario rig passes the current checkout's `rig_plugins` archives through `SKILL_SCENARIOS_PREBUILT_PLUGINS`.
   An empty value, a missing file or a manifest naming another package than `packages/<package>/package.json` is refused.
 
 The first four flags are required; each refusal names its flag and exits 2.
@@ -59,7 +59,6 @@ for `pi-legion` that is the manifest the daemon's contract gate reads under the 
 Every step's own output goes to stderr.
 
 Without `--tarball`, the plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
-A supplied archive goes through the same package-name check and the same steps as a packed one.
 Then:
 
 1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);

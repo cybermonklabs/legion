@@ -11,36 +11,17 @@ import (
 
 const natsModule = "github.com/nats-io/nats.go"
 
-type seed struct{ pkg, recv, name string }
-
-var requestSeeds = []seed{
-	{natsModule, "Conn", "Request"},
-	{natsModule, "Conn", "RequestWithContext"},
-	{natsModule, "Conn", "RequestMsg"},
-	{natsModule, "Conn", "RequestMsgWithContext"},
-}
+var requestSeeds = []string{"Request", "RequestWithContext", "RequestMsg", "RequestMsgWithContext"}
 
 func (c *census) requestSet() map[string]string {
-	calls := c.natsCalls()
-	if calls == nil {
-		return nil
-	}
-	return calls.grow(c, "REQ set", requestSeeds, nil)
-}
-
-type natsCalls struct {
-	joins    map[string][]string
-	names    map[string]string
-	declared map[string]bool
-}
-
-func (c *census) natsCalls() *natsCalls {
 	if len(c.nats) == 0 {
 		return nil
 	}
 	world := c.newWorld(token.NewFileSet(), nil)
 	sources := map[string]*types.Package{}
-	calls := &natsCalls{joins: map[string][]string{}, names: map[string]string{}, declared: map[string]bool{}}
+	joins := map[string][]string{}
+	names := map[string]string{}
+	declared := map[string]bool{}
 	var declaredTypes []*types.Named
 	for _, p := range c.nats {
 		c.listErrors(p)
@@ -60,10 +41,10 @@ func (c *census) natsCalls() *natsCalls {
 					continue
 				}
 				k := funcKey(fn)
-				calls.declared[k], calls.names[k] = true, calleeName(fn)
+				declared[k], names[k] = true, calleeName(fn)
 				waitedCalls(decl.Body, func(call *ast.CallExpr) {
 					if callee, _ := calleeOf(checked.info, call); callee != nil && isNats(callee) {
-						calls.joins[k] = append(calls.joins[k], funcKey(callee))
+						joins[k] = append(joins[k], funcKey(callee))
 					}
 				})
 			}
@@ -101,41 +82,36 @@ func (c *census) natsCalls() *natsCalls {
 				object, _, _ := types.LookupFieldOrMethod(pointer, false, method.Pkg(), method.Name())
 				if implementation, ok := object.(*types.Func); ok {
 					k := funcKey(method)
-					calls.joins[k], calls.names[k] = append(calls.joins[k], funcKey(implementation)), calleeName(method)
+					joins[k], names[k] = append(joins[k], funcKey(implementation)), calleeName(method)
 				}
 			}
 		}
 	}
-	return calls
-}
-
-func (n *natsCalls) grow(c *census, set string, seeds []seed, leftOut []string) map[string]string {
 	members := map[string]bool{}
-	for _, s := range seeds {
-		if _, ok := c.exports[s.pkg]; !ok {
-			continue
+	if _, ok := c.exports[natsModule]; ok {
+		for _, name := range requestSeeds {
+			k := keyOf(natsModule, "Conn", name)
+			if !declared[k] {
+				c.unknownf("%s: declares no (*Conn).%s, from which the REQ set grows", natsModule, name)
+			}
+			members[k] = true
 		}
-		k := keyOf(s.pkg, s.recv, s.name)
-		if !n.declared[k] {
-			c.unknownf("%s: declares no (*%s).%s, from which the %s grows", s.pkg, s.recv, s.name, set)
-		}
-		members[k] = true
 	}
 	for grew := true; grew; {
 		grew = false
-		for k, by := range n.joins {
-			if !members[k] && !slices.Contains(leftOut, k) && slices.ContainsFunc(by, func(member string) bool { return members[member] }) {
+		for k, by := range joins {
+			if !members[k] && slices.ContainsFunc(by, func(member string) bool { return members[member] }) {
 				members[k], grew = true, true
 			}
 		}
 	}
-	result := map[string]string{}
+	set := map[string]string{}
 	for k := range members {
-		if n.names[k] != "" {
-			result[k] = n.names[k]
+		if names[k] != "" {
+			set[k] = names[k]
 		}
 	}
-	return result
+	return set
 }
 
 func (c *census) natsSites(checked *checked, requests map[string]string, prefix string, keep func(file string) bool) []site {
@@ -183,26 +159,17 @@ func (c *census) natsSites(checked *checked, requests map[string]string, prefix 
 }
 
 func waitedCalls(node ast.Node, visit func(*ast.CallExpr)) {
-	waited(node, func(node ast.Node) {
-		if call, ok := node.(*ast.CallExpr); ok {
-			visit(call)
-		}
-	})
-}
-
-func waited(node ast.Node, visit func(ast.Node)) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		switch node := node.(type) {
-		case nil:
 		case *ast.GoStmt:
 			if selector, ok := ast.Unparen(node.Call.Fun).(*ast.SelectorExpr); ok {
-				waited(selector.X, visit)
+				waitedCalls(selector.X, visit)
 			}
 			for _, arg := range node.Call.Args {
-				waited(arg, visit)
+				waitedCalls(arg, visit)
 			}
 			return false
-		default:
+		case *ast.CallExpr:
 			visit(node)
 		}
 		return true

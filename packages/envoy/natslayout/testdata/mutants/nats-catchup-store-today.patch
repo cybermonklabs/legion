@@ -5,16 +5,12 @@
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -86,7 +86,11 @@
- 	deliveries, bodies, _ := intakeStores()
- 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
+@@ -97,7 +97,7 @@
+ 	bucket(native.ContextRecordsBucket, StoreAccount, false)
+ 	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
  	for _, stream := range catchupStores() {
--		rows = append(rows, store{stream, StoreAccount, noCalls})
-+		clients := noCalls
-+		if stream == topology.CatchupRequestsStream {
-+			clients = todaysCalls
-+		}
-+		rows = append(rows, store{stream, StoreAccount, clients})
+-		rows = append(rows, store{stream, StoreAccount, false})
++		rows = append(rows, store{stream, StoreAccount, stream == topology.CatchupRequestsStream})
  	}
- 	for _, declared := range topology.Declared() {
- 		name := declared.Name()
+ 	return rows
+ }

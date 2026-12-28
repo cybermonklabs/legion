@@ -89,7 +89,6 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
 The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, with a test timeout of 190 minutes.
-If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 The kind node's local-path volumes go to `/mnt/legion-e2e`, made with sudo, on a GitHub-hosted runner, and under the run's work directory, in `RUNNER_TEMP` or `/tmp`, elsewhere.
 The run creates its own kind cluster and PostgreSQL container and removes both, and its volumes, at exit.
 Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to choose the evidence directory, a fresh one: the run refuses a directory that holds `void`, `report.json` or `transcript.log` of an earlier run.

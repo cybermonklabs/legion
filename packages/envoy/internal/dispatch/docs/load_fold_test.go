@@ -251,7 +251,6 @@ func waitingForAFoldSlot(id uint64) (string, bool) {
 }
 
 type waitBounds struct {
-	wait       *lockWaitBounds
 	mu         sync.Mutex
 	statements []boundedStatement
 }
@@ -305,9 +304,6 @@ func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data p
 		statements = append(statements, queued.SQL)
 	}
 	w.record(ctx, conn, statements...)
-	if w.wait != nil {
-		return w.wait.TraceBatchStart(ctx, conn, data)
-	}
 	return ctx
 }
 
@@ -428,8 +424,9 @@ func roomLoadService(t *testing.T) (*Service, *PgVersioned, *roomDecodes) {
 	decodes := &roomDecodes{states: make(map[string][][]byte)}
 	service.bootstrapping = decodes.decoded
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(testwait.Context(t))
+		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
+		defer cancel()
+		_ = service.Shutdown(stop)
 	})
 	return service, versioned, decodes
 }

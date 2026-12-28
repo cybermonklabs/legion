@@ -106,10 +106,7 @@ type Placement struct {
 	Account string
 }
 
-// Family is one row of the protected family table. Writers are the identities that may publish the
-// family; Except are the patterns of rows under Pattern whose writers this row leaves out.
-// WriterAccounts are the accounts its writers sit in, and CaptureAccount the account whose stream
-// captures it, "" where no stream does, each keyed by step.
+// Family is one row of the protected family table.
 type Family struct {
 	Pattern         string
 	Writers, Except []string

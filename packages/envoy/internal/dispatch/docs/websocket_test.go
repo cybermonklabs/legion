@@ -221,10 +221,7 @@ func TestLoadFailureMakesDocumentServiceUnavailable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = docstest.Shutdown(t, context.Background(), service)
-	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -252,10 +249,7 @@ func TestCorruptLoadRefusesTheSocketAndReadsAsUnloadable(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = docstest.Shutdown(t, context.Background(), service)
-	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -340,10 +334,7 @@ func TestTheStoreJudgesAnUpdateByItsHeader(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() {
-				drainToGiveUp(t, service)
-				_ = docstest.Shutdown(t, context.Background(), service)
-			})
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			hold := make(chan struct{})
 			defer close(hold)
 			service.beforeFailedEviction = func(room string) {
@@ -400,10 +391,7 @@ func TestALoadThatPanicsFailsItsRoomWhereThePanicIsMet(t *testing.T) {
 				Identity:    headerIdentity(database),
 				Settle:      time.Hour,
 			})
-			testcleanup.Add(t, func() {
-				drainToGiveUp(t, service)
-				_ = docstest.Shutdown(t, context.Background(), service)
-			})
+			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 			evicting := make(chan struct{})
 			releaseEviction := sync.OnceFunc(func() { close(evicting) })
 			defer releaseEviction()
@@ -559,10 +547,7 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 		Store: database, Events: events.NewBroker(),
 		Identity: headerIdentity(database),
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = docstest.Shutdown(t, context.Background(), service)
-	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -585,7 +570,6 @@ func TestShutdownClosesDocumentPeers(t *testing.T) {
 	}
 
 	shutdown := make(chan error, 1)
-	drainToGiveUp(t, service)
 	go func() { shutdown <- service.Shutdown(context.Background()) }()
 	awaitServerClose(t, connection, "Shutdown closing the browser's socket")
 	if err := testwait.Receive(t, "Shutdown to answer once it closed the browser's socket", shutdown); err != nil {
@@ -652,7 +636,6 @@ func TestShutdownReturnsAtItsDeadlineWithAnEditorConnectedAndAnAppendLocked(t *t
 		t.Fatalf("wait for the locked append to be stored: %v", err)
 	}
 	reloaded := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	drainToGiveUp(t, reloaded)
 	defer docstest.Shutdown(t, context.Background(), reloaded)
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after the shutdown the locked append outlasted = %q (%v), want after", got, err)
@@ -670,10 +653,7 @@ func TestAppendFailureClosesDocumentConnectionAndReloadsRoom(t *testing.T) {
 		Identity:    headerIdentity(database),
 		Settle:      time.Hour,
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = docstest.Shutdown(t, context.Background(), service)
-	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)
@@ -704,10 +684,7 @@ func TestFailedRoomEvictsAndReloadsOnNextAccess(t *testing.T) {
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = docstest.Shutdown(t, context.Background(), service)
-	})
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	seedServiceText(t, service, artifactID, "before")
 	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, httpServer.Close)

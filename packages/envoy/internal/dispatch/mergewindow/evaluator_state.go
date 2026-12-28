@@ -90,7 +90,7 @@ func (e *Evaluator) beginGiveWayMint(lease *pgxpool.Conn, m *member) error {
 }
 
 func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, complete bool, due time.Time, failures int, lending []deliveryrank.StackLending) time.Time {
-	ctx, cancel := duty.LeaseCallOn(e.clock())
+	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	if complete {
 		e.mu.Lock()
@@ -339,7 +339,7 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 }
 
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
-	ctx, cancel := duty.LeaseCallOn(e.clock())
+	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	_, err := j.exec(ctx, e.Pool, `with receipt as (
 		update merge_window_post_attempts set received_run_id=$2, observe_after=null

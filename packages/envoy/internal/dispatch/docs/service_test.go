@@ -84,21 +84,11 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	return service
-}
-
-func drainToGiveUp(tb testing.TB, service *Service) {
-	service.shutdownDrain = clock.DeadlineAt(testwait.GiveUpAt(tb))
-}
-
-type readOrError[T any] struct {
-	Read T
-	Err  error
 }
 
 func newTestService(t *testing.T) (*Service, string) {
@@ -374,7 +364,6 @@ func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -409,7 +398,6 @@ func TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange(t *tes
 	seedUnidentifiedProofDocument(t, database, artifactID, "snake_case here")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4122,7 +4110,6 @@ func TestSettleCapturesOnlyItsOwnIdentityUpdate(t *testing.T) {
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4201,7 +4188,6 @@ func TestSettleStampsLegacyChangeInExactlyOneVersion(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4237,7 +4223,6 @@ func TestSettleDiscardsIdentityUpdateWhenVersionTransactionFails(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4328,7 +4313,6 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 		}
 	})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4383,7 +4367,6 @@ func TestBackfillStampsClosedIssueDocument(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4417,7 +4400,6 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4448,7 +4430,6 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	seedUnidentifiedProofDocument(t, database, artifactID, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4507,7 +4488,6 @@ func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
 	artifactID := createDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4546,7 +4526,6 @@ func TestBackfillLeavesOutADeletedDocument(t *testing.T) {
 	markDocumentDeleted(t, database, "DOC-2", deleted)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4625,7 +4604,6 @@ func TestBackfillReportsADocumentDeletedAfterTheListAsSkipped(t *testing.T) {
 			seedUnidentifiedProofDocument(t, database, artifactID, "before")
 			service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 			testcleanup.Add(t, func() {
-				drainToGiveUp(t, service)
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
@@ -4667,7 +4645,6 @@ func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
 		Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4695,7 +4672,6 @@ func TestSettleWritesArtifactOwnedEventForUnlinkedDocument(t *testing.T) {
 	broker := events.NewBroker()
 	service := New(Deps{Store: database, Events: broker, Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -4725,7 +4701,6 @@ func TestUnlinkedDocumentIsAlwaysOpen(t *testing.T) {
 	artifactID := createProjectDocument(t, database, "before")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -5295,12 +5270,10 @@ func TestShutdownDrainsPendingUpdateBeforeSettling(t *testing.T) {
 		t.Fatalf("write named version before shutdown: %v", err)
 	}
 	ctx := testwait.Context(t)
-	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown with pending document update: %v", err)
 	}
 	reloaded := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: time.Hour})
-	drainToGiveUp(t, reloaded)
 	defer reloaded.Shutdown(context.Background())
 	if got, err := reloaded.Text(context.Background(), artifactID); err != nil || got != "after\n" {
 		t.Fatalf("text after shutdown = %q (%v), want after", got, err)
@@ -5312,7 +5285,6 @@ func TestShutdownSkipsColdDocumentSettlement(t *testing.T) {
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before")
 	ctx := testwait.Context(t)
-	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown cold document: %v", err)
 	}
@@ -5334,7 +5306,6 @@ func TestShutdownStopsTimerForEvictedRoom(t *testing.T) {
 		t.Fatalf("evict scheduled room: %v", err)
 	}
 	ctx := testwait.Context(t)
-	drainToGiveUp(t, service)
 	if err := service.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown after eviction: %v", err)
 	}
@@ -5454,7 +5425,6 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 		if persistence.released.CompareAndSwap(false, true) {
 			close(release)
 		}
-		drainToGiveUp(t, service)
 		_ = service.Shutdown(context.Background())
 	})
 	seedServiceText(t, service, artifactID, "before")
@@ -5520,10 +5490,7 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 		t.Fatalf("the settlement shutdown cut short indexed %d asks", asks)
 	}
 
-	restarted := New(Deps{
-		Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond,
-		ShutdownDrainDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),
-	})
+	restarted := New(Deps{Store: service.store, Events: events.NewBroker(), Settle: 10 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := restarted.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown restarted document service: %v", err)
@@ -5532,10 +5499,9 @@ func TestShutdownThatCutsASettlementShortLeavesItToTheNextLoad(t *testing.T) {
 	if err := restarted.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document on the restarted server: %v", err)
 	}
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the restarted server to run the settlement the shutdown left and index its ask block", func() (readOrError[int], bool) {
-		asks, err := readIndexedAsks(reading, restarted, artifactID)
-		return readOrError[int]{Read: asks, Err: err}, err == nil && asks > 0
+	testwait.Until(t, "the restarted server to run the settlement the shutdown left and index its ask block", func() (int, bool) {
+		asks := indexedAsks(t, restarted, artifactID)
+		return asks, asks > 0
 	})
 	if !strings.Contains(err.Error(), artifactID) {
 		t.Fatalf("shutdown error %q does not name the document whose settlement it left", err)
@@ -5579,10 +5545,7 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 		Persistence: failingVersionedStore{VersionedStore: NewPgVersioned(database), respectContext: true},
 		Events:      events.NewBroker(),
 	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(context.Background())
-	})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := service.Text(ctx, artifactID); !errors.Is(err, context.Canceled) {
@@ -6059,26 +6022,9 @@ func removeBlockIDs(node *pmdoc.Node) {
 
 func persistedProofTree(t *testing.T, database *store.Store, artifactID string) *pmdoc.Node {
 	t.Helper()
-	tree, err := readPersistedProofTree(t, context.Background(), database, artifactID)
+	loaded, err := NewPgVersioned(database).Load(context.Background(), artifactID)
 	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
-func storedHistoryRefused(err error) bool {
-	refused := errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, crdt.ErrInvalidUpdate) || errors.Is(err, ErrDocumentTooLarge)
-	return refused && !errors.Is(err, ErrServiceUnavailable)
-}
-
-func readPersistedProofTree(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
-	t.Helper()
-	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
-	if storedHistoryRefused(err) {
 		t.Fatalf("load persisted document: %v", err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("load persisted document: %w", err)
 	}
 	doc := crdt.New()
 	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
@@ -6088,18 +6034,13 @@ func readPersistedProofTree(t *testing.T, ctx context.Context, database *store.S
 	if err != nil {
 		t.Fatalf("read persisted document: %v", err)
 	}
-	return tree, nil
+	return tree
 }
 
 func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, want string) {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the stored document to read %q", want), func() (string, bool) {
-		tree, err := readPersistedProofTree(t, reading, database, artifactID)
-		if err != nil {
-			return err.Error(), false
-		}
-		markdown, err := renderTree(tree)
+		markdown, err := renderTree(persistedProofTree(t, database, artifactID))
 		return fmt.Sprintf("%q (%v)", markdown, err), err == nil && markdown == want
 	})
 }
@@ -6138,30 +6079,18 @@ func browserReplaceText(t *testing.T, service *Service, artifactID, markdown str
 
 func liveTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	t.Helper()
-	tree, err := readLiveTree(t, context.Background(), service, artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
-func readLiveTree(t *testing.T, ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
-	t.Helper()
 	var tree *pmdoc.Node
-	var readErr error
-	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+		var readErr error
 		tree, readErr = service.liveTree(doc)
+		if readErr != nil {
+			t.Errorf("read live tree: %v", readErr)
+		}
 	})
-	if storedHistoryRefused(err) {
+	if err != nil && !errors.Is(err, ygws.ErrNoChanges) {
 		t.Fatalf("read live document: %v", err)
 	}
-	if err != nil && !errors.Is(err, ygws.ErrNoChanges) {
-		return nil, fmt.Errorf("read live document: %w", err)
-	}
-	if readErr != nil {
-		t.Fatalf("read live tree: %v", readErr)
-	}
-	return tree, nil
+	return tree
 }
 
 func replaceRun(find, with string) func(*pmdoc.Node) *pmdoc.Node {
@@ -6247,29 +6176,27 @@ func waitForAgentText(t *testing.T, service *Service, artifactID, markdown, asks
 
 func waitForDocumentVersion(t *testing.T, database *store.Store, artifactID string, number int) model.Version {
 	t.Helper()
-	reading := testwait.ReadingContext(t)
 	var settled model.Version
 	testwait.Until(t, fmt.Sprintf("version %d of the document to settle", number), func() (string, bool) {
-		version, ok, err := loadDocumentVersion(t, reading, database, artifactID, number)
+		version, ok, err := loadDocumentVersion(context.Background(), database, artifactID, number)
 		if err != nil {
-			return fmt.Sprintf("load document version: %v", err), false
+			t.Fatalf("load document version: %v", err)
 		}
 		if ok {
 			settled = version
 			return fmt.Sprintf("version %d", version.Number), true
 		}
 		var newest int
-		if err := database.Pool.QueryRow(reading,
+		if err := database.Pool.QueryRow(context.Background(),
 			`select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&newest); err != nil {
-			return fmt.Sprintf("no version %d; read the document's newest version: %v", number, err), false
+			t.Fatalf("read the document's newest version: %v", err)
 		}
 		return fmt.Sprintf("no version %d; the newest the document holds is version %d", number, newest), false
 	})
 	return settled
 }
 
-func loadDocumentVersion(t *testing.T, ctx context.Context, database *store.Store, artifactID string, number int) (model.Version, bool, error) {
-	t.Helper()
+func loadDocumentVersion(ctx context.Context, database *store.Store, artifactID string, number int) (model.Version, bool, error) {
 	var version model.Version
 	var authors []byte
 	err := database.Pool.QueryRow(ctx, `
@@ -6283,7 +6210,7 @@ func loadDocumentVersion(t *testing.T, ctx context.Context, database *store.Stor
 		return model.Version{}, false, err
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		t.Fatalf("decode the authors of version %d: %v", number, err)
+		return model.Version{}, false, err
 	}
 	return version, true, nil
 }

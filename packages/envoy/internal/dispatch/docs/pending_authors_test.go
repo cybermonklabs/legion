@@ -1018,14 +1018,13 @@ func TestTwoVersionsBeforeAnAppendAsksForTheLockListItsAuthorOnce(t *testing.T) 
 		Settle:      time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
+		if persistence.released.CompareAndSwap(false, true) {
+			close(release)
 		}
 	})
 	testcleanup.Add(t, func() {
-		if persistence.released.CompareAndSwap(false, true) {
-			close(release)
+		if err := service.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
 		}
 	})
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")

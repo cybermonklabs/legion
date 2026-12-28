@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 export interface GoCommand {
@@ -61,7 +61,6 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
   const scratch = mkdtempSync(join(tmpdir(), "go-output-"));
   try {
     const kept = join(scratch, "stderr");
-    const ended = join(scratch, "signal");
     const environment = Buffer.from(JSON.stringify(command.env ?? process.env));
     const frame = Buffer.concat([
       Buffer.from(`${environment.length}\n`),
@@ -74,7 +73,6 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
         "--no-env-file",
         join(import.meta.dir, "go-tee.ts"),
         kept,
-        ended,
         resolve(command.cwd),
         ...args,
       ],
@@ -88,12 +86,14 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
     );
     const stdout = run.stdout.toString();
     const stderr = existsSync(kept) ? readFileSync(kept, "utf8") : "";
-    if (run.signalCode)
-      return { exitCode: null, signalCode: String(run.signalCode), stdout, stderr };
-    const signal = existsSync(ended) ? readFileSync(ended, "utf8") : "";
-    return signal === ""
+    if (run.signalCode) return { exitCode: null, signalCode: run.signalCode, stdout, stderr };
+    const killedBy = run.exitCode - 128;
+    const signal = Object.entries(constants.signals).find(
+      ([, n]) => killedBy > 0 && n === killedBy
+    );
+    return signal === undefined
       ? { exitCode: run.exitCode, signalCode: null, stdout, stderr }
-      : { exitCode: null, signalCode: signal, stdout, stderr };
+      : { exitCode: null, signalCode: signal[0], stdout, stderr };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

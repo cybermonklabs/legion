@@ -104,7 +104,6 @@ func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T
 			}
 			service.SetFormGate(formKept)
 			testcleanup.Add(t, func() {
-				drainToGiveUp(t, service)
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shut the document service down: %v", err)
 				}

@@ -43,7 +43,6 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		if err != nil {
 			break
 		}
-		item.event, item.asksUnfollow = asPublished(item.event)
 		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
 			item.item, err = envelope(item.event, item.slug, nil)

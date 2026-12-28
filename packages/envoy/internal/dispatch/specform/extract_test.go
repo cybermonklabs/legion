@@ -268,6 +268,23 @@ func TestALineUnderTermsThatIsNoTermLineIsAFinding(t *testing.T) {
 	}
 }
 
+func TestATermsHeadingInAnotherFormIsNotDroppedInSilence(t *testing.T) {
+	body := "\n\n- **heartbeat**: A pulse of a pump.\n"
+	extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n## Terms"+body)
+	if err != nil || len(extracted.Terms) != 1 {
+		t.Fatalf("control, ## Terms: ExtractDocument = %#v, %v, want the one term heartbeat", extracted.Terms, err)
+	}
+	for _, heading := range []string{"## terms", "## TERMS", "## **Terms**", "## Terms:"} {
+		extracted, err := ExtractDocument("spec.md", 1, "# Spec\n\n"+heading+body)
+		if err != nil {
+			t.Fatalf("ExtractDocument under %q: %v", heading, err)
+		}
+		if len(extracted.Terms) == 0 && len(check(planted(), Input{Texts: extracted.Texts, Proposed: extracted.Terms})) == 0 {
+			t.Errorf("under %q the extractor read no term and Check found nothing, so the definition is dropped in silence", heading)
+		}
+	}
+}
+
 func TestATermsHeadingInAnotherFormIsAFinding(t *testing.T) {
 	detail := `it is no Terms heading, and a Terms heading has the form "## Terms" at any level`
 	for _, c := range []struct{ heading, reads string }{

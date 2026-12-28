@@ -5,7 +5,7 @@
 # must fail: TestTheVerifierRefuses/control-direct-get-into-catchup-store
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -441,22 +441,6 @@
+@@ -480,22 +480,6 @@
  			}
  		}
  	}
@@ -27,4 +27,4 @@
 -	}
  }
  
- func (j *judge) dispatch(o natslayout.Occupant) bool {
+ // dispatch reports whether o is Dispatch's: of its kind, or a static user whose kind the render

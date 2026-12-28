@@ -43,9 +43,8 @@ func githubRateLargestMinute(at time.Time, scope githubrateevents.Scope) ([]gith
 	return windows, callers, holds
 }
 
-func TestGithubUseViewsReadAMinuteInParts(t *testing.T) {
-	store := migratedStore(t)
-	at := time.Now().UTC().Truncate(time.Hour).Add(-80 * time.Minute)
+func githubUseReadsAMinuteInParts(t *testing.T, store *telemetrytest.Store, at time.Time) {
+	t.Helper()
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch", Process: "parts-0/1", StartedAt: at.Add(-time.Hour)}
 	one := githubrateevents.InstallationScope(5341305, 271974194, "one-message")
 	parted := githubrateevents.InstallationScope(5341305, 271974195, "in-parts")

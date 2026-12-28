@@ -10,9 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func awaitFollowing(t *testing.T, r *SessionRegistry, what string) {
+	t.Helper()
+	testwait.Until(t, what, func() (bool, bool) {
+		following := r.watcher.Following()
+		return following, following
+	})
+}
+
 func windowedRead(t *testing.T, r *SessionRegistry) (*kvwatchtest.WindowWatch, *kvwatchtest.ReadWait) {
 	t.Helper()
-	awaitFollowing(t, "this listener's first read to complete", r.watch())
+	awaitFollowing(t, r, "this listener's first read to complete")
 	r.watcher.End(testwait.Context(t))
 	kv := r.watcher.KV()
 	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
@@ -31,7 +39,7 @@ func listedOnceComplete(t *testing.T, r *SessionRegistry, window *kvwatchtest.Wi
 	if endedUnfollowing(t, r, waits) {
 		window.LetThrough()
 	}
-	awaitFollowing(t, "the read to complete", r.watch())
+	awaitFollowing(t, r, "the read to complete")
 	if err := r.Servable(); err != nil {
 		t.Fatalf("the copy cannot be served once its read completed: %v", err)
 	}
@@ -53,7 +61,7 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 	t.Parallel()
 	client := setupNATS(t)
 	r, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
-	awaitFollowing(t, "the other listener's first read to complete", other.watch())
+	awaitFollowing(t, other, "the other listener's first read to complete")
 	window, waits := windowedRead(t, r)
 	if err := other.Put("ses_elsewhere", SessionEntry{SelfSubscribed: true, MachineID: "other-machine", Dir: "/test/ses_elsewhere", Title: "Registered Elsewhere"}); err != nil {
 		t.Fatalf("register the session through the other listener: %v", err)

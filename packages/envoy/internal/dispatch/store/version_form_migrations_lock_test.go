@@ -114,14 +114,8 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				applied = append(applied, migration.Name)
 			}
 		}
-		var want []string
-		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion {
-				want = append(want, migration.Name)
-			}
-		}
-		if !slices.Equal(applied, want) {
-			t.Errorf("Migrate applied %v, want the pending version form and cutover-era migrations, %v", applied, want)
+		if !slices.Equal(applied, versionFormMigrations) {
+			t.Errorf("Migrate applied %v, want the version form migrations, %v", applied, versionFormMigrations)
 		}
 		for _, problem := range heldLockProblems(t, store, holders) {
 			t.Errorf("after Migrate: %s", problem)
@@ -352,7 +346,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
+		return slices.Contains(versionFormMigrations, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)

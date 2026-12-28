@@ -650,7 +650,6 @@ func TestPlacementAdviceNamesNoAnchorTheWriterRefuses(t *testing.T) {
 			seeder := New(testServiceDeps(database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
-			drainToGiveUp(t, seeder)
 			if err := seeder.Shutdown(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -785,7 +784,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefuses(t *testing.T) {
 			seeder := New(testServiceDeps(database))
 			seeder.SetFormGate(formKept)
 			seedServiceText(t, seeder, document, markdown)
-			drainToGiveUp(t, seeder)
 			if err := seeder.Shutdown(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -852,7 +850,6 @@ func TestPlacementAdviceOnADocumentOnlyTheRendererRefusesJudgesPointersAgainstNo
 	if _, err := joinedApplyOps(seeder, document, []model.EditOp{{Op: "delete", Block: "r13"}}, actor, nil); err != nil {
 		t.Fatalf("remove the check's requirement: %v", err)
 	}
-	drainToGiveUp(t, seeder)
 	if err := seeder.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}

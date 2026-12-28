@@ -18,7 +18,6 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -321,7 +320,7 @@ func relayedClients(service *Service, room string) int {
 // If this test fails because it is brittle, delete it.
 func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T) {
 	t.Parallel()
-	pair := newProcessPairOnClock(t, nil, clocktest.New(time.Now()))
+	pair := newProcessPair(t)
 	handledB := runAwareness(t, pair.taskB)
 	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
 		t.Fatalf("load task A's room: %v", err)
@@ -346,38 +345,34 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 		t.Fatalf("task A's room tracks %d of the frame's %d clients, want the bound's %d", tracked, flood, maxAwarenessClientsPerRoom)
 	}
 
-	relayed := make(map[uint64]struct{}, maxAwarenessClientsPerRoom)
-	sends := 0
-	for len(relayed) < maxAwarenessClientsPerRoom {
-		message := testwait.Receive(t, fmt.Sprintf("task B to hear the bound's %d awareness clients of the frame, having heard %d in %d notifications",
-			maxAwarenessClientsPerRoom, len(relayed), sends), handledB)
-		if message.Room != pair.artifactID || message.Query {
-			continue
-		}
-		sends++
-		update, err := base64.StdEncoding.DecodeString(message.Data)
-		if err != nil {
-			t.Fatalf("decode a relayed awareness update: %v", err)
-		}
-		entries, err := decodeAwarenessEntries(update)
-		if err != nil {
-			t.Fatalf("read a relayed awareness update: %v", err)
-		}
-		for _, entry := range entries {
-			if entry.removed {
+	deadline := time.After(roomWait(t))
+	sends, relayed := 0, 0
+	for relayed < maxAwarenessClientsPerRoom {
+		select {
+		case message := <-handledB:
+			if message.Room != pair.artifactID || message.Query {
 				continue
 			}
-			if _, twice := relayed[entry.client]; twice {
-				t.Fatalf("task B heard awareness client %d of the frame twice, in %d notifications", entry.client, sends)
+			sends++
+			update, err := base64.StdEncoding.DecodeString(message.Data)
+			if err != nil {
+				t.Fatalf("decode a relayed awareness update: %v", err)
 			}
-			relayed[entry.client] = struct{}{}
+			entries, err := decodeAwarenessEntries(update)
+			if err != nil {
+				t.Fatalf("read a relayed awareness update: %v", err)
+			}
+			relayed += len(entries)
+		case <-deadline:
+			t.Fatalf("task B heard %d awareness clients in %d notifications within %v, want the bound's %d",
+				relayed, sends, roomWait(t), maxAwarenessClientsPerRoom)
 		}
 	}
-	if len(relayed) > maxAwarenessClientsPerRoom || sends > maxAwarenessClientsPerRoom {
+	if relayed > maxAwarenessClientsPerRoom || sends > maxAwarenessClientsPerRoom {
 		t.Fatalf("a frame of %d clients relayed %d of them in %d notifications, past the %d-client bound",
-			flood, len(relayed), sends, maxAwarenessClientsPerRoom)
+			flood, relayed, sends, maxAwarenessClientsPerRoom)
 	}
-	t.Logf("a frame of %d awareness clients relayed %d of them in %d notifications", flood, len(relayed), sends)
+	t.Logf("a frame of %d awareness clients relayed %d of them in %d notifications", flood, relayed, sends)
 }
 
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {

@@ -82,23 +82,15 @@ func waitingBehind(holder string) string {
 
 var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 
-// WaitForLockWaiters waits until want backends queue behind the locks of holder, and returns how
-// many do. It reads through holder, and PostgreSQL refuses every statement of a transaction after
-// one that failed, so the reading keeps the first error.
 func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 	t.Helper()
-	ctx := testwait.ReadingContext(t)
-	type reading struct {
-		Waiting int
-		Err     error
-	}
-	var got reading
-	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (reading, bool) {
-		if got.Err == nil {
-			got.Waiting, got.Err = LockWaiters(ctx, holder)
+	return testwait.Until(t, fmt.Sprintf("%d backends to queue behind the held lock (the count last read)", want), func() (int, bool) {
+		count, err := LockWaiters(context.Background(), holder)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return got, got.Err == nil && got.Waiting >= want
-	}).Waiting
+		return count, count >= want
+	})
 }
 
 func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {

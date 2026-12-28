@@ -1,7 +1,7 @@
 import { constants } from "node:os";
 
 if (import.meta.main) {
-  const [kept = "", ended = "", cwd = "", ...args] = process.argv.slice(2);
+  const [kept = "", cwd = "", ...args] = process.argv.slice(2);
   const input = await Bun.stdin.bytes();
   const newline = input.indexOf(0x0a);
   const end = newline + 1 + Number(new TextDecoder().decode(input.subarray(0, newline)));
@@ -30,8 +30,5 @@ if (import.meta.main) {
   }
   await file.end();
   const status = await go.exited;
-  const signal = go.signalCode;
-  if (signal === null) process.exit(status);
-  await Bun.write(ended, String(signal));
-  process.exit(128 + (typeof signal === "number" ? signal : constants.signals[signal]));
+  process.exit(go.signalCode === null ? status : 128 + constants.signals[go.signalCode]);
 }

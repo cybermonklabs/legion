@@ -519,8 +519,6 @@ A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
-A copy holds most of Dispatch's ten retired one-time fills as unfinished, so a build that still runs them (`git merge-base --is-ancestor fd07553d <commit>` exits 1) runs them again while it answers, and a comparison with it can be wrong.
-On a copy that you serve yourself, measure such a build only once the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers `0`; the Job does not wait for it.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.

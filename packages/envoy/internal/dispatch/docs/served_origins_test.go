@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
@@ -51,8 +50,9 @@ func TestTheDocsReconciliationsReadServedAndFormerLinks(t *testing.T) {
 		Settle:  time.Hour,
 	})
 	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		_ = service.Shutdown(testwait.Context(t))
+		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = service.Shutdown(stop)
 	})
 
 	for _, reader := range []struct {

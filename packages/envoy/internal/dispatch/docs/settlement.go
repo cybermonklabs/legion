@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -33,7 +32,6 @@ type settlement struct {
 	state          *roomState
 	doc            *crdt.Doc
 	generation     uint64
-	started        time.Time
 	stoppedShort   func(error) settleOutcome
 	cursor         *roomCursor
 	ledger         *Ledger
@@ -89,7 +87,7 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 
 func (s *Service) settleRoomWithin(parent context.Context, room string, generation uint64, mayLoad bool) settleOutcome {
 	parent = store.WithRun(parent, "")
-	settle := &settlement{service: s, room: room, generation: generation, started: time.Now()}
+	settle := &settlement{service: s, room: room, generation: generation}
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
@@ -261,7 +259,7 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 			"room", st.room)
 		return settleOutcome{}
 	}
-	s.refuseClosedIssueAppend(st.room, instance, st.started)
+	s.refuseClosedIssueAppend(st.room, instance)
 	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}

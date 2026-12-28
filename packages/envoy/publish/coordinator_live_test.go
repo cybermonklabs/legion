@@ -95,7 +95,7 @@ func TestNewRegistersNoClosedConnection(t *testing.T) {
 	if registered(conn) != nil {
 		t.Fatal("New registered an already-closed connection")
 	}
-	if err := closed.calls.begin("closed", &refusalWait{ctx: testnats.Context(t), cancel: func() {}}); err == nil {
+	if err := closed.calls.begin("closed", &refusalWait{ctx: testwait.Context(t), cancel: func() {}}); err == nil {
 		t.Fatal("the closed connection began a publication")
 	}
 }

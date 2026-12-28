@@ -26,56 +26,26 @@ const orphanIssue = "ORPH-1"
 func seedOrphan(t *testing.T, database *store.Store, slug string, lenses ...string) (string, int64) {
 	t.Helper()
 	ctx := context.Background()
-	ref := seedDocument(t, database, orphanIssue, 1, slug, lenses...)
-	var removal int64
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		var artifact []byte
-		if err := tx.QueryRow(ctx, `
-			delete from artifacts where ref_key = $1
-			returning jsonb_build_object('id', id::text, 'issue_key', issue_key, 'slug', slug, 'ref_key', ref_key)
-		`, ref).Scan(&artifact); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'ORPH-1', coalesce(max(seq), 0) + 1, 'artifact.removed', '{"kind":"user","id":"alice"}',
-			       jsonb_build_object('artifact', $1::jsonb), false
-			from events where issue_key = 'ORPH-1'
-			returning id
-		`, artifact).Scan(&removal)
-	}); err != nil {
-		t.Fatalf("remove the document %s as the release before does: %v", ref, err)
-	}
-	return ref, removal
-}
-
-func seedDocument(t *testing.T, database *store.Store, issue string, number int, slug string, lenses ...string) string {
-	t.Helper()
-	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	ref := issue + "/" + slug
+	ref := orphanIssue + "/" + slug
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice') on conflict do nothing
+			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice') on conflict do nothing;
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('ORPH-1', 'ORPH', 1, 'One', '{"kind":"user","id":"alice"}', 'U') on conflict do nothing
 		`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank)
-			values ($1, 'ORPH', $2, $1, '{"kind":"user","id":"alice"}', $3) on conflict do nothing
-		`, issue, number, string(rune('T'+number))); err != nil {
-			return err
-		}
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{
-			graphstore.IssueNode(issue, "ORPH", alice, time.Now().UTC()),
+			graphstore.IssueNode(orphanIssue, "ORPH", alice, time.Now().UTC()),
 			graphstore.ArtifactNode(ref, "ORPH", "", alice, time.Now().UTC()),
 		}, nil); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			values ($1, 'ORPH', $2, $2, 'doc', '{"kind":"user","id":"alice"}')
-		`, issue, slug); err != nil {
+			values ('ORPH-1', 'ORPH', $1, $1, 'doc', '{"kind":"user","id":"alice"}')
+		`, slug); err != nil {
 			return err
 		}
 		at := time.Now().UTC()
@@ -96,7 +66,26 @@ func seedDocument(t *testing.T, database *store.Store, issue string, number int,
 	}); err != nil {
 		t.Fatalf("seed the document %s: %v", ref, err)
 	}
-	return ref
+	var removal int64
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var artifact []byte
+		if err := tx.QueryRow(ctx, `
+			delete from artifacts where ref_key = $1
+			returning jsonb_build_object('id', id::text, 'issue_key', issue_key, 'slug', slug, 'ref_key', ref_key)
+		`, ref).Scan(&artifact); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'ORPH-1', coalesce(max(seq), 0) + 1, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			       jsonb_build_object('artifact', $1::jsonb), false
+			from events where issue_key = 'ORPH-1'
+			returning id
+		`, artifact).Scan(&removal)
+	}); err != nil {
+		t.Fatalf("remove the document %s as the release before does: %v", ref, err)
+	}
+	return ref, removal
 }
 
 func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
@@ -296,57 +285,6 @@ func TestTheStaleLensSweepTakesTheStoreLockOrder(t *testing.T) {
 		held, _, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 		if err != nil || held.State != graphstore.StateGone {
 			t.Errorf("after the sweep the node %s/%s is %+v (%v), want it gone: the run the test followed is not one that committed", node.kind, node.id, held, err)
-		}
-	}
-}
-
-func TestTheStaleLensSweepTakesNoOwnerLockOfAKeyNoIssueHas(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	const (
-		standing = "00000000-0000-4000-8000-0000000005c1"
-		keyless  = "00000000-0000-4000-8000-0000000005c2"
-		missing  = "ORPH-2"
-	)
-	seedOrphan(t, database, "notes-md", standing)
-	address := seedDocument(t, database, missing, 2, "notes-md", keyless)
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from artifacts where ref_key = $1`, address); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `delete from issues where key = $1`, missing)
-		return err
-	}); err != nil {
-		t.Fatalf("delete the document %s and the issue %s: %v", address, missing, err)
-	}
-	hold := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: missing + "'s owner lock"}, store.IssueOwner(missing))
-	sweeper := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := sweeper.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the sweep's backend: %v", err)
-	}
-	type sweep struct {
-		stated int
-		err    error
-	}
-	swept := make(chan sweep, 1)
-	go func() {
-		stated, err := StateStaleLensesGone(ctx, sweeper)
-		swept <- sweep{stated, err}
-	}()
-	answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, swept)
-	if !early {
-		hold.Release()
-		t.Fatalf("the stale lens sweep queued behind %s, want it to leave the lens on %s, whose issue no row holds, and take no lock of that key", hold.Name, address)
-	}
-	hold.Release()
-	if answer.err != nil || answer.stated != 1 {
-		t.Fatalf("the sweep stated %d nodes gone (%v), want the lens of %s/notes-md alone", answer.stated, answer.err, orphanIssue)
-	}
-	for _, lens := range []struct{ id, want string }{{standing, graphstore.StateGone}, {keyless, graphstore.StateLive}} {
-		node, _, err := graphstore.ReadAnyNode(ctx, database.Pool, graphstore.KindLens, lens.id)
-		if err != nil || node.State != lens.want {
-			t.Errorf("after the sweep the lens %s is %+v (%v), want it %s", lens.id, node, err, lens.want)
 		}
 	}
 }

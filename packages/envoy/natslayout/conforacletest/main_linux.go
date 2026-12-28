@@ -32,11 +32,6 @@ const (
 	resultLimit  = 4 << 20
 )
 
-var parsers = []struct {
-	name  string
-	parse func(string) (map[string]any, error)
-}{{"Parse", conf.Parse}, {"ParseWithChecks", conf.ParseWithChecks}}
-
 type fixtureFile struct {
 	Name string
 	Data []byte
@@ -47,14 +42,14 @@ type fixtureLink struct {
 }
 
 type request struct {
-	Version     int
-	Mode, Phase string
-	Texts       [][]byte
-	Files       []fixtureFile
-	Env         map[string]string
-	Paths       []string
-	Links       []fixtureLink
-	Address     string
+	Version             int
+	Mode, Phase, Parser string
+	Text                []byte
+	Files               []fixtureFile
+	Env                 map[string]string
+	Paths               []string
+	Links               []fixtureLink
+	Address             string
 }
 
 type entry struct {
@@ -95,23 +90,19 @@ type probeResult struct {
 	PID               int
 	FDLimit           uint64
 	OpenFDs           []int
+	FDErrors          []string
 	Paths             []pathResult
 	Entries           []string
 	Connected         bool
 	ConnectError      string
 }
 
-type parseResult struct {
-	Parser, Status string
-	Tree           *node
-	Error          []byte
-}
-
 type result struct {
-	Version       int
-	Phase, Status string
-	Parses        [][]parseResult
-	Probe         *probeResult
+	Version               int
+	Phase, Parser, Status string
+	Tree                  *node
+	Error                 []byte
+	Probe                 *probeResult
 }
 
 func main() {
@@ -150,7 +141,7 @@ func run(launchEnvironment []string) error {
 			return err
 		}
 	}
-	response := result{Version: 1, Phase: input.Phase}
+	response := result{Version: 1, Phase: input.Phase, Parser: input.Parser}
 	switch input.Mode {
 	case "probe":
 		probe, err := confinementProbe(input, launchEnvironment, descriptors)
@@ -173,14 +164,7 @@ func run(launchEnvironment []string) error {
 	case "exit":
 		return fmt.Errorf("deliberate helper death")
 	case "parse":
-		response.Status = "parsed"
-		for _, text := range input.Texts {
-			var parses []parseResult
-			for _, parser := range parsers {
-				parses = append(parses, parseText(parser.name, parser.parse, string(text)))
-			}
-			response.Parses = append(response.Parses, parses)
-		}
+		response = parseInput(input)
 	default:
 		return fmt.Errorf("unknown helper mode")
 	}
@@ -199,19 +183,19 @@ func validateRequest(input request) error {
 		if input.Phase != "original" && input.Phase != "prepared" {
 			return fmt.Errorf("invalid parse phase")
 		}
+		if input.Parser != "Parse" && input.Parser != "ParseWithChecks" {
+			return fmt.Errorf("invalid parser")
+		}
 		if len(input.Paths) != 0 || input.Address != "" {
 			return fmt.Errorf("parse request contains probes")
 		}
-	} else if (input.Mode != "probe" && input.Mode != "hang" && input.Mode != "exit") || input.Phase != "selfcheck" {
-		return fmt.Errorf("invalid self-check mode/phase")
+	} else if (input.Mode != "probe" && input.Mode != "hang" && input.Mode != "exit") || input.Phase != "selfcheck" || input.Parser != "none" {
+		return fmt.Errorf("invalid self-check mode/phase/parser")
 	}
 	if len(input.Files)+len(input.Links) > 16 || len(input.Env) > 64 || len(input.Paths) > 32 || len(input.Address) > 256 {
 		return fmt.Errorf("request fixture/probe bound exceeded")
 	}
-	total := 0
-	for _, text := range input.Texts {
-		total += len(text)
-	}
+	total := len(input.Text)
 	names := make(map[string]bool)
 	for _, file := range input.Files {
 		if !validName(file.Name) || names[file.Name] {
@@ -255,7 +239,7 @@ func validateRequest(input request) error {
 		return fmt.Errorf("sandbox helper is not regular")
 	}
 	if total > 1<<20 {
-		return fmt.Errorf("texts and files exceed 1 MiB")
+		return fmt.Errorf("text and files exceed 1 MiB")
 	}
 	for name, value := range input.Env {
 		if name == "" || len(name) > 128 || len(value) > 64<<10 || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {
@@ -265,14 +249,18 @@ func validateRequest(input request) error {
 	return nil
 }
 
-func parseText(parser string, parse func(string) (map[string]any, error), text string) (response parseResult) {
-	response.Parser = parser
+func parseInput(input request) (response result) {
+	response = result{Version: 1, Phase: input.Phase, Parser: input.Parser}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			response.Status, response.Tree, response.Error = "panic", nil, []byte(fmt.Sprint(recovered))
 		}
 	}()
-	tree, err := parse(text)
+	parse := conf.Parse
+	if input.Parser == "ParseWithChecks" {
+		parse = conf.ParseWithChecks
+	}
+	tree, err := parse(string(input.Text))
 	if err != nil {
 		response.Status, response.Error = "error", []byte(err.Error())
 		return response
@@ -362,9 +350,13 @@ func descriptorProbe() (*probeResult, error) {
 	if limit.Cur > 1<<20 {
 		return nil, fmt.Errorf("descriptor check exceeds 1048576-descriptor bound")
 	}
-	for descriptor := uintptr(3); descriptor < uintptr(limit.Cur); descriptor++ {
-		if _, _, errno := syscall.RawSyscall(syscall.SYS_FCNTL, descriptor, syscall.F_GETFD, 0); errno != syscall.EBADF {
-			probe.OpenFDs = append(probe.OpenFDs, int(descriptor))
+	for descriptor := 3; uint64(descriptor) < limit.Cur; descriptor++ {
+		var info syscall.Stat_t
+		err := syscall.Fstat(descriptor, &info)
+		if err == nil {
+			probe.OpenFDs = append(probe.OpenFDs, descriptor)
+		} else if !errors.Is(err, syscall.EBADF) {
+			probe.FDErrors = append(probe.FDErrors, fmt.Sprintf("fstat(%d): %v", descriptor, err))
 		}
 	}
 	return probe, nil

@@ -583,15 +583,13 @@ func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases 
 	ctx = poolguard.WithTransactionTracking(ctx)
 	marked := false
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:   ReferenceExcerptLease,
-		Leases:  leases,
-		Logger:  s.logger,
-		Wake:    wake,
-		MinGap:  schedule.minGap,
-		Retry:   schedule.minGap,
-		Clock:   s.clock,
-		Waiting: s.excerptWaiting,
-		Idle:    schedule.idle,
+		Lease:  ReferenceExcerptLease,
+		Leases: leases,
+		Logger: s.logger,
+		Wake:   wake,
+		MinGap: schedule.minGap,
+		Retry:  schedule.minGap,
+		Idle:   schedule.idle,
 		Pass: func(ctx context.Context) time.Time {
 			if !marked {
 				marked = s.markStaleExcerpts(ctx)
@@ -631,9 +629,9 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		return time.Time{}
 	case err != nil:
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return s.clock.Now().Add(schedule.retryBase)
+		return time.Now().Add(schedule.retryBase)
 	case full:
-		return s.clock.Now()
+		return time.Now()
 	}
 	var next time.Time
 	if judged := s.excerptMoment(); judged == nil {
@@ -642,7 +640,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 		var wait time.Duration
 		var owed bool
 		if wait, owed, err = refs.NextExcerptRetryAt(ctx, s.store.Pool, judged); err == nil && owed {
-			next = s.clock.Now().Add(wait)
+			next = time.Now().Add(wait)
 		}
 	}
 	if err != nil {
@@ -650,7 +648,7 @@ func (s *Service) reconcileExcerptPass(ctx context.Context, schedule excerptSche
 			return time.Time{}
 		}
 		s.log().Error("dispatch: reconcile reference excerpts", "error", err)
-		return s.clock.Now().Add(schedule.retryBase)
+		return time.Now().Add(schedule.retryBase)
 	}
 	return next
 }

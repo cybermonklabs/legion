@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   type Block,
@@ -23,7 +23,6 @@ const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const MODULE = path.join(PACKAGE_ROOT, "preload", "not-dumpable.ts");
 const REPORT = path.join(import.meta.dir, "not-dumpable-report.ts");
 const MARKER = path.join(import.meta.dir, "not-dumpable-marker.ts");
-const IGNORED_SET = path.join(import.meta.dir, "ignored-set-dumpable-preload.ts");
 const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
 const PRINT_NAMES =
   'printf "[%s] [%s]" "$(printenv BUN_OPTIONS || echo unset)" "$(printenv LEGION_NOT_DUMPABLE_PARENT || echo unset)"';
@@ -92,6 +91,14 @@ function reportOf(run: Run): NotDumpableReport {
   return run.report as NotDumpableReport;
 }
 
+function moduleCopy(name: string, from: string, to: string): string {
+  const source = readFileSync(MODULE, "utf8");
+  expect(source.split(from).length - 1).toBe(1);
+  const copy = path.join(work, name);
+  writeFileSync(copy, source.replace(from, to));
+  return bunOptionsPath(copy);
+}
+
 function expectNotDumpableOwners(
   who: string,
   reading: Pick<ProcessReading, "pid" | "uid" | "statusOwner" | "procOwner">
@@ -145,11 +152,14 @@ test.skipIf(notLinux)(
 );
 
 test.skipIf(notLinux)(
-  "the agent does not start when prctl(PR_SET_DUMPABLE, 0) leaves it dumpable, naming the 1 it read",
+  "control: the agent's module with its prctl call taken out refuses to start, naming the 1 it read",
   async () => {
-    const run = await runAgent(
-      `--smol --preload=${bunOptionsPath(IGNORED_SET)} --preload=${bunOptionsPath(MODULE)}`
+    const copy = moduleCopy(
+      "without-prctl.ts",
+      "    libc.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n",
+      ""
     );
+    const run = await runAgent(`--smol --preload=${copy}`);
     expect(run.exit).not.toBe(0);
     expect(run.stderr).toContain("prctl(PR_GET_DUMPABLE) read 1 after prctl(PR_SET_DUMPABLE, 0)");
   }
@@ -181,6 +191,16 @@ test.skipIf(notLinux)(
       processEnv: kept,
       cEnv: kept,
     });
+  }
+);
+
+test.skipIf(notLinux)(
+  "control: the module with its parent check taken out makes the agent's Bun child, started the same way, not dumpable",
+  async () => {
+    const copy = moduleCopy("without-parent-check.ts", "if (parent === process.ppid) {", "{");
+    const { grandchild } = reportOf(await runAgent(`--smol --preload=${copy}`));
+    expect(grandchild.dumpable).toBe(0);
+    expectNotDumpableOwners("the agent's Bun child, without the parent check", grandchild);
   }
 );
 

@@ -1,4 +1,4 @@
-import { NO_ROUTE_RETRY_LONGEST_MS } from "@legion/contracts";
+import { NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery";
@@ -17,7 +17,8 @@ const ACCEPT_TIMEOUT_MS = 10_000;
  *  reach a process of a build without its route, so it alone has time for the waits between sends. */
 export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<DispatchDelivery["resource"], number>> = {
   message: ACCEPT_TIMEOUT_MS,
-  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+  comment:
+    ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0),
 };
 
 /** Dispatch's refusal of a take of an attempt that a Stop of this session withdrew first. */
@@ -109,8 +110,7 @@ const RetainedAccept = /* @__PURE__ */ lazySchema("RetainedAccept", () =>
   })
 );
 
-const refusalGivesNoTurn: Readonly<Record<string, true>> = {
-  ACCEPT_ALREADY_ACCEPTED: true,
+const acceptDidNotLand: Readonly<Record<string, true>> = {
   ACCEPT_FAILED: true,
   ACCEPT_NOT_ASIDE_OR_STEER: true,
   ACCEPT_NOT_DIRECT: true,
@@ -123,12 +123,12 @@ const refusalGivesNoTurn: Readonly<Record<string, true>> = {
   COMMENT_HAS_NO_OWNER: true,
 };
 
-function givesNoTurn(error: unknown, requestIsNew: boolean): boolean {
+function takeDidNotLand(error: unknown, firstHandling: boolean): boolean {
   return (
-    (requestIsNew && error instanceof DispatchNoRouteError) ||
+    (firstHandling && error instanceof DispatchNoRouteError) ||
     (error instanceof DispatchServiceError &&
       error.fromDispatch &&
-      Object.hasOwn(refusalGivesNoTurn, error.code))
+      Object.hasOwn(acceptDidNotLand, error.code))
   );
 }
 
@@ -156,10 +156,9 @@ function turnFromAccept(accepted: unknown): AcceptedUserTurn | undefined {
  * accepted; `"withdrawn"` when Dispatch refused the take because a Stop of this session withdrew
  * the attempt first, so the session dropped the post and shows it neither as a turn nor as a card;
  * and undefined for any other refusal or failure, after which the frame arrives as a card. A
- * retained request is forgotten only when Dispatch's answer proves that it gives this session no
- * turn, which is so too where an earlier accept took the attempt. No route proves that for the
- * delivery that made the request alone: a take sent for an earlier delivery of the frame can be
- * stored though its answer was lost.
+ * retained request is forgotten only when Dispatch surely stored no take of it. No route proves
+ * that for the attempt's first handling alone: a take sent for an earlier delivery of the frame can
+ * be stored though its answer was lost.
  */
 export async function acceptUserTurn(
   options: UserTurnAcceptOptions
@@ -170,7 +169,6 @@ export async function acceptUserTurn(
   const key = handledAttemptKey(delivery.id, delivery.attempt);
   const handled = options.handled(key);
   let request: RetainedUserTurnRequest | undefined;
-  let requestIsNew = false;
   if (options.retained !== undefined) {
     options.checkRecipient();
     request = await options.retained.request(
@@ -178,7 +176,6 @@ export async function acceptUserTurn(
       handled
         ? undefined
         : () => {
-            requestIsNew = true;
             const timing = acceptanceTiming(options.frame);
             const proof = options.frame?.claimFirstHandling?.();
             return { key: proof?.key ?? crypto.randomUUID(), proof: proof?.token, timing };
@@ -255,7 +252,7 @@ export async function acceptUserTurn(
       return "withdrawn";
     }
     if (request !== undefined) {
-      if (!givesNoTurn(error, requestIsNew)) throw error;
+      if (!takeDidNotLand(error, !handled)) throw error;
       await options.retained?.forget(delivery);
     }
     options.warn(

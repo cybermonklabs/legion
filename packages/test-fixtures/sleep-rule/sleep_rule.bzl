@@ -1,7 +1,7 @@
 """sleep_rule_test: the test of the sleep rule of the TypeScript tests in the calling package.
 
-bazel/go/all_files.bzl's all_files(), which every package calls, calls it, so each package that
-holds a TypeScript test file in the rule's scope (SUFFIXES, outside LEFT_OUT) has the small test
+bazel/go/defs.bzl's all_files(), which every package calls, calls it, so each package that holds a
+TypeScript test file in the rule's scope (SUFFIXES, outside LEFT_OUT) has the small test
 sleep_rule, and a package that gains its first such file gets it with no edit. The test runs
 check-package.ts over those files, and its data holds them and no other package's: an edit to a
 test file reruns the sleep rule of its own package alone.

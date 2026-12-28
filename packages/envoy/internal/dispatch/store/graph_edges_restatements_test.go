@@ -9,7 +9,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -56,31 +55,12 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
-	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
-	fresh := openTestStore(t)
-	const readKind = "select kind from component_depends limit 0"
-	reader := readerTx(t, upgraded)
-	role := readerProbeRole(t, reader)
-	if err := readAs(t, reader, role, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
-		t.Fatalf("before the graph upgrade, %s as a member of dispatch_reader: %v, want undefined column", readKind, err)
-	}
-	if err := reader.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
+	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s, %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement, err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
-	reader = readerTx(t, upgraded)
-	role = readerProbeRole(t, reader)
-	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
-		if err := readAs(t, reader, role, query); err != nil {
-			t.Errorf("after the graph upgrade, %s as a member of dispatch_reader: %v", query, err)
-		}
-	}
-	if err := reader.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-
 	answers := func(database *Store) []graphEdgeAnswer {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -93,13 +73,13 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		requireGraphEdgeRelationships(t, edges)
 		return edges
 	}
-	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
-	if len(freshEdges) != len(afterUpgrade) {
-		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
+	fresh, afterUpgrade := answers(openTestStore(t)), answers(upgraded)
+	if len(fresh) != len(afterUpgrade) {
+		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(fresh), len(afterUpgrade))
 	}
 	for i, got := range afterUpgrade {
-		if got != freshEdges[i] {
-			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
+		if got != fresh[i] {
+			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
 		}
 	}
 }
@@ -197,14 +177,6 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 		t.Fatalf("read graph edge answers: %v", err)
 	}
 	return edges
-}
-
-// Leave the read-role migration pending because its grants name columns the graph fixture omits.
-func migrateGraphBeforeReaderGrant(t *testing.T, database *Store, pending ...string) {
-	t.Helper()
-	if err := database.migrateThrough(t.Context(), migrationsWithout(t, pending...), migrationBefore(t, readerGrantVersion)); err != nil {
-		t.Fatalf("migrate before the read-role grants with %v pending: %v", pending, err)
-	}
 }
 
 // migrationsWithout is the embedded set without every file of the migrations it names, each

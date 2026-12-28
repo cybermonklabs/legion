@@ -46,7 +46,8 @@ read -r reported _ <"$work/claude-version.txt" || fail 'pinned Claude Code print
 printf 'head_source=%s\nbase_commit=%s\nbase_archive=%s\nclaude_pin=%s\n' \
   "$root" "$base" "$work/base" "$pin" >"$work/build-inputs.txt"
 printf 'base bridge: %s (git archive into %s)\n' "$base" "$work/base"
-git -C "$root" archive "$base" | tar -x -C "$work/base" || fail 'could not extract the base checkout'
+git -C "$root" archive "$base" go.work go.work.sum packages/daemon packages/envoy | tar -x -C "$work/base" ||
+  fail 'could not extract the base Go workspace'
 
 build() {
   local arm=$1 tree=$2

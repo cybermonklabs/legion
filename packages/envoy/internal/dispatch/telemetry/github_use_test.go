@@ -39,17 +39,6 @@ func githubUseFigures(t *testing.T, store *telemetrytest.Store) map[string]strin
 	return figures
 }
 
-func githubUseFigure(t *testing.T, store *telemetrytest.Store, name string) string {
-	t.Helper()
-	for _, read := range githubUseReads {
-		if read.name == name {
-			return store.Query(t, telemetrytest.Reader, read.query)
-		}
-	}
-	t.Fatalf("no read of the GitHub use views is named %q", name)
-	return ""
-}
-
 func githubUseHandCount(t *testing.T) map[string]string {
 	t.Helper()
 	hand := map[string]string{}
@@ -467,6 +456,7 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	if got := stateAt(hour); got != "collected\t12" {
 		t.Errorf("the delayed process's later message makes its earlier hour %q; want collected and 12 calls", got)
 	}
+	t.Run("a minute in parts", func(t *testing.T) { githubUseReadsAMinuteInParts(t, store, hour.Add(40*time.Minute)) })
 }
 
 func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
@@ -701,9 +691,9 @@ func TestGithubUseViewsCountACopiedMessageOnce(t *testing.T) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(statement, control.rule, control.wrong, 1)); err != nil {
 			t.Fatalf("control: events.%s read from the sums: %v", control.view, err)
 		}
-		got := githubUseFigure(t, store, control.read)
-		if !slices.Contains(strings.Split(got, "\n"), control.twice) {
-			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got)
+		got := githubUseFigures(t, store)
+		if !slices.Contains(strings.Split(got[control.read], "\n"), control.twice) {
+			t.Errorf("control: events.%s read from the sums gives no line %q, %s:\n%s", control.view, control.twice, control.what, got[control.read])
 		} else {
 			t.Logf("control: read from the sums, events.%s gives %q, %s", control.view, control.twice, control.what)
 		}

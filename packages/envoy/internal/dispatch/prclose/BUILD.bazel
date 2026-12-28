@@ -28,7 +28,6 @@ go_test(
     name = "prclose_test",
     srcs = [
         "close_answer_test.go",
-        "close_cases_fixture_test.go",
         "close_test.go",
         "idle_retry_test.go",
         "quiet_test.go",

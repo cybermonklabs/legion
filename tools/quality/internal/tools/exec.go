@@ -9,10 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
-	"syscall"
 
 	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 type output struct {
@@ -20,7 +18,7 @@ type output struct {
 	Exit           int
 }
 
-func command(ctx context.Context, work run.Work, dir string, env []string, name string, args ...string) (output, error) {
+func command(ctx context.Context, dir string, env []string, name string, args ...string) (output, error) {
 	stdout, err := os.CreateTemp("", "quality-stdout-*")
 	if err != nil {
 		return output{}, err
@@ -38,14 +36,10 @@ func command(ctx context.Context, work run.Work, dir string, env []string, name 
 	}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	trace := run.TraceCommand(ctx, work, dir)
 	err = cmd.Run()
-	ctxErr := ctx.Err()
-	if ctxErr != nil && errors.Is(err, ctxErr) {
-		trace.End(commandEnd(cmd.Cmd, ctxErr))
+	if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
 		return output{}, ended(cmd.Cmd, err, stdout, stderr)
 	}
-	trace.End(commandEnd(cmd.Cmd, nil))
 	var exitErr *exec.ExitError
 	exit := 0
 	switch {
@@ -63,17 +57,6 @@ func command(ctx context.Context, work run.Work, dir string, env []string, name 
 		return output{}, err
 	}
 	return out, nil
-}
-
-func commandEnd(cmd *exec.Cmd, ctxErr error) run.CommandEnd {
-	end := run.CommandEnd{Started: cmd.Process != nil, Exit: -1, ContextErr: ctxErr}
-	if state := cmd.ProcessState; state != nil {
-		end.Exit = state.ExitCode()
-		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-			end.Signal = int(status.Signal())
-		}
-	}
-	return end
 }
 
 func ended(cmd *exec.Cmd, runErr error, stdout, stderr *os.File) error {

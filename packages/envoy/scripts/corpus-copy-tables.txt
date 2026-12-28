@@ -16,6 +16,7 @@ message_blocks
 embeddings
 embedder_active
 embedding_issue_sources
+embeddings_project_key_backfill
 search_term_stats
 search_term_totals
 search_term_queue

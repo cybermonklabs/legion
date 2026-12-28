@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type createdDocuments struct {
@@ -175,8 +174,9 @@ func TestACreatedDocumentOwesASettlementOnlyWhereItsTreeNeedsOne(t *testing.T) {
 		t.Errorf("the load of the plain document's room armed its settlement (%t) or marked its record unsettled (%t)", armed, unsettled)
 	}
 
-	drainToGiveUp(t, service)
-	if err := service.Shutdown(testwait.Context(t)); err != nil {
+	shutdownCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := service.Shutdown(shutdownCtx); err != nil {
 		t.Fatalf("shut the service down: %v", err)
 	}
 	if f.takes(plain.ID) != 0 || f.owed(t, plain.ID) {

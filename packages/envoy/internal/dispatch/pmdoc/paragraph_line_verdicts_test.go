@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 type paragraphLineVerdictsFixture struct {
@@ -51,7 +49,7 @@ func TestParagraphLineVerdictsAreGos(t *testing.T) {
 }
 
 func goParagraphLineVerdict(markdown string) *int {
-	if _, err := Parse(lineending.ToLF(markdown)); err == nil {
+	if _, err := Parse(LineFeeds(markdown)); err == nil {
 		return nil
 	}
 	line, end := 0, 0
@@ -65,7 +63,7 @@ func goParagraphLineVerdict(markdown string) *int {
 		if end == len(markdown) {
 			break
 		}
-		if _, err := Parse(lineending.ToLF(markdown[:end])); err != nil {
+		if _, err := Parse(LineFeeds(markdown[:end])); err != nil {
 			break
 		}
 	}
@@ -79,7 +77,7 @@ func TestParagraphLineNamesAreGos(t *testing.T) {
 		t.Fatal("testdata/paragraph-line-verdicts.json holds no named line")
 	}
 	for _, row := range fixture.NamedLines {
-		if _, err := Parse(lineending.ToLF(row.Markdown)); err == nil {
+		if _, err := Parse(LineFeeds(row.Markdown)); err == nil {
 			t.Errorf("%s: Parse of %q takes it, want a refusal naming line %d",
 				row.Case, row.Markdown, row.Line)
 			continue
@@ -97,7 +95,7 @@ func goNamedLine(markdown string) int {
 		count++
 	}
 	for k := 1; k < count; k++ {
-		if _, err := Parse(lineending.ToLF(escapeColonsAfterLine(markdown, k))); err != nil {
+		if _, err := Parse(LineFeeds(escapeColonsAfterLine(markdown, k))); err != nil {
 			return k
 		}
 	}

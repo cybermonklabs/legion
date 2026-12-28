@@ -5,8 +5,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 )
 
 type directiveLikeTextFixture struct {
@@ -82,9 +80,9 @@ func TestDirectiveLikeReadingsAgree(t *testing.T) {
 		t.Fatal("testdata/directive-like-text.json holds no reading")
 	}
 	for _, reading := range fixture.Readings {
-		_, err := Parse(lineending.ToLF(reading.Markdown))
+		_, err := Parse(LineFeeds(reading.Markdown))
 		if refused := err != nil; refused != reading.Refused {
-			t.Errorf("Parse(lineending.ToLF(%q)) = %v, want refused %t", reading.Markdown, err, reading.Refused)
+			t.Errorf("Parse(LineFeeds(%q)) = %v, want refused %t", reading.Markdown, err, reading.Refused)
 		}
 	}
 }

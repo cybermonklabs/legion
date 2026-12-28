@@ -68,11 +68,11 @@ def target_selection(directory, names, allowances, whole):
             ci.update(selected)
     opted_in = {name: label for name, label in opted_in.items() if name not in ci}
     excluded = set(opted_in)
-    # A row can name a subtest, and the binaries and the run list the tests above one alone.
-    absent = {name for name in allowances - excluded if name.partition("/")[0] not in names}
+    absent = allowances - names - excluded
     if whole and absent and builds:
+
         declared = set().union(*go_name_lists.built_tests(builds).values())
-        excluded.update(name for name in absent if name.partition("/")[0] in declared)
+        excluded.update(absent & declared)
     return opted_in, excluded
 
 

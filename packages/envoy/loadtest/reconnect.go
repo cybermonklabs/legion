@@ -101,33 +101,22 @@ type eventHead struct {
 }
 
 func (h *eventHead) read(ctx context.Context) (int64, error) {
-	var id int64
-	err := h.query(ctx, `select coalesce(max(id), 0) from events`, nil, &id)
-	return id, err
-}
-
-func (h *eventHead) readStale(ctx context.Context, rows int) (head, since int64, err error) {
-	err = h.query(ctx, `select coalesce((select max(id) from events), 0),
-		coalesce((select id from events order by id desc offset $1 limit 1), 0)`, []any{rows}, &head, &since)
-	return head, since, err
-}
-
-func (h *eventHead) query(ctx context.Context, sql string, args []any, into ...any) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.conn == nil {
 		c, err := pgx.Connect(ctx, h.url)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		h.conn = c
 	}
-	if err := h.conn.QueryRow(ctx, sql, args...).Scan(into...); err != nil {
+	var id int64
+	if err := h.conn.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
 		h.conn.Close(context.Background())
 		h.conn = nil
-		return err
+		return 0, err
 	}
-	return nil
+	return id, nil
 }
 
 func (h *eventHead) close() {
@@ -149,8 +138,8 @@ func checkStaleBacklog(ctx context.Context, pgURL string) error {
 	if err := conn.QueryRow(ctx, `select count(*) from events`).Scan(&rows); err != nil {
 		return fmt.Errorf("-live-stale: count the event log: %w", err)
 	}
-	if rows <= staleBacklog {
-		return fmt.Errorf("-live-stale: the event log holds %d rows; more than %d are needed to resume with %d rows above the cursor; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog, staleBacklog)
+	if rows < staleBacklog {
+		return fmt.Errorf("-live-stale: the event log holds %d rows, fewer than the %d a stale socket goes back over; extend the seed with stack.sh seed --min-events 13000", rows, staleBacklog)
 	}
 	return nil
 }
@@ -194,7 +183,6 @@ type liveSockets struct {
 	resume       bool
 	stale        int
 	head         func(context.Context) (int64, error)
-	staleHead    func(ctx context.Context, rows int) (head, since int64, err error)
 	refetch      func(ctx context.Context, socket int) *refetchRec
 	restartBegun func() bool
 	frame        func(liveFrame)
@@ -220,21 +208,16 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}
 		if reconnect {
-			stale := staleDue && s.restartBegun()
-			var err error
-			if stale {
-				rec.Head, rec.Since, err = s.staleHead(ctx, staleBacklog)
-			} else {
-				rec.Head, err = s.head(ctx)
-			}
+			head, err := s.head(ctx)
 			if err != nil {
 				failed++
 				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 				continue
 			}
+			rec.Head = head
 			switch {
-			case stale:
-				rec.Kind = reconnectStale
+			case staleDue && s.restartBegun():
+				rec.Kind, rec.Since = reconnectStale, max(0, head-staleBacklog)
 			case lastID > 0:
 				rec.Kind, rec.Since = reconnectLastID, lastID
 			default:

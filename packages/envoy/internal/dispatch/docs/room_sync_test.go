@@ -10,8 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -31,7 +29,6 @@ func newListenerHub(service *Service) *pglisten.Hub {
 
 func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-chan struct{}, stop func()) {
 	t.Helper()
-	hub.Clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	connected := make(chan struct{}, 4)
 	rs.listening = func() {
 		select {

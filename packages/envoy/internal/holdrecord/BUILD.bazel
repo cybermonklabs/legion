@@ -74,6 +74,5 @@ go_test(
         "model_transitions_test.go",
     ],
     embed = [":holdrecord"],
-    shards = 4,  # keep
-    tags = ["resources:memory:1500"],
+    tags = ["resources:memory:2700"],
 )

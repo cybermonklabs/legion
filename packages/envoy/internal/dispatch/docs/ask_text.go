@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -233,7 +232,7 @@ func (s *Service) VersionAskedText(ctx context.Context, artifactID string, store
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
 	lineFed := stored
-	lineFed.Text = lineending.ToLF(markdown)
+	lineFed.Text = pmdoc.LineFeeds(markdown)
 	tree, err := ReadStoredVersion(lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))

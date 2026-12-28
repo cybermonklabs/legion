@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -33,7 +32,7 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 	seedInOneTransaction(t, ctx, pool, "statement access fixture", []struct{ what, statement string }{
 		{"link X and its comment", `insert into refs (from_kind, from_id, to_kind, to_id, kind) values
 			('issue', '` + accessIssue + `', 'issue', 'PRIV-1', 'mentions'),
-			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'mentions'),
+			('comment', '` + accessPublicComment + `', 'issue', 'PRIV-2', 'decided_by'),
 			('issue', 'PUB-2', 'issue', '` + accessIssue + `', 'mentions')`},
 		{"link X's document's block", `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version) values
 			('` + accessPublicDocument + `', 'b1', 'PUB-1/open#b1', 'block', 'PRIV-1/secret#b1', 'mentions', 1)`},
@@ -44,64 +43,6 @@ func seedStatementAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"place the lens of PUB on the result PRIV-1 recorded against PUB-1's check", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('lens', '` + accessPublicLens + `', 'part_of', 'result', '` + accessResultOnPrivate + `', now(), ` + alice + `, 0, true)`},
 	})
-}
-
-type ownBlockLinks struct{ rows, nodes []string }
-
-func linkToOwnBlocks(t *testing.T, ctx context.Context, pool *store.Pool, issue, project string) ownBlockLinks {
-	t.Helper()
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the links from %s: %v", issue, err)
-	}
-	defer tx.Rollback(ctx)
-	var links ownBlockLinks
-	add := func(kind, id, rowID string) {
-		links.rows = append(links.rows, kind+" "+rowID+" [mentions]")
-		links.nodes = append(links.nodes, kind+" "+id)
-	}
-	for _, target := range []struct{ slug, kind, node string }{
-		{"links-to-a-documents-block", BlockNodeKind, "PUB-1/open#b1"},
-		{"links-to-a-comments-block", ItemComment.BlockKind(), itemBlockNodeID(ItemComment, accessPublicComment, "b1")},
-	} {
-		for _, kind := range itemKinds {
-			tables, err := kind.tables()
-			if err != nil {
-				t.Fatal(err)
-			}
-			made, value := "changed_revision", "1"
-			if kind == ItemMessage {
-				made, value = "made_at", "now()"
-			}
-			id := uuid.NewString()
-			node := itemBlockNodeID(kind, id, "b1")
-			insertItemWithID(t, tx, kind, id, issue)
-			if _, err := tx.Exec(ctx, `
-				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, `+made+`, changed_at)
-				values ($1::uuid, 'b1', $2, 0, 'paragraph', 'sha', 'cites', `+value+`, now())
-			`, id, node); err != nil {
-				t.Fatalf("index the block of the %s of %s: %v", kind, issue, err)
-			}
-			if _, err := tx.Exec(ctx, `
-				insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind) values ($1::uuid, 'b1', $2, $3, $4, 'mentions')
-			`, id, node, target.kind, target.node); err != nil {
-				t.Fatalf("link the %s of %s to %s: %v", kind, issue, target.node, err)
-			}
-			add(string(kind), id, id)
-		}
-		document, refKey := createReferenceArtifact(t, tx, "", project, target.slug)
-		insertDocumentBlock(t, tx, document, "b1", refKey+"#b1")
-		insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", target.kind, target.node)
-		add("artifact", document, refKey)
-		whole := uuid.NewString()
-		insertItemWithID(t, tx, ItemComment, whole, issue)
-		insertReference(t, tx, "comment", whole, target.kind, target.node)
-		add("comment", whole, whole)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the links from %s: %v", issue, err)
-	}
-	return links
 }
 
 type statementReader struct {
@@ -164,9 +105,7 @@ func closureStatementLines(t *testing.T, ctx context.Context, pool *store.Pool, 
 // both closure statements send, before node resolution, for bob, who may not read PRIV, and alice,
 // who may, each held (accessOutsider, accessInsider) and with a viewer that sees every row. A row
 // whose other end bob may not read is no row of his held inbound read. On his held outbound edge
-// read a tie to such an end is none and a text link to it stays. A link to a block of X's own is
-// held as a link to X is, though the links-in statement finds it by the block's range and not by
-// X's key. His outbound closure statement
+// read a tie to such an end is none and a text link to it stays. His outbound closure statement
 // answers every row. The loaders withhold the far end of each that stays, as his answers show.
 // Every other read answers every row.
 func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
@@ -175,7 +114,6 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 	database := storetest.Open(t)
 	seedStatementAccess(t, ctx, database.Pool)
 	pool := database.Pool
-	hidden, readable := linkToOwnBlocks(t, ctx, pool, "PRIV-1", "PRIV"), linkToOwnBlocks(t, ctx, pool, "PUB-2", "PUB")
 
 	type rows struct{ every, bobHeld []string }
 	edgeReads := []struct {
@@ -201,13 +139,12 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		}},
 	}
 	linksOut := rows{
-		every:   []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [mentions]"},
-		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [mentions]"},
+		every:   []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
+		bobHeld: []string{"artifact PRIV-1/secret [mentions]", "issue PRIV-2 [decided_by]"},
 	}
 	linksIn := rows{
-		every: slices.Concat([]string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},
-			hidden.rows, readable.rows),
-		bobHeld: slices.Concat([]string{"issue PUB-2 [mentions]"}, readable.rows),
+		every:   []string{"artifact PRIV-1/secret [mentions]", "comment " + accessPrivateComment + " [mentions]", "issue PUB-2 [mentions]"},
+		bobHeld: []string{"issue PUB-2 [mentions]"},
 	}
 
 	for _, reader := range statementReaders {
@@ -253,8 +190,7 @@ func TestTheReferencesStatementsWithholdARowBeforeTheyFoldIt(t *testing.T) {
 		for _, link := range references.LinkedFrom {
 			linkedFrom = append(linkedFrom, link.Node.Kind+" "+link.Node.ID)
 		}
-		slices.Sort(linkedFrom)
-		if want := slices.Sorted(slices.Values(append(readable.nodes, "issue PUB-2"))); !slices.Equal(linkedFrom, want) {
+		if want := []string{"issue PUB-2"}; !slices.Equal(linkedFrom, want) {
 			t.Errorf("the references of X list linked_from %q for bob, want %q", linkedFrom, want)
 		}
 	})
@@ -297,10 +233,6 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 		case node.Relation != "graph_nodes":
 		case alias == "hidden_node" && node.Index != "graph_nodes_hidden":
 			faults = append(faults, read+": the reserved-rows predicate reads other than graph_nodes_hidden")
-		case alias == listedStoredNodeAlias:
-			if node.Index != storedUnlikeAbsentIndex || !condNamesID.MatchString(node.IndexCond) {
-				faults = append(faults, read+" under `"+node.IndexCond+"`: a loader reads its list's stored rows other than by (kind, id) of "+storedUnlikeAbsentIndex)
-			}
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
@@ -347,9 +279,7 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 // loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
 // sequential and bitmap scans off, so a read no index can key shows as a sequential scan or an index
 // scan under no condition. The reasoning loader's part_of walk reads graph_tuples by an index's key
-// too. The issue, artifact, ask, comment and message loaders read the stored rows of their list
-// through graph_nodes_unlike_absent, which holds every row of those kinds that is not live or not
-// project-visible, so a node it lacks is live and reserved for nobody.
+// too.
 func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())
@@ -473,8 +403,6 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			"a probe of artifacts by its key from a read of every row"},
 		{"the store node rule probed by its id alone", "source_node.kind = '", "source_node.kind || '' = '",
 			"a probe of a node's own row by (kind, id) from one by its id alone"},
-		{"the store node rule through the loaders' index", "source_node.kind = '", "(source_node.state <> 'live' or source_node.visibility <> 'project') and source_node.kind = '",
-			"a rule's probe of graph_nodes' primary key from one of the index that lacks the live, project-visible rows"},
 		{"the reserved-rows predicate over an expression of visibility", "hidden_node.visibility", "(hidden_node.visibility || '')",
 			"a read of the reserved rows from a read of graph_nodes' primary key"},
 	} {
@@ -486,39 +414,6 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			planned := plan(spliced, mode)
 			explaintest.RequireControlFails(t, control.name+" under "+mode, "the control", control.cannotTell, planned,
 				func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, control.name+" under "+mode, planned) })
-		}
-	}
-
-	loaders := held(listedStoredNodeAlias)
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message"} {
-		if !slices.ContainsFunc(loaders, func(statement explaintest.Statement) bool {
-			return strings.Contains(statement.SQL, listedStoredNodeAlias+".kind = '"+kind+"'")
-		}) {
-			t.Errorf("no held statement of the %s loader reads %s", kind, listedStoredNodeAlias)
-		}
-	}
-	for index, statement := range loaders {
-		for _, control := range []struct {
-			name  string
-			parts [][2]string
-		}{
-			{"with no condition on (kind, id)", [][2]string{{".kind = '", ".kind || '' = '"}, {".id = any(", ".id || '' = any("}}},
-			{"by kind alone", [][2]string{{".id = any(", ".id || '' = any("}}},
-		} {
-			sql := statement.SQL
-			for _, part := range control.parts {
-				from := listedStoredNodeAlias + part[0]
-				if strings.Count(sql, from) != 1 {
-					t.Fatalf("loader statement %d holds %q %d times, not once: %s", index+1, from, strings.Count(sql, from), statementHead(sql))
-				}
-				sql = strings.Replace(sql, from, listedStoredNodeAlias+part[1], 1)
-			}
-			for _, mode := range explaintest.PlanCacheModes {
-				name := fmt.Sprintf("loader statement %d reading its stored rows %s under %s", index+1, control.name, mode)
-				planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
-				explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
-					func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
-			}
 		}
 	}
 

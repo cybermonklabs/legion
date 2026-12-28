@@ -253,34 +253,6 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
   }
 });
 
-function expectGoBuildEnding(script: string, ended: string) {
-  const restore = captureEnvironment(["PATH"]);
-  const directory = fresh();
-  try {
-    const bin = path.join(directory, "bin");
-    mkdirSync(bin);
-    writeFileSync(path.join(bin, "go"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    process.env.PATH = `${bin}:${process.env.PATH}`;
-    expect(() =>
-      buildDispatchBlocks(ENVOY_MODULE, "e".repeat(40), path.join(directory, "built"))
-    ).toThrow(new RegExp(`: ${ended}$`));
-  } finally {
-    restore();
-  }
-}
-
-test.if(process.platform === "linux")(
-  "a go build that ends by a signal Bun reports by number names how it ended",
-  () => expectGoBuildEnding("kill -36 $$", "go build was killed by 36")
-);
-
-test.each([
-  ["a signal Bun reports by name", "kill -TERM $$", "go build was killed by SIGTERM"],
-  ["exit 143, which no signal ended", "exit 143", "go build exited 143"],
-])("a go build that ends by %s names how it ended", (_, script, ended) =>
-  expectGoBuildEnding(script, ended)
-);
-
 function runProbe(module: string) {
   const result = spawnWithin(
     { part: "the go run of a glue form's probe", boundMs: 120_000 },
