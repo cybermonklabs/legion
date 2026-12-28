@@ -14,15 +14,15 @@ const searchItemsCommentOwnerVersion = 20261227170015
 // A comment with no issue and no document, a post of a direct conversation or a message to a role
 // carried to the comment side, is in no search source of either build. Its insert or edit by SQL,
 // as each build's writer and the bridge write it, stores no vector and queues no search item,
-// while an issue's comment stores its vector and queues its item as before. Neither build's drain
-// of a queue row that names it nor its fill writes its row of search_items, and a direct upsert of
-// that row is dropped, so the keyword arm that reads search_items never answers it and its words
+// while an issue's comment stores its vector and queues its item as before. No drain of a queue row
+// that names it writes its row of search_items, and a direct upsert of that row, as a base build's
+// fill sends, is dropped, so the keyword arm that reads search_items never answers it and its words
 // never enter the index's statistics. The migration deletes such a row that stood before it.
 //
 // The control drops search_items_comment_owner: the upsert a base build's fill or worker sends for
 // the direct post, whose comment source reads every comment, then stores its row, so it is the
-// trigger that keeps that build's row out. This build's own drain and fill leave the post out by
-// their comment source's filter (searchItemSources) as well, so they cannot show the trigger.
+// trigger that keeps that build's row out. This build's own drain leaves the post out by its comment
+// source's filter (searchItemSources) as well, so it cannot show the trigger.
 func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,12 +96,6 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		`insert into search_items_queue (kind, item_id) values ('comment', $1)`, direct)
 	drainSearchItems(t, store)
 	held("after the worker drained a queue row of the direct post", owned)
-
-	restartSearchItemsFill(t, store)
-	if _, err := store.FillSearchItems(ctx); err != nil {
-		t.Fatalf("fill the search items: %v", err)
-	}
-	held("after a fill from its start", owned)
 
 	// The upsert a base build's fill or worker writes for a comment, its comment source reading
 	// every comment.

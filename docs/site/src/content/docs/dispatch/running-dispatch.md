@@ -506,6 +506,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass moved-posts-copy` (while the copy of the messages to comments is not done),
   `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
@@ -1385,8 +1386,8 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   release passes in this order: the copy of the messages to comments, the `issue_last_event` fill,
+   the `artifact_version_counts` fill, the readable task-run starts fill, the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
@@ -1454,6 +1455,9 @@ the step off only logs a warning for that count.
 
 What the release passes leave, and how each one fails:
 
+- The copy of the messages to comments makes the comment of every stored message, in batches that
+  each commit. A run that stops goes on from its last batch, and a run after the copy is done reads
+  its record in `moved_posts_copy` alone.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
   table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
   log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their

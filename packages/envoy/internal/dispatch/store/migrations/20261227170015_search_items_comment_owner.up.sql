@@ -1,9 +1,9 @@
 -- 20261227170015_search_items_comment_owner.up.sql
 --
 -- search_items holds no row of a comment with no issue and no document, whichever build writes it.
--- The drain of the queue (DrainSearchItemsQueue) and the fill (FillSearchItems), in this release
--- and in the one before it, read every comment through a comment source with no owner filter, and
--- a later reset of search_items_fill runs the fill again. A row of a direct post would reach an
+-- In the release before this one, the drain of the queue (DrainSearchItemsQueue) and the fill
+-- (FillSearchItems) read every comment through a comment source with no owner filter, and a later
+-- reset of search_items_fill runs the fill again. A row of a direct post would reach an
 -- open viewer through the keyword arm that reads search_items, and its words would enter the
 -- index's statistics.
 --
