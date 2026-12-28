@@ -654,6 +654,9 @@ For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<n
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
+So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
+Where the daemon must go first, restore the entry to `*` until the broker runs that release.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
 Check that both pending and unacknowledged counts are zero.

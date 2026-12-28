@@ -77,6 +77,7 @@ const (
 	DaemonDispatch
 	DaemonGitHub
 	DaemonWake
+	DaemonKept
 	DaemonReady
 	DaemonProject
 )
@@ -90,6 +91,7 @@ var daemonKinds = [...]string{
 	DaemonDispatch:        "dispatch",
 	DaemonGitHub:          "github",
 	DaemonWake:            "wake",
+	DaemonKept:            "kept",
 	DaemonReady:           "ready",
 	DaemonProject:         "project",
 }
