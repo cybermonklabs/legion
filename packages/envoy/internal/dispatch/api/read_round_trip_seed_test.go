@@ -215,6 +215,7 @@ func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *sto
 
 	c.oneKind = seedRoundTripBlockKinds(t, handler, s.heavy, body("one kind", 0), false)
 	c.bothKinds = seedRoundTripBlockKinds(t, handler, s.heavy, body("both kinds", 0), true)
+	seedFailedRoundTripDeliveries(t, database)
 	if n > s.handled {
 		s.analyze(t, database)
 		for _, kind := range s.items {
@@ -233,7 +234,6 @@ func (s *roundTripSeed) finish(t *testing.T, handler http.Handler, database *sto
 				handler: roundTripEventOf(t, database, "ask.answered", s.askID, roundTripHandlerSample), bulk: roundTripEventOf(t, database, "ask.answered", s.askID, n-2)})
 	}
 
-	seedFailedRoundTripDeliveries(t, database)
 	read, comments := requireRoundTripCorpusHolds(t, handler, c, n, func(path string) string { return path })
 	requireRoundTripOmissionReplies(t, "ask", read.Replies, n)
 	if read.Ask.ReferencedByCount == nil {
@@ -293,19 +293,54 @@ func requireRoundTripCorpusHolds(t *testing.T, handler http.Handler, c threadCor
 	return read, comments
 }
 
-func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
-	t.Helper()
-	seedExec(t, database, "a delivery of each reply that failed", `
-		with replies as (
-			select id from comments where ask_id is not null or reply_to is not null
-		), attempts as (
-			insert into comment_deliveries (comment_id, target, attempt, delivery, state, error)
-			select id, 'session:s-refuses', 1, 'btw', 'failed', 'The session refused it.' from replies
-		)
+const failedRoundTripDeliveries = `
+	with replies as (
+		select c.id, c.issue_key, case when c.issue_key is null then c.artifact_id end as artifact_id, c.ask_id,
+			coalesce(i.last_seq, a.last_seq) as last_seq
+		from comments c
+		left join issues i on i.key = c.issue_key
+		left join artifacts a on a.id = c.artifact_id
+		where c.ask_id is not null or c.reply_to is not null
+	), attempts as (
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, error)
+		select id, 'session:s-refuses', 1, 'btw', 'failed', 'The session refused it.' from replies
+	), intents as (
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id,
 			state, attempt_count, first_tried_at, settled_at)
 		select 'comment', id, 'session:s-refuses', 1, 's-refuses', 'mention', 'btw', 'round-trip:' || id, 'failed', 1, now(), now()
-		from replies`)
+		from replies
+	)
+	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at)
+	select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
+		'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
+			'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
+			'error', 'The session refused it.', 'reply_id', null), false, now()
+	from replies
+	returning coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id)`
+
+func seedFailedRoundTripDeliveries(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, failedRoundTripDeliveries)
+		if err != nil {
+			return err
+		}
+		owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		slices.Sort(owners)
+		for _, owner := range slices.Compact(owners) {
+			column, id, _ := strings.Cut(owner, "=")
+			if _, err := tx.Exec(ctx, roundTripOwners[column].settle, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed a failed delivery of each reply: %v", err)
+	}
 }
 
 func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c threadCorpus, n int, at func(path string) string) {
