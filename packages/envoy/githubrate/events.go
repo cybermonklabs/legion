@@ -255,9 +255,8 @@ func (c *Counter) Windows(installation string) []Window {
 			continue
 		}
 		used := max(held.used, 0)
-		if now.Before(held.conflictedReset) {
-			used = max(used, held.conflicted)
-		}
+		used = max(used, held.conflicted)
+		_ = now
 		windows = append(windows, Window{Resource: resource, Limit: held.limit, Remaining: max(held.limit-used, 0), Used: used, Reset: held.reset.UTC()})
 	}
 	return windows
