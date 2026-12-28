@@ -490,7 +490,7 @@ Dispatch refuses the assignment with these answers, and writes no assignment for
 | `409 ALREADY_ACTIONED` | The destination Sandbox already holds a reservation or assignment; the session's current assignment names a Sandbox other than the source, or a generation no earlier than this one; or a box session's unexpired reservation (`POST /api/v2/session-moves`) holds the session's move. |
 | `400 INVALID_ASK` | A uid is not a lowercase UUID, the two uids are equal, the login is not a lowercase full login, or the generation is not an RFC 3339 UTC timestamp. |
 
-A service-account token that `DISPATCH_SESSION_MOVE_CONSUMERS` does not list never reaches the assignment: Dispatch refuses it `401 UNAUTHORIZED` first.
+When `DISPATCH_SESSION_MOVE_CONSUMERS` lists at least one entry, a service-account token it does not list never reaches the assignment: Dispatch refuses it `401 UNAUTHORIZED` first.
 `403 SESSION_MOVE_NON_PERSON` is not among the answers either: it refuses a regular move whose registration names a service, and a legacy move refuses every service but the legacy account with `403 NOT_AUTHOR`.
 
 The broker takes the session name over from the legacy account only for a destination pod it attests to a live Sandbox that records that session id.
