@@ -38,3 +38,7 @@ func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	return r.client.requestConfirmed(ctx, subject, data)
 }
+
+// StreamsOperatorMade reports whether c started with StreamsOperatorMadeEnvVar set, a start that
+// makes no store.
+func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }

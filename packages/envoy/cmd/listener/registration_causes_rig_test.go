@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -142,6 +144,7 @@ type causeRigConfig struct {
 	deliveryURL    string
 	relayClock     *clocktest.Fake
 	grantNow       func() time.Time
+	debugLogs      bool
 }
 
 const causePullExpires = time.Hour
@@ -233,6 +236,9 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
 	harness := newListenerDeliveryHarnessOver(t, client, interests, nil, cfg.storeOptions, cfg.sessionOptions...)
+	if cfg.debugLogs {
+		harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
+	}
 	deliveryURL := url
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL

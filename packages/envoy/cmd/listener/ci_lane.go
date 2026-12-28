@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 
@@ -27,11 +29,29 @@ func ciLaneRow() (topology.Store, bool) {
 	return topology.Store{}, false
 }
 
-func openCIEventsStream(ctx context.Context, conn reconcile.Requester, row topology.Store, logger *logging.Logger) {
+// openCIEventsStream makes the CI events stream that row declares, or uses the one the hub holds,
+// and tries again until it has it. With operatorMade it makes no stream (operatorMadeStreams), and
+// a missing one ends it with the *bus.StoreNotMadeError that names the stream's maker.
+func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, row topology.Store, logger *logging.Logger) error {
+	if operatorMade {
+		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}
+	}
+	var notMade *bus.StoreNotMadeError
+	step := ciEventsStreamStep(logger, row.Config().Replicas)
+	step.hooks = []startHook{func(_ *startBackoff, err error) hookAnswer {
+		if errors.As(err, &notMade) {
+			return hookStop
+		}
+		return hookPass
+	}}
 	var unanswered []reconcile.Change
-	runStartStep(ciEventsStreamStep(logger, row.Config().Replicas), func() (struct{}, error) {
+	runStartStep(step, func() (struct{}, error) {
 		return struct{}{}, ensureCIEventsStream(ctx, conn, row, logger, &unanswered)
 	})
+	if notMade != nil {
+		return notMade
+	}
+	return nil
 }
 
 func ciEventsStreamStep(logger *logging.Logger, declared int) startStep {
@@ -52,6 +72,32 @@ func ciEventsStreamStep(logger *logging.Logger, declared int) startStep {
 		unreachable: failed,
 		other:       failed,
 	}
+}
+
+const (
+	streamCreatePrefix = "$JS.API.STREAM.CREATE."
+	streamInfoPrefix   = "$JS.API.STREAM.INFO."
+)
+
+type operatorMadeStreams struct {
+	reconcile.Requester
+	readAnswers map[string]error
+}
+
+func (o *operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
+		return nil, bus.MissingStore(stream, true, true, o.readAnswers[stream])
+	}
+	msg, err := o.Requester.RequestWithContext(ctx, subject, data)
+	if stream, ok := strings.CutPrefix(subject, streamInfoPrefix); ok && err == nil {
+		var answer struct {
+			Error *reconcile.APIError `json:"error"`
+		}
+		if json.Unmarshal(msg.Data, &answer) == nil && answer.Error != nil {
+			o.readAnswers[stream] = answer.Error
+		}
+	}
+	return msg, err
 }
 
 func ciLaneClusterState(err error) (code int, ok bool) {

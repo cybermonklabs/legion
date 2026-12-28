@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -68,7 +69,9 @@ func startCILane(t *testing.T, conn reconcile.Requester, logs *logtest.Buffer) <
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		openCIEventsStream(context.Background(), conn, row, logging.NewWithWriter("test", logs))
+		if err := openCIEventsStream(context.Background(), conn, false, row, logging.NewWithWriter("test", logs)); err != nil {
+			t.Errorf("the CI lane's start step ended: %v", err)
+		}
 	}()
 	return done
 }
@@ -244,6 +247,59 @@ func TestTheCILaneStartReadsAgainAfterACreateWhoseAnswerNeverCame(t *testing.T) 
 	}
 	if streamAbsent(t, hub.js, ciLaneStreamName) {
 		t.Fatalf("the hub holds no %s after the start", ciLaneStreamName)
+	}
+}
+
+type creates struct {
+	reconcile.Requester
+	sent atomic.Int32
+}
+
+func (c *creates) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	if strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") {
+		c.sent.Add(1)
+	}
+	return c.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
+// hub that lacks ENVOY_CI_EVENTS it sends no create and ends, where the start of a process that
+// makes its stores tries again, with the *bus.StoreNotMadeError of the stream itself, which names
+// its maker's repair, the topology Job that applies its row, followed by the hub's "not found"
+// answer to the start's read of the stream; once the stream exists it starts on it.
+func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	sent := &creates{Requester: hub.conn}
+	row := ciEventsRow(t)
+	start := func() error {
+		t.Helper()
+		ended := make(chan error, 1)
+		go func() { ended <- openCIEventsStream(context.Background(), sent, true, row, logging.New("test")) }()
+		return testwait.Receive(t, "the operator-made CI lane's start step to end", ended)
+	}
+	err := start()
+	var notMade *bus.StoreNotMadeError
+	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
+	}
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	if err.Error() != want {
+		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
+	}
+	if got := sent.sent.Load(); got != 0 {
+		t.Fatalf("the operator-made start sent %d stream creates, want none", got)
+	}
+	if !streamAbsent(t, hub.js, ciLaneStreamName) {
+		t.Fatalf("the operator-made start made %s", ciLaneStreamName)
+	}
+	testnats.CreateStreamOn(t, hub.conn, row.Config())
+	testnats.AwaitStreamCopies(t, hub.js, ciLaneStreamName, 3)
+	if err := start(); err != nil {
+		t.Fatalf("the operator-made start on the stream the hub holds = %v, want it to start", err)
+	}
+	if got := sent.sent.Load(); got != 0 {
+		t.Fatalf("the operator-made start sent %d stream creates, want none", got)
 	}
 }
 

@@ -5,13 +5,17 @@ export type FakeNatsBehaviour =
   | "refuse"
   | "refuse-authorization"
   | "close"
+  | "close-after-connect"
+  | "exceeded-after-connect"
   | "silent"
   | "hold"
   | "serve"
-  | "gated-serve";
+  | "gated-serve"
+  | { readonly refusal: string };
 
 export interface FakeNatsServer {
   readonly url: string;
+  readonly port: number;
   connections(): number;
   opened(count: number): Promise<void>;
   answer(): void;
@@ -28,14 +32,17 @@ function infoLine(port: number, extra: Record<string, unknown> = {}): string {
   return `INFO ${JSON.stringify({ server_id: "FAKE", server_name: "fake", version: "2.10.0", proto: 1, go: "go1", host: "127.0.0.1", port, headers: true, max_payload: 1048576, ...extra })}\r\n`;
 }
 
-export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): FakeNatsServer {
+export function startFakeNats(
+  behaviour: (n: number) => FakeNatsBehaviour,
+  at: { readonly hostname?: string; readonly port?: number } = {}
+): FakeNatsServer {
   let count = 0;
   const open = new Set<Socket<ConnectionState>>();
   const gated = new Set<Socket<ConnectionState>>();
   const waiting: { readonly count: number; readonly reached: () => void }[] = [];
   const server = Bun.listen<ConnectionState>({
-    hostname: "127.0.0.1",
-    port: 0,
+    hostname: at.hostname ?? "127.0.0.1",
+    port: at.port ?? 0,
     socket: {
       open(socket) {
         const chosen = behaviour(count);
@@ -43,6 +50,7 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         socket.data = { behaviour: chosen, buffered: "" };
         open.add(socket);
         const hello = infoLine(server.port);
+        if (typeof chosen === "object") socket.write(hello);
         switch (chosen) {
           case "refuse":
             socket.write(`${hello}-ERR 'Authentication Timeout'\r\n`);
@@ -60,6 +68,8 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
             break;
           case "hold":
           case "serve":
+          case "close-after-connect":
+          case "exceeded-after-connect":
             socket.write(hello);
             break;
           case "gated-serve":
@@ -72,7 +82,14 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         }
       },
       data(socket, data) {
-        if (socket.data.behaviour !== "serve" && socket.data.behaviour !== "gated-serve") return;
+        const { behaviour } = socket.data;
+        const reads =
+          behaviour === "serve" ||
+          behaviour === "gated-serve" ||
+          behaviour === "close-after-connect" ||
+          behaviour === "exceeded-after-connect" ||
+          typeof behaviour === "object";
+        if (!reads) return;
         socket.data.buffered += data.toString();
         for (
           let end = socket.data.buffered.indexOf("\r\n");
@@ -81,7 +98,19 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
         ) {
           const line = socket.data.buffered.slice(0, end);
           socket.data.buffered = socket.data.buffered.slice(end + 2);
-          if (line === "PING") socket.write("PONG\r\n");
+          if (line !== "PING") continue;
+          if (behaviour === "close-after-connect") {
+            socket.end();
+            return;
+          }
+          if (behaviour === "exceeded-after-connect" || typeof behaviour === "object") {
+            const refusal =
+              typeof behaviour === "object" ? behaviour.refusal : "Maximum Connections Exceeded";
+            socket.write(`-ERR '${refusal}'\r\n`);
+            socket.end();
+            return;
+          }
+          socket.write("PONG\r\n");
         }
       },
       close(socket) {
@@ -92,6 +121,7 @@ export function startFakeNats(behaviour: (n: number) => FakeNatsBehaviour): Fake
   });
   return {
     url: `nats://127.0.0.1:${server.port}`,
+    port: server.port,
     connections: () => count,
     opened: (wanted) => {
       if (count >= wanted) return Promise.resolve();

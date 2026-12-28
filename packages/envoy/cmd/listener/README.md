@@ -365,6 +365,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   An edge listener whose read finds no stream on the server is backed off the same way, `notification stream not held by the NATS server, and an edge listener may not create it; retrying until a shared listener creates it` at ERROR at each try with the `stream`, the read's `error` and `retry_in` (`connectListener`, `errEdgeStreamMissing`): a shared listener, whose grant may create the stream, lifts it.
   Any other failure of the CI events stream's read or create is backed off the same way, `CI events stream read or create failed; retrying` at ERROR at each try with the `stream`, the `error` and `retry_in` (`openCIEventsStream`): an answer the hub gives to the request itself, as a stream of another program that holds the lane's subjects or an account with no room for the row's copies or bytes draws, and a member that still lags behind the stream's create among them.
   The stream and its consumer are the topology row's, which no setting of the listener's changes, so another program, the operator or the hub itself lifts each.
+  With `ENVOY_STREAMS_OPERATOR_MADE=1` the start makes no CI events stream, and a missing one ends it with an error that names the topology Job, the stream's maker (`operatorMadeStreams`).
 
 ### A NATS that does not answer keeps the pod up, and the start waits for it
 
