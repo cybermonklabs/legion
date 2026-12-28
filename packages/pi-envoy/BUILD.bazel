@@ -55,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/card-subagent-replies-worker-thread-omp.test.ts",
     "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
@@ -73,9 +74,6 @@ _OMP_PARTS = {
         "subagent": "a task subagent",
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
-    },
-    "extensions/card-subagent-replies-omp.test.ts": {
-        "worker_thread": "task subagent direct reply: .worker-thread.",
     },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
