@@ -198,10 +198,10 @@ func (r *operatorRig) setPhase(t *testing.T, phase natsgrant.OperatorPhase) {
 	r.hold.set(rowOf(r.signer.reading(t, r.gen, phase, "hold-1")))
 }
 
-func (r *operatorAdmission) listen() error {
+func (r *operatorAdmission) listen(giveUp time.Duration) error {
 	member := r.urls[int(r.listens.Add(1))%len(r.urls)]
 	nc, err := nats.Connect(member, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(listenerAccount, time.Hour)),
-		nats.NoReconnect(), nats.Timeout(5*time.Second))
+		nats.NoReconnect(), nats.Timeout(giveUp))
 	if err == nil {
 		nc.Close()
 	}
@@ -336,7 +336,7 @@ func connectWith(t *testing.T, url string, option nats.Option, inbox string) *op
 		default:
 		}
 	}
-	options := []nats.Option{option, nats.Timeout(5 * time.Second), nats.ErrorHandler(o.errs.handle),
+	options := []nats.Option{option, nats.Timeout(testwait.UntilGiveUp(t)), nats.ErrorHandler(o.errs.handle),
 		nats.MaxReconnects(-1), nats.ReconnectWait(100 * time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { signal(o.disconnected) }),
 		nats.ReconnectHandler(func(*nats.Conn) { signal(o.reconnected) })}

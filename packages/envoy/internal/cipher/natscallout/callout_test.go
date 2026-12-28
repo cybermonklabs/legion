@@ -116,7 +116,7 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
-	return connectSessionWithin(t, url, s, errs, 10*time.Second)
+	return connectSessionWithin(t, url, s, errs, testwait.UntilGiveUp(t))
 }
 
 func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
@@ -643,7 +643,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	for _, row := range kinds {
 		user, raw := row.user, row.name
 		admissions = append(admissions, admission{"service " + row.name, func(t *testing.T) (*nats.Conn, error) {
-			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(10*time.Second), nats.NoReconnect())
+			nc, err := nats.Connect(url, nats.UserInfo(user, raw), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
 			if err == nil {
 				t.Cleanup(nc.Close)
 			}

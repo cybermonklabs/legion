@@ -60,6 +60,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 		return fmt.Sprintf("the last refusal: %q; the last failed read: %q; the replica counted: %s", last, failed, decisionCounts(t, r.registry))
 	}
 	stop := make(chan struct{})
+	giveUp := testwait.UntilGiveUp(t)
 	var storm sync.WaitGroup
 	for worker := range 4 {
 		storm.Add(1)
@@ -74,10 +75,10 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 				started := phase.Load()
 				var err error
 				if worker%2 == 0 {
-					err = r.listen()
+					err = r.listen(giveUp)
 				} else {
 					var nc *nats.Conn
-					nc, err = connectSessionOnce(r.url, a)
+					nc, err = connectSessionOnce(r.url, a, giveUp)
 					if err == nil {
 						nc.Close()
 					}
@@ -185,13 +186,13 @@ func holdPoolAnswers(pool *pgxpool.Pool, schema string) bool {
 	return err == nil && found
 }
 
-func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
+func connectSessionOnce(url string, s *session, giveUp time.Duration) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(s.key, s.token, string(nonce))
 		return []byte(proof), err
 	}
 	return nats.Connect(url, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(s.token),
-		nats.Timeout(5*time.Second), nats.NoReconnect())
+		nats.Timeout(giveUp), nats.NoReconnect())
 }
 
 func TestAMissingHoldRowFailsClosed(t *testing.T) {
@@ -205,7 +206,7 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 1, natsgrant.OperatorPhaseReleased, "hold-1")
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
-	listen := r.listen
+	listen := func() error { return r.listen(testwait.UntilGiveUp(t)) }
 	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task; the replica counted: %s", decisionCounts(t, r.registry))
 
 	table.admin(t, `delete from nats_hold`)

@@ -462,7 +462,7 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		token := string(config.NATSOperator) + "-token"
 		errs := make(chan error, 8)
 		census, err := nats.Connect(url, nats.UserInfo(natscred.HoldCensusUser, token), nats.CustomInboxPrefix(natsgrant.HoldCensusInbox),
-			nats.Timeout(10*time.Second), nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+			nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect(), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 				select {
 				case errs <- err:
 				default:
@@ -471,29 +471,25 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		require.NoError(t, err, "the census user was not admitted while the row reads held")
 		t.Cleanup(census.Close)
 		require.Equal(t, "$SYS", testnats.ConnAccount(t, census))
-		answer, err := census.Request(natsgrant.HoldCensusConnz, []byte(`{}`), 10*time.Second)
+		ctx := testnats.Context(t)
+		answer, err := census.RequestWithContext(ctx, natsgrant.HoldCensusConnz, []byte(`{}`))
 		require.NoError(t, err, "the census user's CONNZ was not answered")
 		require.Contains(t, string(answer.Data), `"connections"`)
 		kick := strings.Replace(natsgrant.HoldCensusKick, "*", census.ConnectedServerId(), 1)
-		_, err = census.Request(kick, []byte(`{"cid":4294967295}`), 10*time.Second)
+		_, err = census.RequestWithContext(ctx, kick, []byte(`{"cid":4294967295}`))
 		require.NoError(t, err, "the census user's KICK was not answered")
 		ldm := strings.Replace(natsgrant.HoldCensusKick, "KICK", "LDM", 1)
 		ldm = strings.Replace(ldm, "*", census.ConnectedServerId(), 1)
 		require.NoError(t, census.Publish(ldm, nil))
-		require.NoError(t, census.Flush())
-		select {
-		case err := <-errs:
-			require.ErrorContains(t, err, fmt.Sprintf("Permissions Violation for Publish to %q", ldm))
-		case <-time.After(10 * time.Second):
-			t.Fatalf("the census user's publish of %s was not refused", ldm)
-		}
+		require.NoError(t, census.FlushWithContext(ctx))
+		require.ErrorContains(t, testwait.Receive(t, "the census user's publish of "+ldm+" to be refused", errs), fmt.Sprintf("Permissions Violation for Publish to %q", ldm))
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
-		again, err := nats.Connect(url, nats.UserInfo(natscred.HoldCensusUser, token), nats.Timeout(10*time.Second), nats.NoReconnect())
+		again, err := nats.Connect(url, nats.UserInfo(natscred.HoldCensusUser, token), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
 		if err == nil {
 			again.Close()
 		}
 		require.ErrorIs(t, err, nats.ErrAuthorization, "the census user was admitted while the row reads released")
-		testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the census user's refusal counted "+labelOperatorNotHeld, func() bool {
+		testwait.Eventually(t, "the census user's refusal counted "+labelOperatorNotHeld, func() bool {
 			return refusedFor(t, registry, labelOperatorNotHeld) == 1
 		})
 	})
