@@ -242,17 +242,22 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 }
 
 // Windows answers installation's live counter windows, each with the higher of the count the
-// window took and the highest count of an answer it did not take for a conflicting reset.
+// window took and, until that answer's own reset, the highest count of an answer it did not take
+// for a conflicting reset.
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
 		held := c.established(installation, resource)
 		if held == nil || held.limit <= 0 || held.reset.IsZero() {
 			continue
 		}
-		used := max(held.used, held.conflicted, 0)
+		used := max(held.used, 0)
+		if now.Before(held.conflictedReset) {
+			used = max(used, held.conflicted)
+		}
 		windows = append(windows, Window{Resource: resource, Limit: held.limit, Remaining: max(held.limit-used, 0), Used: used, Reset: held.reset.UTC()})
 	}
 	return windows

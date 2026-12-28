@@ -102,12 +102,15 @@ func TestAnInstallationsWindowsAreTheCountersFromGitHubsAnswers(t *testing.T) {
 	}
 }
 
-// A window never names a lower count than an answer GitHub gave for it. Installation 7's REST
-// window is at 8,900 with a reset 20 minutes off; an answer of 9,000 whose reset is 40 minutes off,
-// which the window does not take for the conflicting reset, raises the count the window names to
-// 9,000 at the window's own reset. Named is when the last answer the window took named it: the
-// conflicting answer does not move it. The control: a window that drops the conflicting answer
-// names 8,900.
+// A window never names a lower count than an answer GitHub gave for it, until that answer's own
+// reset. Installation 7's REST window is at 8,900 with a reset 20 minutes off; an answer of 9,000
+// whose reset is 40 minutes off, which the window does not take for the conflicting reset, raises
+// the count the window names to 9,000 at the window's own reset. Named is when the last answer the
+// window took named it: the conflicting answer does not move it. Installation 8's window is at 1
+// with a reset 30 minutes off; a refusal at 15,000 whose reset is 6 seconds off raises it to
+// 15,000 for those 6 seconds, and from that reset on the window names 1 again. The controls: a
+// window that drops the conflicting answer names 8,900; one that keeps it past its reset names
+// 15,000 after it.
 func TestAConflictingAnswerNeverLowersTheCountAWindowNames(t *testing.T) {
 	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
 	at := now
@@ -126,6 +129,20 @@ func TestAConflictingAnswerNeverLowersTheCountAWindowNames(t *testing.T) {
 	}
 	if named, ok := counter.Named("7", Core); !ok || !named.Equal(now) {
 		t.Errorf("the window was named at %v (%t), want %v, the answer it took", named, ok, now)
+	}
+	if _, err := counter.Observe("8", Core, Bucket{Used: 1, Limit: 15000, Reset: now.Add(31 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	refusalReset := at.Add(6 * time.Second)
+	if _, err := counter.Observe("8", Core, Bucket{Used: 15000, Limit: 15000, Reset: refusalReset}); err == nil {
+		t.Fatal("a refusal whose reset is 30 minutes from the window's was taken, want a conflict")
+	}
+	if got := counter.Windows("8"); len(got) != 1 || got[0].Used != 15000 {
+		t.Errorf("before the refusal's reset installation 8's windows are %+v, want one at 15,000", got)
+	}
+	at = refusalReset
+	if got := counter.Windows("8"); len(got) != 1 || got[0].Used != 1 {
+		t.Errorf("at the refusal's reset installation 8's windows are %+v, want one at 1", got)
 	}
 }
 
