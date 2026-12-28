@@ -483,7 +483,7 @@ func TestASuspensionDropsAGoalCheckRowWhoseLeaseLapsed(t *testing.T) {
 					return err
 				})
 			}
-			r.move(goalRootA, "issue.updated", "backlog")
+			r.stopByPerson(goalRootA)
 			if _, exists := outboxRowOf(t, r.pool, notice); exists {
 				t.Fatalf("suspension left unleased notice %d in the outbox", notice)
 			}
@@ -712,6 +712,22 @@ func (r *goalTimerRig) move(key, kind, status string) {
 	i := r.issue(key)
 	r.apply(intake.DispatchIssue{Key: key, Type: kind, Seq: r.seq + 1, Status: status, StatusChanged: true,
 		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator"})
+}
+
+// stopByPerson applies a person's backlog move of a started root as the task workflow's lifecycle
+// path applies it (task_reconcile.go applyLifecycle, recoverVerifiedCloseBeforeTaskStop): the fact
+// carries the read of the Dispatch events after the root's last applied sequence, through the move.
+// The engine's history gate (workflow TaskRootStatusWaitsForHistory) holds a root's stop without it.
+func (r *goalTimerRig) stopByPerson(key string) {
+	r.t.Helper()
+	i := r.issue(key)
+	seq := r.seq + 1
+	r.apply(intake.DispatchIssue{Key: key, Type: "issue.updated", Seq: seq, Status: "backlog", StatusChanged: true,
+		Title: i.Title, Rank: i.Rank, ResolvedRepo: liveRepo, HandedOver: true, PersonActor: "operator",
+		TaskRootHistory: &intake.TaskRootHistoryRead{After: i.LastDispatchSeq, Through: seq}})
+	if got := r.issue(key); got.Status != "backlog" {
+		r.t.Fatalf("a person's backlog of %s left it at %s in %s, want the stop applied", key, got.Status, got.Phase)
+	}
 }
 
 func (r *goalTimerRig) readmit(key string) {
