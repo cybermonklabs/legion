@@ -1548,7 +1548,27 @@ func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.Di
 }
 
 func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
-	return w.prepareIssue(ctx, issue, false)
+	prepared, err := w.prepareIssue(ctx, issue, false)
+	if err != nil {
+		return prepared, err
+	}
+	return w.withOwnParkHistory(ctx, prepared)
+}
+
+func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	own := issue.Delivered
+	if w.taskIssues == nil || own == nil || !own.DaemonActor || own.StatusMoveSeq != own.Seq || !dispatch.Parked(own.Status) {
+		return issue, nil
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: own.Key, Project: w.dispatchProject, Status: own.Status, Revision: own.Seq}
+	history, err := w.taskIssues.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, own.Seq)
+	if err != nil || history == nil {
+		return issue, err
+	}
+	event := *own
+	event.TaskRootHistory = history
+	issue.Delivered, issue.TaskRootHistory = &event, history
+	return issue, nil
 }
 
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {

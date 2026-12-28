@@ -121,9 +121,6 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			if !tc.writes {
 				seq++
 			}
-			// The board is the root's Dispatch log: the person's own backlog at 2 that holds it, and the
-			// daemon's todo. The issue worker reads the backlog's sequence from it (the generic stop above
-			// records none), and the todo after it clears the stop.
 			board := &nativeStopBoard{events: map[int64]json.RawMessage{
 				1002:       nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
 				1000 + seq: nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil),

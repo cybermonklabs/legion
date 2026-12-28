@@ -1252,6 +1252,11 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return nil, nil, err
 	}
+	if in.By == in.Issue && in.BySeq > 0 {
+		if _, err := e.store.HoldStopSeq(ctx, tx, in.Issue, in.By, in.BySeq); err != nil {
+			return nil, nil, err
+		}
+	}
 	if in.LeaveStatus == "" && stopNeedsRelease(ctx, issue) {
 		request := record.SuperviseRequest{Op: "end_session", CutsTurn: true, Release: true, Reason: leftReason(in.By, status)}
 		if err := e.superviseIssueClaims(ctx, tx, issue, request, true); err != nil {
