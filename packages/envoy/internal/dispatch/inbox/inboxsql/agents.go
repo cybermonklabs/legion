@@ -20,8 +20,9 @@ package inboxsql
 // view's page read 433 ms and its count 7.4 s at 10,000 dismissed Agent threads (INFRA-450's a14).
 //
 // The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (unreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
-// read: a session's own reply under a root this person targeted at that session, newer than the
+// (unreadDirectRepliesCTE), which the conversation window reads and whose count per session
+// user_agent_unread keeps for the Agents page's New replies badge: a session's own reply under a
+// root this person targeted at that session, newer than the
 // later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
 // (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
 // they have read by its id (user_agent_reply_read). The reads here ask that question of one root

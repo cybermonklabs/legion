@@ -398,7 +398,6 @@ go_test_part(
         anchored(LISTSEED_DB),
     ],
     env = {},
-    services = ["postgres"],
 )
 
 # keep
