@@ -303,8 +303,12 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	})
 	b.posted = append(b.posted, liveDispatchWrite{Issue: key, Status: write.Status})
 	var answer map[string]any
-	if retain {
+	if retain || write.CheckAdmission {
 		answer = b.issueBody(key)
+	}
+	if write.CheckAdmission {
+		// Dispatch confirms the admission it checked with the status it wrote (dispatch.CheckIssueAdmission).
+		answer["admission_checked"] = true
 	}
 	holdKey := key + "/" + write.Status
 	hold := b.replyHolds[holdKey]
@@ -321,7 +325,7 @@ func (b *liveDispatch) takeStatusWrite(key string, req *http.Request, w http.Res
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
-	if !retain {
+	if answer == nil {
 		_, _ = io.WriteString(w, `{}`)
 		return
 	}

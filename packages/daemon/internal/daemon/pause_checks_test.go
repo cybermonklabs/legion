@@ -322,21 +322,45 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	worker := func(n int) claim.Token { return r.token(r.issue(n), claim.RoleImplementer) }
 	noticed := []int{1, 2, 3, noticeOnly}
 	for n := 1; n <= roles; n++ {
-		c := r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle)
+		c := inIssueWorkspace(r.running(r.issue(n), claim.RoleImplementer, supervise.StateIdle))
 		switch n {
 		case unfinished:
-			c = r.running(r.issue(n), claim.RoleImplementer, supervise.StateReady)
+			c = r.readyInIssueWorkspace(r.issue(n), claim.RoleImplementer)
 		case parked:
 			c = r.unfinished(r.issue(n), claim.RoleImplementer)
 		}
-		r.seed(r.root(r.issue(n), phase.Implementing), c)
+		root := r.root(r.issue(n), phase.Implementing)
+		root.LastDispatchSeq = pauseTaskWorkRevision
+		r.seed(root, c)
 	}
 	queued := r.issue(roles + 1)
 	queuedArchitect := r.token(queued, claim.RoleArchitect)
+	// Each role's work but the parked one's comes by task launch: the task workflow owns its step
+	// (workflow/catch_up.go claimReady), and the task-synchronized engine resumes no positional step by
+	// rule (workflow/resume.go).
+	work := r.taskWork()
+	for n := 1; n <= roles; n++ {
+		if n != parked {
+			work.give(r.issue(n), claim.RoleImplementer)
+		}
+	}
 	trace := r.traced()
 	r.boot()
 
-	testwait.Eventually(t, "the boot to hand role 92 its phase's task", func() bool { return r.claim(worker(unfinished)).Pending != nil })
+	testwait.WithinPolling(t, 3*time.Minute, 500*time.Millisecond, "the boot to give each role but the parked one its task's launch", func() bool {
+		for n := 1; n <= roles; n++ {
+			if n == parked {
+				continue
+			}
+			if !work.bound(r.issue(n), "ses-"+string(worker(n))) {
+				return false
+			}
+			if c := r.claim(worker(n)); c.Pending == nil || c.Pending.TaskLaunch == nil {
+				return false
+			}
+		}
+		return true
+	})
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()

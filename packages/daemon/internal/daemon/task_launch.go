@@ -735,6 +735,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 		return nil
 	}
+	if errors.Is(err, supervise.ErrTaskStartPaced) {
+		// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
+		// (taskStartDue), and that pass starts the process.
+		return nil
+	}
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
 		return err
@@ -759,6 +764,25 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 		return err
 	}
 	return m.TakeTaskReadmission(ctx, readmitted)
+}
+
+// taskStartDue reads the claim's task issue again: the wake pacing held its task process start
+// (supervise.ErrTaskStartPaced), and its turn has come. The read is offered at once, since the reconcile
+// loop runs a deferred read only at its retry interval, which is longer than a turn of the pacing. It runs
+// on the claim's machine, so it offers the read on its own goroutine and does not wait for it. A read the
+// queue does not take now waits for that retry (deferRead), as the held pod start does.
+func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
+	q := w.taskIssues
+	if q == nil || c.Issue == "" {
+		return
+	}
+	hint := intake.IssueHint{Issue: c.Issue, Reload: true}
+	go func() {
+		ctx := context.Background()
+		if !q.offer(ctx, hint, q.retryAfter(ctx, hint)) {
+			q.deferRead(hint)
+		}
+	}()
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
