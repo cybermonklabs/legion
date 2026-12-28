@@ -518,7 +518,7 @@ refuses the nkey (`nats: nkeys not supported by the server`) instead of connecti
 
 GitHub CI copies and receipts use their own stream age limits. Leave per-message expiry off for that rollout.
 
-Enable this only on a hub that uses Limits retention. Set `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true` on the shared listener that owns the stream, not on a host or edge listener. A shared listener refuses startup when the setting requests expiry and the stream does not use Limits retention, or the listener also requests `ENVOY_NOTIFICATIONS_RETENTION=interest`.
+Enable this only on a hub that uses Limits retention. Set `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true` on the shared listener that owns the stream, not on a host or edge listener. A shared listener refuses startup when the setting requests expiry and the stream does not use Limits retention, or the listener also requests `ENVOY_NOTIFICATIONS_RETENTION=interest`. With `ENVOY_STREAMS_OPERATOR_MADE=1` it does not read the stream for this, and refuses only the two settings together.
 
 Before enabling the capability, review which clients can publish directly. Verify in staging that all stream owners preserve `allow_msg_ttl: true` when they change another field. Keep every stream owner on Limits retention, including after enablement. Deploy compatible owners with publisher stamping off. On the target hub, enable the setting. Read the live stream configuration and confirm `retention: limits` and `allow_msg_ttl: true` before publishers stamp messages.
 
