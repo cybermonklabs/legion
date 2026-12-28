@@ -11,13 +11,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -287,7 +287,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
-	return text.HeadUnits16(pmdoc.LineFeeds(text.StorableReplacement(written)), contracts.SearchQueryMax)
+	return text.HeadUnits16(lineending.ToLF(text.StorableReplacement(written)), contracts.SearchQueryMax)
 }
 
 type searchStepClock struct {

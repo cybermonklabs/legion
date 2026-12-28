@@ -1771,9 +1771,9 @@ var issueListRoutes = []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/proj
 
 var issueListQueryKeys = []string{
 	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
-	"closed_to", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent", "pinned",
-	"priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread", "updated_from",
-	"updated_since", "updated_to",
+	"closed_to", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order", "own", "parent",
+	"pinned", "priority", "project", "q", "ref", "roots", "route_status", "session", "sort", "status", "unread",
+	"updated_from", "updated_since", "updated_to",
 }
 
 func queryKeys(route string, r *http.Request) string {
