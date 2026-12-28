@@ -48,6 +48,11 @@ type Options struct {
 	WithoutCI, KeepSchema bool
 	NotificationLanes     []string
 	Replicas              int
+	// Restore names a prebuilt store (a directory of startup.json and backup, as cmd/storestate
+	// writes them) that Start restores held (RestoreStoreIn) in place of the store its server
+	// restored when it started, on each lease. The server must hold its refreshable views from its
+	// start and allow backups from the directory (run-clickhouse.sh's CLICKHOUSE_EXTRA_STATE).
+	Restore string
 
 	replicaNative [2]string
 	prebuilt      bool
@@ -151,6 +156,16 @@ func Start(t testing.TB, options Options) *Store {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
 	admin := telemetry.NewClient(clickHouse, Admin)
+	restoreIn := func() {
+		if !options.holdsViews || replicated {
+			t.Fatalf("Options.Restore needs one server that holds its refreshable views from its start (TELEMETRY_CLICKHOUSE_HOLDS_VIEWS)")
+		}
+		started := time.Now()
+		if err := RestoreStoreIn(ctx, servers[0], options.Restore); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("restored the prebuilt store in %s on %s in %s (refreshable views held)", options.Restore, servers[0].Name, time.Since(started))
+	}
 	if first := !prebuiltLeased.Swap(true); options.prebuilt && first {
 		testwait.Until(t, "the prebuilt store's events database to take statements", func() (string, bool) {
 			ready, err := PrebuiltStoreReady(ctx, admin)
@@ -160,6 +175,11 @@ func Start(t testing.TB, options Options) *Store {
 			return fmt.Sprint(ready), ready
 		})
 		t.Logf("took the prebuilt store that %s restored when it started", servers[0].Name)
+		if options.Restore != "" {
+			restoreIn()
+		}
+	} else if options.Restore != "" {
+		restoreIn()
 	} else if options.prebuilt && options.KeepSchema {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
@@ -265,6 +285,19 @@ func RestoreStore(ctx context.Context, server Server, backup string, holdViews b
 	}
 	if err := restore(ctx, server.URL, backup); err != nil {
 		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", backup, server.Name, err)
+	}
+	return nil
+}
+
+// RestoreStoreIn clears the store on server as RestoreStore does, then restores the prebuilt store
+// in dir from the backup in dir itself (RestoreHeldFixtureIn), on a server that holds its
+// refreshable views from its start.
+func RestoreStoreIn(ctx context.Context, server Server, dir string) error {
+	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
+		return err
+	}
+	if err := RestoreHeldFixtureIn(ctx, server.URL, dir); err != nil {
+		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", dir, server.Name, err)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ go_library(
         "exports.go",
         "fixture.go",
         "refresh.go",
+        "state.go",
         "volume.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/timelinefixture",

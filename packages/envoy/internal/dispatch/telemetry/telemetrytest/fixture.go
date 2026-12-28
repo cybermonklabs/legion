@@ -27,11 +27,40 @@ type FixtureStartup struct {
 	TimelineChanges string `json:",omitempty"`
 	Refresh         []string
 	Rows            []PartCount
+	// Digests are the restored tables' rows (TableDigests), checked after the restore; HoldTTL are
+	// the tables whose TTL merges the restore stops before merges resume, so that a store built
+	// days before its restore keeps the rows it was built with.
+	Digests []TableDigest `json:",omitempty"`
+	HoldTTL []string      `json:",omitempty"`
 }
 
 type PartCount struct {
 	Table string `json:"table"`
 	Rows  uint64 `json:"row_count"`
+}
+
+// TableDigest is a table's row count and the sum of its rows' cityHash64, over its raw parts.
+type TableDigest struct {
+	Table string `json:"table"`
+	Rows  uint64 `json:"rows"`
+	Hash  uint64 `json:"hash"`
+}
+
+// TableDigests digests each of tables of the events database (TableDigest).
+func TableDigests(ctx context.Context, admin *telemetry.Client, tables []string) ([]TableDigest, error) {
+	digests := make([]TableDigest, 0, len(tables))
+	for _, table := range tables {
+		text, err := admin.Query(ctx, "SELECT count() AS rows, sum(cityHash64(*)) AS hash FROM events.`"+table+"` FORMAT JSONEachRow")
+		if err != nil {
+			return nil, fmt.Errorf("digest events.%s: %w", table, err)
+		}
+		digest := TableDigest{Table: table}
+		if err := json.Unmarshal([]byte(text), &digest); err != nil {
+			return nil, fmt.Errorf("digest events.%s: %w", table, err)
+		}
+		digests = append(digests, digest)
+	}
+	return digests, nil
 }
 
 // PartRows counts the rows in the active parts of the events tables, or of tables when it names any.
@@ -67,7 +96,7 @@ func PartRows(ctx context.Context, admin *telemetry.Client, tables []string) ([]
 // events database and none of the store's logins and roles, and starts the store's refreshable
 // views.
 func RestoreFixture(ctx context.Context, endpoint, dir string) error {
-	return restoreFixture(ctx, endpoint, dir, false)
+	return restoreFixture(ctx, endpoint, dir, FixtureBackup, false)
 }
 
 // RestoreHeldFixture restores the prebuilt store as RestoreFixture does, into a server that holds
@@ -78,10 +107,22 @@ func RestoreFixture(ctx context.Context, endpoint, dir string) error {
 // there before use, and it fails unless every view of the store is held at its end. A case then
 // starts each view it refreshes.
 func RestoreHeldFixture(ctx context.Context, endpoint, dir string) error {
-	return restoreFixture(ctx, endpoint, dir, true)
+	return restoreFixture(ctx, endpoint, dir, FixtureBackup, true)
 }
 
-func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err error) {
+// RestoreHeldFixtureIn restores the prebuilt store in dir as RestoreHeldFixture does, from the
+// backup in dir itself, which must lie under one of the server's backup allowed_paths
+// (bazel/clickhouse/run-clickhouse.sh adds CLICKHOUSE_EXTRA_STATE's).
+func RestoreHeldFixtureIn(ctx context.Context, endpoint, dir string) error {
+	return restoreFixture(ctx, endpoint, dir, BackupIn(dir), true)
+}
+
+// BackupIn is the backup of the prebuilt store in dir, as a backup location of the server.
+func BackupIn(dir string) string {
+	return "File(" + quote(filepath.Join(dir, "backup")) + ")"
+}
+
+func restoreFixture(ctx context.Context, endpoint, dir, backup string, held bool) (err error) {
 	data, err := os.ReadFile(filepath.Join(dir, "startup.json"))
 	if err != nil {
 		return err
@@ -109,8 +150,13 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 			}
 		}()
 	}
-	if err := admin.Exec(ctx, "RESTORE DATABASE events FROM "+FixtureBackup); err != nil {
+	if err := admin.Exec(ctx, "RESTORE DATABASE events FROM "+backup); err != nil {
 		return err
+	}
+	for _, table := range boot.HoldTTL {
+		if err := admin.Exec(ctx, "SYSTEM STOP TTL MERGES events.`"+table+"`"); err != nil {
+			return fmt.Errorf("hold events.%s's TTL merges: %w", table, err)
+		}
 	}
 	if boot.TimelineChanges != "" {
 		if err := admin.Exec(ctx, boot.TimelineChanges); err != nil {
@@ -128,6 +174,19 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		}
 		if !slices.Equal(rows, boot.Rows) {
 			return fmt.Errorf("restored ClickHouse fixture rows %v, want %v", rows, boot.Rows)
+		}
+	}
+	if len(boot.Digests) != 0 {
+		tables := make([]string, 0, len(boot.Digests))
+		for _, digest := range boot.Digests {
+			tables = append(tables, digest.Table)
+		}
+		digests, err := TableDigests(ctx, admin, tables)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(digests, boot.Digests) {
+			return fmt.Errorf("restored ClickHouse fixture digests %v, want %v", digests, boot.Digests)
 		}
 	}
 	statements := []string{boot.Versions}

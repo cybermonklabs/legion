@@ -36,9 +36,16 @@ if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
     CLICKHOUSE_PAUSE_VIEWS=1
     hold=(-hold-views)
   fi
-  cat > "$dir/config.d/fixture-backup.xml" <<'XML'
+  extra=
+  if [[ -n ${CLICKHOUSE_EXTRA_STATE:-} ]]; then
+    # A second prebuilt store, which a test restores in place of the first from its own directory
+    # (telemetrytest.Options.Restore).
+    export CLICKHOUSE_EXTRA_BACKUP_ROOT="$runfiles/$CLICKHOUSE_EXTRA_STATE"
+    extra='<allowed_path from_env="CLICKHOUSE_EXTRA_BACKUP_ROOT"/>'
+  fi
+  cat > "$dir/config.d/fixture-backup.xml" <<XML
 <clickhouse>
-    <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/></backups>
+    <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/>$extra</backups>
 </clickhouse>
 XML
   cat > "$dir/users.d/fixture-backup.xml" <<'XML'
