@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// StopLimit is how long a stop lasts at most. It is for the heartbeats that the service has taken.
+// StopLimit is how long a stop lasts at most, and how long the old login of a renewal has before it closes. It is for
+// the heartbeats that the service has taken.
 const StopLimit = 10 * time.Second
 
 const (
@@ -51,12 +51,12 @@ type Service struct {
 
 	inside chan struct{}
 	places chan struct{}
-	wave   chan struct{}
 
 	waiting    string
 	recordRead bool
 
 	mu           sync.Mutex
+	wave         chan struct{}
 	first        *logins
 	logins       *logins
 	apartUntil   time.Time
@@ -142,24 +142,6 @@ func (s *Service) answerRefused(err error) {
 	s.refusedAnswer.Do(func() {
 		s.logger.Error("the NATS server refuses the answers of catch-up, so no session hears whether its presence stands", "error", err)
 	})
-}
-
-func (l *login) trouble(limit <-chan time.Time) string {
-	answer := l.asked.DoChan("", func() (any, error) {
-		if l.IsConnected() {
-			return "", nil
-		}
-		if err := l.LastError(); err != nil {
-			return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err)), nil
-		}
-		return l.user + " has no connection to NATS", nil
-	})
-	select {
-	case found := <-answer:
-		return found.Val.(string)
-	case <-limit:
-		return l.user + " waits for a NATS server that does not answer"
-	}
 }
 
 func (s *Service) report(status, why string) {

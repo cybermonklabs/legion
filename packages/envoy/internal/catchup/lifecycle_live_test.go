@@ -66,9 +66,7 @@ func (s *heldStore) requireStands(t *testing.T, session *client, heartbeats int)
 	for i := range heartbeats {
 		answered := session.begin(t, fmt.Sprintf("b%d", i))
 		confirm(t, testwait.Receive(t, "the write of a heartbeat", s.writes))
-		got := testwait.Receive(t, "the answer of a heartbeat", answered)
-		require.NoError(t, got.err)
-		require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
+		requireAllStand(t, []<-chan asked{answered})
 	}
 }
 
@@ -204,20 +202,12 @@ func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
 	testwait.Until(t, "the next heartbeat to wait for a place", func() (int, bool) { return r.clock.Arms(), r.clock.Arms() > armed })
 	confirm(t, writes[0])
 	confirm(t, testwait.Receive(t, "the write of the heartbeat that waited", s.writes))
-	stands := testwait.Receive(t, "the answer of the heartbeat that waited", waiting)
-	require.NoError(t, stands.err)
-	require.Equal(t, native.HeartbeatPresenceStands, stands.answer.Presence)
+	requireAllStand(t, []<-chan asked{waiting})
 	for _, write := range writes[1:] {
 		confirm(t, write)
 	}
-	for _, answered := range under {
-		got := testwait.Receive(t, "the answer of a heartbeat within the limit", answered)
-		require.NoError(t, got.err)
-	}
-	testwait.Until(t, "no write to be under way", func() (float64, bool) {
-		under := r.metric(t, "envoy_catchup_writes_under_way")
-		return under, under == 0
-	})
+	requireAllStand(t, under)
+	r.awaitUnderWay(t, 0)
 	r.advance(t, recordEvery-time.Second)
 	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", fmt.Sprintf("%d other writes were under way", writesAtOnce))
 }
@@ -241,9 +231,7 @@ func TestAStopLeavesTheQueueBeforeItEndsWhatIsUnderWay(t *testing.T) {
 	default:
 	}
 	confirm(t, write)
-	got := testwait.Receive(t, "the answer of the heartbeat that was under way", underWay)
-	require.NoError(t, got.err)
-	require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
+	requireAllStand(t, []<-chan asked{underWay})
 	require.NoError(t, leaving.stop(t))
 }
 
@@ -423,6 +411,7 @@ func TestAnAnswerThatCannotBeSentIsCounted(t *testing.T) {
 	write := testwait.Receive(t, "the write of a heartbeat", s.writes)
 	r.service.CloseAnsweringLogin()
 	confirm(t, write)
+	r.awaitUnderWay(t, 0)
 	r.awaitOutcomes(t, "not_sent", 1)
 	require.Zero(t, r.outcomes(t, "stands"), "an answer that no session got counts as one")
 }

@@ -45,8 +45,8 @@ func TestEachHeartbeatGetsTheAnswerOfTheContract(t *testing.T) {
 
 	for _, instance := range []string{"a1", "a1", "never"} {
 		require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: instance}).Presence)
+		require.ElementsMatch(t, []string{"", "a2"}, h.instances(t, sessionA), "after an end of %s", instance)
 	}
-	require.ElementsMatch(t, []string{"", "a2"}, h.instances(t, sessionA))
 	r.awaitOutcomes(t, "stands", 4)
 	r.awaitOutcomes(t, "ended", 3)
 

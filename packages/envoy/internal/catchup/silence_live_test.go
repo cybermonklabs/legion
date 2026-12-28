@@ -168,7 +168,7 @@ func TestTheHealthPagesDoNotWaitForServersThatHang(t *testing.T) {
 	r.awaitReady(t, http.StatusServiceUnavailable)
 	var longest time.Duration
 	said := map[string]bool{}
-	testwait.Until(t, "each login to try the servers twice", func() (int64, bool) {
+	testwait.Until(t, "the two logins to try the servers four times", func() (int64, bool) {
 		for path, want := range map[string]int{"/healthz": http.StatusOK, "/readyz": http.StatusServiceUnavailable} {
 			began := time.Now()
 			code, body := r.get(path)
