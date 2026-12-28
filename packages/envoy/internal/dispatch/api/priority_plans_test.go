@@ -30,7 +30,7 @@ const planBuffersRatio = 2
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
+	database := corpus.server.deps.System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
@@ -41,8 +41,6 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
-	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
-	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string
@@ -202,14 +200,13 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
-		connected := config.AfterConnect
+		previous := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
-			if connected != nil {
-				if err := connected(ctx, connection); err != nil {
+			if previous != nil {
+				if err := previous(ctx, connection); err != nil {
 					return err
 				}
 			}
-			// A request pool opened beside this store starts its connections as the request role, which may not set auto_explain.
 			for _, statement := range append([]string{
 				"set role none",
 				"load 'auto_explain'",
@@ -220,7 +217,7 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 				"set auto_explain.log_level = notice",
 			}, settings...) {
 				if _, err := connection.Exec(ctx, statement); err != nil {
-					return fmt.Errorf("%s: %w", statement, err)
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
 				}
 			}
 			return nil

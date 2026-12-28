@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -89,6 +90,7 @@ func TestSessionTransportABrokenInEdgeOnlyHidesASession(t *testing.T) {
 	registered := map[string]listenerwire.SessionCredential{provenInPriv: heldToPriv, provenInNone: ofNoProject, knownInInfra: heldToInfra}
 
 	database := seedPostWriters(t, privOwner)
+	dispatchstoretest.CompleteSessionHistory(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `insert into people(email, member_kind) values ('`+limited+`', 'restricted');
 		insert into project_access(project_key, principal_kind, principal, added_by) values ('PRIV', 'person', '`+limited+`', '{"kind":"user","id":"alice"}')`); err != nil {
 		t.Fatal(err)

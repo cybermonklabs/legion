@@ -547,23 +547,29 @@ func TestADirectMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T)
 	rig.requireNothingReached(t)
 }
 
-func TestADirectMessageRefusesAHiddenSessionAsAMissingOne(t *testing.T) {
+// TestADirectMessageAnswersForAHiddenSessionAsForAMissingOne: an agent without a person may send none, and a limited
+// member's is kept for its writer.
+func TestADirectMessageAnswersForAHiddenSessionAsForAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})
-	for _, writer := range []messageWriter{rig.personlessAgent(), rig.person(recipientLimited)} {
-		t.Run(writer.name, func(t *testing.T) {
+	for _, row := range []struct {
+		writer messageWriter
+		want   int
+	}{{rig.personlessAgent(), http.StatusForbidden}, {rig.person(recipientLimited), http.StatusCreated}} {
+		t.Run(row.writer.name, func(t *testing.T) {
 			answer := func(session string) string {
-				response := writer.send(t, http.MethodPost, "/api/v2/agents/"+session+"/messages", directMessage())
-				if response.Code < http.StatusBadRequest || response.Code >= http.StatusInternalServerError {
-					t.Errorf("a direct message to %s: %d %s, want a refusal", session, response.Code, response.Body.String())
+				response := row.writer.send(t, http.MethodPost, "/api/v2/agents/"+session+"/messages", directMessage())
+				if response.Code != row.want {
+					t.Errorf("a direct message to %s: %d %s, want %d", session, response.Code, response.Body.String(), row.want)
 				}
-				return withoutGenerated(readingOf(response), session)
+				return readingWithout(readingOf(response), "", session)
 			}
 			if hidden, missing := answer(recipientInVault), answer(recipientMissing); hidden != missing {
-				t.Errorf("the refusal tells a hidden session from a missing one:\nhidden:  %s\nmissing: %s", hidden, missing)
+				t.Errorf("the answer tells a hidden session from a missing one:\nhidden:  %s\nmissing: %s", hidden, missing)
 			}
 		})
 	}
+	rig.requireNothingReached(t)
 }
 
 func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
@@ -589,7 +595,7 @@ func TestAWithheldMessageWaitsForItsWritersRetry(t *testing.T) {
 	seedMember(t, rig.database, rig.storeDeps(), recipientOutside, "full", "VAULT")
 	rig.requireNothingReached(t)
 	rig.requireQueued(t, kept.ID, recipientInVault, false)
-	requireListed("after the grant", map[string]string{kept.ID: model.DeliveryStateQueued})
+	requireListed("after the grant", map[string]string{})
 
 	rig.tryAgain(t, writer, kept.ID, "btw")
 	fresh := requireCreatedMessage(t, writer.send(t, http.MethodPost, path, directMessage()))

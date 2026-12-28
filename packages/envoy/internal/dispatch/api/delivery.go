@@ -551,7 +551,7 @@ func (s *server) deliveryIssueFacts(ctx context.Context, keys []string) (map[str
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, deliveryIssueFactsQuery, keys)
+	rows, err := s.deps.Store.Pool.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
 	if err != nil {
 		return nil, err
 	}

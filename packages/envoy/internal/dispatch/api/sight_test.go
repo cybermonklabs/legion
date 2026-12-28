@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
@@ -43,13 +44,34 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 		fallthrough
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
-			return login == sightRestricted || hiddenPrivate && login == sightOutsider
+			return hiddenPrivate || login == sightRestricted
 		}
-		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
+		return login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
 		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
+	}
+	return false
+}
+
+func refusesEveryBrowser(rule callerRule) bool {
+	switch rule.Kind {
+	case callerBearer, callerLegionDaemon, callerRoleHolderDaemon, callerProjectRepositoryReader, callerServiceAlone:
+		return true
+	}
+	return false
+}
+
+func answersEveryBrowserItsRule(route apiRoute) bool {
+	return refusesEveryBrowser(route.Caller) || route.Sight == sightPath && route.Caller.Kind.facts().browserLate
+}
+
+func refusesEveryBrowserLate(rule callerRule) bool {
+	switch rule.Kind {
+	case callerExclusionRosterReader, callerAccessAccount, callerAdmin, callerAdminApprove, callerSessionMoveConsumer, callerBoxSession,
+		callerProvenSession, callerPrivacyStore:
+		return true
 	}
 	return false
 }
@@ -60,12 +82,13 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
 // and again with the {id} the path's row is written as eight characters. A viewer a row's class
 // refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. The eight characters are resolved
-// before the gate, for the caller, so a viewer that does not see their row meets the 404 of an id
-// nobody holds. Every other viewer meets no refusal of the gate, and a read's handler runs once,
-// handed HIDDEN's value. A write behind the gate may be refused by its own decoder or keyed layer
-// for the probe body, so a write it passes is held to meeting no refusal of the gate. Each pass's
-// count is held to the rows the server mounts.
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
+// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
+// be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
+// meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
+// refusal whatever row its path names answers each viewer that refusal, and no handler
+// (answersEveryBrowserItsRule), or, where its late part refuses them, to each viewer the sight
+// gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -102,12 +125,31 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					if answersEveryBrowserItsRule(route) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+						}
+						continue
+					}
 					refused := sightWalkWant(route, login, hiddenPrivate)
+					if !refused && refusesEveryBrowserLate(route.Caller) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's late refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+						}
+						ran += runs
+						continue
+					}
 					switch {
-					case short && (refused && route.Sight == sightPath ||
-						route.Sight == sightUntilPrivate && (refused || hiddenPrivate && login == sightOutsider)):
+					case refused && short && route.Sight == sightPath:
 						if runs != 0 || response.Code != http.StatusNotFound {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
+								name, path, login, runs, response.Code, response.Body.String())
+						}
+					case refused && route.Sight == sightPath && route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
+						if runs != 0 || !refusedByTheGate(route, response) {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the direct missing-issue refusal",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
@@ -193,7 +235,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	body := map[string]any{"body": "A write that reaches nothing."}
 	bearerOnly := 0
 	for _, route := range fixture.rig.served.routes() {
-		if route.Auth != authBearer || route.Sight != sightPath {
+		if route.Caller.auth() != "bearer" || route.Sight != sightPath {
 			continue
 		}
 		bearerOnly++
@@ -239,26 +281,30 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		return multipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
 			"shot.png", "image/png", pngBytes("a shot"), login)
 	}
-	for _, login := range []string{sightOutsider, sightRestricted} {
-		hidden, missing := upload(sightHiddenSession, login), upload("session-nobody-has-used-0001", login)
-		if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
-			t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
-				login, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
-		}
-		if after := files(); after != before {
-			t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", login, after, before)
-		}
+	hidden, missing := upload(sightHiddenSession, sightRestricted), upload("session-nobody-has-used-0001", sightRestricted)
+	if hidden.Code != http.StatusNotFound ||
+		strings.ReplaceAll(hidden.Body.String(), sightHiddenSession, "session-nobody-has-used-0001") != missing.Body.String() {
+		t.Errorf("an upload into HIDDEN's session's conversation by %s: %d %s, and into a session nobody has used %d %s; want one 404",
+			sightRestricted, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 	}
-	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
-		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into agent_sessions (id, project_key, placed_by_broker, person) values ($1, $2, true, $3)`, session, sightSeen, owner)
-		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
+	if after := files(); after != before {
+		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightRestricted, after, before)
 	}
-	if tied := upload("session-of-SEEN-tied-hidden", sightOutsider); tied.Code != http.StatusCreated {
-		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, want 201, since the session's first project decides who sees it",
-			sightOutsider, tied.Code, tied.Body.String())
+	storetest.CompleteSessionHistory(t, fixture.rig.database)
+	seedExec(t, fixture.rig.database, "place an unplaced session for control", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-control", sightControl)
+	seedExec(t, fixture.rig.database, "place an unplaced session for restricted", `insert into agent_sessions (id, person) values ($1, $2)`, "session-unplaced-restricted", sightRestricted)
+	if other, absent := upload("session-unplaced-control", sightRestricted), upload("session-nobody-has-used-0002", sightRestricted); other.Code != http.StatusNotFound ||
+		strings.ReplaceAll(other.Body.String(), "session-unplaced-control", "session-nobody-has-used-0002") != absent.Body.String() {
+		t.Errorf("an upload by %s into another person's unplaced session: %d %s, and into a session nobody has used %d %s; want one 404",
+			sightRestricted, other.Code, other.Body.String(), absent.Code, absent.Body.String())
 	}
-	if own := upload("session-of-SEEN-tied-outsider", sightOutsider); own.Code != http.StatusCreated {
-		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", sightOutsider, own.Code, own.Body.String())
+	if own := upload("session-unplaced-restricted", sightRestricted); own.Code != http.StatusCreated {
+		t.Errorf("an upload by %s into its own unplaced session: %d %s, want 201", sightRestricted, own.Code, own.Body.String())
+	}
+	fullHidden, fullMissing := upload(sightHiddenSession, sightOutsider), upload("session-nobody-has-used-0003", sightOutsider)
+	if fullHidden.Code != http.StatusCreated || fullMissing.Code != http.StatusCreated {
+		t.Errorf("full member uploads to HIDDEN (%d %s) and unknown (%d %s): want 201 for both",
+			fullHidden.Code, fullHidden.Body.String(), fullMissing.Code, fullMissing.Body.String())
 	}
 	fixture.hiddenNoLonger(t)
 	if taken := upload(sightHiddenSession, sightOutsider); taken.Code != http.StatusCreated {
@@ -334,44 +380,83 @@ func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httpte
 	return response
 }
 
-// TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: on a write the gate judges, sightOutsider's
-// rename of HIDDEN's issue with a body the route's decoder refuses (a number where the title goes)
-// is answered the gate's 404, as the same rename of an issue nobody holds is, and not the
-// decoder's 400. A comment's create is judged by the hidden-target check alone (withinSeenTarget),
-// which hands the same kind of undecodable comment on HIDDEN's issue on marked, so the decoder's
-// 400 answers it as it answers the comment on an issue nobody holds: one answer for both. Neither
-// refusal claims its idempotency key: the key, sent again with a body the route takes on SEEN's
-// issue, is a key nobody claimed, and the write is taken. The same undecodable body on SEEN's
-// issue reaches the decoder, the control that it is undecodable.
 func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
-	for _, write := range []struct {
-		name, method, suffix, undecodable, taken string
-		gate                                     bool
-		takenStatus                              int
-	}{
-		{"a rename", http.MethodPatch, "", `{"title": 7}`, `{"title": "Seen work, renamed under a key nobody claimed"}`, true, http.StatusOK},
-		{"a comment", http.MethodPost, "/comments", `{"body": 7}`, `{"body": "A comment under a key nobody claimed."}`, false, http.StatusCreated},
+	for _, version := range []string{"v1", "v2"} {
+		for _, write := range []struct {
+			name, method, suffix, undecodable, taken string
+			takenStatus                              int
+		}{
+			{"a rename", http.MethodPatch, "", `{"title": 7}`, `{"title": "Seen work, renamed under a key nobody claimed"}`, http.StatusOK},
+			{"a comment", http.MethodPost, "/comments", `{"body": 7}`, `{"body": "A comment under a key nobody claimed."}`, http.StatusCreated},
+		} {
+			route := tableRoute(t, write.method+" /api/"+version+"/issues/{key}"+write.suffix)
+			at := func(issue string) string { return "/api/" + version + "/issues/" + issue + write.suffix }
+			for _, body := range []string{write.undecodable, "", "{"} {
+				key := uuid.NewString()
+				hidden := f.keyedWrite(write.method, at(f.hidden.issue), body, key, sightOutsider)
+				missing := f.keyedWrite(write.method, at(sightHidden+"-1999999999"), body, uuid.NewString(), sightOutsider)
+				gateCode, _, _ := codePair(route.Version, apicode.IssueNotFound)
+				if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden).Code != gateCode ||
+					hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+					t.Errorf("%s %s with body %q on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want one 404",
+						version, write.name, body, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+				}
+				if decoded := f.keyedWrite(write.method, at(f.seen.issue), body, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
+					t.Errorf("%s %s with body %q on SEEN's issue as %s: %d %s, want the decoder's 400",
+						version, write.name, body, sightOutsider, decoded.Code, decoded.Body.String())
+				}
+				if taken := f.keyedWrite(write.method, at(f.seen.issue), write.taken, key, sightOutsider); taken.Code != write.takenStatus {
+					t.Errorf("%s %s on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want %d",
+						version, write.name, taken.Code, taken.Body.String(), write.takenStatus)
+				}
+			}
+		}
+	}
+}
+
+func TestNearCopyReadsFilterTheRequestViewersProjects(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	visibleID, hiddenID, missingID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for _, row := range []struct{ id, project, marker string }{
+		{visibleID, sightSeen, "visible near-copy refusal"},
+		{hiddenID, sightHidden, "hidden near-copy refusal"},
 	} {
-		at := func(issue string) string { return "/api/v2/issues/" + issue + write.suffix }
-		key := uuid.NewString()
-		hidden := f.keyedWrite(write.method, at(f.hidden.issue), write.undecodable, key, sightOutsider)
-		missing := f.keyedWrite(write.method, at(sightHidden+"-1999999999"), write.undecodable, uuid.NewString(), sightOutsider)
-		gateCode, _, _ := codePair(apiV2, apicode.IssueNotFound)
-		answered, want := hidden.Code == http.StatusNotFound && gateRefusalOf(hidden).Code == gateCode, "the gate's 404"
-		if !write.gate {
-			answered, want = hidden.Code == http.StatusBadRequest, "the decoder's 400"
+		seedExec(t, f.rig.database, "store a near-copy refusal", `
+			insert into near_copy_checks
+				(id, project_key, actor_kind, actor_id, outcome, force, title, spec, spec_sha256,
+				 candidates, refuse_score, nudge_score)
+			values ($1, $2, 'user', 'alice', 'refused', false, $3, $3, $4, '[]', 0.9, 0.8)
+		`, row.id, row.project, row.marker, strings.Repeat("0", 64))
+	}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		read := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/near-copy-checks?project="+sightSeen, nil, login)
+		if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), visibleID) || strings.Contains(read.Body.String(), hiddenID) {
+			t.Errorf("visible near-copy list as %s: %d %s, want its visible refusal", login, read.Code, read.Body.String())
 		}
-		if !answered || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
-			t.Errorf("%s undecodable on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want one answer for both, %s",
-				write.name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String(), want)
+		read = dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/near-copy-checks?project="+sightHidden, nil, login)
+		if read.Code != http.StatusOK || len(decodeBody[model.NearCopyChecksPage](t, read).Checks) != 0 {
+			t.Errorf("hidden near-copy list as %s: %d %s, want an empty list", login, read.Code, read.Body.String())
 		}
-		if decoded := f.keyedWrite(write.method, at(f.seen.issue), write.undecodable, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
-			t.Errorf("%s undecodable on SEEN's issue as %s: %d %s, want the decoder's 400", write.name, sightOutsider, decoded.Code, decoded.Body.String())
-		}
-		if taken := f.keyedWrite(write.method, at(f.seen.issue), write.taken, key, sightOutsider); taken.Code != write.takenStatus {
-			t.Errorf("%s on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want %d", write.name, taken.Code, taken.Body.String(), write.takenStatus)
+		for _, version := range []string{"v1", "v2"} {
+			base := "/api/" + version + "/near-copy-checks/"
+			visible := dispatchRequest(t, f.rig.handler, http.MethodGet, base+visibleID, nil, login)
+			if visible.Code != http.StatusOK || !strings.Contains(visible.Body.String(), "visible near-copy refusal") {
+				t.Errorf("%s near-copy control as %s: %d %s", version, login, visible.Code, visible.Body.String())
+			}
+			hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, base+hiddenID, nil, login)
+			missing := dispatchRequest(t, f.rig.handler, http.MethodGet, base+missingID, nil, login)
+			if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code ||
+				strings.ReplaceAll(hidden.Body.String(), hiddenID, "<id>") != strings.ReplaceAll(missing.Body.String(), missingID, "<id>") {
+				t.Errorf("%s near-copy as %s: hidden %d %s; missing %d %s; want one missing answer",
+					version, login, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+			control := dispatchRequest(t, f.rig.handler, http.MethodGet, base+hiddenID, nil, sightControl)
+			if control.Code != http.StatusOK || !strings.Contains(control.Body.String(), "hidden near-copy refusal") {
+				t.Errorf("%s authorized private near-copy: %d %s", version, control.Code, control.Body.String())
+			}
 		}
 	}
 }
@@ -432,15 +517,15 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	t.Parallel()
-	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
-		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2})[0]
+	row := func(method, pattern string, caller callerKind, scope writeScope, sight sightClass) apiRoute {
+		return mountRow(routeRow{Method: method, Pattern: pattern, Caller: callerRule{Kind: caller}, Scope: scope, Sight: sight, Versions: onlyV2})[0]
 	}
 	reach := func(pattern string, admins bool) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerSignedIn}, Sight: sightPath,
 			AdminsReach: admins, AccessAccountsReach: !admins, Versions: onlyV2})[0]
 	}
 	privacyReach := func(pattern string) apiRoute {
-		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Auth: authAny, Sight: sightPath,
+		return mountRow(routeRow{Method: http.MethodGet, Pattern: pattern, Caller: callerRule{Kind: callerPrivacyStore}, Sight: sightPath,
 			PrivacyStoresReach: true, Versions: onlyV2})[0]
 	}
 	for _, rule := range []struct {
@@ -448,24 +533,24 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		breaks, keeps apiRoute
 		says          string
 	}{
-		{"a row states a class", row(http.MethodGet, "/widgets", authAny, "", sightUnset),
-			row(http.MethodGet, "/widgets", authAny, "", sightUntilPrivate), "no sight class"},
-		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", authAny, "", sightPath),
-			row(http.MethodGet, "/issues/{key}/widgets", authAny, "", sightPath), "names no row"},
-		{"a public row reads no project's row", row(http.MethodGet, "/widgets", authPublic, "", sightOwn),
-			row(http.MethodGet, "/widgets", authPublic, "", sightDeployment), "a public route"},
-		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightFiltered),
-			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write"},
-		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightUntilPrivate),
-			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
-		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOwn),
-			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
-		{"an open-only row names no row", row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightOpenOnly),
-			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
-		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
-			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
-		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", authAny, "", sightOpenOnly),
-			row(http.MethodGet, "/projects/{key}/exclusion-roster", authAny, "", sightOpenOnly), "which sightOpenOnly serves"},
+		{"a row states a class", row(http.MethodGet, "/widgets", callerSignedIn, "", sightUnset),
+			row(http.MethodGet, "/widgets", callerSignedIn, "", sightUntilPrivate), "no sight class"},
+		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", callerSignedIn, "", sightPath),
+			row(http.MethodGet, "/issues/{key}/widgets", callerSignedIn, "", sightPath), "names no row"},
+		{"a public row reads no project's row", row(http.MethodGet, "/widgets", callerNone, "", sightOwn),
+			row(http.MethodGet, "/widgets", callerNone, "", sightDeployment), "a public route"},
+		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightFiltered),
+			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write"},
+		{"a project's write is held by no until-private class", row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightUntilPrivate),
+			row(http.MethodPost, "/issues/{key}/widgets", callerSignedIn, scopeProject, sightPath), "a project's write states sightUntilPrivate"},
+		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOwn),
+			row(http.MethodGet, "/me/widgets", callerSignedIn, "", sightOwn), "its path names a project's row"},
+		{"an open-only row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightOpenOnly),
+			row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightPath), "which sightOpenOnly serves"},
+		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightFiltered),
+			row(http.MethodGet, "/comments/{id}/widgets", callerSignedIn, "", sightPath), "which sightFiltered serves"},
+		{"a service report keeps admission before its project lookup", row(http.MethodGet, "/projects/{key}/issues", callerSignedIn, "", sightOpenOnly),
+			row(http.MethodGet, "/projects/{key}/exclusion-roster", callerSignedIn, "", sightOpenOnly), "which sightOpenOnly serves"},
 		{"an administrator reaches a project's access record alone", reach("/projects/{key}/issues", true),
 			reach("/projects/{key}/access", true), "this route is not a project's access record"},
 		{"an access account reaches a project's membership answer alone", reach("/projects/{key}/issues", false),
@@ -529,7 +614,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	served.deps.Identity = flaky
 	refusedBy := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -577,8 +662,9 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 // an actor today, so the case is reached here through that decided caller, as a layer that
 // resolves its own would hand it on. No row whose class reads the viewer runs its handler for it,
 // and the gate answers 401 NO_IDENTITY on rows of each such class: the gate passes no request on
-// with a viewer nobody read. A row whose OAuth scopes a credential holding none cannot meet
-// answers 403 OAUTH_SCOPE_REQUIRED at the layer in front of the gate, and runs no handler either.
+// with a viewer nobody read. A row whose caller rule refuses such a credential (the scopes it
+// implies, or a rule's code of its own) answers that refusal at the caller gate in front of the
+// sight gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -586,7 +672,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}}
 	classes := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Caller.Kind == callerBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -616,9 +702,10 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 				name, route.Sight, path, ran.Load(), response.Code, response.Body.String())
 		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
 			classes[route.Sight]++
-		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()):
+		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()),
+			response.Code == http.StatusForbidden && !route.Caller.refusalCode().IsZero() && strings.Contains(response.Body.String(), route.Caller.refusalCode().Name()):
 		default:
-			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the scope layer's 403 %s",
+			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the caller gate's 403 %s or its rule's own code",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
 		}
 	}

@@ -278,8 +278,7 @@ select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) f
 -- The (issue, session) pairs of the log, each with its first time (20261204124950's
 -- issue_sessions), which events_issue_sessions_inserted writes for each session event while the
 -- events' triggers are on: the rows main's group by reads from events (legion's sessionWrote), with
--- that trigger's guard. The database owes no fill of them (20261204124952 wrote no progress row
--- over the empty events the file starts from), so nothing else writes them.
+-- that trigger's guard. Those triggers are off here, so nothing else writes them.
 insert into public.issue_sessions (issue_key, session_id, first_at)
 select e.issue_key, e.actor->>'id', min(e.created_at)
   from public.events e
@@ -466,6 +465,23 @@ update public.messages m
   from corpus_message_created c
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
+
+-- The keys that row security stores on a row, from its issue or its document, which the tables' triggers write where they
+-- are on: those of the rows that a window of public.embeddings copies its own keys from. No message here copies words
+-- of another project.
+update public.artifacts set subject_project = project_key where project_key is not null;
+update public.asks k
+   set project_key = coalesce((select i.project_key from public.issues i where i.key = k.issue_key),
+                              (select a.subject_project from public.artifacts a where a.id = k.artifact_id));
+update public.comments c
+   set project_key = coalesce((select i.project_key from public.issues i where i.key = c.issue_key),
+                              (select a.subject_project from public.artifacts a where a.id = c.artifact_id));
+update public.messages m
+   set project_key = i.project_key,
+       target_project_keys = '{}', target_owner_required = false, target_parties = '{}',
+       copied_project_keys = '{}', copied_owner_required = false, copied_parties = '{}'
+  from public.issues i
+ where i.key = m.issue_key;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;

@@ -163,7 +163,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -211,12 +211,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
@@ -275,14 +276,13 @@ type Member struct {
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
 // that belongs to no project, as every caller did before projects could be private, whatever its
 // credential lists, since a list decides only which private projects a full member's credential
-// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project at
-// all. Lists is the credential's own list of projects (Credential.Projects) as its caller is told
-// it - every credential's but a broker token's, whose list is answered only while some project is
+// sees. All is ServerViewer alone. AnyPrivate is whether the deployment holds a private project,
+// or one whose change to private has begun. Lists is the credential's own list of projects
+// (Credential.Projects) as its caller is told it - every credential's but a broker token's, whose list is answered only while some project is
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
-// HeldTo is the one project the credential is held to, and empty for a credential held to none: a
-// broker token that names one project, or a restricted member's token whose list names one.
+// SessionTuplesMarked is a snapshot-local maintenance fact excluded from reader identity.
 type Viewer struct {
 	Person, Session string
 	Restricted      bool
@@ -291,9 +291,15 @@ type Viewer struct {
 	Sees            []string
 	AnyPrivate      bool
 	Lists           []string
-	HeldTo          string
-
+	// HeldTo is the credential's single project scope, empty when it has none.
+	HeldTo              string
 	SessionTuplesMarked bool `json:"-"`
+}
+
+// SeesEveryRow reports whether no rule of who sees a project can hide a row from v: the server itself, or a full member
+// while every project is public.
+func (v Viewer) SeesEveryRow() bool {
+	return v.All || v.Open && !v.AnyPrivate
 }
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
@@ -944,6 +950,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see the session that a route reaches, it reads RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -951,9 +958,10 @@ type IssueRouteReach struct {
 }
 
 // ClaimHolderUnknown is what an issue read says about the session holding its claim when it
-// cannot judge: the listener gave it no list. It is this read's own answer and never a state the
-// registry reports - those are the registry's own three, which a reader names through the
-// listener client (envoy.StateLive, envoy.StateUnresponsive, envoy.StateGone).
+// cannot judge, since the listener gave it no list, and to a reader who may not see that session.
+// It is this read's own answer and never a state the registry reports - those are the registry's
+// own three, which a reader names through the listener client (envoy.StateLive,
+// envoy.StateUnresponsive, envoy.StateGone).
 const ClaimHolderUnknown = "unknown"
 
 // IssueClaimLiveness is what an issue read says about the session holding its claim: its state,
@@ -967,9 +975,9 @@ const ClaimHolderUnknown = "unknown"
 //
 // Every field is null when nobody holds the issue, and when a person does: a human holder has no
 // session state to read, and only a person releases their claim. TakeableAt is null for a live
-// holder, which no waiting frees, and for an unknown one, which the read cannot judge.
-// A hidden session reports unknown while it keeps its claim, or gone and the read time once it is takeable;
-// its last-seen time is never returned.
+// holder, which no waiting frees, and for an unknown one, which the read cannot judge. To a reader
+// who may not see the holder, HolderState is ClaimHolderUnknown, LastSeen is null, and TakeableAt is
+// the time of the read once the claim can be taken, and null until then.
 type IssueClaimLiveness struct {
 	HolderState *string    `json:"holder_state"`
 	LastSeen    *time.Time `json:"last_seen"`
@@ -2408,9 +2416,8 @@ type AskEdit struct {
 // replies on its own topic: the asker, every session that replied, and any session
 // a human added. A session may leave; a human may add or remove any session.
 type AskFollower struct {
-	SessionID  string    `json:"session_id"`
-	Since      time.Time `json:"since"`
-	FollowedBy Actor     `json:"-"`
+	SessionID string    `json:"session_id"`
+	Since     time.Time `json:"since"`
 }
 
 // AskFollowerEventPayload is the payload of ask.follower_added and
@@ -2460,9 +2467,10 @@ type AskEventPayload struct {
 // NewReferenceChangesPayload states what a write moved on a typed event payload.
 func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayload {
 	return ReferenceChangesPayload{
-		ReferencesChanged:               changes.Targets,
-		ReferencesChangedTruncated:      changes.Truncated(),
-		ReferencesChangedTruncatedKinds: changes.TruncatedKinds,
+		ReferencesChanged:                  changes.Named(),
+		ReferencesChangedTruncated:         changes.Truncated(),
+		ReferencesChangedTruncatedKinds:    changes.TruncatedKinds,
+		ReferencesChangedTruncatedProjects: changes.TruncatedProjects,
 	}
 }
 
@@ -3664,9 +3672,22 @@ type Suggestion struct {
 // that reports it carries: the counted targets it touched, and TruncatedKinds, the kinds (issue,
 // ask, artifact, block) of which it touched more than an event names, for which the reader
 // refreshes every read wholesale while it still refreshes the named targets of the other kinds.
+//
+// Only what the writers may see counts towards that limit, or its flag would tell them whether a
+// key that they guessed is real. Beside holds what the event names without counting it: the
+// targets that a writer may not see and, of a kind in TruncatedKinds, the public ones where the
+// limit holds them, so that a reader who gets no flag still gets these. No reader is shown an
+// entry that they may not see. While every project is public and no writer is a limited member,
+// Beside is empty.
+//
+// TruncatedProjects holds, for a kind in TruncatedKinds with more public targets than the limit,
+// how many of them each project had at the write. The server that answers the event tells a full
+// member of the kind while the projects that they still see hold more than the limit.
 type ReferenceChanges struct {
-	Targets        []ChangedReference
-	TruncatedKinds []string
+	Targets           []ChangedReference
+	Beside            []ChangedReference
+	TruncatedKinds    []string
+	TruncatedProjects map[string]map[string]int
 }
 
 // Truncated is whether the write touched more targets of some kind than the event names.
@@ -3674,15 +3695,25 @@ func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
+// Named is every target that the event names.
+func (c ReferenceChanges) Named() []ChangedReference {
+	if len(c.Beside) == 0 {
+		return c.Targets
+	}
+	return slices.Concat(c.Targets, c.Beside)
+}
+
+// The keys every event that reports reference changes carries. A typed payload spells
 // them in its struct tags through ReferenceChangesPayload and a map payload through
 // NameReferenceChanges, and model_test.go pins the two spellings together.
 // ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
+// falls back for every kind. ReferencesChangedTruncatedProjectsKey is stored for the server that
+// decides who is told of a kind, and stays out of every answer.
 const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
+	ReferencesChangedKey                  = "references_changed"
+	ReferencesChangedTruncatedKey         = "references_changed_truncated"
+	ReferencesChangedTruncatedKindsKey    = "references_changed_truncated_kinds"
+	ReferencesChangedTruncatedProjectsKey = "references_changed_truncated_projects"
 )
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
@@ -3693,20 +3724,24 @@ const ReferencedByCountKey = "referenced_by_count"
 // ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
 // spells them once.
 type ReferenceChangesPayload struct {
-	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
-	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
-	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChanged                  []ChangedReference        `json:"references_changed,omitempty"`
+	ReferencesChangedTruncated         bool                      `json:"references_changed_truncated,omitempty"`
+	ReferencesChangedTruncatedKinds    []string                  `json:"references_changed_truncated_kinds,omitempty"`
+	ReferencesChangedTruncatedProjects map[string]map[string]int `json:"references_changed_truncated_projects,omitempty"`
 }
 
 // NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
 // keys the typed payloads carry.
 func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
+	if named := changes.Named(); len(named) > 0 {
+		payload[ReferencesChangedKey] = named
 	}
 	if changes.Truncated() {
 		payload[ReferencesChangedTruncatedKey] = true
 		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
+		if len(changes.TruncatedProjects) > 0 {
+			payload[ReferencesChangedTruncatedProjectsKey] = changes.TruncatedProjects
+		}
 	}
 }
 
@@ -3720,13 +3755,8 @@ func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
 // is named by its node id (`<document ref_key>#<block id>`, the id its graph read reports), by Ref,
 // its reference as refs.BlockRef spells it, and by ArtifactID, its document's uuid, whose panel
 // lists the edges at its blocks; a write names one whose inbound edges, or whose text, it moved.
-type ChangedReference struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	IssueKey   *string `json:"issue_key,omitempty"`
-	ArtifactID *string `json:"artifact_id,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
-}
+// Project nil permits historical address inference; "" requires current item authorization.
+type ChangedReference = contracts.DispatchReference
 
 // EventBody is the body an event carries and whether that is only its first part. A body is
 // bounded block by block now (itemblocks.Check, contracts.DispatchBlockUnits on each block and

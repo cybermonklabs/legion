@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -93,31 +92,25 @@ func TestHiddenSessionActorsLeaveEveryVisibleAnswer(t *testing.T) {
 	for _, reader := range readers {
 		t.Run("answers/"+reader.login, func(t *testing.T) {
 			for _, route := range []struct {
-				path            string
-				closedToLimited bool
-				texts           []string
+				path  string
+				texts []string
 			}{
-				{"/api/v1/comments/" + comment, false, []string{"Readable edited comment."}},
-				{at, false, []string{"Readable filed issue"}},
-				{"/api/v2/issues/" + issue, false, []string{"Readable filed issue"}},
-				{"/api/v1/issues?project=" + brokerTestProject, true, []string{"Readable filed issue"}},
-				{at + "/comments", false, []string{"Readable edited comment.", "Readable reply."}},
-				{"/api/v2/issues/" + issue + "/comments", false, []string{"Readable edited comment.", "Readable reply."}},
-				{at + "/asks", false, []string{"Readable question?", "Readable answer."}},
-				{at + "/messages", false, []string{"Readable message."}},
-				{"/api/v1/messages/" + message, false, []string{"Readable message."}},
-				{at + "/handoffs", false, []string{handoff}},
-				{"/api/v1/handoffs/" + handoff, true, []string{"Readable handoff"}},
-				{at + "/events", false, []string{"Readable edited comment.", "Readable reply.", "Readable question?", "Readable message."}},
-				{"/api/v2/issues/" + issue + "/events", false, []string{"Readable reply.", "Readable question?"}},
-				{"/api/v2/events/pages?issue=" + issue, true, []string{"comment.created"}},
+				{"/api/v1/comments/" + comment, []string{"Readable edited comment."}},
+				{at, []string{"Readable filed issue"}},
+				{"/api/v2/issues/" + issue, []string{"Readable filed issue"}},
+				{"/api/v1/issues?project=" + brokerTestProject, []string{"Readable filed issue"}},
+				{at + "/comments", []string{"Readable edited comment.", "Readable reply."}},
+				{"/api/v2/issues/" + issue + "/comments", []string{"Readable edited comment.", "Readable reply."}},
+				{at + "/asks", []string{"Readable question?", "Readable answer."}},
+				{at + "/messages", []string{"Readable message."}},
+				{"/api/v1/messages/" + message, []string{"Readable message."}},
+				{at + "/handoffs", []string{handoff}},
+				{"/api/v1/handoffs/" + handoff, []string{"Readable handoff"}},
+				{at + "/events", []string{"Readable edited comment.", "Readable reply.", "Readable question?", "Readable message."}},
+				{"/api/v2/issues/" + issue + "/events", []string{"Readable reply.", "Readable question?"}},
+				{"/api/v2/events/pages?issue=" + issue, []string{"comment.created"}},
 			} {
 				t.Run(stable.Replace(route.path), func(t *testing.T) {
-					if reader.login == limited && route.closedToLimited {
-						wantAccess(t, route.path+" as "+limited, dispatchRequest(t, rig.handler, http.MethodGet, route.path, nil, limited),
-							http.StatusForbidden, apicode.RestrictedMember)
-						return
-					}
 					var etag, plain string
 					for _, options := range []listReadOptions{{}, {gzip: true}, {gzip: true}, {}} {
 						options.login = reader.login
@@ -153,11 +146,6 @@ func TestHiddenSessionActorsLeaveEveryVisibleAnswer(t *testing.T) {
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
 			t.Run("log/"+reader.login+base, func(t *testing.T) {
 				path := fmt.Sprintf("%s?after=%d", base, after)
-				if reader.login == limited {
-					wantAccess(t, path+" as "+limited, dispatchRequest(t, rig.handler, http.MethodGet, path, nil, limited),
-						http.StatusForbidden, apicode.RestrictedMember)
-					return
-				}
 				body := awaitHorizonRead(t, rig.database, path, func() string {
 					response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader.login)
 					requireTaken(t, path, response, http.StatusOK)
@@ -254,11 +242,15 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		body   = `{"author":` + actor + `,"body":"Readable"}`
 		tagged = `"the-tag-of-the-unredacted-body"`
 	)
-	served := &server{}
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedExec(t, rig.database, "the session of the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, hiddenWriterSession, privateTestProject)
+	rig.makePrivate(t)
+	served := rig.served
+	claim := issueClaimedError{Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC()}, Code: "ISSUE_CLAIMED"}
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
 	send := func(viewer model.Viewer, etag string, write http.HandlerFunc) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/comments/readable", nil)
-		request = request.WithContext(withHeldViewer(request.Context(), viewer))
+		request = request.WithContext(served.requestContext(withHeldViewer(request.Context(), viewer)))
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -284,7 +276,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		hides  bool
 	}{
 		{"WriteJSON", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, json.RawMessage(body)) }, http.StatusOK, true},
-		{"a refusal that carries an actor", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, json.RawMessage(body)) }, http.StatusConflict, true},
+		{"a refusal that carries an actor", func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, claim) }, http.StatusConflict, true},
 		{"raw chunks", raw("", "", body[:20], body[20:]), http.StatusOK, true},
 		{"a body of a stated length", raw("Content-Length", "120", body), http.StatusOK, true},
 		{"a person's JSON file", raw("Content-Disposition", `attachment; filename="notes.json"`, body), http.StatusOK, false},
@@ -322,6 +314,32 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	}
 }
 
+// TestARefusalStandsWhereItsReaderCannotBeResolved holds that finishing an answer turns no refusal into
+// a server error, as where a stalled body has ended the request's context. A session that the
+// refusal names is hidden, since nothing shows that the reader may see it.
+func TestARefusalStandsWhereItsReaderCannotBeResolved(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	ended, end := context.WithCancel(t.Context())
+	end()
+	for name, body := range map[string]any{
+		"a refusal that names nobody": issueClaimedError{Code: "ISSUE_CLAIMED"},
+		"a refusal that names a session": issueClaimedError{Claim: &model.IssueClaim{
+			Actor: model.Actor{Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject)}, At: time.Unix(0, 0).UTC(),
+		}, Code: "ISSUE_CLAIMED"},
+	} {
+		request := requestWithViewer(httptest.NewRequestWithContext(ended, http.MethodPost, "/api/v1/issues/TEST-1/claim", nil), model.BrowserActor(brokerTestPerson))
+		response := httptest.NewRecorder()
+		rig.served.hideSessionActors(func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusConflict, body) })(response, request)
+		if secret := namesHiddenWriter(response.Body.String()); response.Code != http.StatusConflict || responseCode(t, response) != "ISSUE_CLAIMED" || secret != "" {
+			t.Errorf("%s: %d %s, which names %q; want its own 409 with the session hidden", name, response.Code, response.Body, secret)
+		}
+		if _, err := rig.served.requestViewer(request.Context()); err == nil {
+			t.Fatalf("%s: the reader was resolved after the request ended, so the test shows nothing", name)
+		}
+	}
+}
+
 func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 	t.Parallel()
 	pages := &limitedMarkPages{completed: make(chan limitedMarkPage, liveEventsBuffer)}
@@ -335,6 +353,7 @@ func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 		map[string]any{"project": project, "assignee": accessAdmin})
 	last := projectOwner(project).event("project.updated", model.Actor{Kind: "user", ID: accessOwner}, map[string]any{"key": project})
 	ids := f.appendEvents(t, mark(accessAdmin), thread, assignee, mark(accessFull), mark(accessRestricted), last)
+	own := []int64{ids[4], ids[5]}
 	read := func(t *testing.T, base, login string, limit int) []int64 {
 		t.Helper()
 		var got []int64
@@ -351,6 +370,8 @@ func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 			limit int
 			want  []int64
 		}{
+			{accessRestricted, 2, own},
+			{accessRestricted, 100, own},
 			{accessFull, 100, ids},
 			{accessFull, 2, ids[:2]},
 		} {
@@ -633,11 +654,10 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 		return got
 	}
 	since := ids[0] - 1
-	for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
-		path := fmt.Sprintf("%s?after=%d", base, since)
-		wantAccess(t, path+" as "+accessRestricted, f.send(t, http.MethodGet, path, nil, accessRestricted), http.StatusForbidden, apicode.RestrictedMember)
-		for _, login := range []string{accessFull, accessOwner} {
+	for _, login := range []string{accessRestricted, accessFull, accessOwner} {
+		for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
 			t.Run(login+base, func(t *testing.T) {
+				path := fmt.Sprintf("%s?after=%d", base, since)
 				check(t, login, awaitHorizonRead(t, f.database, path, func() []projectEventRow { return f.readEvents(t, path, login) },
 					func(got []projectEventRow) bool { return len(got) >= len(ids) }, func(got []projectEventRow) string { return fmt.Sprint(got) }))
 			})
@@ -656,6 +676,10 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 	if people, sessions := queries.take(); people != 0 || sessions != 1 {
 		t.Errorf("a full member's page of %d project events reads the known people %d times and the sessions %d times, want none and one", len(ids), people, sessions)
 	}
+	f.readEvents(t, fmt.Sprintf("/api/v2/events?after=%d", since), accessRestricted)
+	if people, sessions := queries.take(); people != 1 || sessions != 1 {
+		t.Errorf("a limited member's page of %d project events reads the known people %d times and the sessions %d times, want one read of each", len(ids), people, sessions)
+	}
 	client := dial(accessRestricted)
 	queries.take()
 	if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
@@ -670,6 +694,14 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 	if _, event := nextEvent(t, client, "events"); event.ID != other[0] {
 		t.Fatalf("the limited member receives event %d, want its own mark %d", event.ID, other[0])
 	}
+	if people, sessions := queries.take(); people != 0 || sessions != 0 {
+		t.Errorf("a live frame with no project event reads the known people %d times and the sessions %d times", people, sessions)
+	}
+	path := fmt.Sprintf("/api/v2/events?after=%d", other[0]-1)
+	awaitHorizonRead(t, f.database, path, func() []projectEventRow {
+		queries.take()
+		return f.readEvents(t, path, accessRestricted)
+	}, func(got []projectEventRow) bool { return len(got) == 1 }, func(got []projectEventRow) string { return fmt.Sprint(got) })
 	if people, sessions := queries.take(); people != 0 || sessions != 0 {
 		t.Errorf("a page with no project event reads the known people %d times and the sessions %d times", people, sessions)
 	}
@@ -721,8 +753,6 @@ type projectEventRow struct {
 
 type projectEventFixture struct{ accessFixture }
 
-// newProjectEventFixture is a public project whose items name its owner alone, a limited member on
-// its access list, and a private project that only the owner sees.
 func newProjectEventFixture(t *testing.T, tracer pgx.QueryTracer) (projectEventFixture, string) {
 	t.Helper()
 	const project = "SHOWN"

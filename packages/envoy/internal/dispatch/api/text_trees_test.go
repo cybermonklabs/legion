@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -282,6 +283,8 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the server has no request store, so the cache write cannot reproduce a request's privilege refusal")
 	}
+	createTestProject(t, handler, countsPrivateProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
 	requestContext := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	var role string
 	if err := served.deps.Store.Pool.QueryRow(requestContext, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
@@ -291,7 +294,8 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	if attachedTextTreePartition(t, database, partition) {
 		t.Fatalf("%s already exists, so the control would not need to create a partition", partition)
 	}
-	err := texttrees.For(served.deps.Store).Store(requestContext, pmdoc.DisplayBody, unshownText("The request store cannot create the cache's partition."))
+	refused, _ := storetest.WithOwnRequestStatements(requestContext)
+	err := texttrees.For(served.deps.Store).Store(refused, pmdoc.DisplayBody, unshownText("The request store cannot create the cache's partition."))
 	if !store.ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "permission denied for schema public") {
 		t.Fatalf("store a tree on the request: %v; want PostgreSQL 42501 refusing partition creation in schema public", err)
 	}

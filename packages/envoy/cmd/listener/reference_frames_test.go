@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -71,6 +72,52 @@ func TestReferenceFramesKeepPublicBytesAndProjectUnknownItemsWhenPrivate(t *test
 				}
 			})
 		}
+	}
+}
+
+func TestAQuoteOfUnknownSourceAndWhatHasNoProjectFollowSeparateRules(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	listing := newPrivateProjects(nil, nil)
+	listing.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: listing.now(), known: true})
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listing}
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	data := routed(t, issueEvent("ALPHA", "comment.created", map[string]any{
+		"id": commentID, "body": "This reply stays visible.",
+		"reply_block": map[string]any{
+			"node": "comment/00000000-0000-4000-8000-000000000001#b2", "block_id": "b2", "text": "words of the quoted block",
+		},
+		"references_changed": []map[string]string{{"kind": "issue", "id": "ALPHA-2"}, {"kind": "ask", "id": "ask-without-project"}},
+		"ask_sessions":       []string{"follower-without-project"},
+	}), subject, "")
+	for _, reader := range []struct {
+		name     string
+		projects []string
+		quote    bool
+	}{
+		{"a reader who holds every private project", []string{"ALPHA", "PRIV"}, true},
+		{"a reader who lacks a private project", []string{"ALPHA"}, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
+				MachineID: "test-machine", Projects: reader.projects, BrokerToken: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			verdict := relays.privateWithholds(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
+			output := string(verdict.data(data))
+			if verdict.action != framePass || !strings.Contains(output, "This reply stays visible.") || !strings.Contains(output, "ALPHA-2") {
+				t.Fatalf("the readable part of the event is gone: %+v %s", verdict, output)
+			}
+			if shown := strings.Contains(output, "words of the quoted block"); shown != reader.quote {
+				t.Errorf("the quote is shown: %t, want %t: %s", shown, reader.quote, output)
+			}
+			for _, hidden := range []string{"ask-without-project", "follower-without-project"} {
+				if strings.Contains(output, hidden) {
+					t.Errorf("the frame names %s, which has no project: %s", hidden, output)
+				}
+			}
+		})
 	}
 }
 

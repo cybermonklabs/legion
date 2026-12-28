@@ -89,7 +89,8 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliveryS
 		sub.caller, sub.readerEpoch = reader, epoch
 		if spec.key == sub.view.spec.key {
 			switch {
-			case relisted:
+			// What cut the body short may have been given back since, which no change of the view's rows says.
+			case relisted || sub.view.short:
 				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
 			case sub.needsSnapshot || sub.view.staleEpoch():
 				h.answerOwedLocked(g, sub)

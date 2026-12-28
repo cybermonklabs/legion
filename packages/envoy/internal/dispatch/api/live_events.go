@@ -709,6 +709,11 @@ func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) que
 }
 
 func encodeLiveEvent(event model.Event) ([]byte, error) {
+	payload, err := eventAnswerPayload(event)
+	if err != nil {
+		return nil, err
+	}
+	event.Payload = payload
 	event.Trees = eventDisplayTrees(event)
 	return json.Marshal(event)
 }

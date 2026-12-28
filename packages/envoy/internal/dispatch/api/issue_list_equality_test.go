@@ -212,7 +212,7 @@ var main8d354c25PinnedPagedListing string
 
 func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
-	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.resolved} {
 		switch sent.sql {
 		case shapes.unpaged:
 			return speedStatement{sql: main8d354c25Listing, arguments: sent.arguments}
@@ -224,15 +224,13 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 			return speedStatement{sql: main8d354c25PinnedPagedListing, arguments: sent.arguments}
 		}
 	}
-	for _, shapes := range []priorityPageShapes{priorityPageTexts.stored, priorityPageTexts.resolved} {
-		if sent.sql == shapes.unpaged {
-			return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
-		}
-		if sent.sql == shapes.atOffset {
-			return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
-		}
+	switch sent.sql {
+	case priorityPageTexts.unpaged:
+		return speedStatement{sql: main8d354c25Listing, arguments: priorityPageListingArguments(t, sent.arguments)}
+	case priorityPageTexts.atOffset:
+		return speedStatement{sql: main8d354c25PagedListing, arguments: priorityPageListingArguments(t, sent.arguments)}
 	}
-	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no indexed single-priority listing read whole or from an offset")
+	t.Fatalf("the listing sent a statement that is none of its eight /api/v1 texts and no indexed single-priority listing read whole or from an offset")
 	return speedStatement{}
 }
 
@@ -254,11 +252,8 @@ func priorityPageListingArguments(t *testing.T, page []any) []any {
 
 func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
-	for _, source := range []issueListingSource{listingStored, listingResolved} {
-		if sent.sql == priorityPageTexts.of(source).unpaged {
-			sent = speedStatement{sql: listingTextsV1.selectText(false, false, source), arguments: priorityPageListingArguments(t, sent.arguments)}
-			break
-		}
+	if sent.sql == priorityPageTexts.unpaged {
+		sent = speedStatement{sql: listingTextsV1.resolved.unpaged, arguments: priorityPageListingArguments(t, sent.arguments)}
 	}
 	const components = `comp_owner as (
 		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
@@ -296,9 +291,9 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	corpus := seedListCorpus(t)
 	attachListCorpusComponents(t, corpus)
 	trace := &speedTrace{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
-	custom := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4), System: corpus.database}}
-	genericPlan := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4), System: corpus.database}}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	custom := directServer(Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)})
+	genericPlan := directServer(Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)})
 	largest := corpus.priorities[0]
 	for _, shape := range []struct {
 		name, target string
@@ -317,25 +312,23 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 		perRow := listingWithPerRowResolution(t, listing)
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			connection, err := corpus.database.Pool.Acquire(t.Context())
-			if err != nil {
-				t.Fatalf("take a connection of the corpus: %v", err)
-			}
-			defer connection.Release()
+			request := beginCounting(t, served, shape.name)
+			defer func() { _ = request.Rollback(context.Background()) }()
+			connection := request.Conn()
 			for _, generic := range []bool{false, true} {
 				plan := "the plan made for its arguments"
 				if generic {
 					plan = "the generic plan"
 				}
-				today := countSpeedStatement(t, connection.Conn(), shape.name+" under "+plan, listing.sql, listing.arguments, generic)
-				then := countSpeedStatement(t, connection.Conn(), shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
+				today := countSpeedStatement(t, corpus.database, connection, shape.name+" under "+plan, listing.sql, listing.arguments, generic)
+				then := countSpeedStatement(t, corpus.database, connection, shape.name+" in main's text under "+plan, main.sql, main.arguments, generic)
 				t.Logf("%s (%s) under %s answers main's bytes and its scans read %.0f shared buffers against %.0f in main's text, %.2fx, at most 1.00x",
 					shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				if today.buffers > then.buffers {
 					t.Errorf("%s (%s) under %s its scans read %.0f shared buffers against %.0f in main's text (%.2fx), want no more",
 						shape.name, shape.target, plan, today.buffers, then.buffers, today.buffers/then.buffers)
 				}
-				previous := countSpeedStatement(t, connection.Conn(), shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
+				previous := countSpeedStatement(t, corpus.database, connection, shape.name+" with per-row shared-resolution joins under "+plan, perRow.sql, perRow.arguments, generic)
 				t.Logf("%s (%s) under %s reads %.0f shared buffers against %.0f with per-row shared-resolution joins, %.2fx",
 					shape.name, shape.target, plan, today.buffers, previous.buffers, today.buffers/previous.buffers)
 				if today.buffers > previous.buffers || (shape.cheaper && today.buffers == previous.buffers) {
@@ -464,7 +457,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's delivery facts: %v", err)
 	}
-	facts, err := fixture.server.deliveryIssueFacts(ctx, fixture.keys)
+	facts, err := fixture.server.deliveryIssueFacts(asRequest(fixture.server), fixture.keys)
 	if err != nil {
 		t.Fatalf("read the delivery facts: %v", err)
 	}

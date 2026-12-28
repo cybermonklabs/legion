@@ -509,7 +509,8 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	var event model.Event
 	var actor, payload []byte
 	if err := q.QueryRow(ctx, eventColumns+eventFrom+`
-		where e.`+ownerColumn+` = $1 and e.type = 'comment.created' and e.payload ->> 'id' = $2
+		where e.`+ownerColumn+` = $1
+		  and e.id = any(array(select found.id from public.dispatch_comment_created_event_keys(array[$2::text]) found))
 		order by e.seq desc
 		limit 1
 	`, ownerID, comment.ID).Scan(
@@ -523,6 +524,50 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 	}
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return model.Event{}, fmt.Errorf("decode comment-created event payload: %w", err)
+	}
+	return event, nil
+}
+
+func (s *server) commentFrameEvent(ctx context.Context, q queryer, comment model.Comment) (model.Event, error) {
+	created, err := s.loadCommentCreatedEvent(ctx, q, comment)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return created, err
+	}
+	mentions, err := s.loadCommentMentions(ctx, q, []string{comment.ID})
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the mentions of comment %s: %w", comment.ID, err)
+	}
+	comment.Mentions = mentions[comment.ID]
+	artifactName, err := s.commentArtifactName(ctx, q, comment)
+	if err != nil {
+		return model.Event{}, fmt.Errorf("load the document comment %s is anchored in: %w", comment.ID, err)
+	}
+	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
+	thread := commentThreadTarget{ReplyTo: comment.ReplyTo}
+	var waitingOn string
+	var sessions []string
+	if comment.AskID != nil {
+		if thread, err = s.describeAsk(ctx, q, owner, comment.AskID); err != nil {
+			return model.Event{}, fmt.Errorf("load the ask comment %s is in the thread of: %w", comment.ID, err)
+		}
+		followers, err := asks.Followers(ctx, q, *comment.AskID)
+		if err != nil {
+			return model.Event{}, err
+		}
+		sessions = askSessions(followers, thread.AskAuthorSession, comment.Author)
+		if thread.AskMoved || comment.Turn != nil {
+			waitingOn = thread.waitingOnAfter(comment.Turn)
+		}
+	}
+	payload, err := s.commentEventPayload(ctx, q, &comment, artifactName, thread.eventThread(waitingOn), model.ReferenceChanges{})
+	if err != nil {
+		return model.Event{}, err
+	}
+	payload.AskSessions = sessions
+	event := owner.event("comment.created", comment.Author, payload)
+	event.CreatedAt = comment.CreatedAt
+	if event.Project, _, err = graphstore.ScopeOf(ctx, q, comment.IssueKey, comment.ArtifactID); err != nil {
+		return model.Event{}, err
 	}
 	return event, nil
 }
@@ -565,9 +610,8 @@ type createCommentDeliveryInput struct {
 }
 
 func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createCommentDeliveryInput
@@ -576,6 +620,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !human {
+		var err error
 		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -590,8 +635,12 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
+	if unaddressed(err) {
 		writeError(w, r, apicode.CommentNotFound, "comment not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if comment.DeletedAt != nil {
@@ -653,7 +702,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	created, err := s.loadCommentCreatedEvent(r.Context(), s.deps.Store.Pool, comment)
+	eventID, eventSeq, err := s.loadMentionRetryEvent(r.Context(), s.deps.Store.Pool, comment, target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -664,7 +713,7 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
 			var err error
-			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, target, claimed)
 			return err
 		},
 	); err != nil {
@@ -691,7 +740,7 @@ func intentsOfRetry(committed retriedIntent) []string {
 }
 
 func (s *server) commitMentionRetryIntent(
-	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
+	ctx context.Context, tx pgx.Tx, eventID *int64, eventSeq int64, target string, claimed claimedCommentDelivery,
 ) (model.CommentDelivery, retriedIntent, error) {
 	attempt := claimed.pending
 	if attempt == nil {
@@ -711,7 +760,7 @@ func (s *server) commitMentionRetryIntent(
 		reason:     model.IntentReasonMention,
 		delivery:   attempt.Delivery,
 		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
-	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+	}, eventID, eventSeq, claimed.claimedAt)
 	if err != nil {
 		return model.CommentDelivery{}, retriedIntent{}, err
 	}
@@ -733,6 +782,7 @@ type commentReplyPlan struct {
 	replyRowPlan
 	thread commentThreadTarget
 	stored commentStoreWrite
+	author []byte
 }
 
 func (s *server) planCommentReply(
@@ -761,6 +811,10 @@ func (s *server) planCommentReply(
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err
 	}
+	plan.author, err = encodeJSON(who)
+	if err != nil {
+		return plan, err
+	}
 	replyProject, replyParties, err := graphstore.ScopeOf(ctx, tx, comment.IssueKey, comment.ArtifactID)
 	if err != nil {
 		return plan, err
@@ -775,10 +829,6 @@ func (s *server) planCommentReply(
 }
 
 func (s *server) replyComment(w http.ResponseWriter, r *http.Request) {
-	if strings.TrimSpace(r.Header.Get("Authorization")) == "" {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires an agent bearer token")
-		return
-	}
 	var input commentReplyInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -923,8 +973,12 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update
 	`, comment.ID, target, input.Attempt))
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.CommentNotFound, "comment delivery not found")
+		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if kept.takes(attempt.Target, deref(attempt.SessionID), attempt.State, actor.ID) {
@@ -1000,12 +1054,17 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Error != nil {
+		errorAuthor, err := json.Marshal(actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		updated, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries
-			set state = 'failed', error = $4
+			set state = 'failed', error = $4, error_author = $5
 			where comment_id = $1 and target = $2 and attempt = $3
 			returning `+inboxsql.CommentDeliveryColumns,
-			comment.ID, attempt.Target, input.Attempt, *input.Error,
+			comment.ID, attempt.Target, input.Attempt, *input.Error, errorAuthor,
 		))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -1023,11 +1082,6 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		s.publish(r.Context(), event)
 		WriteJSON(w, http.StatusOK, attempt)
-		return
-	}
-	author, err := json.Marshal(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
 		return
 	}
 	if plan.refusal != nil {
@@ -1065,7 +1119,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			                      replies_to_quote, replies_to_occurrence, answers, node_kind, node_address, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			returning `+inboxsql.CommentColumns+`
-		`, plan.id, comment.IssueKey, comment.ArtifactID, author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
+		`, plan.id, comment.IssueKey, comment.ArtifactID, plan.author, *input.Body, plan.thread.ReplyTo, plan.thread.AskID, turn,
 			plan.thread.ReplyBlock.nodeID(), quote, occurrence, plan.thread.Answers, nodeKind, nodeAddress, plan.createdAt).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanComment(row)

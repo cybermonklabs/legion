@@ -1,3 +1,5 @@
+//go:build requestroletiming
+
 package api
 
 import (
@@ -14,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,13 +30,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+)
+
+const (
+	requestRoleWarmups = 10
+	requestRoleSamples = 100
 )
 
 // TestRequestRoleTop20ReadLatency compares mounted GET handlers on one existing scale-1 corpus without migrating it.
@@ -40,6 +49,10 @@ import (
 //nolint:paralleltest // this test measures the clock on an isolated timing Job.
 func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
+	mode, err := requestRoleMode(os.Getenv("DISPATCH_BENCH_MODE"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	databaseURL := requestRoleInput(t, benchtime.DatabaseURLEnv)
 	inputPath := requestRoleInput(t, "DISPATCH_BENCH_ROWS")
 	output := requestRoleInput(t, "DISPATCH_BENCH_OUT")
@@ -71,6 +84,9 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	if ranked > getLines {
 		t.Fatalf("top20 counts total %d, above the window's %d GET lines", ranked, getLines)
 	}
+	if mode == "content" && requestRoleDigest(input) != "c2afede586cfbbff2a02fb9da94a3ecfe8f57def124332e96ed50b6531f8c0da" {
+		t.Fatal("content timing requires the pinned complete top20 input, not a replacement ranking")
+	}
 	if err := os.MkdirAll(output, 0o700); err != nil {
 		t.Fatalf("create timing artifact directory: %v", err)
 	}
@@ -85,6 +101,7 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	census, projects := requestRoleCorpus(t, database)
 	runner := benchtime.Open(t, databaseURL)
 	seeded := runner.Subjects()
+	fixture := requestRoleContentFixture(t, database, mode, seeded.Project, output)
 	if len(seeded.AnswerSessions) < 2 || seeded.AnswerSessions[1].InWindow < 1 {
 		t.Fatal("the scale-1 corpus has no populated session-answer window")
 	}
@@ -124,6 +141,24 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		t.Fatalf("bind a comment of the seeded issue: %v", err)
 	}
 	subjects["comment"] = comment
+	var referenceIssue string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select i.key from issues i
+		where i.project_key = $1 and exists (select 1 `+
+		fmt.Sprintf(requestRoleCitationFrom, "i.key", "$2")+`)
+		order by (select count(*) from issues c where c.parent_key = i.key)
+		       + (select count(*) from issue_links l where l.issue_key = i.key) desc,
+		         i.key collate "C" limit 1`, seeded.Project, requestRolePerson).Scan(&referenceIssue); err != nil {
+		t.Fatalf("bind a separate seeded reference issue with an existing unpublished citing comment: %v", err)
+	}
+	referenceSource := requestRoleReadReferenceSource(t, database, referenceIssue, requestRolePerson)
+	for name, value := range requestRoleReferenceSubjects(referenceSource, 0) {
+		subjects[name] = value
+	}
+	requestRoleJSON(t, output, "reference-subjects.json", map[string]string{
+		"issue": subjects["issue"], "reference_issue": referenceIssue,
+		"reference_comment": referenceSource.ID, "reference_body_sha256": referenceSource.SHA256,
+	})
 	rows, err = bindRequestRoleRows(rows, subjects)
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +188,24 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	}))
 	testcleanup.Add(t, listener.Close)
 	serverLog := requestRoleCreate(t, output, "server.jsonl")
-	arms := []*requestRoleArm{
-		newRequestRoleArm(t, "owner", storetest.RequestAsOwner(t, database), database, sessions, listener.URL, &clk, serverLog),
-		newRequestRoleArm(t, store.RequestRole, storetest.Request(t, database), database, sessions, listener.URL, &clk, serverLog),
-	}
+	arms := requestRoleArms(t, mode, database, sessions, listener.URL, &clk, serverLog, seeded)
 	var owner string
 	if err := database.Pool.QueryRow(t.Context(), `select pg_get_userbyid(relowner) from pg_class where oid = 'issues'::regclass`).Scan(&owner); err != nil {
 		t.Fatalf("read the issues table owner: %v", err)
 	}
-	viewer := store.Viewer{Person: requestRolePerson, Sees: projects, Open: true}
+	actualViewers := make(map[string]any, len(arms))
+	for _, arm := range arms {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/whoami", nil)
+		request.AddCookie(cookie)
+		_, actual, resolved, err := arm.server.served.requestViewerOf(withAdmittedCaller(t, arm.server.served, request))
+		if err != nil || !resolved || actual.Person != requestRolePerson || !actual.Open || actual.All ||
+			!slices.Equal(actual.Sees, projects) || actual.AnyPrivate != (mode == "content") {
+			t.Fatalf("%s signed caller's resolved viewer=%+v resolved=%t error=%v", arm.name, actual, resolved, err)
+		}
+		arm.viewer = store.Viewer{Person: actual.Person, Session: actual.Session, Sees: actual.Sees, HeldTo: actual.HeldTo, Open: actual.Open}
+		actualViewers[arm.name] = actual
+	}
+	viewer := arms[0].viewer
 	for index, arm := range arms {
 		want := owner
 		if index == 1 {
@@ -179,6 +223,21 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		arm.server.awaitWork(t)
 	}
 
+	referenceReaders := []requestRoleReferenceReader{
+		{name: arms[0].name, server: arms[0].server, cookie: cookie},
+		{name: arms[1].name, server: arms[1].server, cookie: cookie},
+	}
+	referenceEvent := requestRolePublishReference(t, database, referenceSource, referenceReaders, output)
+	subjects["reference_event"] = strconv.FormatInt(referenceEvent, 10)
+	requestRoleJSON(t, output, "reference-subjects.json", map[string]string{
+		"issue": subjects["issue"], "reference_issue": referenceIssue,
+		"reference_comment": referenceSource.ID, "reference_event": subjects["reference_event"],
+		"reference_body_sha256": referenceSource.SHA256,
+	})
+	for _, arm := range arms {
+		arm.server.awaitWork(t)
+	}
+
 	var targets bytes.Buffer
 	targetWriter := csv.NewWriter(&targets)
 	targetWriter.Comma = '\t'
@@ -192,10 +251,16 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	}
 	requestRoleWriteFile(t, output, "targets.tsv", targets.Bytes())
 	requestRoleJSON(t, output, "subjects.json", subjects)
+	fixtureBytes, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatalf("encode the fixture digest: %v", err)
+	}
 	inputDigest, seedDigest := sha256.Sum256(input), sha256.Sum256(seedLog)
 	requestRoleJSON(t, output, "run.json", map[string]any{
 		"revision": revision, "go": runtime.Version(), "gomaxprocs": runtime.GOMAXPROCS(0),
-		"started_at": time.Now().UTC(), "warmups_per_arm_route": requestRoleWarmups, "samples_per_arm_route": requestRoleSamples,
+		"mode": mode, "private_fixture": fixture, "actual_viewers": actualViewers,
+		"private_fixture_sha256": requestRoleDigest(fixtureBytes),
+		"started_at":             time.Now().UTC(), "warmups_per_arm_route": requestRoleWarmups, "samples_per_arm_route": requestRoleSamples,
 		"arm_order":    "owner first on even samples; dispatch_app first on odd samples; serial requests",
 		"top20_sha256": hex.EncodeToString(inputDigest[:]), "seed_log_sha256": hex.EncodeToString(seedDigest[:]),
 		"production_window_from": windowFrom.UTC(), "production_window_to_exclusive": windowTo.UTC(), "production_get_lines": getLines,
@@ -203,12 +268,14 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 		"caller": requestRolePerson, "credential": "real signed cookie with database-backed session generation; no credential bytes retained",
 		"seed":               "cmd/dispatch-seed --scale 1, default profile; run by the caller before this test",
 		"api_clock_at_start": measurementNow, "api_clock": "API time shifted to the seed answer window, advancing at wall-clock rate; real elapsed-time deadlines",
-		"supplemental_handoff": map[string]string{"id": requestRoleHandoffID, "issue": subjects["issue"], "phase": "implement", "body": requestRoleHandoffBody, "created_at": "2025-01-01T00:00:00Z"},
-		"other_setup_writes":   "one real user_sessions row; normal route-roster cache and handler read-side bookkeeping",
-		"surface":              "ServeMux.ServeHTTP wall-clock duration, including auth, handler, SQL, JSON encoding and server logging; excludes client transport and assertions",
-		"limits":               []string{"production access logs omit query strings; targets.tsv gives chosen queries", "one deterministic seeded target per production pattern, not a replay of its production parameter distribution", "external listener roster is a deterministic local HTTP stand-in, not production listener latency", "normal warm handler, document and list caches remain enabled", "one serial run on one database; p99 from 100 samples is descriptive, not a confidence bound", "DSN and signed cookie are deliberately not retained"},
-		"percentiles":          "median averages the central pair; p99 uses nearest rank ceil(0.99*n)",
-		"subject_selection":    "largest project; most-linked issue in it with non-ask comments and asks, lexical tie break; most-anchored document, UUID tie break; first unanchored issue comment, chronological and UUID tie break; populated benchmark answer session",
+		"supplemental_handoff":  map[string]string{"id": requestRoleHandoffID, "issue": subjects["issue"], "phase": "implement", "body": requestRoleHandoffBody, "created_at": "2025-01-01T00:00:00Z"},
+		"reference_publication": map[string]any{"common_issue": subjects["issue"], "reference_issue": referenceIssue, "source_comment": referenceSource.ID, "event_id": referenceEvent, "evidence": "reference-publication.json", "body": "reference-source-body.txt", "body_sha256": referenceSource.SHA256, "timed": false},
+		"other_setup_writes":    "one real user_sessions row; one disclosed same-body PATCH of an existing seeded comment through dispatch_app, its genuine comment.edited event, identical replaced body in post_body_history and reference publication stamps; normal route-roster cache and handler read-side bookkeeping",
+		"paired_state":          "both roles use separate request pools on one database, not cloned worlds; read-side bookkeeping is shared and awaited between serial requests",
+		"surface":               "ServeMux.ServeHTTP wall-clock duration, including auth, handler, SQL, JSON encoding and server logging; excludes client transport and assertions",
+		"limits":                []string{"production access logs omit query strings; targets.tsv gives chosen queries", "one deterministic seeded target per production pattern, not a replay of its production parameter distribution", "external listener roster is a deterministic local HTTP stand-in, not production listener latency", "normal warm handler, document and list caches remain enabled", "one serial run on one database; p99 from 100 samples is descriptive, not a confidence bound", "DSN and signed cookie are deliberately not retained", "content mode uses an in-process query embedder returning one real seeded vector; external model latency and semantic quality are excluded", "content mode installs the same dormant SQL capture tracer on both arms; only unmeasured plan requests enable capture", "EXPLAIN ANALYZE reruns the captured search SQL after the timed cells with the same viewer and production scan settings; protected keyword candidate functions are expanded only for visible inner index evidence"},
+		"percentiles":           "median averages the central pair; p99 uses nearest rank ceil(0.99*n)",
+		"subject_selection":     "largest project; most-linked issue in it with non-ask comments and asks, lexical tie break; separate most-linked reference issue in the same project with an existing unpublished citation from the seeded person's unanchored non-ask issue comment, C lexical issue tie break, then comment creation time, UUID, block position and block ID; most-anchored document, UUID tie break; first unanchored issue comment, chronological and UUID tie break; populated benchmark answer session",
 	})
 	settingsRows, err := database.Pool.Query(t.Context(), `select name, setting, coalesce(unit, '') from pg_settings
 		where name = any($1) order by name`, []string{"server_version", "shared_buffers", "work_mem", "maintenance_work_mem",
@@ -241,55 +308,7 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	defer summary.Flush()
 	requestRoleRecord(t, summary, "route", "production_count", "arm", "n", "median_ms", "p99_ms")
 	for rowIndex, row := range rows {
-		durations := [2][]time.Duration{make([]time.Duration, 0, requestRoleSamples), make([]time.Duration, 0, requestRoleSamples)}
-		for pass := range requestRoleWarmups + requestRoleSamples {
-			phase, sample := "warmup", pass
-			if pass >= requestRoleWarmups {
-				phase, sample = "measured", pass-requestRoleWarmups
-			}
-			for position := range 2 {
-				armIndex := (pass + position) % 2
-				arm := arms[armIndex]
-				request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, row.target, nil)
-				request.AddCookie(cookie)
-				response := httptest.NewRecorder()
-				before, _ := arm.logs.last()
-				started := time.Now()
-				arm.server.handler.ServeHTTP(response, request)
-				duration := time.Since(started)
-				after, logged := arm.logs.last()
-				requestRoleRecord(t, raw, row.pattern, strconv.FormatInt(row.count, 10), arm.name, phase, strconv.Itoa(sample), strconv.Itoa(position),
-					strconv.Itoa(response.Code), strconv.FormatInt(duration.Nanoseconds(), 10), strconv.Itoa(response.Body.Len()),
-					strconv.FormatInt(logged.dbMS, 10), strconv.FormatInt(logged.dbCalls, 10), strconv.FormatInt(logged.dbWaitMS, 10), strconv.FormatInt(logged.rosterWaitMS, 10))
-				if after != before+1 || logged.route != row.pattern || logged.status != response.Code {
-					t.Fatalf("%s GET %s: expected one matching access-log record; before=%d after=%d record=%+v", arm.name, row.target, before, after, logged)
-				}
-				if err := checkRequestRoleAnswer(row, response.Code, response.Body.Bytes(), subjects); err != nil {
-					t.Fatalf("%s %s sample %d: %v", arm.name, phase, sample, err)
-				}
-				if pass == requestRoleWarmups {
-					requestRoleWriteFile(t, output, fmt.Sprintf("response-%02d-%s.json", rowIndex+1, arm.name), response.Body.Bytes())
-				}
-				arm.server.awaitWork(t)
-				if phase == "measured" {
-					durations[armIndex] = append(durations[armIndex], duration)
-				}
-			}
-		}
-		for index, arm := range arms {
-			if len(durations[index]) != requestRoleSamples {
-				t.Fatalf("%s %s has only %d measured requests", arm.name, row.pattern, len(durations[index]))
-			}
-			median, p99 := requestRolePercentiles(durations[index])
-			requestRoleRecord(t, summary, row.pattern, strconv.FormatInt(row.count, 10), arm.name, strconv.Itoa(len(durations[index])),
-				fmt.Sprintf("%.6f", float64(median)/float64(time.Millisecond)), fmt.Sprintf("%.6f", float64(p99)/float64(time.Millisecond)))
-			t.Logf("%s %s n=%d median=%s p99=%s", arm.name, row.pattern, len(durations[index]), median, p99)
-			want := owner
-			if index == 1 {
-				want = store.RequestRole
-			}
-			requestRoleCheckRole(t, arm, viewer, want)
-		}
+		requestRoleMeasureRow(t, row, fmt.Sprintf("response-%02d", rowIndex+1), subjects, arms, cookie, owner, viewer, output, raw, summary)
 	}
 	raw.Flush()
 	summary.Flush()
@@ -299,7 +318,15 @@ func TestRequestRoleTop20ReadLatency(t *testing.T) {
 	if err := summary.Error(); err != nil {
 		t.Fatalf("write timing summary: %v", err)
 	}
-	requestRoleJSON(t, output, "complete.json", map[string]any{"revision": revision, "routes_exercised": len(rows), "measured_requests": len(rows) * 2 * requestRoleSamples, "finished_at": time.Now().UTC()})
+	supplemental := 0
+	if mode == "content" {
+		supplemental = requestRoleMeasureSupplements(t, database, rows, subjects, arms, cookie, owner, seeded, output)
+	}
+	requestRoleJSON(t, output, "complete.json", map[string]any{
+		"revision": revision, "mode": mode, "routes_exercised": len(rows), "measured_requests": len(rows) * 2 * requestRoleSamples,
+		"supplemental_cells": supplemental, "supplemental_measured_requests": supplemental * 2 * requestRoleSamples,
+		"finished_at": time.Now().UTC(),
+	})
 }
 
 type requestRoleArm struct {
@@ -307,9 +334,11 @@ type requestRoleArm struct {
 	requests *store.Store
 	server   *rlsServer
 	logs     *requestRoleLogs
+	viewer   store.Viewer
+	capture  *requestRoleStatements
 }
 
-func newRequestRoleArm(t *testing.T, name string, requests, database *store.Store, sessions *peoplestore.PgSessionStore, listener string, clk clock.Clock, logs *os.File) *requestRoleArm {
+func newRequestRoleArm(t *testing.T, name string, requests, database *store.Store, sessions *peoplestore.PgSessionStore, listener string, clk clock.Clock, logs *os.File, embedder embed.Embedder) *requestRoleArm {
 	t.Helper()
 	cache := identity.NewCache(clk)
 	caller := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: cache}
@@ -323,7 +352,7 @@ func newRequestRoleArm(t *testing.T, name string, requests, database *store.Stor
 	capture := &requestRoleLogs{}
 	logger := slog.New(requestRoleLogHandler{Handler: slog.NewJSONHandler(logs, nil).WithAttrs([]slog.Attr{slog.String("timing_arm", name)}), logs: capture})
 	deps, err := NewDeps(DepsInput{Store: requests, System: database, Identity: caller, IdentityCache: cache,
-		Docs: documents, Events: broker, ServerURL: testServerURL, EnvoyURL: listener, Clock: clk, Logger: logger})
+		Docs: documents, Events: broker, ServerURL: testServerURL, EnvoyURL: listener, Clock: clk, Logger: logger, Embedder: embedder})
 	if err != nil {
 		t.Fatalf("build %s API dependencies: %v", name, err)
 	}
@@ -338,15 +367,18 @@ func newRequestRoleArm(t *testing.T, name string, requests, database *store.Stor
 
 func requestRoleCheckRole(t *testing.T, arm *requestRoleArm, viewer store.Viewer, want string) {
 	t.Helper()
-	var role, person string
+	var role, person, sees, session, held string
 	var open bool
 	if err := arm.requests.Pool.QueryRow(store.WithViewer(t.Context(), viewer), `
-		select current_user::text, current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_open')::boolean`,
-	).Scan(&role, &person, &open); err != nil {
+		select current_user::text, current_setting('dispatch.viewer_person'), current_setting('dispatch.viewer_open')::boolean,
+		       current_setting('dispatch.viewer_sees'), current_setting('dispatch.viewer_session'), current_setting('dispatch.viewer_project')`,
+	).Scan(&role, &person, &open, &sees, &session, &held); err != nil {
 		t.Fatalf("check %s's actual request role and viewer: %v", arm.name, err)
 	}
-	if role != want || person != requestRolePerson || !open || (arm.name == "owner" && role == store.RequestRole) {
-		t.Fatalf("%s ran as role=%q person=%q open=%v, want role=%q person=%q open=true", arm.name, role, person, open, want, requestRolePerson)
+	if role != want || person != requestRolePerson || !open || sees != strings.Join(viewer.Sees, ",") ||
+		session != viewer.Session || held != viewer.HeldTo || (arm.name == "owner" && store.IsRequestRole(role)) {
+		t.Fatalf("%s ran as role=%q person=%q open=%v sees=%q session=%q held=%q, want role=%q viewer=%+v",
+			arm.name, role, person, open, sees, session, held, want, viewer)
 	}
 }
 

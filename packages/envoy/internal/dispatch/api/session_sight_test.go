@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,7 +33,8 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 	listener, sends := newBroadcastListener(t, `[
 		{"session_id":"`+recipient+`","title":"Recipient","capabilities":["steer","btw"],"last_seen":200},
 		{"session_id":"`+unrecordedRecipient+`","title":"Unrecorded","capabilities":["steer","btw"],"last_seen":200},
-		{"session_id":"`+hiddenRecipient+`","title":"Hidden","capabilities":["steer","btw"],"last_seen":200}
+		{"session_id":"`+hiddenRecipient+`","title":"Hidden","capabilities":["steer","btw"],"last_seen":200},
+		{"session_id":"`+nativeRecipient+`","title":"Native","capabilities":["steer","btw"],"last_seen":200}
 	]`, func(w http.ResponseWriter, r *http.Request) bool {
 		accessRead := r.URL.Query().Get("view") == listenerwire.SessionAccessView
 		if accessRead {
@@ -70,24 +70,26 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		path                  func(p projectFixture, session string) string
 		body                  func(session string) any
 		accepted              int
+		// addsFollower refuses a session that its caller does not see before any registration is read.
+		addsFollower bool
 	}
 	rows := []recipientWrite{
-		{"route", http.MethodPatch, "/api/v2/issues/{key}", func(p projectFixture, _ string) string { return "/api/v2/issues/" + p.issue }, func(session string) any { return map[string]any{"route": "session:" + session} }, http.StatusOK},
+		{"route", http.MethodPatch, "/api/v2/issues/{key}", func(p projectFixture, _ string) string { return "/api/v2/issues/" + p.issue }, func(session string) any { return map[string]any{"route": "session:" + session} }, http.StatusOK, false},
 		{"ask follower", http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", func(p projectFixture, session string) string {
 			return "/api/v2/asks/" + p.ask + "/followers/" + session
-		}, func(string) any { return nil }, http.StatusOK},
+		}, func(string) any { return nil }, http.StatusOK, true},
 		{"thread follower", http.MethodPut, "/api/v1/comments/{id}/followers/{session_id}", func(p projectFixture, session string) string {
 			return "/api/v1/comments/" + p.comment + "/followers/" + session
-		}, func(string) any { return nil }, http.StatusNoContent},
+		}, func(string) any { return nil }, http.StatusNoContent, true},
 		{"issue mention", http.MethodPost, "/api/v2/issues/{key}/comments", func(p projectFixture, _ string) string { return "/api/v2/issues/" + p.issue + "/comments" }, func(session string) any {
 			return map[string]any{"body": "Please review.", "mentions": []map[string]string{{"target": "session:" + session}}}
-		}, http.StatusCreated},
+		}, http.StatusCreated, false},
 		{"document mention", http.MethodPost, "/api/v2/artifacts/{id}/comments", func(p projectFixture, _ string) string { return "/api/v2/artifacts/" + p.document + "/comments" }, func(session string) any {
 			return map[string]any{"body": "Please review this document.", "mentions": []map[string]string{{"target": "session:" + session}}}
-		}, http.StatusCreated},
+		}, http.StatusCreated, false},
 		{"targeted message", http.MethodPost, "/api/v2/issues/{key}/messages", func(p projectFixture, _ string) string { return "/api/v2/issues/" + p.issue + "/messages" }, func(session string) any {
 			return map[string]any{"body": "Please review this message.", "target": "session:" + session, "delivery": "btw"}
-		}, http.StatusCreated},
+		}, http.StatusCreated, false},
 	}
 
 	judged := map[string]string{
@@ -191,21 +193,25 @@ func TestOutboxAndRoutesWithholdFromHiddenSessions(t *testing.T) {
 		t.Helper()
 		registryDown.Store(true)
 		defer registryDown.Store(false)
-		var first string
-		for index, to := range everySession {
+		first := map[int]string{}
+		for _, to := range everySession {
+			status, code := http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"
+			if row.addsFollower && (to.session == hiddenRecipient || to.session == absentRecipient) {
+				status, code = http.StatusBadRequest, "FOLLOWER_INPUT"
+			}
 			before := recipientWriteEffects(t, f)
 			answer := dispatchRequest(t, f.rig.handler, row.method, row.path(item, to.session), row.body(to.session), sightControl)
-			if answer.Code != http.StatusServiceUnavailable || gateRefusalOf(answer).Code != "ENVOY_UNAVAILABLE" {
-				t.Errorf("%s to a %s with its registration unread: %d %s; want 503 ENVOY_UNAVAILABLE", row.name, to.name, answer.Code, answer.Body.String())
+			if answer.Code != status || gateRefusalOf(answer).Code != code {
+				t.Errorf("%s to a %s with its registration unread: %d %s; want %d %s", row.name, to.name, answer.Code, answer.Body.String(), status, code)
 			}
 			if after := recipientWriteEffects(t, f); after != before {
 				t.Errorf("%s to a %s with its registration unread changed durable rows: before=%s after=%s", row.name, to.name, before, after)
 			}
 			body := withoutGenerated(answer.Body.String(), to.session)
-			if index == 0 {
-				first = body
-			} else if body != first {
-				t.Errorf("%s with the registration unread tells a %s from a %s: %s, not %s", row.name, to.name, everySession[0].name, body, first)
+			if same, answered := first[status]; !answered {
+				first[status] = body
+			} else if body != same {
+				t.Errorf("%s with the registration unread tells a %s from another one refused alike: %s, not %s", row.name, to.name, body, same)
 			}
 		}
 	}
@@ -469,18 +475,4 @@ func recipientEffectsOn(t *testing.T, f *sightFixture, issue string) string {
 		t.Fatal(err)
 	}
 	return value
-}
-
-var generatedResponseSequence = regexp.MustCompile(`("opened_event_id":)[0-9]+`)
-var generatedRecipientEventIDs = regexp.MustCompile(`"event_ids":\[[0-9,]*\]`)
-var generatedEventIDNumber = regexp.MustCompile(`[0-9]+`)
-var generatedRank = regexp.MustCompile(`"rank":"[^"]*"`)
-
-func withoutGenerated(text, session string) string {
-	text = generatedMentionValue.ReplaceAllString(strings.ReplaceAll(text, session, "<session>"), "<generated>")
-	text = generatedRank.ReplaceAllString(text, `"rank":"<rank>"`)
-	text = generatedRecipientEventIDs.ReplaceAllStringFunc(text, func(ids string) string {
-		return generatedEventIDNumber.ReplaceAllString(ids, `"<event id>"`)
-	})
-	return generatedResponseSequence.ReplaceAllString(text, `${1}"<sequence>"`)
 }

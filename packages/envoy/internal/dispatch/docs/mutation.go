@@ -530,7 +530,8 @@ func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context 
 
 type pointerTargetsKey struct{}
 
-// WithPointerTargets records documents whose resolved pointers can appear in a write refusal.
+// WithPointerTargets has note called with the id of each other document that a pointer of a written
+// block resolves to, since a refusal of the write can quote that document.
 func WithPointerTargets(ctx context.Context, note func(artifactID string)) context.Context {
 	return context.WithValue(ctx, pointerTargetsKey{}, note)
 }
@@ -1661,7 +1662,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	sort.Strings(markIDs)
 	seen := make(map[string]struct{}, len(markIDs))
 	var active []string
-	rows, err := tx.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
@@ -1682,7 +1685,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	}
 	rows.Close()
 
-	rows, err = tx.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	rows, err = queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table comment anchors: %w", err)
 	}
@@ -2450,7 +2455,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
+	changes, blocks, err := s.indexDocument(refs.WithWriters(ctx, spec.authors), tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
 	if err != nil {
 		return versionWriteResult{}, err
 	}

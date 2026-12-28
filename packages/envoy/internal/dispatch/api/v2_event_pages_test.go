@@ -363,21 +363,20 @@ func TestV2EventPagesHidePrivateIssuesWithoutChangingVisiblePeers(t *testing.T) 
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	parent := rig.issue(t, brokerTestProject, "Visible event page", nil)
 	child := rig.issue(t, privateTestProject, "Hidden child event", nil)
-	requireTaken(t, "link the child", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": parent}), http.StatusOK)
+	requireTaken(t, "give the child its parent", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": parent}), http.StatusOK)
 	seedMember(t, rig.database, rig.deps, "restricted-event-reader@example.com", "restricted", brokerTestProject)
 	rig.makePrivate(t)
 	readers := []struct {
-		name   string
-		closed bool
-		get    func(string) *httptest.ResponseRecorder
+		name string
+		get  func(string) *httptest.ResponseRecorder
 	}{
-		{"full member", false, func(path string) *httptest.ResponseRecorder {
+		{"full member", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "bob")
 		}},
-		{"project credential", false, func(path string) *httptest.ResponseRecorder {
+		{"project credential", func(path string) *httptest.ResponseRecorder {
 			return rig.send(t, scopedToken, http.MethodGet, path, nil)
 		}},
-		{"restricted member", true, func(path string) *httptest.ResponseRecorder {
+		{"restricted member", func(path string) *httptest.ResponseRecorder {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "restricted-event-reader@example.com")
 		}},
 	}
@@ -391,10 +390,6 @@ func TestV2EventPagesHidePrivateIssuesWithoutChangingVisiblePeers(t *testing.T) 
 			}
 			for _, keys := range [][]string{{parent, child, missingIssue}, {missingIssue, child, parent}} {
 				path := "/api/v2/events/pages?" + eventPagesTestQuery(keys, nil, 1).Encode()
-				if reader.closed {
-					wantAccess(t, path+" as the "+reader.name, reader.get(path), http.StatusForbidden, apicode.RestrictedMember)
-					continue
-				}
 				answer := readEventPagesTestAnswer(t, reader.get(path))
 				if len(answer.Pages) != len(keys) {
 					t.Fatalf("got %d event pages, want %d", len(answer.Pages), len(keys))

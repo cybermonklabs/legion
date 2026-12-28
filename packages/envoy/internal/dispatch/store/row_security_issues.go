@@ -32,17 +32,18 @@ func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, err
 				Command:    "ALL",
 				Permissive: true,
 				Roles:      []string{"dispatch_app"},
-				Using:      "project_key = any((select public.dispatch_viewer_projects())::text[])",
-				WithCheck:  "project_key = any((select public.dispatch_viewer_projects())::text[])",
+				Using:      requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
+				WithCheck:  requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
 			},
 			{
 				Name:       "issue_other_logins",
 				Command:    "ALL",
 				Permissive: true,
 				Roles:      []string{"public"},
-				Using:      "not (select public.dispatch_request_role())",
-				WithCheck:  "not (select public.dispatch_request_role())",
+				Using:      notARequest,
+				WithCheck:  notARequest,
 			},
+			openRolePolicy,
 		},
 	}, nil
 }

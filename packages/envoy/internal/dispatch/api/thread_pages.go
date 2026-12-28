@@ -193,8 +193,6 @@ var commentThreadsWith = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
-// Historical replies can point to other replies. Walk only the descendants
-// of this artifact page's selected roots, without changing unscoped pages.
 const scopedCommentThreadRows = `
  with recursive thread_ids as (
   select id from comments where id = any($1::uuid[]) and issue_key = $2 and ask_id is null
@@ -208,6 +206,11 @@ const scopedCommentThreadRows = `
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return commentThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, commentThreadPageQuery, page.commentArgs(key, artifact)...)
 	if err != nil {
@@ -309,6 +312,11 @@ var messageThreadPageQuery = `
  )` + selectThreadPage
 
 func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return messageThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
 	if err != nil {
@@ -386,6 +394,11 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	default:
 		statement = askThreadPageQueryAll
 	}
+	author, err := s.sessionToRead(ctx, page.author)
+	if err != nil {
+		return askThreadPage{}, err
+	}
+	page.author = author
 	pool := s.deps.Store.Pool
 	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
 	if err != nil {
@@ -423,11 +436,16 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 			return nil, err
 		}
 	}
+	var threaded []model.Ask
+	var threads []*askThread
 	for i, ask := range asks {
 		if rows[i].Thread != nil {
-			projectApprovalThread(ctx, ask, rows[i].Thread)
+			threaded, threads = append(threaded, ask), append(threads, rows[i].Thread)
 		}
-		rows[i].shapedAsk.shape(ctx, reader)
+		rows[i].shapedAsk.shape(reader)
+	}
+	if err := s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads); err != nil {
+		return nil, err
 	}
 	reader.resolve()
 	return rows, nil

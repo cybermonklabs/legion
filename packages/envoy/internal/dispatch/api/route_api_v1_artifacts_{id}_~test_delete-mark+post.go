@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	OwnerRules: []store.OwnerRule{store.OwnerMaintainsDocumentWork},
 	Method:     http.MethodPost,
 	Pattern:    "/api/v1/artifacts/{id}/_test/delete-mark",
-	Auth:       authAny,
+	Caller:     callerRule{Kind: callerSignedIn},
 	Sight:      sightPath,
 	Description: "Test hook: {action: mark} marks the document deleted by the caller and adds one to its count of deletes, " +
 		"announcing the removal to every process and closing this process's room of it; {action: clear} clears the mark " +

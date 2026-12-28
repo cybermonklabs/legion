@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,7 +23,7 @@ func (s *server) parseIssueAssignee(ctx context.Context, raw json.RawMessage, is
 			return nil, errorf(apicode.InvalidIssue, "assignee must be a person's email or null")
 		}
 		canonical, err := s.allowedProjectLogin(ctx, login, func() (string, error) {
-			project, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
+			project, _, _, err := issueProject(ctx, s.deps.Store.Pool, issueKey)
 			return project, err
 		})
 		if err != nil {
@@ -42,6 +43,13 @@ func (s *server) allowedLogin(ctx context.Context, login string) (string, error)
 		return "", errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
 	}
 	return canonical, nil
+}
+
+func (s *server) waitingOnLogin(ctx context.Context, login string) (string, error) {
+	if _, limited := restrictedPersonViewer(ctx); limited {
+		return model.CanonicalLogin(login), nil
+	}
+	return s.allowedLogin(ctx, login)
 }
 
 func (s *server) allowedProjectLogin(ctx context.Context, login string, targetProject func() (string, error)) (string, error) {
@@ -64,6 +72,24 @@ func (s *server) allowedProjectLogin(ctx context.Context, login string, targetPr
 		}
 	}
 	return "", errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
+}
+
+func (s *server) requireAskRecipientReadsProject(ctx context.Context, tx pgx.Tx, submitted, canonical, project string) error {
+	if project == "" {
+		return nil
+	}
+	recipient, err := access.Resolve(ctx, tx, model.BrowserActor(canonical))
+	if err != nil {
+		return err
+	}
+	if viewerReads(recipient, project) {
+		return nil
+	}
+	shown := strings.TrimSpace(submitted)
+	if _, restricted := restrictedPersonViewer(ctx); restricted {
+		return errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", shown)
+	}
+	return errorf(apicode.AssigneeNotAllowed, "%q cannot read this project", shown)
 }
 
 func (s *server) signedIn(ctx context.Context, canonical string) (bool, error) {
@@ -106,9 +132,6 @@ type listUsersResponse struct {
 }
 
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -139,9 +162,6 @@ type directoryPerson struct {
 }
 
 func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -185,9 +205,8 @@ type whoamiAgent struct {
 }
 
 func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -218,7 +237,11 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
-	_, signInRequired := s.signInRequired(r)
+	_, signInRequired, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",

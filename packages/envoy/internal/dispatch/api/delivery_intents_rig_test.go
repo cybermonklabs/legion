@@ -228,7 +228,7 @@ func runRelayBesideUntil(served *server, publisher outbox.Publisher, atEnd func(
 		Broker:     served.deps.Events,
 		Listen:     served.deps.System.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
-		Intents: served.background().RelayIntent,
+		Intents: served.background().RelayIntent, RecipientCredential: served.receivingActor,
 	})
 	ctx, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	stopped := make(chan struct{})
@@ -323,6 +323,17 @@ func awaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) [
 			}
 		}
 		return intents, true
+	})
+}
+
+func awaitEveryIntentSettled(t *testing.T, database *store.Store) {
+	t.Helper()
+	testwait.Until(t, "the relay to settle every delivery intent", func() (int, bool) {
+		var pending int
+		if err := database.Pool.QueryRow(store.WithSystemWork(context.Background()), `select count(*) from delivery_intents where state = 'pending'`).Scan(&pending); err != nil {
+			t.Fatalf("count the pending delivery intents: %v", err)
+		}
+		return pending, pending == 0
 	})
 }
 

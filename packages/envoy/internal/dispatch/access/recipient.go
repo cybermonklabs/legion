@@ -195,11 +195,22 @@ func writerActor(table string) string {
 	return "author"
 }
 
+// writerKeys are the person of the credential that wrote item, and the one project that the credential is held to. A
+// comment takes its keys from its issue or its document and stores none of its writer, so its author names them.
+func writerKeys(table string) (person, project string) {
+	if table == "comments" {
+		return `coalesce(item.author->>'owner', case item.author->>'kind' when 'user' then item.author->>'id' end)`,
+			`item.author->>'project'`
+	}
+	return "item.writer_person", "item.writer_project"
+}
+
 // writerCredential is the credential that wrote item, with the grants of now: the row's person and the list of
 // writerProjects. It resolves as a broker's, because only a person who came through the broker can have written
 // without a people row, and that person counts as a full member.
 func writerCredential(table, target string) string {
-	return `(select jsonb_build_object('person', nullif(lower(item.writer_person), ''), 'broker', true,
+	person, _ := writerKeys(table)
+	return `(select jsonb_build_object('person', nullif(lower(` + person + `), ''), 'broker', true,
 			'agent', cardinality(credential.projects) > 0, 'listed', credential.projects)
 		from (select ` + writerProjects(table, target) + ` as projects) credential
 		where credential.projects is not null)`
@@ -211,11 +222,12 @@ func writerCredential(table, target string) string {
 // list there, so for those the list of a personal token is the token's own. A revoked token's event reaches nobody, while
 // its post keeps the list, as a post with a list on its intent does.
 func writerProjects(table, target string) string {
+	_, project := writerKeys(table)
 	tokenList := func(state string) string {
-		return `case when nullif(item.writer_project, '') is null and item.` + writerActor(table) + `->'act' ? 'token_id'
+		return `case when nullif(` + project + `, '') is null and item.` + writerActor(table) + `->'act' ? 'token_id'
 			then (select token.projects from public.agent_tokens token
 				where token.id::text = item.` + writerActor(table) + `->'act'->>'token_id'` + state + `)
-			else array_remove(array[nullif(item.writer_project, '')], null) end`
+			else array_remove(array[nullif(` + project + `, '')], null) end`
 	}
 	kinds := `'` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `'`
 	switch table {

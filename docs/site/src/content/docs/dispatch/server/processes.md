@@ -163,6 +163,7 @@ What the two processes share, and what each keeps to itself:
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
+  Where the post or its attempt holds a value that the server cannot decode, the intent and its attempt end with that error, after the last failure if there is one, and with no receipt event; an ERROR line names the intent (`endUnreadableIntent`).
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
@@ -180,6 +181,7 @@ What the two processes share, and what each keeps to itself:
 
 - Route status and the agents list come from one stored listener answer.
   Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
+  Each process judges the row for its reader: to somebody who may not see an agent, a role that only this agent holds and the agent's own session route read `no_holder`, in the field and in the `route_status` filter.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   A refresh of the answer between two page reads can still move issues across a page boundary, as any change does under offset paging.
@@ -226,10 +228,12 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
-  That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
-  The key fill (lease `key-fill`, `api.RunKeyFill`) follows it on the same goroutine and lease-pool connection, and tries again in the same way until every table it fills reads done ([Backfills](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows)).
-  The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
+- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
+  A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
+  Once that fill returns, its goroutine runs the search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) on the fill's reservation of the lease pool, so the two never hold a connection at once: the walk walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
+
+- The key fill (lease `key-fill`, `api.RunKeyFill`) is leased and is no loop of a cadence: it starts once at boot and takes its lease with no period, because `key_fills` says when there is nothing left to do.
+  A process that finds the lease held logs the skip, and it tries again every five minutes until every table that the fill walks reads done and no operator holds it paused ([Backfills](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows)).
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
@@ -263,7 +267,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside its pools in production (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A warning of a deploy run that counts as no deploy is logged once across the processes.
@@ -277,7 +281,7 @@ What the two processes share, and what each keeps to itself:
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
-  That connection is one more per process outside the shared pool, under the test hooks alone.
+  That connection is one more per process outside its pools, under the test hooks alone.
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row at the [registry heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), on a [registry pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of its own, and counts as live while that heartbeat is within the [live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the database's `now()`;
@@ -762,6 +766,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **SQL.**
   [Expand and then contract across two releases](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md).
+  While a release that takes a right from `dispatch_app` or puts a policy on a table rolls out, the servers of the release before work as the tables' owner, and so they do after a rollback to it.
+  Where a project is private or being made private, or a person's access is limited, they keep `dispatch_app` instead, and their writes to the tables that the newer release closed fail.
 
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.
@@ -834,12 +840,15 @@ The same-tree pairing (`//packages/envoy/cmd/dispatch:dispatch_twobuild_same_tes
 A build of the deleted mark keeps the row, marks it deleted and removes no row, so beside it the orders of a removal skip and this build's own removal covers the pairing.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
 On a database the previous build alone migrated, at its schema, it records what the previous build answers for every version it wrote through each route that returns version text, at the present and at a past time, and holds this build, once its migrations have run there, and the previous build beside it to the same answers; then each build writes versions, the CLI of each reads them, and each build reads every version the other wrote (`twobuild_versions_test.go`).
-Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
-The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
+Beside the previous release, `TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go` checks the census and expected rows of `priority_members` after each write to priority membership, issue parents and stored issue fields.
+It compares this build's `GET /api/v1/priorities` answers, including the project-filtered and summary forms, with the previous build's answers, allowing fields this build adds.
+Its negative controls change a stored row and require the read to expose that change; its newest-event check includes an append through the previous build.
 Beside the previous release it holds that this tree's delete writes no mark (`TestTwoBuildsS1WritesNoDeleteMark` in `twobuild_documents_test.go`): at `/api/v1` and `/api/v2`, a delete of a written document, and of one a release of the marked delete deleted and restored before, answers 409 `ARTIFACT_NOT_UNTOUCHED` for a person who names no page, for a page that holds the document-delete capability and for an earlier page, adds no row of `artifact_deletions`, and leaves the count of deletes and the document as they stand.
 The delete-mark test hook stands in for that earlier delete and restore, since this tree serves no delete that marks.
 The row sends the table through the previous build too where that build answers a restore of a live document 409 `RESTORE_NOT_AVAILABLE`, and through this tree alone beside a release that serves the marked delete (200) or a build before the restore route (404 `NOT_FOUND`, no route); any other answer fails the row.
-Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
+Beside the previous release, `TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go` checks that the census of `issue_resolved` matches the walks after each write to an issue's parent, priority, repository or component attachment.
+It compares this build's listing and page with their walks at a cut taken after the write, excluding members the historical response names as absent, and checks that the previous build lists the same issue keys.
+It also stops this build, writes through the previous build alone, and starts this build again to check the rollback and roll forward.
 Beside the previous release, [`TestTwoBuildsKeepADependencyBothWays`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_dependencies_test.go) checks the dependency list on issues of one project.
 Its `current_server_to_previous_server` case writes the same list under `needs` and `blocked_by` on this server and reads it back under `blocked_by` on the previous server.
 Its `previous_server_to_current_cli` case writes `blocked_by` on the previous server, reads that answer with this tree's `dispatch read`, and checks the `blocked_by` that `dispatch api` prints.

@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestPrivilegeRefusalsFollowTheMountedRoutesWithoutLeakingDetails distinguishes a policy's
-// refusal from a missing table privilege through the real route chain in both API versions.
-func TestPrivilegeRefusalsFollowTheMountedRoutesWithoutLeakingDetails(t *testing.T) {
+func TestARowSecurityRefusalAnswersAsAMissingRow(t *testing.T) {
 	t.Parallel()
 	logs := &logtest.Recorder{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: slog.New(logs)})
@@ -27,14 +25,10 @@ func TestPrivilegeRefusalsFollowTheMountedRoutesWithoutLeakingDetails(t *testing
 	seedExec(t, database, "the visible issue", `
 		insert into issues (key, project_key, number, title, status, rank, created_by)
 		values ('PUB-1', 'PUB', 1, 'Visible', 'todo', 'U', '{"kind":"user","id":"alice"}')`)
-	seedExec(t, database, "the policy probe table", `
-		create table rls_privilege_probe (project_key text not null, body text not null);
-		grant select, insert on rls_privilege_probe to dispatch_app`)
 	seedExec(t, database, "the table with no request write privilege", `
 		create table grant_privilege_probe (body text not null);
 		revoke all privileges on grant_privilege_probe from dispatch_app;
 		revoke all privileges on grant_privilege_probe from public`)
-	holdToProjects(t, database, map[string]string{"rls_privilege_probe": "project_key"})
 
 	const detail = "hidden-request-detail-canary"
 	body := map[string]any{"title": "Changed"}
@@ -56,7 +50,8 @@ func TestPrivilegeRefusalsFollowTheMountedRoutesWithoutLeakingDetails(t *testing
 				name, statement, table string
 				policy                 bool
 			}{
-				{"row policy", `insert into rls_privilege_probe (project_key, body) values ('PRIV', $1)`, "rls_privilege_probe", true},
+				{"row policy", `insert into issues (key, project_key, number, title, status, rank, created_by)
+					values ('PRIV-99', 'PRIV', 99, $1, 'todo', 'U', '{"kind":"user","id":"bob"}')`, "issues", true},
 				{"table privilege", `insert into grant_privilege_probe (body) values ($1)`, "grant_privilege_probe", false},
 			} {
 				t.Run(operation.name, func(t *testing.T) {

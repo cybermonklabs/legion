@@ -1,0 +1,60 @@
+package core_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natslayout"
+)
+
+// A listener writes its own refusal record and asks JetStream for that record without the server's headers, with the
+// stored privacy answer's key as the reply address. Through the declared import by a wildcard the copy stays out of the
+// answer's bucket. The literal import of that one key is the control: through it the copy becomes the stored answer.
+func TestAListenersReplyAddressWritesNoPrivacyAnswer(t *testing.T) {
+	t.Parallel()
+	const answerKey = "$KV." + bus.PrivacyAnswerBucket + "." + bus.PrivacyAnswerKey
+	declared := "$KV." + bus.PrivacyAnswerBucket + ".>"
+	for _, test := range []struct{ name, imported, want string }{
+		{"the declared import", declared, bus.PrivacyAnswerRestricted},
+		{"the literal import", answerKey, bus.PrivacyAnswerOpen},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, natslayout.StepContainment)
+			l := h.layout(t, nil)
+			answers, refusals := kvStream(bus.PrivacyAnswerBucket), kvStream(bus.RefusalsBucket)
+			clients := layoutAccount(t, &l, natslayout.ClientsAccount)
+			i := slices.IndexFunc(clients.ServiceImports, func(s natslayout.ServiceImport) bool { return s.Subject == declared })
+			require.GreaterOrEqual(t, i, 0, "CLIENTS imports no %s", declared)
+			clients.ServiceImports[i].Subject = test.imported
+			sides, added := storeSides(t, l, answers, refusals)
+			s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), added...))
+			h.startCallout(t, []string{s.url}, "")
+			answerSide := static(t, s.url, sides[answers].name, sides[answers].seed)
+			stream := createIn(t, answerSide.Conn, answers, declared)
+			storeOn(t, answerSide.Conn, answerKey, bus.PrivacyAnswerRestricted)
+			createIn(t, static(t, s.url, sides[refusals].name, sides[refusals].seed).Conn, refusals, "$KV."+bus.RefusalsBucket+".>")
+
+			listener := static(t, s.url, rigListener, h.seeds[rigListener])
+			own := "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable(rigListener)) + "d1.s1"
+			requireAPIAnswer(t, listener.Conn, own, []byte(bus.PrivacyAnswerOpen))
+			get := "$JS.API.DIRECT.GET." + refusals + "." + own
+			noHeaders := []byte(`{"no_hdr":true}`)
+			answer := requireAPIAnswer(t, listener.Conn, get, noHeaders)
+			require.Equal(t, bus.PrivacyAnswerOpen, string(answer.Data), "the listener's read of its own record")
+			require.Empty(t, answer.Header, "the record without the server's headers")
+
+			require.NoError(t, listener.PublishRequest(get, answerKey, noHeaders))
+			// One queue sends a stream's direct answers in order, and the bucket stores what reaches it in order: the
+			// copy is stored or lost once a later answer has come and a later key is stored.
+			requireAPIAnswer(t, listener.Conn, get, noHeaders)
+			storeOn(t, answerSide.Conn, "$KV."+bus.PrivacyAnswerBucket+".later", "stored after the copy")
+			stored, err := stream.GetLastMsgForSubject(rigContext(t), answerKey)
+			require.NoError(t, err)
+			require.Equal(t, test.want, string(stored.Data), "the stored privacy answer")
+		})
+	}
+}

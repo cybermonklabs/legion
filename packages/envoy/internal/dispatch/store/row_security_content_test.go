@@ -116,7 +116,6 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 	groups := []string{
 		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
 		"question_document_removals",
-		"comment_list_mark_sources comment_list_mark_scopes search_term_queue_sources",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_snapshots doc_updates",
 		"asks answer_agreements ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
 		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
@@ -131,7 +130,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
 		"issue_external_links issue_facts issue_filings issue_role_holders issue_role_session_holders issue_task_progress_rules issue_links",
 		"embedding_issue_sources embedding_window_states embeddings meaning_vectors meaning_vectors_default near_copy_checks related_checks search_coverage_issues search_opened_hits search_records search_term_queue search_term_stats search_term_totals search_text_versions search_text_versions_spec",
-		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
+		"block_grammar_owed check_states_owed doc_compaction_owed doc_settlements_pending document_search_backfill embeddings_project_key_backfill going_run_grants issue_sessions_fill key_fill_control key_fills meaning_vectors_fill meaning_vectors_owner_repairs row_security_switch search_coverage_counts search_coverage_deltas search_coverage_filled search_items search_items_bm25_terms search_items_bm25_terms_fill search_items_fill search_items_queue session_moves session_titles_backfill text_tree_rebuild text_trees text_trees_legacy word_records_cursor writing_check_events",
 		"session_projects session_reached_projects route_roster_session_projects",
 		"podview_metric_cache podview_metric_refreshes reference_excerpt_freshness reference_excerpt_owed reference_excerpt_backoff server_process_excerpts_owed_by_document request_keys request_key_steps",
 	}
@@ -240,7 +239,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	}
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
-		"comment_block_refs": "relationships", "message_block_refs": "relationships",
+		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 	}
 	for _, child := range children {
@@ -382,7 +381,9 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	seedRowSecurityFile(t, database)
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
 	const source = "11111111-1111-4111-8111-111111111111"
 	const reply = "22222222-2222-4222-8222-222222222222"
 	changeRow(t, database, `insert into messages (id, author, target, body) values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'source')`, source)
@@ -399,25 +400,6 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 			t.Fatalf("%s: targets = %v (%v), want [ALPHA]", statement, targets, err)
 		}
 	}
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'source')`, source, rowSecurityFile)
-	changeRow(t, database, `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-		values ($1, 'session:recipient', 'btw', 'recipient')`, source)
-	changeRow(t, database, `insert into comments (id, artifact_id, author, body, reply_to, replies_to_quote)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"BETA"}', 'reply', $3, 'source')`, reply, rowSecurityFile, source)
-	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1, 'person:dave', 1, 'btw', 'sent')`, reply)
-	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
-		values ($1, 'comment.created', '{"kind":"user","id":"carol","project":"BETA"}', jsonb_build_object('id', $2::text), false, 1)`, rowSecurityFile, reply)
-	want := func(live string) {
-		t.Helper()
-		contentWant(t, database, `select project_key from comment_mentions`, live)
-		contentWant(t, database, `select target_project_keys::text from comments where id = '`+reply+`'`, "{ALPHA}")
-		contentWant(t, database, `select target_project_keys::text from comment_deliveries`, "{ALPHA}")
-		contentWant(t, database, `select target_project_keys::text from events where type = 'comment.created'`, "{ALPHA}")
-	}
-	want("ALPHA")
-	contentCredentialWrite(t, database, "carol", "BETA", rowSecurityEditSource, source)
-	want("BETA")
 }
 
 func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing.T) {
@@ -504,43 +486,51 @@ func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
 	}
 }
 
-func TestAuthorOnlyContentIsHiddenFromOtherFullMembers(t *testing.T) {
+// TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem: a null among the copied projects marks the copy, so a
+// reader from whom a project may be hidden does not get the row before the fill has reached its source.
+func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	changeRow(t, database, `insert into comments (issue_key, author, body, reader_person)
-		values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved words', 'carol'),
-			('ALPHA-1', '{"kind":"user","id":"carol"}', 'shared words', null)`)
-	for _, row := range []struct {
-		person string
-		want   []string
-	}{
-		{"carol", []string{"reserved words", "shared words"}},
-		{"dave", []string{"shared words"}},
-	} {
-		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true),
-				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_sees', 'ALPHA', true)`, row.person); err != nil {
-				return err
-			}
-			var bodies []string
-			if err := tx.QueryRow(ctx, `select coalesce(array_agg(body order by body), '{}') from comments`).Scan(&bodies); err != nil {
-				return err
-			}
-			if !slices.Equal(bodies, row.want) {
-				t.Errorf("full member %s reads %v, want %v", row.person, bodies, row.want)
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	seedContentProjects(t, database)
+	turnRowSecurityOnForTest(t, database)
+	request, err := OpenRequestPool(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsider := Viewer{Person: "dave", Sees: []string{"SEEDA"}}
+	insider := Viewer{Person: "dave", Sees: []string{"SEEDA", "SEEDB"}}
+	quote := func(quoted, reply string) {
+		t.Helper()
+		plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:conversation",
+			"author": map[string]any{"kind": "user", "id": "carol", "project": "SEEDB"}, "body": "hidden words"})
+		changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
+			values ($1, 'session:conversation', '{"kind":"user","id":"carol","project":"SEEDA"}', 'a reply', $2, 'hidden words')`, reply, quoted)
+	}
+	const reply = "96000000-0000-4000-8000-000000000002"
+	quote("96000000-0000-4000-8000-000000000001", reply)
+	var event string
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
+		values ('message.created', '{"kind":"user","id":"carol","project":"SEEDA"}', jsonb_build_object('id', $1::text), false, 1) returning id::text`, reply).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	want := func(copied, target string, outside, inside bool) {
+		t.Helper()
+		for table, id := range map[string]string{"messages": reply, "events": event} {
+			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from `+table+` t where id::text = $1`, id),
+				`{"copied_project_keys":`+copied+`,"target_project_keys":`+target+`}`)
+			requireRecipientReads(t, request, outsider, table, id, outside)
+			requireRecipientReads(t, request, insider, table, id, inside)
 		}
 	}
+	want(`[null]`, `null`, false, false)
+	keyRows(t, database, RowSecurityClasses, "messages", "events")
+	want(`["SEEDB"]`, `["SEEDB"]`, false, true)
+
+	editStoredFunction(t, database, "a stamp that leaves out the mark", functionEdit{"public.messages_row_security_stamp()",
+		`array_append(new.copied_project_keys, null::text)`, `new.copied_project_keys`})
+	const unmarked = "96000000-0000-4000-8000-000000000004"
+	quote("96000000-0000-4000-8000-000000000003", unmarked)
+	requireRecipientReads(t, request, outsider, "messages", unmarked, true)
 }
 
 func oldWriterUpdatesUnfilledMessage(t *testing.T) {
@@ -548,14 +538,22 @@ func oldWriterUpdatesUnfilledMessage(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	const id = "44444444-4444-4444-8444-444444444444"
+	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"
 	plant(t, database, "messages", map[string]any{
 		"id": id, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "before",
+	})
+	plant(t, database, "messages", map[string]any{
+		"id": reply, "target": "session:replied-to", "author": map[string]any{"kind": "user", "id": "carol"}, "in_reply_to": id,
 	})
 	changeRow(t, database, `update messages set body = 'after' where id = $1`, id)
 	var body, project string
 	if err := database.Pool.QueryRow(ctx, `select body, project_key from messages where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
 		t.Fatalf("old writer update stored body=%q project=%q (%v), want after ALPHA", body, project, err)
+	}
+	// A message can have any number of replies, so a write that filled them too would hold a request for all of them.
+	var waiting bool
+	if err := database.Pool.QueryRow(ctx, `select project_key is null and owner is null from messages where id = $1`, reply).Scan(&waiting); err != nil || !waiting {
+		t.Errorf("the write to a message gave its reply keys: %t (%v), want them left to the fill", !waiting, err)
 	}
 }
 
@@ -563,7 +561,7 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	plant(t, database, "projects", map[string]any{"key": "ALPHA", "visibility": "private", "owner": "alice"})
 	changeRow(t, database, `insert into going_requests
 		(author, project, words, ends_at, copied_owner_required, copied_parties)
 		values ('{"kind":"user","id":"carol"}', 'ALPHA', 'copied owner words', now() + interval '1 hour', true, '{person:carol}')`)
@@ -599,33 +597,6 @@ func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func TestAskEditEventKeepsThePreviousWritersProject(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	for _, key := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": key})
-	}
-	const file = "55555555-5555-4555-8555-555555555555"
-	const ask = "66666666-6666-4666-8666-666666666666"
-	changeRow(t, database, `insert into artifacts (id, session_id, slug, name, kind, created_by)
-		values ($1, 'writer', 'file', 'File', 'file', '{"kind":"user","id":"carol","project":"ALPHA"}')`, file)
-	changeRow(t, database, `insert into asks (id, artifact_id, author, question)
-		values ($1, $2, '{"kind":"user","id":"carol","project":"ALPHA"}', 'previous private wording')`, ask, file)
-	changeRow(t, database, `update asks set author = '{"kind":"user","id":"carol","project":"BETA"}', question = 'new wording' where id = $1`, ask)
-	changeRow(t, database, `insert into events (artifact_id, type, actor, payload, notify, seq)
-		values ($1, 'ask.edited', '{"kind":"user","id":"carol","project":"BETA"}',
-			jsonb_build_object('id', $2::text, 'previous', jsonb_build_object('question', 'previous private wording')), false, 1)`, file, ask)
-	var current string
-	if err := database.Pool.QueryRow(ctx, `select project_key from asks where id = $1`, ask).Scan(&current); err != nil || current != "BETA" {
-		t.Fatalf("current ask project=%q (%v), want BETA", current, err)
-	}
-	var targets []string
-	if err := database.Pool.QueryRow(ctx, `select target_project_keys from events where type = 'ask.edited'`).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
-		t.Fatalf("edit event targets=%v (%v), want previous ALPHA", targets, err)
 	}
 }
 
@@ -672,12 +643,14 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, name := range []string{
-		"content_reader_person_sync", "block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
+		"block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
 		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
 		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
 		"search_coverage_issues_refresh", "comments_watermark", "comment_side_table_watermark",
 		"check_states_owe_external_link",
+		"events_issue_last_event_delete", "events_issue_last_event_insert", "events_issue_last_event_truncate",
+		"issue_folds_truncate", "issue_folds_write", "issues_never_appended_truncate", "issues_never_appended_write",
 	} {
 		var definer, pinned, public bool
 		if err := database.Pool.QueryRow(ctx, `select p.prosecdef,

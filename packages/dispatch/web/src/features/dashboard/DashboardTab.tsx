@@ -45,14 +45,16 @@ function threadReads(
 }
 
 export default function DashboardTab({ issueKey, page }: DashboardTabProps): ReactNode {
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH });
+  // The new page's header and tree hold the full reads, so the tab shares them and sends none.
+  const full = page === "new";
+  const issue = useQuery({ ...issueQuery(issueKey, full), ...EVENT_FRESH });
   const legion = useQuery(legionIssueQuery(issueKey)).data;
   const handoffs = useQuery({ ...handoffsQuery(issueKey), ...EVENT_FRESH }).data;
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...standingResultsQuery(issueKey, false), ...EVENT_FRESH });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey, false), ...EVENT_FRESH });
-  const { items, loaded } = useWaitingItems(issueKey);
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, full), ...EVENT_FRESH });
+  const { items, loaded } = useWaitingItems(issueKey, full);
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
     active: page === "new",

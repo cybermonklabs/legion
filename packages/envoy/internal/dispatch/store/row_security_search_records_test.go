@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,7 +11,6 @@ import (
 )
 
 const (
-	searchStampLocks  = "20261227070109_search_stamp_lock_reads"
 	searchingSession  = "searching-session"
 	searchBeforePlace = "96000000-0000-4000-8000-000000000001"
 	searchAfterPlace  = "96000000-0000-4000-8000-000000000002"
@@ -117,6 +117,28 @@ func writeWhileItsSourceMoves(t *testing.T, database *Store, move func(context.C
 	}
 }
 
+// readSearchSourcesAsTheyLock gives both search stamps one statement that locks their source row and reads it.
+func readSearchSourcesAsTheyLock(t *testing.T, database *Store) {
+	t.Helper()
+	for name, source := range map[string]string{
+		"dispatch_stamp_search_record":     "from public.agent_sessions s where s.id = new.caller_id",
+		"dispatch_stamp_search_opened_hit": "from public.search_records r where r.id = new.search_id",
+	} {
+		var definition string
+		if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef(('public.' || $1 || '()')::regprocedure)`, name).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		lock := "perform 1 " + source + " for key share;"
+		if strings.Count(definition, lock) != 1 || strings.Count(definition, source+";") != 1 {
+			t.Fatalf("%s does not lock its source in one statement and read it in the next:\n%s", name, definition)
+		}
+		definition = strings.Replace(definition, lock, "perform 1;", 1)
+		changeRow(t, database, strings.Replace(definition, source+";", source+" for key share;", 1))
+	}
+}
+
+// TestASearchStampReadsWhatCommittedWhileItWaited also locks the updated row: the update changes no unique key, so
+// without that lock no stamp would wait for it.
 func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	for _, stamp := range []struct {
@@ -131,9 +153,7 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 			t.Helper()
 			database := openSearchingSessionStore(t)
 			if stamp.earlier {
-				if err := runDownScript(t, database, searchStampLocks, psqlStops); err != nil {
-					t.Fatal(err)
-				}
+				readSearchSourcesAsTheyLock(t, database)
 			}
 			return database
 		}
@@ -152,7 +172,6 @@ func TestASearchStampReadsWhatCommittedWhileItWaited(t *testing.T) {
 				if _, err := tx.Exec(ctx, `update search_records set filters = '{"projects":["BETA"],"project_count":1}' where id = $1`, searchBeforePlace); err != nil {
 					return err
 				}
-				// The update changes no unique key, so a stamp waits only for this lock on the new version.
 				_, err := tx.Exec(ctx, `select 1 from search_records where id = $1 for update`, searchBeforePlace)
 				return err
 			}, insertOpenedHit)

@@ -75,6 +75,14 @@ func (s *server) callerSeesSession(ctx context.Context, sessionID string) (visib
 	return visible, err
 }
 
+// recipientAccessRequired is access.RecipientAccessRequired without its read while nothing is restricted.
+func (s *server) recipientAccessRequired(ctx context.Context, q store.Queryer) (bool, error) {
+	if s.nothingRestricted() {
+		return false, nil
+	}
+	return access.RecipientAccessRequired(ctx, q)
+}
+
 // prepareRecipientCheck reads the receiving credential of each target, and refuses the write while one is unread. An
 // unread credential of added, the sessions that the write may make followers, refuses only a write that adds them
 // (refuseStoredRecipients).
@@ -82,7 +90,7 @@ func (s *server) prepareRecipientCheck(ctx context.Context, targets []string, ad
 	if len(targets)+len(added) == 0 {
 		return ctx, nil
 	}
-	required, err := access.RecipientAccessRequired(ctx, s.deps.Store.Pool)
+	required, err := s.recipientAccessRequired(ctx, s.deps.Store.Pool)
 	if err != nil || !required {
 		return ctx, err
 	}
@@ -160,7 +168,7 @@ func (s *server) prepareRoleHolder(ctx context.Context, target, role string) (mo
 // receivingSessionReads reports whether the credential that sessionID is registered under reads the stored row. It
 // is for text that Dispatch itself sends to a session, whose sender has no access of its own to judge by.
 func (s *server) receivingSessionReads(ctx context.Context, sessionID, table, id string) (bool, error) {
-	required, err := access.RecipientAccessRequired(ctx, s.deps.System.Pool)
+	required, err := s.recipientAccessRequired(ctx, s.deps.System.Pool)
 	if err != nil || !required {
 		return err == nil, err
 	}
@@ -190,7 +198,7 @@ func (s *server) refuseStoredRecipients(ctx context.Context, q store.Queryer, ta
 	if len(targets) == 0 {
 		return nil
 	}
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := s.recipientAccessRequired(ctx, q)
 	if err != nil || !required {
 		return err
 	}
@@ -283,7 +291,7 @@ func (s *server) postRecipientAccess(ctx context.Context, post listenerwire.Disp
 		return false, errors.New("recipient authorization requires a system store")
 	}
 	q := system.Pool
-	required, err := access.RecipientAccessRequired(ctx, q)
+	required, err := s.recipientAccessRequired(ctx, q)
 	if err != nil || !required {
 		return !required && err == nil, err
 	}

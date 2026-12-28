@@ -1745,13 +1745,15 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	anchorGone := fmt.Errorf("edit the block: %w", docs.ErrAnchorMissing)
 	unrepresentable := fmt.Errorf("edit the block: %w", &docs.ErrAskBlockUnrepresentable{Field: "question", Reason: "it drops the picture"})
 	invalid := fmt.Errorf("edit the block: %w", &docs.ErrInvalidAskBlock{Reason: errors.New("the block holds no question")})
+	_, database, _, s := newRegisteredTestServer(t, testServerOptions{})
 	hidden := "VAULT"
+	seedExec(t, database, "the project of the agent that deleted the document", `insert into projects (key, name, default_assignee, owner, visibility)
+		values ($1, 'Vault', 'alice', 'alice', 'private')`, hidden)
 	deleted := &artifactDeletedRefusal{artifact: model.Artifact{
 		Slug: "design-md", Name: "design.md", DeletedAt: &time.Time{},
 		DeletedBy: &model.Actor{Kind: "session", ID: "hidden-deleter", Project: &hidden},
 	}}
-	asker := withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}})
-	s := &server{}
+	asker := s.requestContext(withHeldViewer(t.Context(), model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"OPEN"}}))
 	for name, test := range map[string]struct {
 		err    error
 		code   string

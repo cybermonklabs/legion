@@ -82,20 +82,6 @@ type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
-func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, false
-	}
-	if !graphstore.ProvesAuthor(caller.Recorded()) {
-		writeError(w, r, apicode.GoingAskerNamesNobody,
-			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
-		return model.Actor{}, false
-	}
-	return caller, true
-}
-
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
 	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
 	if words == "" {
@@ -112,7 +98,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	if covers, scoped := s.callerProject(r); scoped && project != "" {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -252,13 +243,13 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
-func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
-	return s.goingSearchForRequest(origin, project, author, caller, "")
+var goingSourceTables = map[string]string{
+	"issue": "issues", "document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
 }
 
 func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		ctx = s.requestContext(withRequestViewer(ctx, caller))
+		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
@@ -271,7 +262,10 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 		if requestID != "" {
 			var protection goingCopyProtection
 			for _, result := range found.Results {
-				protection.add(result.Protection)
+				protection.add(store.SourceOf(goingSourceTables[result.Kind], result.ID, result.Protection))
+			}
+			if err := s.fillGoingSources(ctx, &protection); err != nil {
+				return nil, err
 			}
 			if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 				return nil, err
@@ -283,7 +277,7 @@ func (s *server) goingSearchForRequest(origin searchorigin.Origin, project strin
 
 func (s *server) goingNamed(requestID, project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		ctx = s.requestContext(withRequestViewer(ctx, caller))
+		ctx = withRequestViewer(ctx, caller)
 		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
@@ -316,13 +310,12 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		ctx = s.requestContext(withRequestViewer(ctx, caller))
-		viewer, err := s.requestViewer(ctx)
+		ctx = withRequestViewer(ctx, caller)
+		texts, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
-		texts, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
-		if err != nil {
+		if err := s.fillGoingSources(ctx, &protection); err != nil {
 			return nil, err
 		}
 		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
@@ -336,9 +329,8 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 }
 
 func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request) (goingRequest, model.Actor, bool) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return goingRequest{}, model.Actor{}, false
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -389,7 +381,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	reading, cancel := context.WithCancel(r.Context())
+	reading, cancel := context.WithCancel(withoutReadAttempt(r.Context()))
 	defer cancel()
 	stopShutdown := context.AfterFunc(s.lifetime, cancel)
 	defer stopShutdown()
@@ -397,16 +389,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, after)
+		frames, state, err := s.readAdmittedShortCardStream(ctx, request, after, actor)
 		if err != nil || ctx.Err() != nil {
 			return
-		}
-		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
-			if err != nil {
-				return
-			}
-			state.Withdrawn = !visible
 		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
@@ -476,9 +461,6 @@ func goingRunIsTheCallers(author, caller model.Actor) bool {
 }
 
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	configured := s.deps.Answerer != nil
 	WriteJSON(w, http.StatusOK, goingCapability{
 		ModelConfigured: configured,
@@ -486,9 +468,6 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
+func (s *server) getTextModelSetting(w http.ResponseWriter, _ *http.Request) {
 	WriteJSON(w, http.StatusOK, textModelSetting{ModelConfigured: s.deps.Answerer != nil})
 }

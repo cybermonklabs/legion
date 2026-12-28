@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An agent's reply in a conversation takes back each person's dismissal of it again, also where the agent belongs to a limited member. The dismissal stayed, because that member may not see it. What a save stores beside its own row, such as search words, counts and work for later, no longer depends on what its writer can see.
+time: 2026-12-27T20:25:00Z
+custom:
+  Issue: INFRA-10019

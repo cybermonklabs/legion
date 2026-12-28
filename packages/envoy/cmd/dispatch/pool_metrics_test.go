@@ -17,6 +17,17 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
+// TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts is the pool-metrics inventory: with
+// every pool of the store opened and a process registered, scraping /metrics carries the three
+// connection gauges for exactly the fifteen pools (fourteen of store.Pool.Stats plus registry),
+// reports a request's held connection in dispatch_db_pool_in_use_conns{pool="requests"} and the
+// server's own in dispatch_db_pool_in_use_conns{pool="system"},
+// and sums every pool's max_conns but listen's, plus store.ListenerConnections,
+// store.HNSWFreezeConnections and store.HealthRetirementConnections, to
+// store.ConnectionsPerProcess. listen is left out of that sum because its one-connection pool
+// bounds dials in flight; the connections it hands off are hijacked out of it and counted by
+// store.ListenerConnections. The HNSW freeze's one direct connection and a retiring health
+// backend belong to no pool, so no gauge carries them.
 func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,29 +86,22 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 		release()
 	}
 
-	requests, err := store.OpenRequestPool(ctx, database.Pool)
-	if err != nil {
-		t.Fatalf("open requests pool: %v", err)
-	}
-	request, err := requests.Begin(store.WithViewer(ctx, store.Viewer{Open: true}))
-	if err != nil {
-		t.Fatalf("hold a requests connection: %v", err)
-	}
-	defer request.Rollback(ctx)
-
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a system connection: %v", err)
 	}
-	released := false
+	defer conn.Release()
+	requests, err := store.OpenRequestPool(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("open request pool: %v", err)
+	}
+	held, err := requests.Begin(store.WithViewer(ctx, store.Viewer{}))
+	if err != nil {
+		t.Fatalf("hold a request connection: %v", err)
+	}
 	release := func() {
-		if !released {
-			released = true
-			conn.Release()
-			if err := request.Rollback(ctx); err != nil {
-				t.Errorf("release the requests connection: %v", err)
-			}
-		}
+		_ = held.Rollback(ctx)
+		conn.Release()
 	}
 	defer release()
 

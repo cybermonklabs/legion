@@ -102,7 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := encodeListAnswer(r.Context(), reads)
+	encoded, err := s.encodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -162,12 +162,17 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
+	agents, err := s.hiddenCommentAgents(ctx, owner)
+	if err != nil {
+		return commentListBasis{}, err
+	}
+	basis.sight = listAnswerSight(ctx) + agents
 	if viewerHidesRows(ctx) {
-		hidden, err := s.hiddenCommentRecipients(ctx, owner)
+		recipients, err := s.hiddenCommentRecipients(ctx, owner)
 		if err != nil {
 			return commentListBasis{}, err
 		}
-		basis.sight = listAnswerSight(ctx) + " " + hidden
+		basis.sight += " " + recipients
 	}
 	return basis, nil
 }
@@ -269,7 +274,7 @@ type commentReadQuery struct {
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -281,7 +286,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -289,7 +294,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment shapedComment) (string, error) {
 	if r.URL.RawQuery == "" {
 		return "", nil
 	}
@@ -306,11 +311,13 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 	if err != nil || route.Kind != "role" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+	if !caller.Proven || caller.Kind != "session" || caller.ID != session {
+		return "", nil
+	}
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
 		return "", err
 	}
-	principal := s.callerPrincipal(r)
 	if principal == "" {
 		return "", nil
 	}
@@ -325,7 +332,7 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComme
 		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
 			return "", nil
 		}
-		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, caller, principal)
 		if err != nil {
 			return "", err
 		}
@@ -361,6 +368,9 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 	var blocks displaymodel.ItemBlocks
 	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+			return err
+		}
 		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
 			return err
 		}
@@ -792,7 +802,8 @@ var scopedCommentSideTablesQuery = `
 		` + refs.CommentScopesReaderBound("ids.id", "ids.replies_to_block") + `
 	from ` + refs.CommentScopes(4, "$3") + ` ids
 	order by comment_id, target, attempt
-`
+` + asof.ListAsks(`array(`+refs.CommentScopeAsks(4)+`)`) + asof.ListComments(`array(`+refs.CommentScopeParents(4)+`
+	union select d.reply_id::text from public.comment_deliveries d where d.comment_id = any($1::uuid[]) and d.reply_id is not null)`)
 
 type commentSideRows struct {
 	mentions   []model.Mention

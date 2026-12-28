@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch refuses with `400 ASSIGNEE_NOT_ALLOWED` to ask a question of a person who cannot read its project, or to hand one on to them. A limited member gets the same refusal for a person they may not know.
+time: 2026-12-27T11:10:00Z
+custom:
+  Issue: INFRA-10019

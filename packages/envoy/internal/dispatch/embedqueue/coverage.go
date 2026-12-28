@@ -216,12 +216,12 @@ var insertMissingIssues = `
 // current text (text changed with the trigger off, as a restore or replication does) at that
 // text, starting the row's wait and attempts again as embeddings_enqueue does on a text change;
 // a text with nothing to embed is repaired too, and scanPending then settles the row.
-// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the
-// update writes only where the row still holds seen. Under READ COMMITTED an update that finds
-// its row changed since the statement's snapshot re-checks its WHERE against the newest version,
-// so a trigger write committing after the read makes the update skip that row, keeping the
-// trigger's text, hash, claim and counters. The CTE takes no row lock (FOR UPDATE would re-read
-// the newest version into seen and defeat the check).
+// It is a compare-and-swap: the stale CTE captures each row's content_hash as seen, and the locked
+// CTE keeps only the rows that still hold seen. Under READ COMMITTED a row lock that finds its row
+// changed since the statement's snapshot re-checks its conditions against the newest version, so a
+// trigger write committing after the read makes the repair skip that row, keeping the trigger's
+// text, hash, claim and counters. The stale CTE itself takes no row lock, which would re-read the
+// newest version into seen and defeat the check.
 var repairStaleIssues = `
 	with stale as (
 		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
@@ -229,13 +229,18 @@ var repairStaleIssues = `
 		join embeddings e on e.kind = $1::text and e.id = item.id
 		where e.content_hash <> item.hash
 		limit $2
+	),
+	locked as materialized (
+		select e.kind, e.id, stale.text, stale.hash
+		from stale join embeddings e on e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen
+		` + lockedInKeyOrder + `
 	)
 	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
+	set text_snapshot = locked.text, content_hash = locked.hash, attempt_count = 0,
 	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
 	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
+	from locked
+	where e.kind = locked.kind and e.id = locked.id`
 
 // recordIssueSources records the source (issueSource) of up to $1 issues whose current source is
 // not the one recorded, or that have none recorded, and whose embeddings row holds the issue's
@@ -560,10 +565,9 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 // embedder has answered (decideIdentitySteps), it drops each vector another identity made and
 // re-admits each other row dead under another identity; and it logs one line with what it
 // changed, whether it skipped those two steps, which identity is active, and the coverage that
-// leaves (Coverage). A report that fails while ctx is live is logged with what the pass changed,
-// at INFO when the counts are not filled yet (ErrCoverageNotFilled) and otherwise at WARN, and
-// fails nothing: the steps before it are done, and a pass that failed on its report alone would
-// be run again whole every identityRecheckInterval for as long as the report failed
+// leaves (Coverage). A report that fails while ctx is live is logged at WARN with what the pass
+// changed, and fails nothing: the steps before it are done, and a pass that failed on its report
+// alone would be run again whole every identityRecheckInterval for as long as the report failed
 // (runCoverage).
 // Every step is a statement of at most coverageStatementRows rows in its own short transaction,
 // repeated until one changes nothing, and each is idempotent and safe beside a live write and
@@ -623,12 +627,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		if ctx.Err() != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
-		}
-		// The counts loop fills the counts only once the server listens, after this pass has
-		// started, so the first start after the migration that made them finds them not filled.
-		if errors.Is(err, ErrCoverageNotFilled) {
-			slog.Info("dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage", changed...)
-			return steps, nil
 		}
 		slog.Warn("dispatch embedqueue: coverage pass report failed", append([]any{"error", err}, changed...)...)
 		return steps, nil
@@ -810,12 +808,6 @@ const coverageDeltaBound = 100000
 // CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
 func CoverageDeltaBound() int { return coverageDeltaBound }
 
-// ErrCoverageNotFilled is what Coverage answers while no fill of the coverage counts has ended
-// since the migration that made them (search_coverage_filled holds no row): the counts loop fills
-// them in the background after the server listens (RunCounts), and until a fill ends the counts
-// hold nothing to answer. The route answers it 503 SEARCH_COVERAGE_NOT_FILLED.
-var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
-
 // ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
 // rows: the counts are the base rows plus every delta row not yet folded into them, and the report
 // refuses rather than read more. The route answers it 503 SEARCH_COVERAGE_FOLD_BEHIND with its
@@ -827,8 +819,6 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // now() answer every count and every age. $1 is the identity, the empty string when none is
 // configured, and then no item is current. It reads:
 //
-//   - search_coverage_filled's one row, by its key: whether a fill has ended
-//     (ErrCoverageNotFilled);
 //   - every base row (search_coverage_counts) and at most coverageDeltaBound + 1 delta rows
 //     (search_coverage_deltas), with how many delta rows it read (ErrCoverageFoldBehind), summed by
 //     class: a class is (kind, model, matched, dead), as the counting triggers and the recount
@@ -846,8 +836,8 @@ var ErrCoverageFoldBehind = fmt.Errorf(
 // identity's model; failed, of the dead ones not current; lacking is computed in Go. A not-indexed
 // kind's count is its one class. Each kind's row answers the six columns main's coverage
 // statement answered (mainRouteCoverageStatement in this package's tests, the text of
-// testdata/main_route_coverage_statement.sql), after two that every row carries: how many delta
-// rows the statement read, and whether the counts are filled.
+// testdata/main_route_coverage_statement.sql), after one that every row carries: how many delta
+// rows the statement read.
 //
 // What it reads does not grow with the corpus: a base row for each class, the bounded delta rows,
 // one index entry for each probe, and route_roster's row. Under planCoverage's settings no other
@@ -899,18 +889,19 @@ var coverageReadStatement = func() string {
 			      select kind, model, matched, dead, items from deltas) kept
 			group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), exists (select 1 from search_coverage_filled where id), counted.*
+		select (select count(*) from deltas), counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
 }()
 
-// coverageStatementTimeout is the statement_timeout Coverage holds its statement to: Postgres ends
+// coverageStatementTimeout is the statement_timeout Coverage holds each statement to: Postgres ends
 // a statement that runs past it, and Coverage answers that as ErrCoverageTimedOut, which the
 // route answers 503 SEARCH_COVERAGE_TIMEOUT. 10 s, because it is a third of the 30 s socket
 // timeout of the search coverage probe (dispatch://INFRA-1482), so the route answers the probe
 // well before the probe gives up; it is below the 15 s the route's slowest answer of a day is
-// held to; and the statement it bounds reads a number of rows that does
+// held to; and the read of the kept counts reads a number of rows that does
 // not grow with the corpus (coverageRead), so it is reached only by a database that does not
-// answer, which is what the 503 is for. A var, not a const, so another package's test can shorten
+// answer, which is what the 503 is for. The filtered count reads every window row, so a large corpus
+// can reach it too. A var, not a const, so another package's test can shorten
 // it (ShortenCoverageBoundForTest) rather than wait ten seconds out, as endSearchStatementsAt
 // shortens search's bound.
 var coverageStatementTimeout = 10 * time.Second
@@ -920,10 +911,10 @@ var coverageStatementTimeout = 10 * time.Second
 // take, so no caller is held by one.
 const coverageRollbackTimeout = 2 * time.Second
 
-// ErrCoverageOutOfReach refuses the global report under an incomplete project viewer.
-var ErrCoverageOutOfReach = errors.New("the search coverage report counts projects outside this viewer")
-
-// ErrCoverageTimedOut is what Coverage answers when its bounded statement does not finish.
+// ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
+// ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
+// waited for it: the statement did not finish, so the counts are unknown, and a later call may
+// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
 // CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
@@ -938,9 +929,6 @@ func CoverageStatementTimeout() string {
 // coverageStatementTimeout's doing, or an operator's pg_cancel_backend, which counted nothing
 // either. A caller whose own context ended gets the error of that, not a timeout of the server's.
 func coverageFailed(ctx context.Context, err error) error {
-	if store.ReadSQLState(err).Is("P0002") {
-		return ErrCoverageOutOfReach
-	}
 	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		return fmt.Errorf("search coverage: %w: %w", ErrCoverageTimedOut, err)
 	}
@@ -1048,10 +1036,12 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // theirs. An uncovered kind is in no total: it has no vector to be behind on.
 //
 // It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
-// rows: it answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind when more
-// than coverageDeltaBound delta rows wait for the fold, and otherwise the counts.
+// rows: it answers ErrCoverageFoldBehind when more than coverageDeltaBound delta rows wait for the
+// fold, and otherwise the counts.
+// A caller who may not read every counted row gets a count of the rows that row security shows it
+// instead (filteredCoverageStatement), which reads no delta row.
 //
-// It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
+// It reads in a read-only transaction whose statements each run under coverageStatementTimeout, and a
 // statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut
 // (coverageFailed). The bound is the server's own so that it ends the statement while its caller
 // still waits: the search coverage probe waits 30 s, and a statement ended at 10 s answers it 503
@@ -1082,23 +1072,72 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (mode
 	if err := planCoverage(ctx, tx); err != nil {
 		return model.SearchCoverage{}, err
 	}
-	statement := coverageReadStatement
 	if database.Pool.IsRequest() {
-		statement = `select * from public.dispatch_search_coverage($1)`
+		return coverageReadAsCaller(ctx, tx, identity)
 	}
-	return coverageReadWith(ctx, tx, identity, statement)
+	return coverageRead(ctx, tx, identity)
 }
 
 // coverageRead runs the report's one statement (coverageReadStatement) for identity in tx, a
 // transaction its caller holds and has set as the statement runs under: Coverage's read-only
 // transaction, once it has bounded the statement and planCoverage has set its settings, and the
 // repeatable-read transaction of a test that compares the answer with main's coverage statements
-// at one snapshot. It answers ErrCoverageNotFilled while no fill has ended, ErrCoverageFoldBehind
-// when the statement read more than coverageDeltaBound delta rows, and otherwise the report: each
-// covered kind's counts with lacking computed here, an oldest lacking age past the statement's
-// now() read as 0, each not-indexed kind's items, and the totals.
+// at one snapshot. It answers ErrCoverageFoldBehind when the statement read more than
+// coverageDeltaBound delta rows, and otherwise the report: each covered kind's counts with lacking
+// computed here, an oldest lacking age past the statement's now() read as 0, each not-indexed
+// kind's items, and the totals.
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
 	return coverageReadWith(ctx, tx, identity, coverageReadStatement)
+}
+
+const keptCoverageStatement = `
+	select delta_rows, kind, indexed, items, current, failed, oldest
+	from public.dispatch_search_coverage($1)`
+
+var filteredCoverageStatement = func() string {
+	const current = "$1::text <> '' and model = $1::text"
+	uncounted := make([]string, 0, len(notIndexedKinds))
+	for _, kind := range notIndexedKinds {
+		items := kind.items
+		if !kind.kept {
+			items = "facts.sessions"
+		}
+		uncounted = append(uncounted, "('"+kind.kind+"', "+items+")")
+	}
+	return `
+		with facts as materialized (
+			select sessions from public.dispatch_search_coverage_facts()
+		),
+		covered as (
+			select (` + windowKindArray + `)[windows.position] as kind, count(*) as items, count(*) filter (where windows.current) as current,
+			       count(*) filter (where windows.dead and not windows.current) as failed,
+			       min(windows.pending_since) filter (where not windows.current and not windows.dead) as waited_since
+			from (select array_position(` + windowKindArray + `, kind) as position, pending_since, dead,
+			             coalesce(embedding is not null and embedded_hash = content_hash and ` + current + `, false) as current
+			      from embeddings
+			      where (` + windowEmbedded + `) or (` + windowUnembedded + `)) windows
+			group by windows.position
+			union all
+			select '` + issueKind + `', count(*), count(*) filter (where issues.current), count(*) filter (where issues.dead and not issues.current),
+			       min(issues.waited_since) filter (where not issues.current and not issues.dead)
+			from (select dead, waited_since, matched and ` + current + ` as current from search_coverage_issues where has_text) issues
+		)
+		select 0::bigint, kind, true, items, current, failed,
+		       floor(extract(epoch from now() - waited_since))::bigint
+		from covered
+		union all
+		select 0::bigint, uncounted.kind, false, uncounted.items::bigint, 0::bigint, 0::bigint, null::bigint
+		from facts cross join lateral (values ` + strings.Join(uncounted, ", ") + `) uncounted (kind, items)`
+}()
+
+var errCoverageNotKept = errors.New("the kept search coverage counts are not this caller's to read")
+
+func coverageReadAsCaller(ctx context.Context, tx pgx.Tx, identity string) (model.SearchCoverage, error) {
+	report, err := coverageReadWith(ctx, tx, identity, keptCoverageStatement)
+	if errors.Is(err, errCoverageNotKept) {
+		return coverageReadWith(ctx, tx, identity, filteredCoverageStatement)
+	}
+	return report, err
 }
 
 func coverageReadWith(ctx context.Context, tx pgx.Tx, identity, statement string) (model.SearchCoverage, error) {
@@ -1124,12 +1163,13 @@ func coverageReadWith(ctx context.Context, tx pgx.Tx, identity, statement string
 	}
 	defer rows.Close()
 	var deltaRows int64
-	var filled bool
+	var answered bool
 	for rows.Next() {
+		answered = true
 		var kind string
 		var indexed bool
 		var counts model.SearchCoverageCounts
-		if err := rows.Scan(&deltaRows, &filled, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
+		if err := rows.Scan(&deltaRows, &kind, &indexed, &counts.Items, &counts.Current, &counts.Failed, &counts.OldestLackingSeconds); err != nil {
 			return model.SearchCoverage{}, coverageFailed(ctx, err)
 		}
 		if !indexed {
@@ -1156,8 +1196,8 @@ func coverageReadWith(ctx context.Context, tx pgx.Tx, identity, statement string
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	switch {
-	case !filled:
-		return model.SearchCoverage{}, ErrCoverageNotFilled
+	case !answered:
+		return model.SearchCoverage{}, errCoverageNotKept
 	case deltaRows > coverageDeltaBound:
 		return model.SearchCoverage{}, ErrCoverageFoldBehind
 	}

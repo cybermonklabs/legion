@@ -462,17 +462,18 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		t.Helper()
 		const session = "session-0123456789abcdef"
 		var exact bool
+		var stored string
 		if err := database.Pool.QueryRow(t.Context(), `
 			select count(*) = 1 and coalesce(bool_and(
 				s.id = $1 and s.first_at between $2 and clock_timestamp()
 				and to_jsonb(s) - 'first_at' = jsonb_build_object(
 					'id', $1::text, 'project_key', null, 'placed_by_broker', null, 'person', null,
-					'target_project_keys', '[]'::jsonb, 'seen_before', false, 'placed_by_edge', false,
+					'target_project_keys', '[]'::jsonb, 'used_without_list_by', null, 'seen_before', false, 'placed_by_edge', false,
 					'owner', 'session:' || $1::text, 'parties', '[]'::jsonb)
-			), false)
+			), false), coalesce(jsonb_agg(to_jsonb(s))::text, '')
 			from agent_sessions s
-		`, session, from).Scan(&exact); err != nil || !exact {
-			t.Fatalf("the projectless token's first failed write recorded other than its one use row: exact=%t error=%v", exact, err)
+		`, session, from).Scan(&exact, &stored); err != nil || !exact {
+			t.Fatalf("the projectless token's first failed write recorded other than its one use row: %s error=%v", stored, err)
 		}
 		after := databaseFingerprint(t, database)
 		if before["agent_sessions"] == after["agent_sessions"] {

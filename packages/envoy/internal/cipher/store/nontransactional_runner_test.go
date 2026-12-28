@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"log/slog"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -31,6 +34,26 @@ func TestBrokerMigratesTransactionalAndConcurrentStepsInOrder(t *testing.T) {
 	}
 	if rows != 1 || versions != 3 || !valid {
 		t.Fatalf("rows=%d versions=%d valid=%t, want 1, 3, true", rows, versions, valid)
+	}
+}
+
+func TestBrokerLogsWhatAMigrationWarnsOf(t *testing.T) {
+	s := emptySchemaStore(t)
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+	set := fstest.MapFS{"migrations/0001_warns.up.sql": {Data: []byte(
+		`do $$ begin raise notice 'said in passing'; raise warning 'said to the operator'; end $$;`)}}
+	if err := s.migrate(context.Background(), set); err != nil {
+		t.Fatal(err)
+	}
+	logged := logs.String()
+	for _, want := range []string{"level=WARN", "migration=0001_warns.up.sql", "said to the operator"} {
+		if !strings.Contains(logged, want) {
+			t.Errorf("the log lacks %q: %s", want, logged)
+		}
+	}
+	if strings.Contains(logged, "said in passing") {
+		t.Errorf("the log holds a notice: %s", logged)
 	}
 }
 

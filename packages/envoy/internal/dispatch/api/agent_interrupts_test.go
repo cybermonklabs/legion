@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -377,6 +378,7 @@ func TestTheStopRouteKeepsHiddenSessionReasonsPrivate(t *testing.T) {
 					}
 				})
 			}
+			storetest.CompleteSessionHistory(t, rig.database)
 			seedMember(t, rig.database, rig.deps, "bob@example.com", "restricted", "OPEN")
 			for _, version := range []string{"v1", "v2"} {
 				t.Run("restricted/"+version, func(t *testing.T) {
@@ -1775,6 +1777,7 @@ func TestARepeatedStopShowsNothingOfASessionHiddenSinceTheFirst(t *testing.T) {
 			}
 			makeMessageProjectPrivate(t, deps)
 			seedMember(t, database, deps, "carol@example.com", "full", "VAULT")
+			storetest.CompleteSessionHistory(t, database)
 			seedMember(t, database, deps, "bob@example.com", "restricted", "OPEN")
 			requireReplay := func(t *testing.T, login, session, key string, check func(*testing.T, *httptest.ResponseRecorder)) {
 				t.Helper()

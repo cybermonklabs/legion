@@ -7,13 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
+func TestDocumentClauseAnswersOverEveryDocument(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
-		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub_carol', 'PUB');
-		insert into session_owners (session_id, login) values ('ses_priv', 'carol@example.com'), ('ses_pub_carol', 'carol@example.com');
+		insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys) values
+			('ses_priv', 'PRIV', true, 'carol@example.com', array['PRIV']),
+			('ses_pub_carol', 'PUB', true, 'carol@example.com', array['PUB']);
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('PRIV-1', 'PRIV', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U');
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -24,6 +24,8 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 		values ('ses_priv', 'plan', 'plan.md', 'doc', '{"kind":"session","id":"ses_priv"}');
 		insert into artifacts (session_id, slug, name, kind, created_by)
 		values ('ses_pub_carol', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_pub_carol"}');
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ('ses_unplaced', 'party', 'party.png', 'image', '{"kind":"user","id":"bob@other.example"}');
 	`); err != nil {
 		t.Fatalf("seed the documents: %v", err)
 	}
@@ -42,26 +44,27 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	want := map[string]map[string]bool{
 		"spec":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes": {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"plan":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":  {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"plan":  {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
+		"shot":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"party": {"alice": true, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 	}
-	read := func(viewer model.Viewer) map[string][2]bool {
+	read := func(viewer model.Viewer) map[string]bool {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
-			select a.slug, `+DocumentClause("a", "$1")+`, `+ItemOwnerClause("a.issue_key", "a.id", "$1")+`
+			select a.slug, `+DocumentClause("a", "$1")+`
 			from artifacts a order by a.slug`, viewerArg(t, viewer))
 		if err != nil {
 			t.Fatalf("read the documents: %v", err)
 		}
 		defer rows.Close()
-		answers := map[string][2]bool{}
+		answers := map[string]bool{}
 		for rows.Next() {
 			var slug string
-			var document, owner bool
-			if err := rows.Scan(&slug, &document, &owner); err != nil {
+			var document bool
+			if err := rows.Scan(&slug, &document); err != nil {
 				t.Fatalf("scan: %v", err)
 			}
-			answers[slug] = [2]bool{document, owner}
+			answers[slug] = document
 		}
 		if err := rows.Err(); err != nil {
 			t.Fatalf("read the documents: %v", err)
@@ -72,11 +75,8 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	for name, viewer := range viewers {
 		for slug, answer := range read(viewer) {
 			compared++
-			if answer[0] != answer[1] {
-				t.Errorf("%s reads %s: DocumentClause %t, ItemOwnerClause %t", name, slug, answer[0], answer[1])
-			}
-			if expected, ok := want[slug][name]; !ok || answer[0] != expected {
-				t.Errorf("%s reads %s: DocumentClause %t, want %t (known %t)", name, slug, answer[0], expected, ok)
+			if expected, ok := want[slug][name]; !ok || answer != expected {
+				t.Errorf("%s reads %s: %t, want %t (known %t)", name, slug, answer, expected, ok)
 			}
 		}
 	}
@@ -96,8 +96,8 @@ func TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument(t *testing.T) {
 	}
 	answers := read(alice)
 	for _, slug := range []string{"plan", "shot"} {
-		if answer, ok := answers[slug]; !ok || !answer[0] || !answer[1] {
-			t.Errorf("with no private project alice reads %s: DocumentClause and ItemOwnerClause %v (read %t), want both true (R9)", slug, answer, ok)
+		if answer, ok := answers[slug]; !ok || !answer {
+			t.Errorf("with no private project alice reads %s: %t (listed %t), want true (R9)", slug, answer, ok)
 		}
 	}
 }

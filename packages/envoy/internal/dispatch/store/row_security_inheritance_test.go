@@ -8,58 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func TestDerivedContentKeepsTheAuthorRestrictionForFullMembers(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
-	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	const comment = "77777777-7777-4777-8777-777777777777"
-	const ask = "88888888-8888-4888-8888-888888888888"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved comment', 'carol')`, comment)
-	changeRow(t, database, `insert into asks (id, issue_key, author, question, reader_person)
-		values ($1, 'ALPHA-1', '{"kind":"user","id":"carol"}', 'reserved question', 'carol')`, ask)
-	changeRow(t, database, `insert into comment_block_state (comment_id) values ($1) on conflict do nothing`, comment)
-	changeRow(t, database, `insert into comment_block_texts (comment_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved comment block')`, comment)
-	changeRow(t, database, `insert into ask_block_state (ask_id) values ($1) on conflict do nothing`, ask)
-	changeRow(t, database, `insert into ask_block_texts (ask_id, block_id, revision, text)
-		values ($1, 'b1', 1, 'reserved question block')`, ask)
-	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, state)
-		values ($1, 'session:recipient', 1, 'btw', 'sent')`, comment)
-	changeRow(t, database, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('ALPHA-1', 'comment.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1)`, comment)
-	for _, person := range []string{"carol", "dave"} {
-		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', 'ALPHA', true),
-				set_config('dispatch.viewer_open', 'true', true), set_config('dispatch.viewer_person', $1, true)`, person); err != nil {
-				return err
-			}
-			for _, table := range []string{"comment_block_state", "comment_block_texts", "ask_block_state", "ask_block_texts", "comment_deliveries", "events"} {
-				var count int
-				if err := tx.QueryRow(ctx, "select count(*) from public."+table).Scan(&count); err != nil {
-					return err
-				}
-				want := 0
-				if person == "carol" {
-					want = 1
-				}
-				if count != want {
-					t.Errorf("full member %s reads %d rows from %s, want %d", person, count, table, want)
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestLiveTargetsRemainPendingUntilTheirSourceKeysAreFilled(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -321,10 +269,9 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
 		{"public.dispatch_search_condition_words(tsquery,integer,interval,jsonb)", "s"},
-		{"public.dispatch_embedding_project_keys_filled()", "s"},
+		{"public.dispatch_search_builtin_candidates(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,jsonb)", "s"},
 		{"public.dispatch_search_project_share(text[])", "s"},
 		{"public.dispatch_search_coverage(text)", "s"},
-		{"public.dispatch_search_coverage_author_visible(text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_writer_keys(jsonb,text,text,boolean,text,text,boolean,text,text)", "s"},
@@ -348,56 +295,5 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		if parallel != function.parallel {
 			t.Errorf("%s parallel safety=%q, want %q", function.signature, parallel, function.parallel)
 		}
-	}
-}
-
-func TestParallelSearchHelpersKeepCanonicalAuthorLogins(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	var kinds, windows []string
-	for index, kind := range []string{"comment", "ask"} {
-		for source, actor := range []map[string]any{
-			{"kind": "user", "id": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
-			{"kind": "session", "id": "author-session", "owner": " \t\n\v\f\rCaRoL \t\n\v\f\r"},
-		} {
-			id := fmt.Sprintf("92000000-0000-4000-8000-%012d", 2*index+source)
-			plant(t, database, kind+"s", map[string]any{"id": id, "issue_key": "KEYCASE-1"})
-			plant(t, database, "graph_nodes", map[string]any{
-				"kind": kind, "id": id, "visibility": "author", "made_by": actor,
-			})
-			plant(t, database, "search_items", map[string]any{
-				"kind": kind, "id": id, "project_key": "SEEDA", "subject_project": "SEEDA", "issue_key": "KEYCASE-1",
-				"author":    map[string]any{"kind": "user", "id": "carol"},
-				"node_kind": kind, "node_id": id, "search": "astrolabium", "target_project_keys": []string{},
-				"target_owner_required": false, "target_parties": []string{},
-			})
-			window := "comment_block"
-			if kind == "ask" {
-				window = "ask_part"
-			}
-			kinds, windows = append(kinds, window), append(windows, kind+"/"+id+"#b1")
-		}
-	}
-	for _, person := range []string{"carol", "dave"} {
-		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: person, Open: true}, func(tx pgx.Tx) {
-			var candidates, visible int
-			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_condition_words(
-				'astrolabium'::tsquery, 100, interval '1 minute', jsonb_build_object('author', jsonb_build_object('kind', 'person', 'id', $1::text)))`,
-				person).Scan(&candidates); err != nil {
-				t.Fatal(err)
-			}
-			if err := tx.QueryRow(t.Context(), `select count(*) from unnest($1::text[], $2::text[]) as held(kind, id)
-				where public.dispatch_search_coverage_author_visible(held.kind, held.id)`, kinds, windows).Scan(&visible); err != nil {
-				t.Fatal(err)
-			}
-			want := 0
-			if person == "carol" {
-				want = 4
-			}
-			if candidates != want || visible != want {
-				t.Errorf("%s reads candidates=%d coverage=%d, want %d for both", person, candidates, visible, want)
-			}
-		})
 	}
 }

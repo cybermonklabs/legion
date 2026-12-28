@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  `GET /api/v1/projects/{key}/legion/observations` and its v2 form name no issue and no ask of a private project to a reader who may not see it. For such a reader, the list and its `total` leave out the changes of a hidden issue and each change after which a value reads to them as it did before, and a value that Dispatch does not know the form of is `null`. An admission gives them no `p0Holders`. On the Legion board, `p0_holders` counts for them the P0 issues among the slot holders that they may see, and so does `p0Holders` of each block in `GET /api/v2/legion/admission-blocks`, whose `observed_at` is `null` for them. With no private project these answers are unchanged.
+time: 2026-12-28T04:45:00.000000Z
+custom:
+  Issue: INFRA-10019

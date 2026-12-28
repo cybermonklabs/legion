@@ -6,6 +6,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,7 +39,7 @@ func TestDocumentBlockPositionMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	}
 	seed[name] = &fstest.MapFile{Data: body}
 	fake := underLocking(db, 0)
-	pause := fake.Now().Add(retryPause(1))
+	pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 	migrated := make(chan struct{})
 	var migrationErr error
 	go func() {
@@ -76,7 +77,7 @@ func TestDocumentBlockPositionMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	if err := reader.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(retryPause(1))
+	fake.Advance(pgmigrate.LockRefusedRetryPause)
 	testwait.Receive(t, "the position migration to apply after the reader commits", migrated)
 	if migrationErr != nil {
 		t.Fatal(migrationErr)
@@ -97,6 +98,9 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	db := openEmptyTestStore(t)
 	seed := fstest.MapFS{
 		"migrations/0001_issues.up.sql": {Data: []byte(`
+			create table public.projects (key text primary key, visibility text not null);
+			insert into public.projects (key, visibility) values ('visible', 'public'), ('private', 'private');
+			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 			create table public.issues (key text primary key, project_key text not null);
 			insert into public.issues (key, project_key) values ('kept', 'visible'), ('hidden', 'private');`)},
 	}
@@ -128,7 +132,7 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	}
 	seed["migrations/"+issueRowSecurityMigration] = &fstest.MapFile{Data: body}
 	fake := underLocking(db, 0)
-	pause := fake.Now().Add(retryPause(1))
+	pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 	migrated := make(chan struct{})
 	var migrationErr error
 	go func() {
@@ -166,7 +170,7 @@ func TestIssueRowSecurityMigrationDoesNotQueueBehindAReader(t *testing.T) {
 	if err := reader.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(retryPause(1))
+	fake.Advance(pgmigrate.LockRefusedRetryPause)
 	testwait.Receive(t, "the issue row security migration to apply after the reader commits", migrated)
 	if migrationErr != nil {
 		t.Fatal(migrationErr)

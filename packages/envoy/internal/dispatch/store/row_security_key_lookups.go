@@ -53,7 +53,7 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(keyLookupHeader)
 	for _, lookup := range keyLookups {
-		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer)
+		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer.forFewRows())
 		if err != nil {
 			return "", err
 		}

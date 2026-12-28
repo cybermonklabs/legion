@@ -22,8 +22,8 @@ type WaitingPair struct {
 }
 
 var (
-	pushArtifactVisible = goingStoredSourceSeen("artifacts", "ar", "viewer.visibility")
-	pushCommentVisible  = goingStoredSourceSeen("comments", "c", "viewer.visibility")
+	pushArtifactVisible = access.StoredRowReadable("artifacts", "ar", "viewer.visibility")
+	pushCommentVisible  = access.StoredRowReadable("comments", "c", "viewer.visibility")
 	pushLastReplyJoin   = pushLastReplyJoinSQL()
 )
 

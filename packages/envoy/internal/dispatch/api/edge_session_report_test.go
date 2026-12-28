@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -174,7 +175,7 @@ func (rig *edgeReportRig) titleForALimitedMember(t *testing.T, ctx context.Conte
 	if err != nil {
 		t.Fatal(err)
 	}
-	titles, err := rig.served.visibleSessionTitles(ctx, pool, ids)
+	titles, err := rig.served.visibleSessionTitlesOn(ctx, pool, ids)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +286,7 @@ func TestAnOutsideAgentIsHiddenFromItsFirstReportAndProvedByItsOwnCall(t *testin
 func TestASecondPersonAtAnEdgeEndsTheSolePerson(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeReportRig(t, messageRecipientOptions{}, outsideCredential)
+	storetest.CompleteSessionHistory(t, rig.database)
 	session := edgeSessionID(0)
 	rig.report(t, session, listenerwire.SessionCredential{Person: outsidePerson, Broker: true}, false)
 	alone := rig.reading(t, outsidePerson, session)

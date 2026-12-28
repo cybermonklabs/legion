@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "A session's conversations, which need the person scope, the one that moved last first: a root message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages it held and broadcast copies among them. Issue messages are listed only when the caller may read the issue's project. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. unread is whether the thread holds a reply the caller has not read, and unread=true keeps only those. limit 1 to 200 (default 50) and offset. A session with no readable conversation answers an empty page.",
+    "description": "A session's conversations, which need the person scope, the one that moved last first: a root message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages it held and broadcast copies among them. Issue messages are listed only when the caller may read the issue's project. Each thread is one row: its root message's own fields at top level, with the root's delivery attempts in deliveries, and replies, every message replying to it, oldest first, each with its own attempts. unread is whether the thread holds a reply the caller has not read, and unread=true keeps only those. limit 1 to 200 (default 50) and offset. A session with no readable conversation answers an empty page. A caller who may not see the session gets only the messages that were sent to its id by writers who could not see it, as for an id that nobody has. The session itself, and a caller who may see it, get the others. A caller from whom nothing is hidden gets both. ",
     "operationId": "getApiV2AgentsBySessionIdMessages",
     "parameters": [
       {
@@ -122,7 +122,6 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
-      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
@@ -244,7 +243,6 @@
       "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
-      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SESSION_OUTSIDE_PROJECT": 403,
       "SESSION_SCOPE": 403,

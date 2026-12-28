@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -116,9 +117,6 @@ type legionBoardWaiting struct {
 }
 
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	project, ok := s.legionProject(w, r)
 	if !ok {
 		return
@@ -142,21 +140,20 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 }
 
 type legionBoardPopulation struct {
-	project            string
-	read               *legionBoardDaemonRead
-	admission          *legion.Admission
-	settings           map[string]json.RawMessage
-	issues             map[string]*legionBoardIssue
-	reported           map[string]string
-	parents            map[string]string
-	phaseWork          map[string]struct{}
-	cards              map[string][]legionBoardCard
-	telemetry          legionBoardTelemetry
-	ranked             []string
-	times              legionBoardReadTimes
-	hidesRows          bool
-	everyProject       bool
-	resolvedPriorities map[string]*int
+	project      string
+	read         *legionBoardDaemonRead
+	admission    *legion.Admission
+	settings     map[string]json.RawMessage
+	issues       map[string]*legionBoardIssue
+	reported     map[string]string
+	parents      map[string]string
+	phaseWork    map[string]struct{}
+	cards        map[string][]legionBoardCard
+	telemetry    legionBoardTelemetry
+	ranked       []string
+	times        legionBoardReadTimes
+	everyProject bool
+	p0Holders    *int
 }
 
 type legionBoardReadTimes struct {
@@ -208,6 +205,9 @@ func (s *server) readLegionBoard(ctx context.Context, project string, visible []
 	}
 	describing := time.Now()
 	if err := population.describe(ctx, pool); err != nil {
+		return nil, err
+	}
+	if err := population.countP0Holders(ctx, pool); err != nil {
 		return nil, err
 	}
 	population.times.priority = time.Since(describing)
@@ -311,7 +311,6 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, pool *store.Po
 	if !viewerReads(viewer, p.project) {
 		return errProjectNotFound()
 	}
-	p.hidesRows = !viewerSeesEveryRow(viewer)
 	if p.everyProject, err = seesEveryProject(ctx, tx, viewer); err != nil {
 		return err
 	}
@@ -465,6 +464,8 @@ func legionAdmissionIssueKeys(admission *legion.Admission) []string {
 	return keys
 }
 
+const withheldRankReason = "The daemon has no current delivery rank."
+
 func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 	if admission == nil {
 		return
@@ -485,6 +486,9 @@ func filterLegionAdmission(admission *legion.Admission, seen map[string]bool) {
 	})
 	if admission.Rank != nil {
 		admission.Rank.Order = slices.DeleteFunc(admission.Rank.Order, hidden)
+		if admission.Rank.Unread != nil {
+			admission.Rank.Unread.Reason = withheldRankReason
+		}
 	}
 }
 
@@ -511,40 +515,28 @@ func (p *legionBoardPopulation) readIssues(ctx context.Context, pool *store.Pool
 }
 
 func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) error {
-	keys := slices.Collect(maps.Keys(p.issues))
-	if p.hidesRows && p.admission != nil && len(p.admission.Active) > 0 {
-		keys = append(keys, p.admission.Active...)
-		slices.Sort(keys)
-		keys = slices.Compact(keys)
-	}
-	if len(keys) == 0 {
+	if len(p.issues) == 0 {
 		return nil
 	}
-	rows, err := pool.Query(ctx, `
+	rows, err := pool.Query(ctx, priorityStatement(ctx, `
 		with recursive subjects as (select unnest($2::text[]) as key), `+refs.IssuePriorityTerms+`
-		select i.key, i.project_key, i.title, i.priority, `+refs.IssuePriorityColumns+`
+		select i.key, i.title, i.priority, `+refs.IssuePriorityColumns+`
 		from issues i
 		`+refs.IssuePriorityJoin+`
-		where (i.project_key = $1 or $3) and i.key = any($2)
-	`, p.project, keys, p.hidesRows)
+		where i.project_key = $1 and i.key = any($2)
+	`), p.project, slices.Collect(maps.Keys(p.issues)))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	if p.hidesRows {
-		p.resolvedPriorities = map[string]*int{}
-	}
 	for rows.Next() {
-		var key, projectKey, title string
+		var key, title string
 		var priority, resolved *int
 		var from *string
-		if err := rows.Scan(&key, &projectKey, &title, &priority, &resolved, &from); err != nil {
+		if err := rows.Scan(&key, &title, &priority, &resolved, &from); err != nil {
 			return err
 		}
-		if p.hidesRows {
-			p.resolvedPriorities[key] = resolved
-		}
-		if issue := p.issues[key]; issue != nil && projectKey == p.project {
+		if issue := p.issues[key]; issue != nil {
 			issue.title, issue.priority = title, priority
 			issue.resolvedPriority, issue.priorityFrom = resolved, from
 		}
@@ -552,44 +544,59 @@ func (p *legionBoardPopulation) describe(ctx context.Context, pool *store.Pool) 
 	return rows.Err()
 }
 
-func countVisibleP0Holders(active []string, resolved map[string]*int) int {
-	count := 0
-	for _, key := range active {
-		if prio := resolved[key]; prio != nil && *prio == 0 {
-			count++
-		}
+func (p *legionBoardPopulation) countP0Holders(ctx context.Context, pool *store.Pool) error {
+	if p.admission == nil || p.admission.P0Holders == nil {
+		return nil
 	}
-	return count
+	misses, err := callerMissesProject(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if !misses {
+		p.p0Holders = p.admission.P0Holders
+		return nil
+	}
+	held, err := p0Among(ctx, pool, p.slotHolders())
+	if err != nil {
+		return err
+	}
+	p.p0Holders = new(len(held))
+	return nil
 }
 
-func readResolvedPriorities(ctx context.Context, q store.Queryer, keys []string) (map[string]*int, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	keys = slices.Clone(keys)
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	rows, err := q.Query(ctx, `
+func p0Among(ctx context.Context, q queryer, keys []string) (map[string]bool, error) {
+	rows, err := q.Query(ctx, priorityStatement(ctx, `
 		with recursive subjects as (select unnest($1::text[]) as key), `+refs.IssuePriorityTerms+`
-		select i.key, `+refs.IssuePriorityResolved+`
+		select i.key
 		from issues i
 		`+refs.IssuePriorityJoin+`
-		where i.key = any($1)
-	`, keys)
+		where i.key = any($1) and `+refs.IssuePriorityResolved+` = 0
+	`), keys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
 	}
-	defer rows.Close()
-	resolved := make(map[string]*int, len(keys))
-	for rows.Next() {
-		var key string
-		var prio *int
-		if err := rows.Scan(&key, &prio); err != nil {
-			return nil, err
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which slot holders are P0: %w", err)
+	}
+	p0 := make(map[string]bool, len(found))
+	for _, key := range found {
+		p0[key] = true
+	}
+	return p0, nil
+}
+
+func (p *legionBoardPopulation) slotHolders() []string {
+	if p.admission != nil && len(p.admission.Active) > 0 {
+		return p.admission.Active
+	}
+	holders := []string{}
+	for key, issue := range p.issues {
+		if issue.state.Slot != nil {
+			holders = append(holders, key)
 		}
-		resolved[key] = prio
 	}
-	return resolved, rows.Err()
+	return holders
 }
 
 func (p *legionBoardPopulation) readPhaseWork(ctx context.Context, pool *store.Pool) error {
@@ -723,24 +730,9 @@ func legionBoardCompute(p *legionBoardPopulation, now time.Time) legionBoardResp
 		columns = append(columns, legionBoardColumn{ID: column.ID, Label: legionBoardColumnLabels[column.ID], Cards: made})
 	}
 
-	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue])}
-	if p.admission != nil && len(p.admission.Active) > 0 {
-		header.SlotsInUse = len(p.admission.Active)
-	} else {
-		for _, issue := range p.issues {
-			if issue.state.Slot != nil {
-				header.SlotsInUse++
-			}
-		}
-	}
+	header := legionBoardHeader{QueueLength: len(cards[legion.ColumnQueue]), SlotsInUse: len(p.slotHolders()), P0Holders: p.p0Holders}
 	if p.admission != nil {
 		header.SlotCap = p.admission.Cap
-		if !p.hidesRows {
-			header.P0Holders = p.admission.P0Holders
-		} else if p.admission.P0Holders != nil {
-			count := countVisibleP0Holders(p.admission.Active, p.resolvedPriorities)
-			header.P0Holders = &count
-		}
 		header.Trees = len(p.admission.Trees)
 	}
 	if read := p.read; read != nil {

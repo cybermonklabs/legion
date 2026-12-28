@@ -13,7 +13,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -58,6 +57,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
 	followerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
+	followerSessionUnseenRefusal  = apicode.Refusal{Condition: apicode.FollowerSessionUnseen, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
@@ -156,7 +156,7 @@ type askV2Include struct {
 func (s *server) askIncludeOf(w http.ResponseWriter, r *http.Request, include []string) (askV2Include, bool) {
 	read := askV2Include{thread: slices.Contains(include, "thread")}
 	if slices.Contains(include, "mark") {
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return askV2Include{}, false
 		}
@@ -307,7 +307,7 @@ func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *dis
 			resolveRoute(&thread.askReach)
 		}
 	}
-	if err := finishAsksV2(ctx, rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return err
 	}
 	reader.resolve()
@@ -319,7 +319,7 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 		return askWriteV2{}, err
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	if err := finishAsksV2(ctx, rows, reader); err != nil {
+	if err := s.finishAsksV2(ctx, rows, reader); err != nil {
 		return askWriteV2{}, err
 	}
 	reader.resolve()
@@ -345,7 +345,9 @@ func (s *server) anchorAsksV2(ctx context.Context, rows []askV2) error {
 	return nil
 }
 
-func finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+func (s *server) finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	var threaded []model.Ask
+	var threads []*askThread
 	for index := range rows {
 		row := &rows[index]
 		if row.Ask.OpenedEventID == nil {
@@ -354,11 +356,11 @@ func finishAsksV2(ctx context.Context, rows []askV2, reader *displayTreeReader) 
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
 		if row.Thread != nil {
-			projectApprovalThread(ctx, row.Ask, row.Thread)
+			threaded, threads = append(threaded, row.Ask), append(threads, row.Thread)
 		}
-		row.shape(ctx, reader)
+		row.shape(reader)
 	}
-	return nil
+	return s.projectAskThreads(ctx, projectionViewer(ctx), threaded, threads)
 }
 
 func askV2Ref(row askV2) string {
@@ -457,7 +459,10 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+		err := s.readIssueWritePreflight(r.Context(), func(q queryer) error {
+			return q.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held)
+		})
+		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 			return false
 		}
@@ -507,9 +512,8 @@ func askSource(source string) (kind, id string, err error) {
 }
 
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	who := actor.Recorded()
@@ -545,13 +549,13 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
 	case waitingOn.Value == "me":
-		person, ok := s.actingPerson(w, r)
+		person, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(person.ID))
 	default:
-		login, err := s.allowedLogin(r.Context(), waitingOn.Value)
+		login, err := s.waitingOnLogin(r.Context(), waitingOn.Value)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -559,7 +563,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(inboxsql.AskedOfPersonExpression + " = " + read.argument(login))
 	}
 	if query.AuthorSession != "" {
-		read.where("a.author->>'kind' = 'session' and a.author->>'id' = " + read.argument(query.AuthorSession))
+		author, err := s.sessionToRead(r.Context(), query.AuthorSession)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read.where("a.id = any(array(select found.id from public.dispatch_session_ask_keys(array[" + read.argument(author) + "::text]) found))")
 	}
 	if query.From != nil {
 		read.where("a.created_at >= " + read.argument(*query.From))
@@ -575,7 +584,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	ctx := withRequestViewer(r.Context(), actor)
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
@@ -597,7 +606,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			}
 			read.where("a.id = any(" + read.argument(ids) + "::uuid[])")
 		}
-		read.where(inboxsql.InboxAskVisible(read.argument(access.VisibilityArgument(viewer))))
 		var page *pageQuery
 		if questions == nil {
 			if err := tx.QueryRow(ctx, `select count(*),
@@ -683,9 +691,6 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -698,7 +703,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
 		return
 	case input.AskedOf != nil:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
@@ -714,9 +719,6 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requireAskV2(w, r, id) {
 		return
@@ -729,17 +731,20 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 	written := s.newWrittenAskV2(r)
 	switch body := v2BodyArm(r).(type) {
 	case answerAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
 			warnLoneCRActSession(r, actor, body.Actor)
-			// person's own answer is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "an answer") {
+			credential, ok := s.admittedCredential(w, r)
+			if !ok {
 				return
 			}
-			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
+			if s.refusePersonPodDecision(w, r, "an answer") {
+				return
+			}
+			if err := approveOnlyAnswerRefusal(credential.ApproveOnly, ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -781,14 +786,14 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case declineAskStateInput:
-		actor, ok := s.actingPerson(w, r)
+		actor, ok := s.actingPersonWithCredential(w, r)
 		if !ok {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
 			warnLoneCRActSession(r, actor, body.Actor)
 			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
-			if refusePersonPodDecision(w, r, "a decline") {
+			if s.refusePersonPodDecision(w, r, "a decline") {
 				return
 			}
 			note := ""
@@ -820,12 +825,23 @@ func actorIdentity(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
 
+func (s *server) followerCallerV2(w http.ResponseWriter, r *http.Request) (followerCaller, bool) {
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
+		return followerCaller{}, false
+	}
+	caller := followerCallerOf(actor, human)
+	if !human {
+		caller.person, caller.named = s.callerHoldsScope(r, model.ScopePerson), v2Body[actorInput](r).Actor
+	}
+	return caller, true
+}
+
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	caller, ok := s.followerCallerV2(w, r)
+	if !ok {
 		return false
 	}
 	askID := r.PathValue("id")
@@ -836,11 +852,9 @@ func (s *server) changeAskFollowerV2(
 	if !ok {
 		return false
 	}
-	actor = actor.Recorded()
-	if !human {
-		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
-			return false
-		}
+	actor, ok := s.admitFollower(w, r, caller, sessionID, follow, askNotFollowed, nil)
+	if !ok {
+		return false
 	}
 	var back func(ctx context.Context, q queryer) error
 	if readBack != nil {
@@ -867,6 +881,34 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) authorizeStoredFollow(w http.ResponseWriter, r *http.Request, status int, _ []byte) bool {
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return true
+	}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false
+	}
+	if !resolved || viewerSeesEveryRow(viewer) {
+		return true
+	}
+	every, err := s.seesEveryProject(r.Context(), viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if every {
+		return true
+	}
+	caller, ok := s.followerCallerV2(w, r)
+	if !ok {
+		return false
+	}
+	sessionID, ok := followerPathSession(w, r, true)
+	return ok && s.requireFollowerSession(w, r, caller, sessionID, true, "", nil)
 }
 
 func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
@@ -913,9 +955,6 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return

@@ -19,6 +19,7 @@ go_library(
         "sources.go",
         "tokens.go",
         "touched.go",
+        "warnings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
     visibility = ["//packages/envoy:__subpackages__"],

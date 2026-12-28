@@ -20,20 +20,6 @@ It builds affected targets and runs affected small tests, using Bazel's target g
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 
-The Linux helper in `tools/ci-retire` retires completed temporary inventory and selector work without changing the trusted checkout, caches or completion records.
-It records an inventory's original raw Bazel workspace, output base and server only when that inventory invokes raw Bazel.
-When no outer raw invocation occurs, it removes the validated temporary source and scratch without starting Bazel to query or expunge an output base.
-The selector's batch output needs no live server, but its registered source and output identities still need to match before removal.
-Cleanup refuses uncertain ownership or a live owned process.
-The command exits with the first eligible failure it observes: a signal, the work's exit, a terminal setup failure or a cleanup failure.
-A stored initialization or registration refusal becomes eligible when the lifetime adopts it after work has completed.
-Settlement covers the command's own session.
-Cleanup stops the inventory's own server.
-Callers must keep detached readers and nested servers' files outside the scratch being retired.
-Server registration has a five-second acceptance and Git-command deadline.
-The registry validates one registration at a time, and waiting for another validation counts against that deadline.
-A claimed registration finishes its reads before its caller can begin cleanup; that deadline does not make synchronous filesystem reads interruptible.
-
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
@@ -65,17 +51,27 @@ Without a base, the test checks against the seed alone unless the configuration 
 
 Dispatch tests that use `storetest` compare each server statement sent as `dispatch_app` with the owner's index searches when the test process ends.
 The check keeps batch members and transaction statements, excludes owner-role work, and fails the process when a required search is lost or cannot be proved.
-A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text and place are judged.
+A statement whose every sender lies in a `_test.go` file or in `storetest` is not judged at process end and is counted in the summary line as `N sent by tests alone`; if a production file also sends the same SQL text, the production sender's text, place and arguments are judged.
 A production function called from a test counts as a server sender from its production source file, including when a `_test.go` `Queryer` or `Tx` wrapper forwards its `Exec`, `Query`, `QueryRow` or `SendBatch` call.
 A direct read or write of a table whose request policy is `false` also fails, including when `dispatch_app` privileges on that table are revoked, unless its sending function has a documented server-table use.
 Schema-constrained one-row tables are reported separately; each other protected table must hold 100 seeded rows, because Postgres does not use the large-table statistics that the check sets while a table holds no page.
-The sixteen controls calibrate plans and closed-table detection.
+The sixteen controls calibrate plans and closed-table detection, not the bodies of owner-run functions.
 The check names each control whose table has no policy as not applicable, and fails where no control that reads a table applies.
 The summary line names the PostgreSQL version, which a Bazel run takes from `bazel/postgres/extensions.bzl`.
 PostgreSQL 18.7 drops an index condition that applies a leaky function to a value from an outer query ([CVE-2026-116327](https://www.postgresql.org/docs/release/18.7/)).
-An older server keeps it and would hide the loss, so there the check at process end judges nothing and says so.
+An older server keeps it and would hide the loss, so there the check at process end judges nothing, writes no evidence and says so.
+Each security-definer function of schema `public` executable by `dispatch_app` that is not a trigger and reaches a protected table is proved once by its listed calls in `storetest` (`TestEveryRequestOwnerFunctionFindsItsRowsByIndex`), with at least 100 seeded rows per non-singleton reached table and sequential scans disabled.
+At process end, a listed owner-run function still fails on a whole read or an execution error, defers only `found no row`, `also reads the table itself`, dynamic SQL and a whole read beside another function of the statement that `indexExceptions` lets read that table whole to its catalogue proof (counted as `N proved by the function catalogue`), and an unlisted owner-run function fails by name.
+A call finds a row when an index scan fetches a live row (`idx_tup_fetch`), with index-only scans off for the calls: the entries that an index returns (`idx_tup_read`) include those of rows that an earlier proof rolled back.
+A name that stands only in a string literal counts as a reached table or function only where a reached function builds SQL.
+A body of language `sql` is parsed, so a parameter that has the name of a table is no reached table.
+A whole read that `indexExceptions` names by its table and its function, with a reason and the bound of the table's size, is no fault at process end or in the catalogue proof.
 The report names the paths it cannot observe, including triggers, policy-only calls and separate server processes.
 
+Set `TEST_INDEX_EVIDENCE_DIR` to retain each process-end judgement in `process.json` and each explicit `LostIndexes` judgement in `test-<n>.json`, under a unique process directory.
+The directory has mode `0700` and its files `0600`, because the evidence includes captured function arguments beside SQL, routes, plans, row counts, settings, scan counters and faults.
+An evidence directory, encoding or write failure fails the check.
+Without the variable, the check writes no evidence file.
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.

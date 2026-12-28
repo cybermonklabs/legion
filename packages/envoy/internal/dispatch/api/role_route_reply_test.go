@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type roleRouteListener struct {
@@ -84,7 +85,8 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 		if l.lapsed[session] {
 			state = "unresponsive"
 		}
-		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state}
+		return map[string]any{"session_id": session, "title": session, "capabilities": []string{"btw", "steer", "aside"}, "state": state,
+			"registration": "current", "credential": listenerwire.SessionCredential{Person: brokerTestPerson, Projects: []string{}, Broker: true}}
 	}
 	successorsOf, readsSuccessors := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/v1/sessions/"), "/successors")
 	readsSuccessors = readsSuccessors && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/")

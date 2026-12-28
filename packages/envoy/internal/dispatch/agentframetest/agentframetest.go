@@ -325,6 +325,9 @@ func fieldRows() []fieldRow {
 }
 
 func written(kind string) string {
+	if field := contracts.DispatchSecondIssueField(kind); field != "" {
+		return `{"` + field + `":"ISSUE"}`
+	}
 	switch {
 	case contracts.IsDispatchChildEvent(kind):
 		return `{"` + contracts.DispatchChildKeyField + `":"ISSUE"}`

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestStatsNamesEveryPoolOfTheStore holds Pool.Stats to reporting only opened pools and, once
-// every pool has been opened, naming all fourteen pools of the store in one fixed order,
-// each with its own configured MaxConns.
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -17,9 +14,8 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if len(initial) != 1 || initial[0].Name != "system" || initial[0].Stat == nil || initial[0].Stat.MaxConns() != systemPoolSize {
 		t.Fatalf("initial Stats = %+v, want only system (MaxConns=%d)", initial, systemPoolSize)
 	}
-
 	if _, err := OpenRequestPool(ctx, database.Pool); err != nil {
-		t.Fatalf("open the request pool: %v", err)
+		t.Fatal(err)
 	}
 
 	if _, err := database.Pool.TextTrees(); err != nil {

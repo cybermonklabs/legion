@@ -13,7 +13,7 @@ const messageAccepted = "message.accepted"
 var sessionIDMember = []byte(`session_id"`)
 
 // eventRecipients is what the payload of one event tells by id alone about the sessions that a post went to or
-// that follow its owner. The identities of a post are those of the REST reads (hideDeliverySessions), so an event
+// that left its owner. The identities of a post are those of the REST reads (hideDeliverySessions), so an event
 // and a read of the post agree. omitted is the member that a hidden session leaves out instead of emptying.
 type eventRecipients struct {
 	identities []deliveryIdentity
@@ -87,16 +87,13 @@ func eventRecipientsOf(kind string, payload json.RawMessage) (eventRecipients, e
 
 func commentEventRecipients(payload json.RawMessage) (eventRecipients, error) {
 	var post struct {
-		Mentions                 []model.Mention         `json:"mentions"`
-		Deliveries               []model.CommentDelivery `json:"deliveries"`
-		SuppressedRouteSessionID *string                 `json:"suppressed_route_session_id"`
+		Mentions   []model.Mention         `json:"mentions"`
+		Deliveries []model.CommentDelivery `json:"deliveries"`
 	}
 	if err := json.Unmarshal(payload, &post); err != nil {
 		return eventRecipients{}, err
 	}
-	recipients := eventRecipients{omitted: "suppressed_route_session_id", fields: map[string]any{
-		"mentions": &post.Mentions, "deliveries": &post.Deliveries, "suppressed_route_session_id": &post.SuppressedRouteSessionID,
-	}}
+	recipients := eventRecipients{fields: map[string]any{"mentions": &post.Mentions, "deliveries": &post.Deliveries}}
 	for index := range post.Deliveries {
 		recipients.identities = append(recipients.identities, commentDeliveryIdentity(&post.Deliveries[index]))
 	}
@@ -108,9 +105,6 @@ func commentEventRecipients(payload json.RawMessage) (eventRecipients, error) {
 			})
 		}
 	}
-	recipients.identities = append(recipients.identities, deliveryIdentity{
-		session: deref(post.SuppressedRouteSessionID), clear: func() { post.SuppressedRouteSessionID = nil },
-	})
 	return recipients, nil
 }
 
@@ -152,7 +146,7 @@ func (recipients eventRecipients) titled() []string {
 func (recipients eventRecipients) hideIn(fields map[string]json.RawMessage, reader eventReader) (bool, error) {
 	hides := false
 	for _, identity := range recipients.identities {
-		hides = identity.hide(func(session string) bool { return !reader.sessions[session] }) || hides
+		hides = identity.hide(func(session string) bool { return !reader.receivers[session] }) || hides
 		hides = identity.retitle(reader.titleOf) || hides
 	}
 	if !hides {

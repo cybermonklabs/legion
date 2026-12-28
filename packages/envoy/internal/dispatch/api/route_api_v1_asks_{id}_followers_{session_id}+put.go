@@ -8,10 +8,12 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerStatesDerivedGraph},
-	Method:     http.MethodPut, Pattern: "/api/v1/asks/{id}/followers/{session_id}", Auth: authAny,
+	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
+	Method:      http.MethodPut,
+	Pattern:     "/api/v1/asks/{id}/followers/{session_id}",
+	Caller:      callerRule{Kind: callerFollower},
 	Sight:       sightPath,
-	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone).",
+	Description: "Follow an ask (a credential holding the person scope for any session; every other for its own session alone). " + followerAddScope,
 	Handler:     (*server).followAsk,
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),
 	WriteClass:  scopeProject,

@@ -12,8 +12,7 @@ import (
 // Each lock an access write takes waits for its holder past the role's default statement_timeout
 // and gives its transaction back the bound in force before (store.ExecLockWait): another write of
 // the same group, channel list or owner holds it through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault). The session owners' lock that
-// accessrule.RecordReachedProjects takes is held to the same in its own package.
+// (storetest.RequireLockWaitsPastTheRolesDefault).
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {

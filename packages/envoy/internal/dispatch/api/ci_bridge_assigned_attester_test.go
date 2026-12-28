@@ -115,7 +115,7 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				if err != nil {
 					t.Fatal(err)
 				}
-				settler := newCheckStatesSettler(served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+				settler := newCheckStatesSettler(served.deps.systemWork(), leases, checkStatesTestSchedule, checkStatesHooks{})
 				settleOwedBy(t, database, settler)
 				if held, ok := publishedRow(t, database, issue.Key, repo, headCommit, "fixture"); !ok || held.state != row.want {
 					t.Fatalf("published before the checker starts: %+v (held=%t), want %s", held, ok, row.want)

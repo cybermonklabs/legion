@@ -16,10 +16,9 @@
 -- The functions run as their owner, because row security refuses the request role every row of
 -- session_reached_projects: run as that role, they would fail the change that fired them.
 --
--- Locks: `create trigger` takes SHARE ROW EXCLUSIVE, which waits for writers and never for readers,
--- on project_access and then on projects. Every event of a project updates projects, so its lock
--- comes last, and lock_timeout keeps the queue behind a waiting request to half a second; the
--- runner then applies the migration again.
+-- Locks: `create trigger` takes SHARE ROW EXCLUSIVE, which a writer holds up and a reader does not.
+-- Every event of a project updates projects. So both tables are locked at once with NOWAIT, no
+-- request queues behind the migration, and the runner tries again until no writer holds either.
 --
 -- This reads and rewrites no stored row. An image rollback needs nothing undone: the release before
 -- makes the same record and writes a pair only where no row holds it. Drop both triggers no later
@@ -86,6 +85,8 @@ begin
 end
 $$;
 revoke all on function public.record_project_owner_changed() from public;
+
+lock table public.projects, public.project_access in share row exclusive mode nowait;
 
 create trigger project_access_grant_removed_reached after delete on public.project_access
   for each row when (old.principal_kind = 'person')

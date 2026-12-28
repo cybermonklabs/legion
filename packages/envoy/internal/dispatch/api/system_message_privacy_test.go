@@ -190,7 +190,7 @@ func TestSystemMessageRefusesIncompleteUndeliveredSources(t *testing.T) {
 	}
 }
 
-func TestSystemMessageCopiesOwnerPartiesAndAuthorOnlyReader(t *testing.T) {
+func TestSystemMessageCopiesOwnerParties(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
 	seedPeople(t, database, "alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com")
@@ -199,76 +199,56 @@ func TestSystemMessageCopiesOwnerPartiesAndAuthorOnlyReader(t *testing.T) {
 	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
 		seedMember(t, database, deps, login, "restricted", "PARTY")
 	}
-	seedExec(t, database, "the source-only author restriction", `insert into comments
-		(id, issue_key, author, body, reader_person)
-		values ('10000000-0000-4000-8000-000000000001', $1, '{"kind":"user","id":"alice@example.com"}', 'Author-only source', 'alice@example.com')`, issue)
-	var summaries []model.SystemMessage
-	for _, test := range []struct {
-		name, sourceSQL string
-	}{
-		{"parties", `insert into messages (author, target, body)
-			values ('{"kind":"user","id":"alice@example.com"}', 'person:bob@example.com', 'Party source') returning id::text`},
-		{"reader", `select '10000000-0000-4000-8000-000000000001'::text`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var source string
-			if err := database.Pool.QueryRow(t.Context(), test.sourceSQL).Scan(&source); err != nil {
-				t.Fatal(err)
+	var source string
+	if err := database.Pool.QueryRow(t.Context(), `insert into messages (author, target, body)
+		values ('{"kind":"user","id":"alice@example.com"}', 'person:bob@example.com', 'Party source') returning id::text`).Scan(&source); err != nil {
+		t.Fatal(err)
+	}
+	var eventID int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, type, actor, payload, notify, seq)
+		select $1, 'message.created', '{"kind":"user","id":"alice@example.com"}', jsonb_build_object('id', $2::text), false, last_seq
+		from numbered returning id`, issue, source).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	const role = "source-parties"
+	seedExec(t, database, "the source note", `insert into outbox_role_undelivered_notes
+		(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
+		values ($1, $2, $3, 'message.created', 1, 'expired', now())`, eventID, role, issue)
+	message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered source. See dispatch://" + issue + ".",
+		UndeliveredRole: role, UndeliveredEventIDs: []int64{eventID}}
+	seedExec(t, database, "the earlier build's required parties", `insert into messages
+			(id, issue_key, author, body, copied_project_keys, copied_owner_required, copied_parties)
+			values ($1, $2, '{"kind":"system","id":"outbox"}', $3, '{}', true, '{person:alice@example.com,person:carol@example.com}')`,
+		message.ID, issue, message.Body)
+	seedExec(t, database, "the earlier build's summary event", `
+			with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+			insert into events (issue_key, type, actor, payload, notify, seq)
+			select $1, 'message.created', '{"kind":"system","id":"outbox"}',
+				jsonb_build_object('id', $2::text, 'body', $3::text), false, last_seq
+			from numbered`, issue, message.ID, message.Body)
+	if _, err := served.background().PostSystemMessage(t.Context(), model.Actor{Kind: "system", ID: "outbox"}, message); err != nil {
+		t.Fatal(err)
+	}
+	seedSystemMessageConsumerRows(t, database, message)
+	for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
+		assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, []model.SystemMessage{message}, login, login == "alice@example.com")
+		ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: []string{"PARTY"}})
+		for _, relation := range []string{"events", "outbox_role_undelivered_notes"} {
+			query := "select count(*) from " + relation + " where event_id = $1"
+			if relation == "events" {
+				query = "select count(*) from events where id = $1"
 			}
-			eventType := "message.created"
-			if test.name == "reader" {
-				eventType = "comment.created"
+			var count int
+			want := 0
+			if login == "alice@example.com" || login == "bob@example.com" {
+				want = 1
 			}
-			var eventID int64
-			if err := database.Pool.QueryRow(t.Context(), `
-				with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
-				insert into events (issue_key, type, actor, payload, notify, seq)
-				select $1, $2, '{"kind":"user","id":"alice@example.com"}', jsonb_build_object('id', $3::text), false, last_seq
-				from numbered returning id`, issue, eventType, source).Scan(&eventID); err != nil {
-				t.Fatal(err)
+			if err := served.deps.Store.Pool.QueryRow(ctx, query, eventID).Scan(&count); err != nil || count != want {
+				t.Fatalf("%s reads %d %s rows (%v), want %d", login, count, relation, err, want)
 			}
-			role := "source-" + test.name
-			seedExec(t, database, "the source note", `insert into outbox_role_undelivered_notes
-				(event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-				values ($1, $2, $3, $4, 1, 'expired', now())`, eventID, role, issue, eventType)
-			message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "An undelivered source. See dispatch://" + issue + ".",
-				UndeliveredRole: role, UndeliveredEventIDs: []int64{eventID}}
-			if test.name == "parties" {
-				seedExec(t, database, "the earlier build's required parties", `insert into messages
-					(id, issue_key, author, body, copied_project_keys, copied_owner_required, copied_parties)
-					values ($1, $2, '{"kind":"system","id":"outbox"}', $3, '{}', true, '{person:alice@example.com,person:carol@example.com}')`,
-					message.ID, issue, message.Body)
-				seedExec(t, database, "the earlier build's summary event", `
-					with numbered as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
-					insert into events (issue_key, type, actor, payload, notify, seq)
-					select $1, 'message.created', '{"kind":"system","id":"outbox"}',
-						jsonb_build_object('id', $2::text, 'body', $3::text), false, last_seq
-					from numbered`, issue, message.ID, message.Body)
-			}
-			if _, err := served.background().PostSystemMessage(t.Context(), model.Actor{Kind: "system", ID: "outbox"}, message); err != nil {
-				t.Fatal(err)
-			}
-			seedSystemMessageConsumerRows(t, database, message)
-			summaries = append(summaries, message)
-			for _, login := range []string{"alice@example.com", "bob@example.com", "carol@example.com", "dave@example.com"} {
-				assertSystemMessageConsumers(t, handler, database, issue, ordinary, ordinaryEventID, summaries, login, login == "alice@example.com")
-				ctx := store.WithViewer(t.Context(), store.Viewer{Person: login, Sees: []string{"PARTY"}})
-				for _, relation := range []string{"events", "outbox_role_undelivered_notes"} {
-					query := "select count(*) from " + relation + " where event_id = $1"
-					if relation == "events" {
-						query = "select count(*) from events where id = $1"
-					}
-					var count int
-					want := 0
-					if login == "alice@example.com" || test.name == "parties" && login == "bob@example.com" {
-						want = 1
-					}
-					if err := served.deps.Store.Pool.QueryRow(ctx, query, eventID).Scan(&count); err != nil || count != want {
-						t.Fatalf("%s reads %d %s rows with %s protection (%v), want %d", login, count, relation, test.name, err, want)
-					}
-				}
-			}
-		})
+		}
 	}
 }
 

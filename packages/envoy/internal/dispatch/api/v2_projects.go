@@ -81,7 +81,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
+	projects, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
 		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
@@ -94,12 +94,30 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 		}
 		return project, nil
 	})
+	if err != nil || !withDefault || len(projects) == 0 {
+		return projects, err
+	}
+	viewer, limited := restrictedPersonViewer(r.Context())
+	if !limited {
+		return projects, nil
+	}
+	filter := namedPeopleFilter{ctx: r.Context(), q: s.deps.Store.Pool, viewer: viewer}
+	for i := range projects {
+		if projects[i].DefaultAssignee == nil {
+			continue
+		}
+		names, err := filter.names(projects[i].Key)
+		if err != nil {
+			return nil, err
+		}
+		if _, known := slices.BinarySearch(names, *projects[i].DefaultAssignee); !known {
+			projects[i].DefaultAssignee = nil
+		}
+	}
+	return projects, nil
 }
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[projectListV2Query](r)
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
@@ -136,9 +154,6 @@ type patchProjectV2Input struct {
 }
 
 func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	project, err := s.loadProject(r.Context(), s.deps.Store.Pool, key)
 	if err != nil {
@@ -146,7 +161,12 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[patchProjectV2Input](r)
-	if covers, scoped := s.callerProject(r); scoped && len(body.DefaultRepository) > 0 {
+	covers, scoped, err := s.callerProject(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if scoped && len(body.DefaultRepository) > 0 {
 		writeError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
 			"this request's credential names project %s, and a project's default_repository belongs to the deployment rather than to a project",
 			covers))
@@ -255,7 +275,7 @@ func (s *server) requireProjectV2(w http.ResponseWriter, r *http.Request, key st
 }
 
 func (s *server) getArchitectureTreeV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.getArchitectureTree(w, r)
@@ -269,9 +289,6 @@ type projectPlansV2Query struct {
 }
 
 func (s *server) listProjectPlansV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -294,9 +311,6 @@ type architectureSourcesV2Query struct {
 }
 
 func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -310,7 +324,7 @@ func (s *server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 }
 
 func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
@@ -321,7 +335,7 @@ func (s *server) deleteArchitectureSourceV2(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	s.putArchitectureSourceFrom(w, r, v2Body[putArchitectureSourceInput](r), architectureSourceSaveChangesNothing)
@@ -337,9 +351,6 @@ type architectureSyncV2Input struct {
 }
 
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
 	if !s.requireProjectV2(w, r, key) {
 		return
@@ -377,7 +388,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	}
 	sources := make([]model.ArchitectureSource, 0, len(held))
 	for _, source := range held {
-		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
+		synced, err := s.syncVisibleArchitectureSource(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
 			writeSourceNotFound(w, r, key, source.Repo)
@@ -396,7 +407,7 @@ type relatedSearchV2Query struct {
 }
 
 func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireProjectV2(w, r, r.PathValue("key")) {
+	if !s.requireProjectV2(w, r, r.PathValue("key")) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
@@ -431,9 +442,6 @@ select count(*)
 )
 
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -467,7 +475,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := projectNearCopyParents(r.Context(), pool, checks); err != nil {
+	if err := s.projectNearCopyChecks(r.Context(), pool, checks); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -475,9 +483,6 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -487,7 +492,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	err = pgx.ErrNoRows
 	var check model.NearCopyCheck
 	if _, parsed := uuid.Parse(id); parsed == nil {
-		check, err = readNearCopyCheck(r.Context(), pool, id)
+		check, err = s.readNearCopyCheck(r.Context(), pool, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)
@@ -526,9 +531,6 @@ type priorityWorkParkedV2 struct {
 }
 
 func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[prioritiesV2Query](r)
 	projects := make([]string, 0, len(query.Project))
 	for _, project := range query.Project {
@@ -583,7 +585,7 @@ func (s *server) requirePriorityV2(w http.ResponseWriter, r *http.Request, id st
 }
 
 func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor)
@@ -594,7 +596,7 @@ func (s *server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requirePriorityV2(w, r, r.PathValue("id")) {
+	if !s.requirePriorityV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.patchPriorityFrom(w, r, v2Body[patchPriorityInput](r))
@@ -606,9 +608,6 @@ type priorityActsV2Query struct {
 }
 
 func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	id := r.PathValue("id")
 	if !s.requirePriorityV2(w, r, id) {
 		return
@@ -654,9 +653,6 @@ type relatedCheckStatsV2 struct {
 }
 
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[relatedCheckStatsV2Query](r)
 	projects := []string{}
 	for _, project := range query.Project {

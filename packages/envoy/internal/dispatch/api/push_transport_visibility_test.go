@@ -31,6 +31,7 @@ type pushTransportFixture struct {
 	ctx      context.Context
 	database *store.Store
 	handler  http.Handler
+	served   *server
 	cookies  map[string]*http.Cookie
 	service  *webpushtest.Service
 	device   webpushtest.Subscription
@@ -77,13 +78,13 @@ func newPushTransportFixtureOn(t *testing.T, database *store.Store) *pushTranspo
 		cookies[login] = cookie
 	}
 	service := webpushtest.New(t)
-	handler, _, _ := newTestServer(t, testServerOptions{
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: database, pushPublicKey: webpush.PublicKey(encryptionKey),
 		pushEndpointOrigins: []string{service.URL()},
 		identity:            identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
 	f := &pushTransportFixture{
-		t: t, ctx: ctx, database: database, handler: handler, cookies: cookies,
+		t: t, ctx: ctx, database: database, handler: handler, served: served, cookies: cookies,
 		service: service, device: service.Subscribe(t), key: key, clock: clocktest.New(now),
 	}
 	body := pushTestBody(f.device.Endpoint, "Phone")
@@ -221,7 +222,7 @@ func requirePushTransportPayload(t *testing.T, request webpushtest.Request, ask,
 	}
 }
 
-func publicPushReachesItsReader(t *testing.T, database *store.Store) {
+func publicPushReachesItsReader(t *testing.T, database *store.Store) *server {
 	f := newPushTransportFixtureOn(t, database)
 	const ask = "70000000-0000-4000-8000-000000000051"
 	pushSQL(t, f.database, `insert into asks (id, issue_key, author, question)
@@ -230,6 +231,7 @@ func publicPushReachesItsReader(t *testing.T, database *store.Store) {
 	f.clock.AwaitArmedAt(t, "the public question compared and sent", f.clock.Now().Add(time.Minute))
 	requirePushTransportPayload(t, f.requests(1)[0], ask, "PUSH-1: Release plan", "Can we publish the release?",
 		testServerURL+"/issues/PUSH-1/asks/"+ask, []string{ask})
+	return f.served
 }
 
 func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
@@ -442,124 +444,33 @@ func TestPushTransportUsesCurrentSourceVisibility(t *testing.T) {
 		}
 	})
 
-	t.Run("restricted projectless party omits unreadable file name while authorized readers keep it", func(t *testing.T) {
+	// Dispatch puts no question on a file of an agent's conversation, and an older one belongs to no project.
+	t.Run("a question on a conversation file reaches full members alone", func(t *testing.T) {
 		f := newPushTransportFixture(t)
 		aliceDevice := f.enroll("alice")
-		const party = "70000000-0000-4000-8000-000000000011"
-		const nonparty = "70000000-0000-4000-8000-000000000012"
-		const ownFileAsk = "70000000-0000-4000-8000-000000000013"
-		const aliceFileAsk = "70000000-0000-4000-8000-000000000014"
+		const bobAsk = "70000000-0000-4000-8000-000000000011"
+		const aliceAsk = "70000000-0000-4000-8000-000000000012"
 		pushSQL(t, f.database, `update people set member_kind = 'restricted' where email = 'bob'`)
-		var sessionFile, ownFile string
+		var file string
 		if err := f.database.Pool.QueryRow(f.ctx, `insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'notes-png', 'notes.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 3)
-			returning id::text`, conversationSession).Scan(&sessionFile); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.database.Pool.QueryRow(f.ctx, `insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
-			values ($1, 'own-png', 'own.png', 'image', '{"kind":"user","id":"bob"}', 1)
-			returning id::text`, conversationSession).Scan(&ownFile); err != nil {
+			values ($1, 'notes-png', 'notes.png', 'image', '{"kind":"user","id":"bob"}', 2)
+			returning id::text`, conversationSession).Scan(&file); err != nil {
 			t.Fatal(err)
 		}
 		pushSQL(t, f.database, `insert into asks (id, artifact_id, author, question, asked_of)
-			values ($1, $5, '{"kind":"user","id":"bob"}', 'Can I review my notes?', 'bob'),
-			       ($2, $5, '{"kind":"user","id":"alice"}', 'Private projectless question?', 'bob'),
-			       ($3, $6, '{"kind":"user","id":"bob"}', 'Can I review my own file?', 'bob'),
-			       ($4, $5, jsonb_build_object('kind', 'session', 'id', $7::text), 'Can Alice review the notes?', 'alice')`,
-			party, nonparty, ownFileAsk, aliceFileAsk, sessionFile, ownFile, conversationSession)
+			values ($1, $3, '{"kind":"user","id":"bob"}', 'Can Bob review the notes?', 'bob'),
+			       ($2, $3, '{"kind":"user","id":"bob"}', 'Can Alice review the notes?', 'alice')`, bobAsk, aliceAsk, file)
 		pushSQL(t, f.database, `insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
-			select artifact_id, row_number() over (partition by artifact_id order by id), 'ask.opened', author, to_jsonb(a), false, created_at
-			from asks a where id in ($1, $2, $3, $4)`, party, nonparty, ownFileAsk, aliceFileAsk)
+			select artifact_id, row_number() over (order by id), 'ask.opened', author, to_jsonb(a), false, created_at
+			from asks a where id in ($1, $2)`, bobAsk, aliceAsk)
 		f.start(f.config())
-		f.clock.AwaitArmedAt(t, "projectless source comparison and sends finished", f.clock.Now().Add(time.Minute))
-		bobByAsk := map[string]webpushtest.Request{}
-		aliceByAsk := map[string]webpushtest.Request{}
-		for _, req := range f.service.Requests() {
-			if req.Err != nil {
-				t.Fatalf("push receiver rejected encrypted request: %v", req.Err)
-			}
-			var msg struct {
-				Notification struct {
-					Title string
-					Data  struct {
-						AskID string `json:"ask_id"`
-					}
-				}
-			}
-			if err := json.Unmarshal(req.Plaintext, &msg); err != nil {
-				t.Fatal(err)
-			}
-			switch req.Endpoint {
-			case f.device.Endpoint:
-				bobByAsk[msg.Notification.Data.AskID] = req
-			case aliceDevice.Endpoint:
-				aliceByAsk[msg.Notification.Data.AskID] = req
-			default:
-				t.Fatalf("push reached unexpected endpoint %q", req.Endpoint)
-			}
+		f.clock.AwaitArmedAt(t, "conversation file source comparison and sends finished", f.clock.Now().Add(time.Minute))
+		requests := f.service.Requests()
+		if len(requests) != 1 || requests[0].Endpoint != aliceDevice.Endpoint {
+			t.Fatalf("received %d pushes, want one, for Alice", len(requests))
 		}
-		if len(bobByAsk) != 2 || len(aliceByAsk) != 1 {
-			t.Fatalf("received %d pushes for Bob and %d for Alice, want 2 and 1", len(bobByAsk), len(aliceByAsk))
-		}
-		partyReq, ok := bobByAsk[party]
-		if !ok {
-			t.Fatalf("Bob missed readable projectless ask %s", party)
-		}
-		var partyMsg struct {
-			Notification struct {
-				Title string
-			}
-		}
-		if err := json.Unmarshal(partyReq.Plaintext, &partyMsg); err != nil {
-			t.Fatal(err)
-		}
-		if partyMsg.Notification.Title == "" {
-			t.Fatal("readable projectless ask push had empty title")
-		}
-		requirePushTransportPayload(t, partyReq, party, partyMsg.Notification.Title, "Can I review my notes?",
-			testServerURL+"/?item="+party, []string{party, ownFileAsk})
-		for _, secret := range []string{"notes.png", "notes-png"} {
-			if strings.Contains(string(partyReq.Plaintext), secret) {
-				t.Fatalf("unreadable file ask push disclosed %q: %s", secret, partyReq.Plaintext)
-			}
-		}
-		ownReq, ok := bobByAsk[ownFileAsk]
-		if !ok {
-			t.Fatalf("Bob missed readable file ask %s", ownFileAsk)
-		}
-		requirePushTransportPayload(t, ownReq, ownFileAsk, "Agent: own.png", "Can I review my own file?",
-			testServerURL+"/?item="+ownFileAsk, []string{party, ownFileAsk})
-		aliceReq, ok := aliceByAsk[aliceFileAsk]
-		if !ok {
-			t.Fatalf("authorized reader Alice missed conversation file ask %s", aliceFileAsk)
-		}
-		requirePushTransportPayload(t, aliceReq, aliceFileAsk, "Agent: notes.png", "Can Alice review the notes?",
-			testServerURL+"/?item="+aliceFileAsk, []string{aliceFileAsk})
-	})
-
-	t.Run("copied reader protection remains independent of the public destination", func(t *testing.T) {
-		f := newPushTransportFixture(t)
-		const partySource = "70000000-0000-4000-8000-000000000021"
-		const foreignSource = "70000000-0000-4000-8000-000000000022"
-		const permittedCopy = "70000000-0000-4000-8000-000000000023"
-		const hiddenCopy = "70000000-0000-4000-8000-000000000024"
-		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of, reader_person)
-			values ($1, 'PUSH-1', '{"kind":"user","id":"bob"}', 'Can I publish my copied note?', 'alice', 'bob'),
-			       ($2, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Private copied source question?', 'alice', 'alice')`, partySource, foreignSource)
-		pushSQL(t, f.database, `insert into asks (id, issue_key, author, question, asked_of, copied_reader_people)
-			select case when id = $1 then $3::uuid else $4::uuid end, issue_key,
-			       '{"kind":"user","id":"alice"}'::jsonb, question, 'bob', array[reader_person]
-			from asks where id in ($1, $2)`, partySource, foreignSource, permittedCopy, hiddenCopy)
-		var copiedReaders []string
-		if err := f.database.Pool.QueryRow(f.ctx, `select array_agg(reader_person order by id)
-			from asks where id in ($1, $2)`, permittedCopy, hiddenCopy).
-			Scan(&copiedReaders); err != nil || !slices.Equal(copiedReaders, []string{"bob", "alice"}) {
-			t.Fatalf("copied source fixture has readers %v (%v), want bob and alice", copiedReaders, err)
-		}
-		f.start(f.config())
-		f.clock.AwaitArmedAt(t, "copied source comparison and sends finished", f.clock.Now().Add(time.Minute))
-		requirePushTransportPayload(t, f.requests(1)[0], permittedCopy, "PUSH-1: Release plan", "Can I publish my copied note?",
-			testServerURL+"/issues/PUSH-1/asks/"+permittedCopy, []string{permittedCopy})
+		requirePushTransportPayload(t, requests[0], aliceAsk, "Agent: notes.png", "Can Alice review the notes?",
+			testServerURL+"/?item="+aliceAsk, []string{aliceAsk})
 	})
 
 	for _, stage := range []string{"waiting projection", "final recheck"} {

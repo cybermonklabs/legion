@@ -61,7 +61,7 @@ func TestNewIssueSettingsRefuseUnavailableDatabase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := httptest.NewRequest(tc.method, "/api/v1/settings/new-issue", strings.NewReader(tc.body))
 			request.Header.Set("Content-Type", "application/json")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			if tc.method == http.MethodPut {
 				request = withDecodedV2(request, &v2Request{
 					body: putNewIssueSettingsInput{Label: "intake", Session: ""}, bodyRead: true,
@@ -91,7 +91,7 @@ func TestSettingsWriteHandlersUseDecodedBody(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPut, "/api/v2/settings/test", strings.NewReader("not JSON"))
 			request.Header.Set("Content-Type", "application/json")
 			request.SetPathValue("key", "CORE")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			request = withDecodedV2(request, &v2Request{
 				body: tc.body, bodyRead: true,
 				members: map[string]json.RawMessage{"label": []byte(`"intake"`), "session": []byte(`""`)},
@@ -335,6 +335,80 @@ func TestNewIssueSettingsTypeErrorsNameTheMember(t *testing.T) {
 					t.Fatalf("response %d %s, want INVALID_JSON naming %s", response.Code, response.Body.String(), tc.member)
 				}
 			})
+		}
+	}
+}
+
+// TestASaveKeepsTheNewIssueSessionThatItsWriterCannotSee: the read showed a full member outside the session's project no
+// session, so a save without one leaves it where it is and answers as a save beside no session. Another session replaces
+// it, and whoever sees it can clear it.
+func TestASaveKeepsTheNewIssueSessionThatItsWriterCannotSee(t *testing.T) {
+	t.Parallel()
+	outsider := followerReaders[0].login
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := newHiddenReadsRig(t)
+			path := "/api/" + version + "/settings/new-issue"
+			save := func(login, label, session string) *httptest.ResponseRecorder {
+				t.Helper()
+				response := dispatchRequest(t, rig.handler, http.MethodPut, path, map[string]any{"label": label, "session": session}, login)
+				requireTaken(t, "save "+label+" and the session "+session+" as "+login, response, http.StatusOK)
+				return response
+			}
+			require := func(when, login string, want newIssueSettings) {
+				t.Helper()
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+				requireTaken(t, "read the settings as "+login, response, http.StatusOK)
+				if got := decodeBody[newIssueSettings](t, response); got != want {
+					t.Errorf("%s, %s reads %+v, want %+v", when, login, got, want)
+				}
+			}
+			save(brokerTestPerson, "first", readHidden)
+			rig.makePrivate(t)
+			require("before the save", outsider, newIssueSettings{Label: "first"})
+
+			kept := save(outsider, "second", "")
+			require("after a save with no session", brokerTestPerson, newIssueSettings{Label: "second", Session: readHidden})
+			require("after a save with no session", outsider, newIssueSettings{Label: "second"})
+
+			save(outsider, "third", readShown)
+			require("after a save with another session", brokerTestPerson, newIssueSettings{Label: "third", Session: readShown})
+			save(outsider, "fourth", "")
+			require("after a save by one who sees the session", brokerTestPerson, newIssueSettings{Label: "fourth"})
+
+			if beside := save(outsider, "second", ""); beside.Body.String() != kept.Body.String() {
+				t.Errorf("a save beside a hidden session answers %s, and one beside no session %s; want one answer", kept.Body, beside.Body)
+			}
+			save(brokerTestPerson, "fifth", readHidden)
+			save(brokerTestPerson, "sixth", "")
+			require("after the owner cleared the hidden session", brokerTestPerson, newIssueSettings{Label: "sixth"})
+		})
+	}
+}
+
+// TestTheFirstSaveKeepsTheEnvironmentsSessionThatItsWriterCannotSee: nothing is stored yet, so a save that stored an
+// empty session would take the environment's own out of use.
+func TestTheFirstSaveKeepsTheEnvironmentsSessionThatItsWriterCannotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{newIssueLabel: "environment", newIssueSession: readHidden})
+	outsider := followerReaders[0]
+	rig.seedReader(t, outsider)
+	seedExec(t, rig.database, "the session of the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+		values ($1, $2, true, $3)`, readHidden, privateTestProject, brokerTestPerson)
+	endSessionFill(t, rig.database)
+	rig.makePrivate(t)
+	const path = "/api/v2/settings/new-issue"
+	saved := dispatchRequest(t, rig.handler, http.MethodPut, path, map[string]any{"label": "stored", "session": ""}, outsider.login)
+	requireTaken(t, "save the first label as "+outsider.login, saved, http.StatusOK)
+	for login, want := range map[string]newIssueSettings{
+		outsider.login:   {Label: "stored"},
+		brokerTestPerson: {Label: "stored", Session: readHidden},
+	} {
+		read := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+		requireTaken(t, "read the settings as "+login, read, http.StatusOK)
+		if got := decodeBody[newIssueSettings](t, read); got != want {
+			t.Errorf("%s reads %+v, want %+v", login, got, want)
 		}
 	}
 }

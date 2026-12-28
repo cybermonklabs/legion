@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -24,18 +23,17 @@ var goingItemTextQuery = `with wanted as (
     from unnest($1::text[], $2::text[], $3::text[]) as w(kind, id, block)
 )
 select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.text) - 150), $4::int),
-       null::text, null::text, null::int, null::text, null::text, null::text,
-       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[]
+       null::text, null::text, null::int, null::jsonb, null::text,
+       v.project_key, v.owner, v.parties, '{}'::text[], false, '{}'::text[], v.id::text
   from wanted w
-  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.project_key, a.owner, a.parties
+  join lateral (select ` + versions.TextOf("a") + ` as markdown, a.id, a.project_key, a.owner, a.parties
        from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
   join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,
        (select count(*)::int from issues c where c.parent_key = i.key and c.status <> 'done'),
-       case when holder.hidden then 'system' else i.claimed_by->>'kind' end,
-       case when holder.hidden then '` + contracts.DispatchHiddenWorkflowActorID + `' else i.claimed_by->>'id' end,
+       i.claimed_by,
        (select string_agg('#' || p.number || coalesce(' (' || p.state || ')', ''), ', ' order by p.number desc)
                  filter (where p.place <= 10)
                || case when count(*) > 10 then ', and ' || (count(*) - 10) || ' more' else '' end
@@ -50,18 +48,12 @@ select 'issue', i.key, null, i.status, i.assignee,
                           from issue_external_links l
                           cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
                          where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p),
-       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[]
+       i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key
   from wanted w
   join issues i on i.key = w.id
-  cross join lateral (select i.claimed_by->>'kind' = 'session' and not ` + access.SessionClause("i.claimed_by->>'id'", "$5") + ` as hidden) holder
  where w.kind = 'issue'`
 
-func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, *model.ServerViewer, hits, runes)
-	return texts, err
-}
-
-func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
+func goingItemTextProtected(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, goingCopyProtection, error) {
 	texts := map[string]going.Body{}
 	var protection goingCopyProtection
 	var kinds, ids, blocks []string
@@ -76,31 +68,44 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.
 	if len(ids) == 0 {
 		return texts, protection, nil
 	}
-	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes, access.VisibilityArgument(viewer))
+	rows, err := pool.Query(ctx, goingItemTextQuery, kinds, ids, blocks, runes)
 	if err != nil {
 		return nil, goingCopyProtection{}, err
 	}
 	defer rows.Close()
+	type issueText struct {
+		key, status, assignee, pulls string
+		open                         int
+		claimed                      *model.Actor
+	}
+	var issues []issueText
+	var claimants []model.Actor
 	for rows.Next() {
 		var kind, id string
-		var passage, status, assignee, claimKind, claimID, pulls *string
+		var passage, status, assignee, pulls *string
 		var openChildren *int32
+		var claimed *model.Actor
 		var source displaymodel.SearchProtection
-		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimKind, &claimID, &pulls,
-			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties); err != nil {
+		if err := rows.Scan(&kind, &id, &passage, &status, &assignee, &openChildren, &claimed, &pulls,
+			&source.Project, &source.Owner, &source.Parties, &source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties, &source.ID); err != nil {
 			return nil, goingCopyProtection{}, err
 		}
-		protection.add(source)
+		table := "issues"
+		if kind == "document" {
+			table = "artifact_versions"
+		}
+		protection.add(store.SourceOf(table, source.ID, source))
 		key := going.Hit{Kind: kind, ID: id}.Key()
 		switch {
 		case kind == "issue":
-			open := 0
+			issue := issueText{key: key, status: deref(status), assignee: deref(assignee), pulls: deref(pulls), claimed: claimed}
 			if openChildren != nil {
-				open = int(*openChildren)
+				issue.open = int(*openChildren)
 			}
-			body := texts[key]
-			body.Fields = issueFields(deref(status), deref(assignee), open, deref(claimKind), deref(claimID), deref(pulls))
-			texts[key] = body
+			if claimed != nil {
+				claimants = append(claimants, *claimed)
+			}
+			issues = append(issues, issue)
 		case passage != nil && strings.TrimSpace(*passage) != "":
 			texts[key] = going.Body{Passage: *passage}
 		}
@@ -108,16 +113,33 @@ func goingItemTextProtected(ctx context.Context, pool *store.Pool, viewer model.
 	if err := rows.Err(); err != nil {
 		return nil, goingCopyProtection{}, err
 	}
+	rows.Close()
+	hides, err := hiddenActorsOf(ctx, pool, claimants...)
+	if err != nil {
+		return nil, goingCopyProtection{}, err
+	}
+	for _, issue := range issues {
+		switch {
+		case issue.claimed == nil:
+		case hides(*issue.claimed):
+			issue.claimed = nil
+		default:
+			protection.addAgent(workflowActor(*issue.claimed))
+		}
+		body := texts[issue.key]
+		body.Fields = issueFields(issue.status, issue.assignee, issue.open, issue.claimed, issue.pulls)
+		texts[issue.key] = body
+	}
 	return texts, protection, nil
 }
 
-func issueFields(status, assignee string, openChildren int, claimKind, claimID, pulls string) string {
+func issueFields(status, assignee string, openChildren int, claimed *model.Actor, pulls string) string {
 	if assignee == "" {
 		assignee = "none"
 	}
 	claim := "nobody"
-	if claimID != "" {
-		claim = strings.TrimSpace(claimKind + " " + claimID)
+	if claimed != nil && claimed.ID != "" {
+		claim = strings.TrimSpace(claimed.Kind + " " + claimed.ID)
 	}
 	if pulls == "" {
 		pulls = "none"
@@ -135,11 +157,6 @@ func goingHitOf(result displaymodel.SearchResult) going.Hit {
 var goingNamedQuery = `select i.key, i.title, i.project_key from issues i
  where i.key = any($1::text[]) and ($2 = '' or i.project_key = $2) and ` + access.ProjectClause("i.project_key", "$3") + `
  order by array_position($1::text[], i.key)`
-
-func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {
-	hits, _, err := goingNamedProtected(ctx, pool, keys, project, viewer)
-	return hits, err
-}
 
 func goingNamedProtected(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, goingCopyProtection, error) {
 	rows, err := pool.Query(ctx, goingNamedQuery, keys, project, access.VisibilityArgument(viewer))

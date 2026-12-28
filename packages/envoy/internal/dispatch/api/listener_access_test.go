@@ -104,7 +104,7 @@ func TestAListenerItemIsProjectedForTheReceiverItsContextHolds(t *testing.T) {
 		{"a reader of every row", references, "", "", everyProjectViewer},
 		{"a hidden issue's record", record, strings.NewReplacer(`"issue_key":"VAULT-1","project":"VAULT"`, `"issue_key":null,"project":""`, `"issue":"VAULT-1",`, "").Replace(record), "no issue", outside},
 		{"a readable issue's record", record, "", "", inside},
-		{"a hidden reference of a targeted message", message, strings.Replace(message, `{"kind":"issue","id":"VAULT-1"}`, "", 1), "OPEN-1", outside},
+		{"a hidden reference of a targeted message", message, strings.Replace(message, `,"references_changed":[{"kind":"issue","id":"VAULT-1"}]`, "", 1), "OPEN-1", outside},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := contracts.Envelope{Source: "dispatch", EventID: "dispatch-1", Payload: row.payload}

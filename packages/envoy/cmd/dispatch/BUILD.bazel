@@ -7,6 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+load(":content_cutover_builds.bzl", "content_cutover_builds", "content_cutover_test")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
 load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
@@ -16,6 +17,7 @@ workspace_sources(name = "tree")
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
 # gazelle:build_tags e2e
+# gazelle:build_tags issuerls_previous
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
@@ -30,7 +32,10 @@ _EVENT_STORE_PARTS = [
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
         "clickhouse_before_starting_state",
-        {"tags": ["cpu:4"]},
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+        ]},
     ),
     ("event_store_late_repository_test", "TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot", "clickhouse_migrated", {}),
     ("event_store_reader_filter_test", "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", "clickhouse_migrated", {}),
@@ -416,6 +421,22 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestTheServerRefusesToStartWhereTheRequestRoleHoldsAnOwnersPrivileges"],
+        rule = dict(
+            name = "dispatch_request_role_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [":dispatch_test_plain"],
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+            },
+            services = ["postgres"],
+        ),
+    ),
+    dict(
         cases = ["TestOpenAPIDocumentLive"],
         rule = dict(
             name = "dispatch_openapi_document_test",
@@ -605,7 +626,6 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -1021,6 +1041,20 @@ dispatch_build_inner(
 )
 
 # keep
+go_tagged_inner(
+    name = "dispatch_issue_rls_previous_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    tag = "issuerls_previous",
+)
+
+# keep
 dispatch_build_inner(
     name = "dispatch_basebuild_inner",
     of = "dispatch_test",
@@ -1030,6 +1064,41 @@ dispatch_build_inner(
     ],
     gotags = _BASEBUILD_GOTAGS,
 )
+
+# keep
+content_cutover_builds(
+    name = "content_cutover_builds",
+    testonly = True,
+    srcs = [
+        "//:all_files",
+        "//:dispatch_architecture",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    tags = ["manual"],
+)
+
+# keep
+[
+    content_cutover_test(
+        name = name,
+        builds = ":content_cutover_builds",
+        data = [
+            ":all_files",
+            ":content_cutover_basebuild_test.go",
+            "//packages/envoy/internal/dispatch/api:go_files",
+            "//packages/envoy/internal/dispatch/api:test_files",
+            "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        ],
+        fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
+        inner = ":dispatch_basebuild_inner",
+        test = test,
+    )
+    for name, test in {
+        "dispatch_content_cutover_release_day_test": "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
+        "dispatch_content_cutover_test": "TestTheContentCutoverMatchesTheMainBuild",
+    }.items()
+]
 
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
@@ -1271,6 +1340,29 @@ dispatch_build_test(
     tags = [
         "cpu:2",
         "resources:memory:3700",
+        "x86_64",
+    ],
+    tools = ["bun"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_issue_rls_previous_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    data = _CURRENT_DATA,
+    deadline = 60,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_issue_rls_previous_inner",
+    services = ["postgres"],
+    tag = "issuerls_previous",
+    tags = [
+        "release-comparison",
         "x86_64",
     ],
     tools = ["bun"],

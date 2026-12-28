@@ -543,7 +543,8 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	// Not parallel: it compares the request log across consecutive reads.
 	r := newPartCIGateRig(t)
 	before := len(r.gitHubRequests())
-	body, _, err := r.served.readIssueChecks(resultsReaderContext(t.Context(), r.served), r.issue, headCommit, newCIGate(r.repo, 70), nil)
+	ctx := withRequestViewer(r.served.requestContext(t.Context()), model.BrowserActor("alice"))
+	body, _, err := r.served.readIssueChecks(ctx, r.issue, headCommit, false, newCIGate(r.repo, 70), nil)
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}

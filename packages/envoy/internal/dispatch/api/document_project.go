@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -146,9 +147,9 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	project, _, found, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
+	if err == nil && (!found || project == "") {
+		return found
 	}
 	if err == nil {
 		var reads bool
@@ -174,8 +175,8 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 }
 
 func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
-	if err != nil || project == "" {
+	project, _, found, err := issueProject(asof.WithoutCut(ctx), s.deps.Store.Pool, key)
+	if err != nil || !found {
 		return false, err
 	}
 	return s.callerReads(ctx, caller, project)
@@ -205,8 +206,8 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 }
 
 const (
-	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
-	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
+	documentProjectsByAddress = `select ref_key from public.artifacts where ref_key = any($1::text[])`
+	documentProjectsByID      = `select id::text from public.artifacts where id = any($1::uuid[])`
 )
 
 func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
@@ -232,23 +233,23 @@ func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []
 	if len(keys) == 0 {
 		return nil, nil
 	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil || viewerSeesEveryRow(viewer) {
+		return nil, err
+	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
 	}
-	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
-	if err != nil || len(projects) == 0 {
-		return nil, err
-	}
-	reads, err := s.requestViewer(ctx)
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
 	hidden := map[string]bool{}
-	for _, object := range projects {
-		if !viewerReads(reads, object.Project) {
-			hidden[object.Key] = true
+	for _, key := range keys {
+		if !slices.Contains(visible, key) {
+			hidden[key] = true
 		}
 	}
 	return hidden, nil

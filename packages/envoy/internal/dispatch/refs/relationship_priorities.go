@@ -1,49 +1,71 @@
 package refs
 
 import (
-	"context"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-// IssuePriorityReadTerms resolves numeric priorities for a caller without disclosing hidden
-// ancestors. A read at a cut derives its retained values from that cut, never today's projection.
-func IssuePriorityReadTerms(ctx context.Context, subjects, resolved string) string {
+// IssuePriorityReadTerms is IssuePriorityTermsOver for a reader who may not see every issue. A
+// climb that ends below a parent the reader cannot see keeps the priority it inherits from above
+// that parent, and names its source only where the reader sees it.
+func IssuePriorityReadTerms(subjects, resolved string) string {
 	walk := resolved + "_read"
-	return IssuePriorityTermsOver(subjects, walk) + ", " + retainedPriorityTerms(ctx, walk, resolved)
+	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved)
 }
 
-// IssuePriorityReadTermsOn resolves numeric priorities over an existing issue chain while
-// retaining values whose inheritance passes through an ancestor the caller cannot read.
-func IssuePriorityReadTermsOn(ctx context.Context, chain string) string {
-	const walk = "priority_resolved_read"
-	return walk + `_chain as (
-		select c.start, c.key, c.parent_key, c.priority, c.depth
-		from ` + chain + ` c where c.priority_open
-	), ` + issuePriorityAnswer(walk) + ", " + retainedPriorityTerms(ctx, walk, "priority_resolved")
-}
-
-func retainedPriorityTerms(ctx context.Context, walk, resolved string) string {
-	truncated := resolved + "_truncated"
-	retained := `select r.issue_key, r.priority,
-		(select shown.key from issues shown where shown.key = r.priority_source) as source
-		from issue_resolved r where r.issue_key in (select start from ` + truncated + `)`
-	if cut, held := asof.CutFrom(ctx); held {
-		retained = `select r.issue_key, r.priority, r.source
-		from public.dispatch_issue_priorities_at(array(select start from ` + truncated + `), ` + cut.Literal() + `) r`
+// ReadPastHiddenParents gives a statement that resolves priorities with IssuePriorityTerms the form
+// for a reader who may not see every issue. A reader who sees every issue is sent the statement as
+// it is, so its plan does not depend on the other form. A statement that does not hold those terms
+// would read on without the priorities from above a hidden parent, so it is refused.
+func ReadPastHiddenParents(statement string) string {
+	if !strings.Contains(statement, IssuePriorityTerms) {
+		panic("refs: a statement for a reader who may not see every issue resolves no priority with IssuePriorityTerms")
 	}
-	return truncated + ` as materialized (
-		select distinct c.start
-		from ` + walk + `_chain c
-		where c.priority is null and c.parent_key is not null and c.depth < ` + issueDepthCapSQL + `
-			and not exists (
-				select 1 from ` + walk + `_chain above
-				where above.start = c.start and above.depth = c.depth + 1)
-	), ` + resolved + ` as (
+	return strings.ReplaceAll(statement, IssuePriorityTerms, issueReaderPriorityTerms)
+}
+
+var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
+
+// IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
+// walks.
+func IssuePriorityReadTermsOn(chain, resolved string) string {
+	walk := resolved + "_read"
+	return IssuePriorityTermsNamed(walk, chain) + `, ` + retainedPriorityTerms(walk, resolved)
+}
+
+func retainedPriorityTerms(walk, resolved string) string {
+	cut := resolved + "_truncated"
+	return belowHiddenParentTerm(cut, walk+"_chain", "c.priority is null and ") + `, ` + resolved + ` as (
 		select w.key, w.priority, w.source from ` + walk + ` w
 		union all
-		select r.issue_key as key, r.priority, r.source from (` + retained + `) r
-		where r.priority is not null
-			and not exists (select 1 from ` + walk + ` w where w.key = r.issue_key)
+		select ` + InheritedPriority(cut) + `
 	)`
+}
+
+// BelowHiddenParentTerm is a term called name whose one row lists in starts the issues whose climb
+// in chain, a term of IssueChainTerm, ends below a parent the reader cannot see.
+func BelowHiddenParentTerm(name, chain string) string {
+	return belowHiddenParentTerm(name, chain, "")
+}
+
+func belowHiddenParentTerm(name, chain, only string) string {
+	return name + ` as materialized (
+		select array_agg(c.start) as starts
+		from ` + chain + ` c
+		where ` + only + `c.parent_key is not null and c.depth < ` + issueDepthCapSQL + `
+		  and not exists (
+			select 1 from ` + chain + ` above
+			where above.start = c.start and above.depth = c.depth + 1
+		  )
+	)`
+}
+
+// InheritedPriority selects the key, priority and shown source of each issue that the one row of
+// term lists in starts and that inherits a priority. A row that lists none calls no function.
+func InheritedPriority(term string) string {
+	return `v.issue_key, v.priority, v.priority_source
+		from ` + term + ` cut
+		cross join lateral dispatch_issue_inherited_values(cut.starts, ` + asof.CutArgument + `) v
+		where cut.starts is not null and v.priority is not null`
 }

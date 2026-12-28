@@ -313,8 +313,9 @@
 // describes the per-minute caller-share log.
 //
 // dispatch_db_pool_in_use_conns, dispatch_db_pool_open_conns and dispatch_db_pool_max_conns report
-// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats).
-// A scrape opens no pool.
+// each opened pool's acquired, open and maximum connections, labeled by pool (store.Pool.Stats):
+// requests is the pool that runs each request's SQL as dispatch_app, and system the pool that runs
+// the server's own work as the tables' owner. A scrape opens no pool.
 //
 // envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
 // role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
@@ -533,9 +534,8 @@
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
 //     commitEmbeddings).
-//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
-//     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
-//     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
+//     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
@@ -642,8 +642,7 @@
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
-//     machine-login approvals (store.LockMachineLoginApprovals) and the per-person session-owner
-//     locks of accessrule.RecordReachedProjects.
+//     machine-login approvals (store.LockMachineLoginApprovals).
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the heads of the stored pull requests a pass writes
 //     (lockStoredPullRequestHeads), a pull request's facts row, which a settlement holding its
@@ -656,10 +655,9 @@
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
 //     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
-//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
+//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
+//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
 //     session's first use, which waits for each open row that names the session (lockFirstUse);
 //     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
@@ -678,8 +676,7 @@
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
+//     statement_timeout and 1 s lock_timeout (lockCursorRow).
 //   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
 //     working runs and a person's runs, which claims, creates and renewals take
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
@@ -700,11 +697,11 @@
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
 //
-// Generated parent-key-share probes in row stamping, retained document revisions and issue-session
-// maintenance keep the enclosing statement's bound, including the migration's bound when installed.
-// The analyzer lockwaits (below) does not read the generator's files (store/row_security_*.go), so
-// review holds the three that also send SQL from Go to this section: row_security_comment_marks.go,
-// row_security_copy_refresh.go and row_security_live_fill.go.
+// Go writes the text of some triggers and functions for a migration to install
+// (internal/dispatch/store, row_security_*.go), and the analyzer lockwaits (below) does not read
+// those files. A lock in such a text waits inside the statement that calls it, and that statement's
+// own bounds end the wait, a migration's among them. Two of those files also send SQL from Go, and
+// review holds them to this section: row_security_copy_refresh.go and row_security_live_fill.go.
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and

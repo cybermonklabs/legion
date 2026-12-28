@@ -2,27 +2,46 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type goingCopyProtection struct {
 	projects []string
+	agents   []string
 	required bool
 	parties  []string
+	unfilled []displaymodel.SearchProtection
 }
 
 func (p *goingCopyProtection) add(source displaymodel.SearchProtection) {
-	if source.Project != nil && *source.Project != "" {
+	if source.Unfilled || deref(source.Project) == "" && source.Owner == nil {
+		p.unfilled = append(p.unfilled, source)
+		return
+	}
+	if deref(source.Project) != "" {
 		p.projects = append(p.projects, *source.Project)
-	} else if source.Owner != nil {
+	} else {
 		p.addParties(source.Parties)
 	}
 	p.projects = append(p.projects, source.TargetProjectKeys...)
 	if source.TargetOwnerRequired {
 		p.addParties(source.TargetParties)
+	}
+}
+
+func (p *goingCopyProtection) join(other *goingCopyProtection) {
+	p.projects = append(p.projects, other.projects...)
+	p.agents = append(p.agents, other.agents...)
+	p.unfilled = append(p.unfilled, other.unfilled...)
+	if other.required {
+		p.addParties(other.parties)
 	}
 }
 
@@ -35,6 +54,57 @@ func (p *goingCopyProtection) addParties(parties []string) {
 	p.parties = slices.DeleteFunc(p.parties, func(party string) bool { return !slices.Contains(parties, party) })
 }
 
+func (p *goingCopyProtection) addAgent(agent contracts.DispatchWorkflowActor) {
+	if agent.Kind == "session" {
+		p.projects = append(p.projects, agent.Projects()...)
+		p.agents = append(p.agents, agent.Sessions()...)
+	}
+}
+
+func (p *goingCopyProtection) addAgents(answer []byte) error {
+	agents, err := contracts.FindDispatchAgents(answer)
+	for _, agent := range agents.Named() {
+		p.addAgent(agent)
+	}
+	return err
+}
+
+type goingUnfilledSources struct {
+	sources []displaymodel.SearchProtection
+}
+
+func (e *goingUnfilledSources) Error() string {
+	names := make([]string, len(e.sources))
+	for index, source := range e.sources {
+		names[index] = strings.TrimSpace(source.Table + " " + source.ID)
+	}
+	return "the run kept no copy, because Dispatch has not stored yet who may read " + strings.Join(names, ", ") + "; try again"
+}
+
+func (s *server) fillGoingSources(ctx context.Context, protection *goingCopyProtection) error {
+	filled, err := s.deps.Store.FillSources(ctx, protection.unfilled)
+	if err != nil {
+		return err
+	}
+	protection.unfilled = nil
+	for _, source := range filled {
+		protection.add(source)
+	}
+	return nil
+}
+
+func (s *server) withGoingSources(ctx context.Context, keep func() error) error {
+	err := keep()
+	var refused *goingUnfilledSources
+	if !errors.As(err, &refused) {
+		return err
+	}
+	if _, err := s.deps.Store.FillSources(ctx, refused.sources); err != nil {
+		return err
+	}
+	return keep()
+}
+
 const (
 	keepGoingRunProtection = `update going_runs set ` + goingCopiedAssignments + `
 		where id=$1::uuid returning id::text`
@@ -43,26 +113,53 @@ const (
 )
 
 func keepGoingCopyProtection(ctx context.Context, q store.Queryer, statement, id string, protection goingCopyProtection) error {
-	if len(protection.projects) == 0 && !protection.required {
+	projects, err := protection.existingProjects(ctx, q)
+	if err != nil {
+		return err
+	}
+	if len(projects) == 0 && !protection.required {
 		return nil
 	}
 	var written string
-	return q.QueryRow(ctx, statement, id, protection.projects, protection.required, protection.parties).Scan(&written)
+	return q.QueryRow(ctx, statement, id, projects, protection.required, protection.parties).Scan(&written)
 }
 
+func (p *goingCopyProtection) existingProjects(ctx context.Context, q store.Queryer) ([]string, error) {
+	if len(p.unfilled) != 0 {
+		return nil, &goingUnfilledSources{sources: p.unfilled}
+	}
+	if len(p.projects)+len(p.agents) == 0 {
+		return nil, nil
+	}
+	var projects []string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerFindsCopiedProjects, func(q store.Queryer) error {
+		return q.QueryRow(ctx, copiedProjectsQuery, p.projects, p.agents).Scan(&projects)
+	}); err != nil {
+		return nil, fmt.Errorf("find the projects of a run's copy: %w", err)
+	}
+	return projects, nil
+}
+
+const copiedProjectsQuery = `select coalesce(array_agg(p.key order by p.key), '{}') from public.projects p
+	where p.key = any(coalesce($1::text[], '{}') || array(select s.project_key from public.agent_sessions s where s.id = any($2::text[]) and s.project_key is not null))`
+
 const goingCopiedAssignments = `
-	copied_project_keys = array(select distinct project from unnest(coalesce(copied_project_keys, '{}') || $2::text[]) project where project <> '' order by project),
+	copied_project_keys = array(select distinct project from unnest(coalesce(copied_project_keys, '{}') || $2::text[]) project order by project),
 	copied_parties = case when $3::boolean and coalesce(copied_owner_required, false)
 		then array(select party from unnest(coalesce(copied_parties, '{}')) party where party = any($4::text[]) order by party)
 		when $3::boolean then coalesce($4::text[], '{}') else copied_parties end,
 	copied_owner_required = coalesce(copied_owner_required, false) or $3::boolean`
 
 func keepGoingPlanProtection(ctx context.Context, q store.Queryer, run string, plan int, protection goingCopyProtection) error {
-	if len(protection.projects) == 0 && !protection.required {
+	projects, err := protection.existingProjects(ctx, q)
+	if err != nil {
+		return err
+	}
+	if len(projects) == 0 && !protection.required {
 		return nil
 	}
 	var written int
 	return q.QueryRow(ctx, `update going_plans set `+goingCopiedAssignments+`
 		where run_id=$1::uuid and plan=$5 returning plan`,
-		run, protection.projects, protection.required, protection.parties, plan).Scan(&written)
+		run, projects, protection.required, protection.parties, plan).Scan(&written)
 }

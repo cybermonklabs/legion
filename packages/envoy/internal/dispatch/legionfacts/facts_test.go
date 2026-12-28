@@ -254,6 +254,7 @@ func TestWriteRewritesNothingThatDidNotMove(t *testing.T) {
 
 func TestEveryRewriteOfARowMovesItsUpdatedAt(t *testing.T) {
 	pool := factsDatabase(t)
+	seedFactsIssues(t, pool, 3)
 	first, last, closed := workedAt(4, 9), workedAt(4, 17), workedAt(4, 18)
 	row := workedRow("LEGION-3", &first, &last, &closed)
 	row.UpdatedAt, row.WorkHours = workedAt(5, 12), 2

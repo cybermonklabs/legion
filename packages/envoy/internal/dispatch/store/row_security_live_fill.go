@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -166,8 +165,6 @@ func refreshUndeliveredCopies(ctx context.Context, tx pgx.Tx, name, rows string,
 		total += changed
 	}
 }
-
-var rowAlias = regexp.MustCompile(`\b[tp]\.`)
 
 func undeliveredLineage(name, alias string, path []string) string {
 	switch name {

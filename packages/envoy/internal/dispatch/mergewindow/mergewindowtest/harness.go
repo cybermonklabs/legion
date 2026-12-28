@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // Repo is the repository the harness's window judges: the origin fixture's, o/r.
@@ -831,21 +830,29 @@ func (h *Harness) Done(key string) {
 
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
-// deliveryrank.MaxClosure the window reads no rank of issue.
+// deliveryrank.MaxClosure the window reads no rank of issue. The issues are written with the
+// triggers off: those keep search, priority and progress rows, which no rank reads, at the cost of
+// milliseconds for each issue.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	// The triggers of issues keep their plans from one row to the next. A plan made while a table has no counted row can
-	// read every earlier row for each new issue, so most issues are written after ANALYZE counted some.
-	counted := min(n, 500)
-	for _, part := range [][2]int{{1, counted}, {counted + 1, n}} {
-		h.Exec(`
-			insert into issues (key, project_key, number, title, status, created_by, rank)
-			select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
-			from generate_series($2::int, $3::int) n`, project, part[0], part[1])
-		if err := testdb.ExecSetupMaintenance(h.t.Context(), h.Store.Pool, `analyze issues, embeddings, search_coverage_issues`); err != nil {
-			h.t.Fatalf("count the seeded issues: %v", err)
-		}
+	ctx := h.t.Context()
+	tx, err := h.Store.Pool.Begin(ctx)
+	if err != nil {
+		h.t.Fatalf("begin the dependents of %s: %v", issue, err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		h.t.Fatalf("turn the triggers off for the dependents of %s: %v", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+		from generate_series(1, $2::int) n`, project, n); err != nil {
+		h.t.Fatalf("write the dependents of %s: %v", issue, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		h.t.Fatalf("commit the dependents of %s: %v", issue, err)
 	}
 	h.Exec(`
 		insert into issue_links (issue_key, kind, target_key)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -89,12 +90,16 @@ func (refusal *artifactDeletedRefusal) Error() string {
 		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
 }
 
-func (refusal *artifactDeletedRefusal) body(ctx context.Context, code string) artifactDeletedBody {
-	projected := artifactDeletedRefusal{artifact: visibleArtifactAttribution(ctx, refusal.artifact)}
-	noteActorProjects(ctx, *projected.artifact.DeletedBy)
+func (s *server) deletedArtifactBody(ctx context.Context, refusal *artifactDeletedRefusal, code string) artifactDeletedBody {
+	by, err := s.namedActor(ctx, *refusal.artifact.DeletedBy)
+	if err != nil {
+		s.log().Warn("dispatch: read whether the caller sees who deleted a document", "error", err)
+		by = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+	}
+	shown := *refusal
+	shown.artifact.DeletedBy = &by
 	return artifactDeletedBody{
-		Code: code, DeletedAt: *projected.artifact.DeletedAt, DeletedBy: projected.artifact.DeletedBy.Recorded(),
-		Error: projected.Error(),
+		Code: code, DeletedAt: *shown.artifact.DeletedAt, DeletedBy: by.Recorded(), Error: shown.Error(),
 	}
 }
 
@@ -165,26 +170,20 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
-		execClear := func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, clear.statement, clear.args...)
-			return err
-		}
-		var err error
-		if clear.owner != "" {
-			err = store.AsOwner(ctx, tx, clear.owner, execClear)
-		} else {
-			err = execClear(tx)
-		}
-		if err != nil {
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
 	}
 	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsDocumentWork, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from doc_compaction_owed where artifact_id = $1`, artifact.ID)
-		return err
+		for _, owed := range []string{"doc_compaction_owed", "search_term_queue"} {
+			if _, err := tx.Exec(ctx, `delete from `+owed+` where artifact_id = $1`, artifact.ID); err != nil {
+				return fmt.Errorf("clear %s: %w", owed, err)
+			}
+		}
+		return nil
 	}); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("clear the compaction owed of the removed document: %w", err))
+		s.writeHandlerError(w, r, fmt.Errorf("clear the work owed for the removed document: %w", err))
 		return
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
@@ -367,7 +366,6 @@ type artifactClear struct {
 	what      string
 	statement string
 	args      []any
-	owner     store.OwnerRule
 }
 
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
@@ -378,8 +376,6 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id, owner: store.OwnerMaintainsDocumentWork},
-		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
 		{what: "whole-text embedding", statement: `delete from embeddings where kind = 'document' and id = $1::text`, args: id},
 		{what: "embedding windows", statement: `with locked as materialized (

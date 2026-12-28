@@ -12,9 +12,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerRecordsWithdrawals},
-		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Auth: authAny,
+		Method:     http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: callerRule{Kind: callerPerson},
 		Sight: sightFiltered,
-		Description: "Stop the turn named by turn_id under the same credential rules as sending the session a message, " +
+		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message, " +
 			"with current session-content access required before requesting a stop and before returning its answer. " +
 			"A hidden session answers as no responder. An access check that cannot complete is 500 INTERNAL, the same " +
 			"for every session ID, and does not establish whether the turn stopped. " +
@@ -63,7 +63,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
 		AuthorizeStoredAnswer: s.authorizeStoredInterrupt,
-		OAuthScopes:           v2PersonScope,
 		Scope:                 scopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,

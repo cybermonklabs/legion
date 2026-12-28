@@ -763,7 +763,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		BrokerTokens: verifier,
 		Lifetime:     t.Context(),
 	})
-	options.Store, options.System = storetest.Request(t, database), database
+	options.Store, options.System = storetest.RequestAsReleased(t, database), database
 	for _, apply := range configure {
 		apply(&options)
 	}
@@ -880,6 +880,7 @@ func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
 
 func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, rig.database)
 	ctx := context.Background()
 	tx, err := rig.database.Pool.Begin(ctx)
 	if err != nil {

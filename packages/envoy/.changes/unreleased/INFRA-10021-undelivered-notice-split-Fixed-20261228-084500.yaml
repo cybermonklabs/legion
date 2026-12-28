@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The message "Dispatch did not deliver ..." on an issue no longer mixes events that different readers may see. An event with content of a private project, or of one being made private, goes in a message of its own. Before, one such event hid the whole message, and with it the news of every other event, from people outside that project. While every project is public there is one message, as before.
+time: 2026-12-28T08:45:00Z
+custom:
+  Issue: INFRA-10021

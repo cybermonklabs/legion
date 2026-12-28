@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheServersOwnWorkRunsAsSystemWork: each loop that cmd/dispatch runs through Background sends
-// its statements as the tables' owner, though the server's Store is a request store, which refuses
-// a statement with no viewer.
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.NotFoundHandler())
@@ -31,7 +28,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	if err := served.deps.Store.Pool.QueryRow(t.Context(), `select current_user`).Scan(&user); !errors.Is(err, store.ErrNoViewer) {
 		t.Fatalf("a statement on the request store with neither a viewer nor the mark answered %q, %v; want store.ErrNoViewer", user, err)
 	}
-	if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), `select current_user`).Scan(&user); err != nil || user == store.RequestRole {
+	if err := served.deps.Store.Pool.QueryRow(store.WithSystemWork(t.Context()), `select current_user`).Scan(&user); err != nil || store.IsRequestRole(user) {
 		t.Fatalf("a statement on the request store under the mark ran as %q, %v; want the owner, on the system pool", user, err)
 	}
 	issue := createTestIssue(t, handler, "SYSW", "The server's own work")
@@ -70,9 +67,6 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
 			go func() { defer close(done); background.RunCheckStates(ctx, nil, make(chan struct{})) }()
-			// The loop reports its boot attempt before the boot pass, armed for at once (the zero
-			// time); the next report follows that pass: a rest where nothing is owed, a retry where
-			// the pass failed.
 			boot := testwait.Receive(t, "the settler to arm its boot pass", waits)
 			after := testwait.Receive(t, "the settler's boot pass to end", waits)
 			cancel()
@@ -117,7 +111,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 		}},
 		{"the comment lists' warm-up, on the server's lifetime (Background.WarmCommentLists)", func(t *testing.T) error {
 			served.warmCommentLists(served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
-			if served.commentLists.get(commentListKey{owner: issue, trees: true}) == nil {
+			if served.commentLists.get(commentListKey{owner: issue, trees: true, sight: commentListSight(t, served, "alice")}) == nil {
 				return errors.New("the warm-up kept no comment list of " + issue + ": its read of the lists to warm failed")
 			}
 			return nil

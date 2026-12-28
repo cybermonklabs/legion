@@ -19,6 +19,7 @@ import (
 func TestSessionTransportLegacySessionReplayIsNotSoleUserContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com")
 	source := agentstream.NewMemory()
 	const hidden = `{"v":1,"kind":"replay","text":"the legacy session's history"}`
@@ -88,6 +89,7 @@ func TestSessionTransportPreservesPreexistingSessionProtection(t *testing.T) {
 	const protectedReplay = `{"v":1,"kind":"replay","text":"turns that a VAULT credential read"}`
 	const protectedFrame = `{"v":1,"kind":"turn","text":"the next turn, which repeats what a VAULT credential read"}`
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com", "dave")
 	source := agentstream.NewMemory()
 	source.SetReplay(permittedSession, agentstream.Frame(permittedReplay))
@@ -240,6 +242,7 @@ func (view *protectedSessionView) framesUntil(t *testing.T, sentinel string) []s
 func TestSessionTransportLimitedViewerCannotReadAnotherSoleUsersSession(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com")
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","text":"permitted positive session"}`

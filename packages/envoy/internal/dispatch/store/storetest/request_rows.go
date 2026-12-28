@@ -269,7 +269,14 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 	return err
 }
 
+var seedColumnValues = map[string]string{
+	"route_roster.sessions": "'[]'",
+}
+
 func (c seedColumn) choices(checks []seedCheck) []string {
+	if fixed, ok := seedColumnValues[c.Table+"."+c.Name]; ok {
+		return []string{"(" + fixed + ")::" + c.Type}
+	}
 	var values []string
 	switch c.Kind {
 	case "text", "varchar", "bpchar", "name":

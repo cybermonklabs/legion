@@ -44,7 +44,10 @@ type issueSnapshot struct {
 		Inherited bool   `json:"inherited"`
 	} `json:"advances"`
 	Claim *struct {
-		Actor Holder `json:"actor"`
+		Actor struct {
+			Holder
+			Project string `json:"project"`
+		} `json:"actor"`
 	} `json:"claim"`
 }
 
@@ -187,7 +190,6 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 		}
 		if hidden(p.priorityFrom) {
 			p.body["priority_from"] = json.RawMessage("null")
-			p.body["resolved_priority"] = p.body["priority"]
 			changed = true
 		}
 		kept := slices.DeleteFunc(p.blockers, hidden)
@@ -281,7 +283,9 @@ func issueHolder(issue *issueSnapshot) *Holder {
 	if issue.Claim == nil {
 		return nil
 	}
-	return &issue.Claim.Actor
+	holder := issue.Claim.Actor.Holder
+	holder.Project = issue.Claim.Actor.Project
+	return &holder
 }
 
 func followingValue(following bool) map[string]bool {

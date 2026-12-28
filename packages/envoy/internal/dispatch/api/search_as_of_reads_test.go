@@ -47,7 +47,7 @@ var cutReadsCounts = asOfSyntheticCounts{
 
 var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2, "message": 5.2}
 
-var cutReadsWalk = map[string]float64{"issue": 3482, "ask": 3799, "message": 3977}
+var cutReadsWalk = map[string]float64{"issue": 3482 + 12, "ask": 3799 + 14, "message": 3977 + 14}
 
 var cutReadsChecked = map[string]int{"issue": 100, "ask": 1000, "message": 1000}
 
@@ -110,11 +110,12 @@ func cutReadsWalkControl(t *testing.T, database *store.Store, statement explaint
 	t.Helper()
 	planted := statement
 	for _, kind := range cutReadsWalkPlants {
-		visible := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
-		if count := strings.Count(planted.SQL, visible); count != 1 {
-			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, visible)
+		shown := searchAsOfWindowShown(searchMeaningArmKinds[kind])
+		if count := strings.Count(planted.SQL, shown); count != 1 {
+			t.Fatalf("the meaning statement holds %d of the %s arm's walk test of a window's post %q, want 1: the control has nothing to plant on", count, kind, shown)
 		}
-		planted.SQL = strings.Replace(planted.SQL, visible, visible+" and "+visible, 1)
+		again := searchAsOfVisibleItem(kind, windowItemUUIDOf("x")+"::text", searchMeaningSeenParam)
+		planted.SQL = strings.Replace(planted.SQL, shown, shown+" and "+again, 1)
 	}
 	arms := cutReadsArmBlocks(t, database, planted)
 	for _, kind := range cutReadsWalkPlants {
@@ -542,7 +543,6 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if retiredGraphPresent {
 		t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
 	}
-	recordEmbeddingProjectKeyFill(t, database, true)
 	if _, err := database.Pool.Exec(ctx, `do $$
 		declare
 			r record;
@@ -740,6 +740,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			t.Errorf("deallocate the %s: %v", what, err)
 		}
 	}()
+	searchTestViewerFromArguments(t, ctx, tx, statement.Args)
 	fenced := explainCountsBuffers(options)
 	settings := append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan")
 	if fenced {

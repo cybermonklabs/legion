@@ -1,6 +1,5 @@
 -- Nullable graph endpoint columns on graph_nodes preserve earlier writers.
-set local lock_timeout = '500ms';
-lock table only public.graph_nodes in access exclusive mode nowait;
+set local lock_timeout = '3s';
 alter table public.graph_nodes
   add column subject_project text,
   add column owner text,

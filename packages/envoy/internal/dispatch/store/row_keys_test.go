@@ -40,10 +40,7 @@ func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityLi
 				RowSecurityColumn{Name: "recipient_project", Type: "text"})
 		}
 		if table.Recipient != "" {
-			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "boolean"})
-		}
-		if table.Reader {
-			columns = append(columns, RowSecurityColumn{Name: "copied_reader_people", Type: "text[]"})
+			columns = append(columns, RowSecurityColumn{Name: "recipient_person", Type: "text"}, RowSecurityColumn{Name: "recipient_decided", Type: "text"})
 		}
 		additions := make([]string, len(columns))
 		for index, column := range columns {
@@ -201,7 +198,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 
 	owned := map[string]any{"repo": "org/owned"}
 	changeRow(t, database, `update repo_projects set project = 'BETA' where repo = 'org/owned'`)
-	if err := classes.copyKeysInBatches(ctx, database, "repo_projects", owned); err != nil {
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
 		t.Fatalf("give the repository's rows their new owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
@@ -216,7 +213,7 @@ func TestARepositorysNewOwnerReachesItsRows(t *testing.T) {
 	}
 
 	changeRow(t, database, `delete from repo_projects where repo = 'org/owned'`)
-	if err := classes.copyKeysInBatches(ctx, database, "repo_projects", owned); err != nil {
+	if err := classes.copyKeys(ctx, database.Pool, "repo_projects", owned); err != nil {
 		t.Fatalf("take the repository's rows from their owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
@@ -285,7 +282,7 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	keyRows(t, database, classes, "workflow_nodes", "workflow_tuples")
 	wantBelongings(t, database, classes, map[string]string{
 		"workflow_nodes where id = 's1'":      "- session:maker {}",
-		"workflow_tuples where kind = 'role'": "- session:maker {} {} false {} -",
+		"workflow_tuples where kind = 'role'": "- session:maker {} {} false {}",
 	})
 
 	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "part_of", "to_kind": "issue", "to_id": "ALPHA-1", "asserted": true})
@@ -294,8 +291,8 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 		t.Fatalf("give the node's tuples its new place: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"workflow_tuples where kind = 'role'":    "ALPHA - - {} false {} -",
-		"workflow_tuples where kind = 'part_of'": "ALPHA - - {ALPHA} false {} -",
+		"workflow_tuples where kind = 'role'":    "ALPHA - - {} false {}",
+		"workflow_tuples where kind = 'part_of'": "ALPHA - - {ALPHA} false {}",
 	})
 }
 
@@ -309,29 +306,30 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		citing  = "33333333-3333-4333-8333-333333333333"
 	)
 	changeRow(t, database, `alter table comment_watermarks disable trigger comment_watermarks_guard`)
-	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	plant(t, database, "issues", map[string]any{"key": "BETA-1", "project_key": "BETA", "number": 1})
 	plant(t, database, "artifacts", map[string]any{"id": file, "session_id": "ses", "slug": "note", "kind": "doc", "ref_key": "agent/ses/note"})
 	for _, number := range []int{1, 2} {
 		plant(t, database, "artifact_versions", map[string]any{"artifact_id": file, "number": number})
 	}
 	plant(t, database, "document_blocks", map[string]any{"artifact_id": file, "block_id": "b1"})
 	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 1, "text": "the first version"})
-	plant(t, database, "comments", map[string]any{"id": comment, "artifact_id": file, "author": map[string]any{"kind": "user", "id": "carol"}})
-	plant(t, database, "comments", map[string]any{"id": citing, "artifact_id": file, "author": map[string]any{"kind": "user", "id": "carol"}})
-	plant(t, database, "asks", map[string]any{"artifact_id": file, "author": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
+	plant(t, database, "comments", map[string]any{"id": citing, "issue_key": "BETA-1", "author": map[string]any{"kind": "user", "id": "carol"}})
 	plant(t, database, "refs", map[string]any{"from_kind": "artifact", "from_id": file, "to_kind": "comment", "to_id": comment})
 	plant(t, database, "refs", map[string]any{"from_kind": "comment", "from_id": citing, "to_kind": "artifact", "to_id": "agent/ses/note"})
 	plant(t, database, "graph_nodes", map[string]any{"kind": "block", "id": "agent/ses/note#b1"})
-	keyRows(t, database, classes, "artifact_versions", "artifacts", "document_blocks", "document_block_texts", "comments", "asks", "refs", "graph_nodes")
+	keyRows(t, database, classes, "artifact_versions", "artifacts", "document_blocks", "document_block_texts", "comments", "refs", "graph_nodes")
 	wantBelongings(t, database, classes, map[string]string{
 		"artifacts where session_id = 'ses'":    "- session:ses {}",
 		"document_blocks where block_id = 'b1'": "- session:ses {}",
-		"comments where id = '" + comment + "'": "- person:carol {person:carol} {} false {} -",
-		"refs where from_kind = 'comment'":      "- person:carol {person:carol} {} true {} -",
-		"graph_nodes where kind = 'block'":      "- session:ses {} {} false {} -",
+		"refs where from_kind = 'comment'":      "BETA - - {} true {}",
+		"graph_nodes where kind = 'block'":      "- session:ses {} {} false {}",
 	})
 
-	changeRow(t, database, `update artifact_versions set project_key = 'ALPHA', owner = null, parties = null where number = 2`)
+	changeRow(t, database, `update artifact_versions set authors = '[{"kind":"session","id":"ses","project":"ALPHA"}]' where number = 2`)
 	if err := classes.copyKeys(ctx, database.Pool, "artifact_versions", map[string]any{"artifact_id": file, "number": 2}); err != nil {
 		t.Fatalf("give the file's rows the key of its newest version: %v", err)
 	}
@@ -339,15 +337,13 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's derived rows its newest key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":      "ALPHA - -",
-		"document_blocks where block_id = 'b1'":   "ALPHA - -",
-		"graph_nodes where kind = 'block'":        "ALPHA - - {} false {} -",
-		"refs where from_kind = 'artifact'":       "ALPHA - - {} true {person:carol} -",
-		"refs where from_kind = 'comment'":        "- person:carol {person:carol} {ALPHA} false {} -",
-		"artifact_versions where number = 1":      "- session:ses {}",
-		"comments where id = '" + comment + "'":   "- person:carol {person:carol} {} false {} -",
-		"asks where artifact_id = '" + file + "'": "- person:carol {person:carol} -",
-		"document_block_texts where version = 1":  "- session:ses {}",
+		"artifacts where session_id = 'ses'":     "ALPHA - -",
+		"document_blocks where block_id = 'b1'":  "ALPHA - -",
+		"graph_nodes where kind = 'block'":       "ALPHA - - {} false {}",
+		"refs where from_kind = 'artifact'":      "ALPHA - - {BETA} false {}",
+		"refs where from_kind = 'comment'":       "BETA - - {ALPHA} false {}",
+		"artifact_versions where number = 1":     "- session:ses {}",
+		"document_block_texts where version = 1": "- session:ses {}",
 	})
 
 	plant(t, database, "document_block_texts", map[string]any{"artifact_id": file, "block_id": "b1", "version": 2, "text": "the private version", "project_key": "ALPHA"})
@@ -358,16 +354,14 @@ func TestAConversationFilesNewVersionMovesTheRowsMadeFromItsText(t *testing.T) {
 		t.Fatalf("give the file's rows the next writer's key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"artifacts where session_id = 'ses'":      "- session:ses {}",
-		"document_blocks where block_id = 'b1'":   "- session:ses {}",
-		"graph_nodes where kind = 'block'":        "- session:ses {} {} false {} -",
-		"refs where from_kind = 'artifact'":       "- session:ses {} {} true {person:carol} -",
-		"refs where from_kind = 'comment'":        "- person:carol {person:carol} {} true {} -",
-		"artifact_versions where number = 2":      "ALPHA - -",
-		"document_block_texts where version = 2":  "ALPHA - -",
-		"doc_snapshots where name = 'private'":    "ALPHA - -",
-		"comments where id = '" + comment + "'":   "- person:carol {person:carol} {} false {} -",
-		"asks where artifact_id = '" + file + "'": "- person:carol {person:carol} -",
+		"artifacts where session_id = 'ses'":     "- session:ses {}",
+		"document_blocks where block_id = 'b1'":  "- session:ses {}",
+		"graph_nodes where kind = 'block'":       "- session:ses {} {} false {}",
+		"refs where from_kind = 'artifact'":      "- session:ses {} {BETA} false {}",
+		"refs where from_kind = 'comment'":       "BETA - - {} true {}",
+		"artifact_versions where number = 2":     "ALPHA - -",
+		"document_block_texts where version = 2": "ALPHA - -",
+		"doc_snapshots where name = 'private'":   "ALPHA - -",
 	})
 }
 
@@ -426,6 +420,9 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		other   = "33333333-3333-4333-8333-333333333333"
 	)
 	author := map[string]any{"kind": "session", "id": "ses"}
+	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
 	plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
 	plant(t, database, "messages", map[string]any{"id": quoting, "target": "session:ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "in_reply_to": quoted,
 		"replies_to_quote": "the quoted words", "project_key": "BETA"})
@@ -438,40 +435,40 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {} -",
-		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {} -",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
 	})
 
-	changeRow(t, database, `update messages set project_key = 'GAMMA' where id = $1`, quoted)
+	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
 	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoted}); err != nil {
 		t.Fatalf("copy the quoted message's new key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {} -",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {} -",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
-	changeRow(t, database, `update messages set project_key = null, owner = 'session:other', parties = '{}' where id = $1`, quoted)
+	changeRow(t, database, `update messages set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
 	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoted}); err != nil {
 		t.Fatalf("copy the quoted message's owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {} -",
+		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
 	})
 
-	changeRow(t, database, `update messages set project_key = 'GAMMA' where id = $1`, quoting)
+	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
 	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]any{"id": quoting}); err != nil {
 		t.Fatalf("copy the quoting message's writer key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {} -",
-		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {} -",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {}",
 	})
 }
 
@@ -493,9 +490,6 @@ func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
 	} {
 		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
 			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-		if err := RowSecurityClasses.copyKeysInBatches(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys in batches from %q with identity %v: want a refusal", input.parent, input.row)
 		}
 	}
 }

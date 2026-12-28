@@ -1,0 +1,5 @@
+kind: Fixed
+body: A read starts again when its caller's projects changed between the check of the request and the snapshot it reads, where an answer could still name an issue of a project that the caller had just lost: on the issue lists, the `/api/v2` issue read, the Legion board, the Inbox and replies among others. A redacted issue event leaves out `references_changed` when each changed reference is hidden. A plan of a command run that a token started is judged by what that token sees, so its approval no longer comes back as a changed plan. The recipients named after a write that reopens a parent include those of the parent's documents. The database names the role of a request by the step of the server's build, so a later release can take rights from `dispatch_app` while servers of this one still answer.
+time: 2026-12-27T19:45:00Z
+custom:
+  Issue: INFRA-10018

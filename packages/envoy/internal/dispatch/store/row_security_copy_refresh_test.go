@@ -82,8 +82,8 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 			jsonb_build_object('id', $1::text), false, 1) returning id`, message).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
-	changeRow(t, database, `update messages
-		set copied_project_keys = '{BETA}', copied_reader_people = '{carol}' where id = $1`, message)
+	changeRow(t, database, `update messages set copied_project_keys = '{BETA}', copied_owner_required = true,
+		copied_parties = '{person:carol}' where id = $1`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -134,16 +134,16 @@ func TestRefreshCopiedRowSecurityLocksMessageBeforeEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	done = nil
-	var projects, parties, readers []string
+	var projects, parties []string
 	var required bool
-	if err := database.Pool.QueryRow(ctx, `select copied_project_keys, copied_owner_required, copied_parties, copied_reader_people
-		from events where id = $1`, event).Scan(&projects, &required, &parties, &readers); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select copied_project_keys, copied_owner_required, copied_parties
+		from events where id = $1`, event).Scan(&projects, &required, &parties); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(projects, "ALPHA") || !slices.Contains(projects, "BETA") || !required ||
-		!slices.Equal(parties, []string{"person:carol"}) || !slices.Equal(readers, []string{"carol"}) {
-		t.Fatalf("refreshed event projects=%v owner_required=%t parties=%v readers=%v, want ALPHA and BETA, true, [person:carol], [carol]",
-			projects, required, parties, readers)
+		!slices.Equal(parties, []string{"person:carol"}) {
+		t.Fatalf("refreshed event projects=%v owner_required=%t parties=%v, want ALPHA and BETA, true, [person:carol]",
+			projects, required, parties)
 	}
 }
 
@@ -170,7 +170,7 @@ func TestRefreshCopiedRowSecurityRejectsInactiveAndRequestRelations(t *testing.T
 
 func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"messages", "comments", "events", "message_block_state", "comment_block_state"} {
+	for _, kind := range []string{"messages", "events", "message_block_state"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
@@ -181,27 +181,12 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 			}
 			plant(t, database, "issues", map[string]any{"key": "HOME-1", "project_key": "HOME"})
 			const item = "71717171-7171-4171-8171-717171717171"
-			relation := kind
-			switch kind {
-			case "message_block_state":
-				relation = "messages"
-			case "comment_block_state":
-				relation = "comments"
-			}
-			if relation == "events" {
-				relation = "messages"
-			}
-			changeRow(t, database, "insert into "+relation+` (id, issue_key, author, body, copied_project_keys)
+			changeRow(t, database, `insert into messages (id, issue_key, author, body, copied_project_keys)
 				values ($1, 'HOME-1', '{"kind":"user","id":"carol"}', 'copied item', '{ALPHA}')`, item)
 			matchColumn := "id"
-			switch kind {
-			case "message_block_state":
+			if kind == "message_block_state" {
 				matchColumn = "message_id"
-			case "comment_block_state":
-				matchColumn = "comment_id"
-			}
-			if matchColumn != "id" {
-				changeRow(t, database, "insert into "+kind+" ("+matchColumn+") values ($1) on conflict do nothing", item)
+				changeRow(t, database, "insert into message_block_state (message_id) values ($1) on conflict do nothing", item)
 			}
 			var event int64
 			if kind == "events" {
@@ -250,7 +235,7 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 			if wrote {
 				t.Fatal("copied refresh locked an item row before its advisory owner")
 			}
-			if _, err := holder.Exec(ctx, "select id from "+relation+" where id = $1 for no key update nowait", item); err != nil {
+			if _, err := holder.Exec(ctx, "select id from messages where id = $1 for no key update nowait", item); err != nil {
 				t.Fatalf("copied refresh took the item row before its owner: %v", err)
 			}
 			if matchColumn != "id" {
@@ -263,7 +248,7 @@ func TestCopiedRefreshTakesItemOwnersBeforeRowsAndRereads(t *testing.T) {
 					t.Fatalf("copied refresh took its event before the copied message owner: %v", err)
 				}
 			}
-			if _, err := holder.Exec(ctx, "update "+relation+" set copied_project_keys = '{BETA}' where id = $1", item); err != nil {
+			if _, err := holder.Exec(ctx, "update messages set copied_project_keys = '{BETA}' where id = $1", item); err != nil {
 				t.Fatal(err)
 			}
 			if matchColumn != "id" {
@@ -387,9 +372,9 @@ func TestCopiedRefreshRejectsAnOwnerChangedWhileWaiting(t *testing.T) {
 	for index, key := range []string{"HOME-1", "HOME-2"} {
 		plant(t, database, "issues", map[string]any{"key": key, "project_key": "HOME", "number": index + 1})
 	}
-	const comment = "76767676-7676-4676-8676-767676767676"
-	changeRow(t, database, `insert into comments (id, issue_key, author, body)
-		values ($1, 'HOME-1', '{"kind":"user","id":"carol"}', 'moving owner')`, comment)
+	const message = "76767676-7676-4676-8676-767676767676"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body)
+		values ($1, 'HOME-1', '{"kind":"user","id":"carol"}', 'moving owner')`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +388,7 @@ func TestCopiedRefreshRejectsAnOwnerChangedWhileWaiting(t *testing.T) {
 	go func() {
 		defer close(done)
 		done <- pgx.BeginFunc(ctx, connection, func(tx pgx.Tx) error {
-			return RefreshCopiedRowSecurity(ctx, tx, "comments", "t.id = $1::uuid", comment)
+			return RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", message)
 		})
 	}()
 	defer func() {
@@ -417,18 +402,18 @@ func TestCopiedRefreshRejectsAnOwnerChangedWhileWaiting(t *testing.T) {
 		queued := lockWaitQueued(t, holder, connection.Conn().PgConn().PID())
 		return queued, queued
 	})
-	if _, err := holder.Exec(ctx, `update comments set issue_key = 'HOME-2' where id = $1`, comment); err != nil {
+	if _, err := holder.Exec(ctx, `update messages set issue_key = 'HOME-2' where id = $1`, message); err != nil {
 		t.Fatal(err)
 	}
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := testwait.Receive(t, "the refresh to refuse uncovered owner provenance", done); err == nil {
-		t.Fatal("copied refresh updated a comment whose new owner was not locked")
+		t.Fatal("copied refresh updated a message whose new owner was not locked")
 	}
 	done = nil
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return RefreshCopiedRowSecurity(ctx, tx, "comments", "t.id = $1::uuid", comment)
+		return RefreshCopiedRowSecurity(ctx, tx, "messages", "t.id = $1::uuid", message)
 	}); err != nil {
 		t.Fatalf("refresh with a fresh owner snapshot: %v", err)
 	}

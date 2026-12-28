@@ -194,7 +194,7 @@ func (s *server) hideDeliverySessions(ctx context.Context, q store.Queryer, atte
 		}
 		titled = slices.DeleteFunc(titled, func(sessionID string) bool { return hidden[sessionID] })
 		if len(titled) > 0 {
-			titles, err = s.visibleSessionTitles(ctx, q, titled)
+			titles, err = s.visibleSessionTitlesOn(ctx, q, titled)
 		}
 	}
 	hides := func(sessionID string) bool { return err != nil || hidden[sessionID] }

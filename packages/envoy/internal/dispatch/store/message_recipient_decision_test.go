@@ -9,7 +9,7 @@ import (
 
 var messageRecipientControls = map[string]functionEdit{
 	"visibility":  {recipientKeys, `not seen_by_viewer or`, `true or`},
-	"persistence": {"public.messages_row_security_stamp()", `elsif old.recipient_decided then`, `elsif false then`},
+	"persistence": {"public.messages_row_security_stamp()", `elsif old.recipient_decided is not null then`, `elsif false then`},
 }
 
 var messageRecipientControl = flag.String("message-recipient-control", "",
@@ -34,6 +34,7 @@ func openMessageRecipientStore(t *testing.T) (*Store, *Pool) {
 		}
 		editStoredFunction(t, database, "-message-recipient-control="+*messageRecipientControl, edit)
 	}
+	turnRowSecurityOnForTest(t, database)
 	request, err := OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,7 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 		{"personless-agent", `{"kind":"session","id":"recipient-free-writer"}`, `{"project_key":null,"owner":"session:recipient-free-writer","parties":[]}`, Viewer{Session: "recipient-free-writer", Open: true, Sees: []string{"RECPUB"}}},
 		{"held-credential", `{"kind":"session","id":"recipient-free-writer"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Session: "recipient-free-writer", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}},
 		{"broker-session-fallback", `{"kind":"session","id":"recipient-writer"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Session: "recipient-writer", Sees: []string{"RECPUB"}}},
+		{"limited-person-as-a-hidden-session", `{"kind":"session","id":"recipient-hidden"}`, `{"project_key":"RECPUB","owner":null,"parties":null}`, Viewer{Person: "carol", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			for _, session := range []string{"recipient-hidden", "recipient-missing"} {
@@ -76,7 +78,8 @@ func TestMessageRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 					requireRecipientReads(t, request, writer.viewer, "agent_sessions", session, false)
 					id := sendMessage(t, request, writer.viewer, writer.actor, "session:"+session, nil)
 					requireRecipientMessage(t, database, id, writer.protection)
-					requireRecipientMessage(t, database, id, `{"recipient_project":null,"recipient_person":null,"recipient_decided":true}`)
+					requireRecipientMessage(t, database, id, `{"recipient_project":null,"recipient_person":null,"recipient_decided":"`+
+						map[string]string{"recipient-hidden": RecipientUnseen, "recipient-missing": RecipientAbsent}[session]+`"}`)
 					requireRecipientReads(t, request, writer.viewer, "messages", id, true)
 					var event string
 					if err := request.QueryRow(WithViewer(t.Context(), writer.viewer), `insert into events (type, actor, payload, notify, seq)
@@ -111,23 +114,24 @@ func TestMessageRecipientVisibleAndLegacyContributions(t *testing.T) {
 		name, target, want string
 		viewer             Viewer
 	}{
-		{"limited-other-person-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:carol"],"recipient_project":null,"recipient_person":null}`, Viewer{Person: "carol"}},
-		{"full-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob"}`, Viewer{Person: "carol", Open: true}},
-		{"own-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob"}`, Viewer{Person: "bob"}},
-		{"visible-project", "session:recipient-visible", `{"project_key":"RECPUB","owner":null,"parties":null,"recipient_project":"RECPUB","recipient_person":"bob"}`, Viewer{Person: "carol", Sees: []string{"RECPUB"}}},
-		{"visible-private-project", "session:recipient-hidden", `{"project_key":"RECPRIV","owner":null,"parties":null,"recipient_project":"RECPRIV","recipient_person":"bob"}`, Viewer{Person: "carol", Sees: []string{"RECPRIV"}}},
-		{"explicit-person", "person:erin", `{"project_key":null,"parties":["person:carol","person:erin"],"recipient_project":null,"recipient_person":"erin"}`, Viewer{Person: "carol"}},
+		{"limited-other-person-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`, Viewer{Person: "carol"}},
+		{"full-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "carol", Open: true}},
+		{"own-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "bob"}},
+		{"visible-project", "session:recipient-visible", `{"project_key":"RECPUB","owner":null,"parties":null,"recipient_project":"RECPUB","recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "carol", Sees: []string{"RECPUB"}}},
+		{"visible-private-project", "session:recipient-hidden", `{"project_key":"RECPRIV","owner":null,"parties":null,"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "carol", Sees: []string{"RECPRIV"}}},
+		{"proven-session-unseen-project", "session:recipient-hidden", `{"project_key":null,"parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"seen"}`, Viewer{Person: "carol", Session: "recipient-hidden", Open: true}},
+		{"explicit-person", "person:erin", `{"project_key":null,"parties":["person:carol","person:erin"],"recipient_project":null,"recipient_person":"erin","recipient_decided":"seen"}`, Viewer{Person: "carol"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := sendMessage(t, request, row.viewer, `{"kind":"user","id":"carol"}`, row.target, nil)
 			requireRecipientMessage(t, database, id, row.want)
-			requireRecipientMessage(t, database, id, `{"recipient_decided":true}`)
 			requireRecipientReads(t, request, row.viewer, "messages", id, true)
 		})
 	}
 	for _, row := range []struct{ name, target, want string }{
-		{"server-private", "session:recipient-hidden", `{"project_key":"RECPRIV","recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":true,"writer_recorded":false}`},
-		{"server-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_person":"bob","recipient_decided":true,"writer_recorded":false}`},
+		{"server-private", "session:recipient-hidden", `{"project_key":"RECPRIV","recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"seen","writer_recorded":false}`},
+		{"server-unplaced", "session:recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_person":"bob","recipient_decided":"seen","writer_recorded":false}`},
+		{"server-missing", "session:recipient-missing", `{"project_key":null,"recipient_project":null,"recipient_decided":"seen","writer_recorded":false}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var id string
@@ -146,7 +150,7 @@ func TestMessageRecipientDecisionSurvivesReplacementAndGrant(t *testing.T) {
 	database, request := openMessageRecipientStore(t)
 	viewer := Viewer{Person: "carol", Sees: []string{"RECPUB"}}
 	id := sendMessage(t, request, viewer, `{"kind":"user","id":"carol"}`, "session:recipient-hidden", nil)
-	const retained = `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":true}`
+	const retained = `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`
 	requireRecipientMessage(t, database, id, retained)
 	changeRow(t, database, `update messages set body = 'replacement by an earlier build', edited_at = now() where id = $1::uuid`, id)
 	requireRecipientMessage(t, database, id, retained)
@@ -171,10 +175,10 @@ func TestMessageRecipientPersonSurvivesWriterAndSessionChanges(t *testing.T) {
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("replace the body under another writer: %d rows (%v), want 1", changed.RowsAffected(), err)
 	}
-	requireRecipientMessage(t, database, id, `{"project_key":null,"parties":["person:bob","person:carol","person:dave"],"writer_person":"dave","writer_recorded":true,"recipient_person":"bob","recipient_decided":true}`)
+	requireRecipientMessage(t, database, id, `{"project_key":null,"parties":["person:bob","person:carol","person:dave"],"writer_person":"dave","writer_recorded":true,"recipient_person":"bob","recipient_decided":"seen"}`)
 	wantRowReaders(t, request, "messages", id, rowReader{person: "bob", reads: true}, rowReader{person: "erin"}, rowReader{person: "dave", reads: true})
 	changeRow(t, database, `update messages set body = 'replacement without a viewer' where id = $1::uuid`, id)
-	requireRecipientMessage(t, database, id, `{"parties":["person:bob","person:carol"],"writer_person":"carol","writer_recorded":false,"recipient_person":"bob","recipient_decided":true}`)
+	requireRecipientMessage(t, database, id, `{"parties":["person:bob","person:carol"],"writer_person":"carol","writer_recorded":false,"recipient_person":"bob","recipient_decided":"seen"}`)
 	requireRowSecurityExpectedKeys(t, database, []string{"messages"})
 }
 
@@ -265,11 +269,11 @@ func TestMessageRecipientDecisionSurvivesKeyFillAndDetectsWrongKeys(t *testing.T
 		keyRows(t, database, RowSecurityClasses, "messages")
 	}
 	fillMessageKeys()
-	requireRecipientMessage(t, database, id, `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":true}`)
+	requireRecipientMessage(t, database, id, `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`)
 	wantWrong("the fill", 0)
 
 	const filled, restamped = "a1000000-0000-4000-8000-000000000001", "a1000000-0000-4000-8000-000000000002"
-	const legacy = `{"project_key":"RECPRIV","owner":null,"parties":null,"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":true}`
+	const legacy = `{"project_key":"RECPRIV","owner":null,"parties":null,"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"seen"}`
 	for _, row := range []string{filled, restamped} {
 		plant(t, database, "messages", map[string]any{"id": row, "target": "session:recipient-hidden", "body": "written before decisions were stored",
 			"author": map[string]any{"kind": "user", "id": "carol"}})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,9 +156,9 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
-	grant, err := s.goingGrantOf(r)
+	grant, err := grantedRun(r)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, ok := s.actingPerson(w, r); !ok {
@@ -226,6 +227,16 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		}
 		follow := id.String()
 		run.Continues = &follow
+	}
+	if chip != nil && chip.Project != "" {
+		viewer, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
+			run.InteractionProject = chip.Project
+		}
 	}
 	ctx := r.Context()
 	tx, err := s.begin(ctx)
@@ -322,11 +333,6 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reader, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
 	login := model.CanonicalLogin(caller.ID)
 	if _, err := goingrun.Read(r.Context(), s.deps.Store.Pool, id, login); err != nil {
 		if goingRowMissing(err) {
@@ -357,7 +363,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	defer idle.Stop()
 	check := time.NewTicker(goingRunStreamCheck)
 	defer check.Stop()
-	readAtPresentAccess := s.followAccess(reader)
+	readAtPresentAccess := s.followAccess(s.requestReader(r))
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
 		defer done()

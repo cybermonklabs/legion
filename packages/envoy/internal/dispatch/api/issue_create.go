@@ -77,9 +77,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,22 +98,21 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage != nil && !caller.provesProjectDaemon(input.Project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
-		return
-	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -134,7 +130,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var assignee *string
 	if input.Unassigned {
-		// Validate before an existing external reference can return its issue.
 		assignee, _, err = s.parseIssueAssignee(r.Context(), input.Assignee, "")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -145,9 +140,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
-	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
-	// the issue stores.
 	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
@@ -156,42 +148,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 
 	var externalRepo, externalNumber string
 	if input.External != "" {
-		// An import names its project in the body, as every other create does: Dispatch finds
-		// no project from a repository. The refusal comes before the scope check and before the
-		// ref is resolved, so a create that names no project reads nothing and writes nothing.
 		if input.Project == "" {
 			writeError(w, r, apicode.InvalidIssue, "project is required when external is set")
 			return
 		}
-		var err error
 		externalRepo, externalNumber, err = externalRef(input.External)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	// The one write whose project its address does not name, so withinProjectScope leaves it
-	// here by its class (scopeProjectInBody). It runs once the body's project is read, and so
-	// before the external ref is resolved to an issue already imported. Nothing is written before
-	// this point. A credential that names one project cannot create in a private project it does
-	// not name, whose visibility one statement reads here (projectVisibility), and a restricted
-	// member's cannot create in any project it does not name (access.Credential.Restricted, from
-	// the request's one read of what its caller sees). On the create routes the sight gate refuses
-	// every restricted member before the handler runs (sightOpenOnly), so that hold decides once
-	// restricted members may create. A Legion outage's join creates through here too, on a route
-	// whose path names the project (scopeProject), where the project check took the write by the
-	// token's list (R-35): the viewer this reads is the one the gate made for the request
-	// (viewerFrom), which on that write sees the project the token lists as well, and is the
-	// person's own viewer on the create routes. Such a caller gets here the
-	// 404 NOT_FOUND of a project that does not exist (pgx.ErrNoRows) for that project and for a
-	// project that no row holds. The checks before this one read no project, so the two get one
-	// answer whatever else the body holds, and the caller cannot tell them apart. It is refused
-	// here, so it is never answered with that project's issue, which
-	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
-	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
-	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
-	// the parent's is part of this address.
 	callerProject := caller.callerProject
 	if projectKeyPattern.MatchString(input.Project) {
 		viewer, carried := viewerFrom(r.Context())
@@ -203,7 +169,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 		}
 		if callerProject != "" {
-			private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			var private, found bool
+			var err error
+			if outage != nil && admittedIssueWriteProject(r.Context()) == input.Project {
+				tx, beginErr := s.begin(r.Context())
+				if beginErr != nil {
+					s.writeHandlerError(w, r, beginErr)
+					return
+				}
+				private, found, err = projectVisibility(r.Context(), tx, input.Project)
+				_ = tx.Rollback(r.Context())
+			} else {
+				private, found, err = projectVisibility(r.Context(), s.deps.Store.Pool, input.Project)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -219,12 +197,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	// A scoped caller is asked here too about a parent or a blocked_by target
-	// (foreignDependencyTargets), with no lock held, before the near-copy gate and every other
-	// write before the transaction, so a create it may not make records no near-copy check. A
-	// parent or a target that no issue holds, or of a private project that the credential does
-	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
-	// the reads under the locks ask again, the final check.
 	if (callerProject != "" || viewerHidesRows(r.Context())) && (parentKey != "" || len(blockers) > 0) {
 		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
@@ -646,7 +618,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')
 		`, key, externalURL(externalRepo, externalNumber)); err != nil {
-			if !isUniqueViolation(err) {
+			if !isExternalImportCollision(err) {
 				s.writeHandlerError(w, r, err)
 				return
 			}
@@ -677,19 +649,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	recorded, err := s.ownerIssueRead(r.Context(), tx, issue)
+	issue, err = s.ownerIssueRead(r.Context(), tx, issue)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, recorded, false)
+	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A new issue changed every field it holds a value in, measured from an issue with none.
-	payload, err := newIssueEventPayload(r.Context(), tx, recorded, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, recorded))
+	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -924,43 +894,18 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 }
 
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
-// project before its key can be returned to the caller. It reads as the owner, so an issue the
-// caller may not see still refuses the import, unnamed.
+// project before its key can be returned to the caller.
 func externalIssueForImport(ctx context.Context, q store.Queryer, ref, project, repo, number string) (string, error) {
-	type holder struct{ Key, Project string }
-	var holders []holder
-	if err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `
-			select distinct l.issue_key, i.project_key
-			from issue_external_links l join issues i on i.key = l.issue_key
-			where lower(l.url) = any($1) order by l.issue_key
-		`, externalURLs(repo, number))
-		if err != nil {
-			return err
-		}
-		holders, err = pgx.CollectRows(rows, pgx.RowToStructByPos[holder])
-		return err
-	}); err != nil {
+	holder, err := resolveImportHolder(ctx, q, ref, repo, number)
+	switch {
+	case err != nil:
 		return "", err
+	case holder == nil:
+		return "", pgx.ErrNoRows
+	case holder.hidden || holder.project != project:
+		return "", externalImportMismatch(ref, *holder, project)
 	}
-	seen := projectSeen(ctx)
-	var keys []string
-	owner, linked := "", ""
-	for _, held := range holders {
-		if seen(held.Project) {
-			keys, owner = append(keys, held.Key), held.Project
-		} else {
-			linked = "an issue of another project"
-		}
-	}
-	if len(keys) > 0 || linked == "" {
-		key, err := oneIssueRefKey(ref, keys)
-		if err != nil || owner == project {
-			return key, err
-		}
-		linked = fmt.Sprintf("%s of project %s", key, owner)
-	}
-	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
+	return holder.key, nil
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds
@@ -980,7 +925,6 @@ func (s *server) respondWithExistingExternalIssue(
 	}
 	defer adviceReadTx.Rollback(r.Context())
 	var existingStatus string
-	// The owner lock, then the read in a statement of its own (store.LockOwnerAndRead).
 	if err := store.LockOwnerAndRead(r.Context(), adviceReadTx, store.IssueOwner(existingKey), `
 		select status from issues where key = $1
 	`, []any{existingKey}, &existingStatus); err != nil {
@@ -988,6 +932,11 @@ func (s *server) respondWithExistingExternalIssue(
 		return
 	}
 	existing, err := s.loadIssue(r.Context(), adviceReadTx, existingKey)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	existing, err = s.ownerIssueRead(r.Context(), adviceReadTx, existing)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1006,6 +955,22 @@ func (s *server) respondWithExistingExternalIssue(
 	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
 	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
+}
+
+func isExternalImportCollision(err error) bool {
+	state := store.ReadSQLState(err)
+	failure := state.PgError()
+	return state.Is(pgerrcode.UniqueViolation) && failure != nil && failure.SchemaName == "public" &&
+		failure.TableName == "issue_external_links" && failure.ConstraintName == "issue_external_links_url"
+}
+
+func externalImportMismatch(ref string, holder importHolder, project string) error {
+	linked := hiddenIssueHolder
+	if !holder.hidden {
+		linked = fmt.Sprintf("%s of project %s", holder.key, holder.project)
+	}
+	return errorf(apicode.ExternalProjectMismatch,
+		"%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 func isUniqueViolation(err error) bool {

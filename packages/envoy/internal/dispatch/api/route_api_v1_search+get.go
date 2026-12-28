@@ -13,7 +13,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/search",
-	Auth:       authAny,
+	Caller:     callerRule{Kind: callerSignedIn},
 	Sight:      sightFiltered,
 	OwnerRules: []store.OwnerRule{store.OwnerReadsSearchCandidates},
 	Description: searchDescription(searchDeclaresFour) +

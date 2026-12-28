@@ -64,7 +64,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, routeStatus: routeStatus,
-		roster: s.routeRosterOrUnknown(ctx),
+		roster: s.shownRosterOrUnknown(ctx),
 		now:    s.clock().Now(),
 	}
 	stream.targets = stream.row.targets()
@@ -97,6 +97,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		}
 		release()
 	}()
+	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+		return accesslog.StreamEndDatabase, err
+	}
 
 	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
 	batch := &pgx.Batch{}
@@ -135,6 +138,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
+		var q queryer = tx
 		last := fetched < block
 		if next := min(2*block, largest); next > block {
 			block, fetch = next, issueStreamFetch(next)
@@ -145,8 +149,9 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 				return accesslog.StreamEndDatabase, fmt.Errorf("end the transaction of a streamed issue listing: %w", err)
 			}
 			release()
+			q = stream.s.deps.Store.Pool
 		}
-		if err := stream.write(ctx, issues, last); err != nil {
+		if err := stream.write(ctx, q, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -181,20 +186,27 @@ func (stream *issueStream) fetch(ctx context.Context, tx pgx.Tx, fetch string) (
 		if err != nil {
 			return nil, 0, err
 		}
-		stream.roster.judge(&issue, stream.now)
-		if stream.routeStatus != "" && (issue.RouteStatus == nil || *issue.RouteStatus != stream.routeStatus) {
-			continue
+		if stream.routeStatus != "" {
+			if status := stream.roster.reach(issue.Route).RouteStatus; status == nil || *status != stream.routeStatus {
+				continue
+			}
 		}
 		stream.issues = append(stream.issues, issue)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	rows.Close()
+	if err := stream.roster.judge(ctx, tx, len(stream.issues), func(index int) *displaymodel.IssueSummary { return &stream.issues[index] }, stream.now); err != nil {
+		return nil, 0, err
+	}
 	return stream.issues, fetched, nil
 }
 
-func (stream *issueStream) write(ctx context.Context, issues []displaymodel.IssueSummary, last bool) error {
+func (stream *issueStream) write(ctx context.Context, q queryer, issues []displaymodel.IssueSummary, last bool) error {
 	stream.block.Reset()
+	hides := viewerHidesRows(ctx)
+	var texts [][]byte
 	for index := range issues {
 		if stream.opened {
 			stream.block.WriteByte(',')
@@ -202,10 +214,21 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 			stream.block.WriteByte('[')
 			stream.opened = true
 		}
+		start := stream.block.Len()
 		if err := stream.encoder.Encode(issues[index]); err != nil {
 			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, err)
 		}
 		stream.block.Truncate(stream.block.Len() - 1)
+		if hides {
+			texts = append(texts, bytes.Clone(stream.block.Bytes()[start:]))
+		}
+	}
+	if len(texts) > 0 {
+		if err := hideAgents(ctx, q, texts); err != nil {
+			return fmt.Errorf("hide the agents of a streamed listing: %w", err)
+		}
+		stream.block.Truncate(1)
+		stream.block.Write(bytes.Join(texts, []byte(",")))
 	}
 	switch {
 	case !last:
@@ -221,6 +244,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 		return err
 	}
 	if !stream.began {
+		passProjectedAnswer(stream.w)
 		stream.w.Header().Set("Content-Type", "application/json")
 		stream.w.WriteHeader(http.StatusOK)
 		stream.began = true

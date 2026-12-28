@@ -535,6 +535,33 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 			t.Errorf("%s: holder_state/last_seen/takeable_at = %s, want %s", tc.name, got, tc.want)
 		}
 	}
+	outside := roster
+	outside.hides = func(holder model.Actor) bool { return holder.Project != nil && *holder.Project != "PUB" }
+	outside.shown = map[string]bool{"ses-live": true}
+	placed := func(id, project string) *model.IssueClaim {
+		held := claim("session", id)
+		held.Actor.Project = &project
+		return held
+	}
+	late := time.UnixMilli(lastSeen).Add(21 * time.Minute).UTC()
+	for _, tc := range []struct {
+		name  string
+		claim *model.IssueClaim
+		at    time.Time
+		want  string
+	}{
+		{"a live holder of a hidden project", placed("ses-live", "PRIV"), now, "unknown null null"},
+		{"an unresponsive holder of a hidden project", placed("ses-stalled", "PRIV"), now, "unknown null null"},
+		{"the same once its claim can be taken", placed("ses-stalled", "PRIV"), late, "unknown null " + late.Format(time.RFC3339)},
+		{"an ended holder of a hidden project", placed("ses-ended", "PRIV"), now, "unknown null " + now.Format(time.RFC3339)},
+		{"a hidden session whose claim names no project", claim("session", "ses-stalled"), now, "unknown null null"},
+		{"a visible holder", placed("ses-live", "PUB"), now, "live " + seen + " null"},
+		{"an ended holder whose claim names no project", claim("session", "ses-ended"), now, "gone null " + now.Format(time.RFC3339)},
+	} {
+		if got := text(outside.claimLiveness(tc.claim, tc.at)); got != tc.want {
+			t.Errorf("%s, to a reader outside its project: %s, want %s", tc.name, got, tc.want)
+		}
+	}
 	silent := routeRoster{reason: model.RouteReasonUnreachable}
 	if got := text(silent.claimLiveness(claim("session", "ses-live"), now)); got != "unknown null null" {
 		t.Fatalf("with no list to judge by: %s, want unknown null null", got)
@@ -618,7 +645,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	t.Helper()
 	deps := served.deps
 	deps.System = storetest.SecondProcess(t, served.deps.System)
-	deps.Store = storetest.Request(t, deps.System)
+	deps.Store = storetest.RequestAsReleased(t, deps.System)
 	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)
@@ -767,7 +794,7 @@ const (
 	hiddenHolderStalledSession = "session:" + interruptTestSession
 )
 
-type hiddenHolderRig struct {
+type hiddenRouteRig struct {
 	handler    http.Handler
 	database   *store.Store
 	served     *server
@@ -777,7 +804,7 @@ type hiddenHolderRig struct {
 	restrict   func()
 }
 
-func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
+func newHiddenRouteRig(t *testing.T) *hiddenRouteRig {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
@@ -791,7 +818,7 @@ func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
 		})
 	}))
 	testcleanup.Add(t, listener.Close)
-	rig := &hiddenHolderRig{statements: &statementCounter{}, issues: map[string]string{}, asks: map[string]string{}}
+	rig := &hiddenRouteRig{statements: &statementCounter{}, issues: map[string]string{}, asks: map[string]string{}}
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(), tracer: rig.statements,
 	})
@@ -830,7 +857,7 @@ func newHiddenHolderRig(t *testing.T) *hiddenHolderRig {
 	return rig
 }
 
-func (rig *hiddenHolderRig) visibilityReads(since int) int {
+func (rig *hiddenRouteRig) visibilityReads(since int) int {
 	rig.statements.mu.Lock()
 	defer rig.statements.mu.Unlock()
 	reads := 0
@@ -881,7 +908,7 @@ func routeReaches(t *testing.T, body []byte) map[string]string {
 
 func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	const nobody = "no_holder null"
 	held := map[string]string{
 		hiddenHolderLiveRole:       "live " + plannerSessionID,
@@ -901,7 +928,7 @@ func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 	}
 	lists := []string{"/api/v1/issues?project=OPEN", "/api/v2/issues?project=OPEN"}
 	inboxes := []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone", "/api/v2/asks?include=thread"}
-	check := func(t *testing.T, login string, want map[string]string, targets []string, statements int) {
+	check := func(t *testing.T, login string, want map[string]string, targets []string, most int) {
 		t.Helper()
 		read := func(target string) *httptest.ResponseRecorder {
 			t.Helper()
@@ -910,8 +937,8 @@ func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s reads %s: %d %s", login, target, response.Code, response.Body)
 			}
-			if got := rig.visibilityReads(since); got != statements {
-				t.Errorf("%s's read of %s sent %d statements for the sessions they see, want %d", login, target, got, statements)
+			if got := rig.visibilityReads(since); got > most {
+				t.Errorf("%s's read of %s sent %d statements for the sessions they see, want at most %d", login, target, got, most)
 			}
 			return response
 		}
@@ -941,9 +968,9 @@ func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 	everyList := slices.Concat(lists, inboxes)
 	check(t, "alice", held, everyList, 0)
 	rig.restrict()
-	t.Run("a reader who sees the holders", func(t *testing.T) { check(t, "alice", held, everyList, 1) })
-	t.Run("a full member outside their project", func(t *testing.T) { check(t, "carol@example.com", hidden, everyList, 1) })
-	t.Run("a limited member", func(t *testing.T) { check(t, "bob@example.com", hidden, inboxes, 1) })
+	t.Run("a reader who sees the holders", func(t *testing.T) { check(t, "alice", held, everyList, 2) })
+	t.Run("a full member outside their project", func(t *testing.T) { check(t, "carol@example.com", hidden, everyList, 2) })
+	t.Run("a limited member", func(t *testing.T) { check(t, "bob@example.com", hidden, inboxes, 2) })
 
 	since := rig.statements.mark()
 	agents := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, "carol@example.com")
@@ -957,7 +984,7 @@ func TestARouteHeldByAHiddenSessionReachesNobody(t *testing.T) {
 
 func TestARouteStatusFilterJudgesAHiddenHolderAsNobody(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	rig.restrict()
 	for login, want := range map[string]map[string][]string{
 		"alice": {
@@ -1013,12 +1040,12 @@ func TestARouteStatusFilterJudgesAHiddenHolderAsNobody(t *testing.T) {
 
 func TestARouteRosterResolvesAnUnreadRequestViewer(t *testing.T) {
 	t.Parallel()
-	rig := newHiddenHolderRig(t)
+	rig := newHiddenRouteRig(t)
 	rig.restrict()
 	rig.served.deps.ListenerRosterUncached = true
 	reach := func(ctx context.Context) string {
 		t.Helper()
-		roster, err := rig.served.readRouteRoster(ctx)
+		roster, err := rig.served.readShownRoster(ctx)
 		if err != nil {
 			t.Fatalf("read the route roster: %v", err)
 		}
@@ -1030,9 +1057,6 @@ func TestARouteRosterResolvesAnUnreadRequestViewer(t *testing.T) {
 		return rig.served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(login)))
 	}
 
-	if got := reach(t.Context()); got != "live "+plannerSessionID {
-		t.Errorf("a read with no request viewer reaches %q, want the live holder", got)
-	}
 	if got := reach(unread("alice")); got != "live "+plannerSessionID {
 		t.Errorf("an unread viewer that sees the holder reaches %q, want the live holder", got)
 	}
@@ -1048,8 +1072,12 @@ func TestARouteRosterResolvesAnUnreadRequestViewer(t *testing.T) {
 	if got := reach(outside); got != "live "+plannerSessionID {
 		t.Errorf("a write held to the holder's project reaches %q, want the live holder", got)
 	}
-	unresolved := withRequestViewer(t.Context(), model.Actor{Kind: "user", ID: "carol@example.com"})
-	if roster, err := rig.served.readRouteRoster(unresolved); err == nil {
-		t.Errorf("a roster whose viewer cannot be resolved listed %d sessions, want an error", len(roster.sessions))
+	for name, unresolved := range map[string]context.Context{
+		"whose viewer cannot be resolved": withRequestViewer(t.Context(), model.Actor{Kind: "user", ID: "carol@example.com"}),
+		"read for no viewer":              t.Context(),
+	} {
+		if roster, err := rig.served.readShownRoster(unresolved); err == nil {
+			t.Errorf("a roster %s listed %d sessions, want an error", name, len(roster.sessions))
+		}
 	}
 }

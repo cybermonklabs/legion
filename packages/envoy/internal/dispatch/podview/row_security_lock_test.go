@@ -294,14 +294,15 @@ func TestSessionUseAndMetricPublishFinishWithCurrentProtection(t *testing.T) {
 					if err := request.Pool.QueryRow(viewer, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
 						t.Fatalf("request-role probe: role=%q error=%v", role, err)
 					}
+					probe, _ := storetest.WithOwnRequestStatements(viewer)
 					var visible int
-					err := request.Pool.QueryRow(viewer, `select count(*) from podview_metric_cache where metric = 'spend' and session_id = $1`, session).Scan(&visible)
+					err := request.Pool.QueryRow(probe, `select count(*) from podview_metric_cache where metric = 'spend' and session_id = $1`, session).Scan(&visible)
 					var denied *pgconn.PgError
 					if err != nil && (!errors.As(err, &denied) || denied.Code != "42501") || err == nil && visible != 0 {
 						t.Fatalf("request read of server-only cache: visible=%d error=%v PostgreSQL=%#v", visible, err, denied)
 					}
 					t.Logf("server-only request read: role=%s visible=%d error=%v PostgreSQL=%#v", role, visible, err, denied)
-					tag, err := request.Pool.Exec(viewer, `update podview_metric_cache set spend_usd = 9 where metric = 'spend' and session_id = $1`, session)
+					tag, err := request.Pool.Exec(probe, `update podview_metric_cache set spend_usd = 9 where metric = 'spend' and session_id = $1`, session)
 					denied = nil
 					if err != nil && (!errors.As(err, &denied) || denied.Code != "42501") || err == nil && tag.RowsAffected() != 0 {
 						t.Fatalf("request write of server-only cache: tag=%s error=%v PostgreSQL=%#v", tag, err, denied)

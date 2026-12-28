@@ -35,7 +35,7 @@ func refreshCopiedRows(ctx context.Context, tx pgx.Tx, relation, whereSQL string
 
 func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func(table string, ids []string) error, relation, whereSQL string, args ...any) (int64, error) {
 	table, found := RowSecurityClasses[relation]
-	if !found || !table.Keyed() || table.Unkeyed || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !table.HasTargets() || table.Surface != "" && !table.Activated {
+	if !found || !table.installed() || table.TargetOnly || len(table.CustomKeyColumns) != 0 || !table.HasTargets() {
 		return 0, fmt.Errorf("refresh copied row security: %q is not an active generic copied-source table", relation)
 	}
 	if strings.TrimSpace(whereSQL) == "" {
@@ -124,11 +124,7 @@ func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func
 	if err := lockCopiedRowSources(ctx, tx, relation, name, table, places); err != nil {
 		return 0, err
 	}
-	if table.Reader {
-		_, err = tx.Exec(ctx, "update "+name+" t set copied_project_keys = "+copies[0].accumulated+", copied_owner_required = "+copies[1].accumulated+", copied_parties = "+copies[2].accumulated+", copied_reader_people = "+copies[3].accumulated+" where t.ctid = any($1::text[]::tid[])", places)
-	} else {
-		_, err = tx.Exec(ctx, "update "+name+" t set copied_project_keys = "+copies[0].accumulated+", copied_owner_required = "+copies[1].accumulated+", copied_parties = "+copies[2].accumulated+" where t.ctid = any($1::text[]::tid[])", places)
-	}
+	_, err = tx.Exec(ctx, "update "+name+" t set copied_project_keys = "+copies[0].accumulated+", copied_owner_required = "+copies[1].accumulated+", copied_parties = "+copies[2].accumulated+" where t.ctid = any($1::text[]::tid[])", places)
 	if err != nil {
 		return 0, fmt.Errorf("refresh copied protection of %s: %w", relation, err)
 	}
@@ -140,10 +136,6 @@ type copiedItem struct{ table, key string }
 var copiedItems = map[string]copiedItem{
 	"messages":            {table: "messages", key: "id"},
 	"message_block_state": {table: "messages", key: "message_id"},
-	"comments":            {table: "comments", key: "id"},
-	"comment_block_state": {table: "comments", key: "comment_id"},
-	"asks":                {table: "asks", key: "id"},
-	"ask_block_state":     {table: "asks", key: "ask_id"},
 }
 
 func lockCopiedItemOwners(ctx context.Context, tx pgx.Tx, table string, ids []string) error {
@@ -174,24 +166,18 @@ func copiedItemOwners(ctx context.Context, tx pgx.Tx, table string, ids []string
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	document := "t.artifact_id::text"
-	if table == "messages" {
-		document = "null::text"
-	}
-	rows, err := tx.Query(ctx, "select distinct t.issue_key, "+document+" from "+pgx.Identifier{"public", table}.Sanitize()+" t where t.id = any($1::uuid[])", ids)
+	rows, err := tx.Query(ctx, "select distinct t.issue_key from "+pgx.Identifier{"public", table}.Sanitize()+" t where t.id = any($1::uuid[]) and t.issue_key is not null", ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the owners of %s: %w", table, err)
 	}
 	defer rows.Close()
 	var owners []Owner
 	for rows.Next() {
-		var issue, artifact *string
-		if err := rows.Scan(&issue, &artifact); err != nil {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
 			return nil, err
 		}
-		if owner := OwnerOf(issue, artifact); owner != nil {
-			owners = append(owners, *owner)
-		}
+		owners = append(owners, IssueOwner(issue))
 	}
 	return owners, rows.Err()
 }
@@ -234,24 +220,20 @@ func lockCopiedRowSources(ctx context.Context, tx pgx.Tx, relation, name string,
 type accumulatedCopy struct{ name, accumulated string }
 
 func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, error) {
-	targets, err := l.targetRows(name, true)
+	targets, err := l.targetRowsFrom(name, true, nil)
 	if err != nil {
 		return nil, err
 	}
-	owners, err := l.ownerGuardRows(name, true)
+	owners, err := l.ownerGuardRowsFrom(name, true, nil)
 	if err != nil {
 		return nil, err
 	}
 	projects := "select unnest(t.copied_project_keys) as project union all select project from (" + targets + ") source where project is not null" +
 		" union all select null::text where not (" + l.copiedSourcesReady(name) + ")"
 	parties := owners + " union all select t.copied_parties as parties where t.copied_owner_required"
-	copies := []accumulatedCopy{
+	return []accumulatedCopy{
 		{"copied_project_keys", "array(select distinct project from (" + projects + ") copied where project is distinct from '' order by project)"},
 		{"copied_owner_required", "exists (select from (" + parties + ") required)"},
 		{"copied_parties", ownerIntersection(parties)},
-	}
-	if l[name].Reader {
-		copies = append(copies, accumulatedCopy{"copied_reader_people", "array(select distinct person from (select unnest(t.copied_reader_people) as person union all " + l.readerRows(name, true) + ") readers where person is not null order by person)"})
-	}
-	return copies, nil
+	}, nil
 }

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Once a project is private or a member is limited, Define gives its model only the words that the person asked about earlier in the same project. A word from another project could reach the stored meaning, which everybody who sees the definition's project may read.
+time: 2026-12-28T01:05:00Z
+custom:
+  Issue: INFRA-10019

@@ -865,11 +865,11 @@ func (f itemRowFixture) anchorBlockID(t *testing.T, commentID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	if !deps.Store.Pool.IsRequest() {
-		return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+	source := deps.System
+	if source == nil {
+		source = deps.Store
 	}
-	callStore, _, _, systemPID := oneConnectionRequestStore(t, deps)
-	return callStore, systemPID
+	return oneConnectionStoreOn(t, source.Pool.Config())
 }
 
 func oneConnectionRequestStore(t *testing.T, deps Deps) (requests, system *store.Store, requestPID, systemPID uint32) {
@@ -883,7 +883,7 @@ func oneConnectionRequestStore(t *testing.T, deps Deps) (requests, system *store
 func oneConnectionRequestStoreOn(t *testing.T, config *pgxpool.Config) (requests, system *store.Store, requestPID, systemPID uint32) {
 	t.Helper()
 	system, systemPID = oneConnectionStoreOn(t, config)
-	requests = storetest.Request(t, system)
+	requests = storetest.RequestAsReleased(t, system)
 	ctx, _ := storetest.WithOwnRequestStatements(store.WithViewer(context.Background(), store.Viewer{}))
 	if err := requests.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&requestPID); err != nil {
 		t.Fatalf("read the request call's backend pid: %v", err)

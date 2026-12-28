@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -83,6 +84,7 @@ func buildIssueWriteEventPayload(ctx context.Context, tx pgx.Tx, before, after m
 	}
 	return newIssueEventPayload(ctx, tx, after, edges, changed)
 }
+
 func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue model.Issue) (model.Issue, error) {
 	if !viewerHidesRows(ctx) {
 		return issue, nil
@@ -93,6 +95,7 @@ func (s *server) ownerIssueRead(ctx context.Context, q store.Queryer, issue mode
 		recorded, err = s.loadIssue(ctx, q, issue.Key)
 		return err
 	})
+	recorded.LastSeq = issue.LastSeq
 	return recorded, err
 }
 
@@ -100,22 +103,35 @@ func (s *server) queueIssueChangeEvent(ledger *docs.Ledger, kind string, actor m
 	return s.queueLoggedEvent(ledger, issueOwner(payload.Key).event(kind, actor, payload), logins, "", "")
 }
 
-func (s *server) queueChildStatusEvent(ctx context.Context, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
-	return s.queueDerivedIssueEvent(ctx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
+func (s *server) queueChildStatusEvent(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, previousStatus string, after model.Issue) (*model.Event, error) {
+	return s.queueDerivedIssueEvent(ctx, tx, ledger, issueOwner(*after.Parent).event(contracts.DispatchChildStatus, actor, map[string]any{
 		contracts.DispatchChildKeyField: after.Key, "from": previousStatus, "to": after.Status,
 	}))
 }
-func (s *server) queueDerivedIssueEvent(ctx context.Context, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
-	if projectSeen(ctx)(legionProjectOf(*event.IssueKey)) {
-		return s.queueEvent(ledger, event)
+
+func (s *server) queueDerivedIssueEvent(ctx context.Context, q store.Queryer, ledger *docs.Ledger, event model.Event) (*model.Event, error) {
+	visible := false
+	if payload, ok := event.Payload.(model.IssueEventPayload); ok {
+		visible = projectSeen(ctx)(payload.Project)
+	} else {
+		seen, err := seenIssueKeys(ctx, q, []string{*event.IssueKey})
+		if err != nil {
+			return nil, err
+		}
+		visible = len(seen) != 0
 	}
-	return nil, ledger.Queue(func(b *store.WriteBatch) error {
+	appended := new(model.Event)
+	err := ledger.Queue(func(b *store.WriteBatch) error {
 		var err error
 		store.QueueAsOwner(b, store.OwnerDerivesIssueEvents, func(b *store.WriteBatch) {
-			err = s.deps.Events.QueueAppend(b, event, func(model.Event) {})
+			err = s.deps.Events.QueueAppend(b, event, func(written model.Event) { *appended = written })
 		})
 		return err
 	})
+	if err != nil || !visible {
+		return nil, err
+	}
+	return appended, nil
 }
 
 func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue, retitled bool) (model.ReferenceChanges, error) {
@@ -148,4 +164,31 @@ func issueEdgeChanges(ctx context.Context, tx pgx.Tx, before, after model.Issue,
 		return err
 	})
 	return changes, err
+}
+
+func admittedIssueWriteProject(ctx context.Context) string {
+	lazy, carried := requestViewerIn(ctx)
+	if !carried || lazy.hold.Load() == nil {
+		return ""
+	}
+	if listed := lazy.listed.Load(); listed != nil {
+		return *listed
+	}
+	return ""
+}
+
+func admittedIssueStatus(ctx context.Context, q queryer, key string) (string, bool, error) {
+	status, open, err := issueStatus(ctx, key, pooledOwnerRead(q))
+	if !errors.Is(err, pgx.ErrNoRows) || hidesIssue(ctx, key) {
+		return status, open, err
+	}
+	listed := admittedIssueWriteProject(ctx)
+	if listed == "" {
+		return status, open, err
+	}
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `select status, closed_at is null from issues where key = $1 and project_key = $2`, key, listed).
+			Scan(&status, &open)
+	})
+	return status, open, err
 }

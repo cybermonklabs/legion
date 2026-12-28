@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
+	"github.com/sjawhar/envoy/internal/lint/callerreads"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
@@ -48,12 +49,16 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
+	"github.com/sjawhar/envoy/internal/lint/restrictionwriters"
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 	"github.com/sjawhar/envoy/internal/lint/reviewwrite"
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
+	"github.com/sjawhar/envoy/internal/lint/rosterreads"
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
+	"github.com/sjawhar/envoy/internal/lint/roworders"
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
+	"github.com/sjawhar/envoy/internal/lint/searchitemswriters"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
 	"github.com/sjawhar/envoy/internal/lint/sessiontopics"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
@@ -72,6 +77,7 @@ func Analyzers() []*analysis.Analyzer {
 		approvalreaders.Analyzer,
 		askedofexpr.Analyzer,
 		boardreadpath.Analyzer,
+		callerreads.Analyzer,
 		changekindarms.Analyzer,
 		changekinds.Analyzer,
 		changelocktakers.Analyzer,
@@ -103,12 +109,16 @@ func Analyzers() []*analysis.Analyzer {
 		projectionwrites.Analyzer,
 		querykeys.Analyzer,
 		regexguard.Analyzer,
+		restrictionwriters.Analyzer,
 		revieworder.Analyzer,
 		reviewwrite.Analyzer,
 		revisionfence.Analyzer,
+		rosterreads.Analyzer,
 		routefiles.Analyzer,
+		roworders.Analyzer,
 		schemawake.Analyzer,
 		searchcallers.Analyzer,
+		searchitemswriters.Analyzer,
 		searchlabel.Analyzer,
 		sessiontopics.Analyzer,
 		specgraphimports.Analyzer,

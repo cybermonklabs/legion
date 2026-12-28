@@ -302,6 +302,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 
 func giveVaultItsOwner(t *testing.T, rig *liveSocketRig) {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, rig.database)
 	accessWrite(t, rig.database, "give VAULT its owner", func(tx pgx.Tx) error {
 		_, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, "VAULT", "alice", model.Actor{Kind: "user", ID: "alice"})
 		return err
@@ -482,6 +483,7 @@ func TestSessionTransportContinuedPublicSessionStreamsNothingOutsideProject(t *t
 func sessionTransportWithholdsAfterUse(t *testing.T, person string, projects []string) {
 	t.Helper()
 	database := storetest.Open(t)
+	storetest.CompleteSessionHistory(t, database)
 	seedPeople(t, database, "alice", "bob@example.com")
 	source := agentstream.NewMemory()
 	const replay = `{"v":1,"kind":"replay","text":"permitted"}`

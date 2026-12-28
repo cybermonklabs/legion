@@ -125,16 +125,8 @@ begin
     return null;
 end $$;
 
-revoke all on function public.delivery_pull_requests_changed() from public;
-revoke all on function public.delivery_runs_changed() from public;
-revoke all on function public.delivery_run_jobs_changed() from public;
+revoke all on function public.delivery_pull_requests_changed(),
+    public.delivery_runs_changed(),
+    public.delivery_run_jobs_changed()
+from public, dispatch_app, dispatch_row_limited;
 
--- A write that sets a column of the checks takes a new version even where every value stays. A row whose values
--- alone are compared cannot tell that write from the ones that set the protection columns, so the columns that a
--- statement sets decide.
-create or replace trigger pull_request_window_checks_version
-    before insert or update of repo, number, head_sha, settlement, failed_checks, unread, updated_at, version
-    on public.pull_request_window_checks for each row execute function public.pull_request_window_checks_version();
-create or replace trigger pull_request_event_window_checks_version
-    before insert or update of repo, number, head_sha, settlement, failed_checks, unread, updated_at, version
-    on public.pull_request_event_window_checks for each row execute function public.pull_request_window_checks_version();

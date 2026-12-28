@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,61 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
-
-func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	createInteractionIssue(t, rig.handler, "HOME", "Home notes", "")
-	seedMember(t, rig.database, rig.deps, "bob", "full", "")
-	comment := seedConversationFileComment(t, rig.database)
-	var ask string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into asks (artifact_id, author, question)
-		select id, '{"kind":"user","id":"alice"}', 'Zebraquill question here.'
-		from artifacts where session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
-		t.Fatal(err)
-	}
-	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"}, noWaitRestriction)
-		return err
-	})
-	caller := newBrokerCaller(t)
-	const token = "bm25-owner-session-token"
-	credential := liveNamedToken(caller.jkt)
-	credential.Person, credential.Session = "alice", conversationSession
-	rig.broker.Says(token, credential)
-	target := "/api/v1/search?q=zebraquill&keywords_only=true"
-	for _, tc := range []struct {
-		name string
-		want int
-	}{
-		{"session", 2},
-		{"bob", 0},
-	} {
-		var response *httptest.ResponseRecorder
-		if tc.name == "session" {
-			response = httptest.NewRecorder()
-			rig.handler.ServeHTTP(response, caller.presenting(t, http.MethodGet, target, token, nil))
-		} else {
-			response = dispatchRequest(t, rig.handler, http.MethodGet, target, nil, tc.name)
-		}
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status %d: %s", tc.name, response.Code, response.Body.String())
-		}
-		got := decodeBody[displaymodel.SearchResponse](t, response)
-		if got.Total != tc.want || len(got.Results) != tc.want {
-			t.Errorf("%s: total %d, results %+v; want %d", tc.name, got.Total, got.Results, tc.want)
-		}
-		if tc.want != 0 {
-			for _, id := range []string{comment, ask} {
-				if !slices.ContainsFunc(got.Results, func(result displaymodel.SearchResult) bool { return result.ID == id }) {
-					t.Errorf("%s: missing owned item %s from %+v", tc.name, id, got.Results)
-				}
-			}
-		}
-	}
-}
 
 func TestBM25UsesCurrentOwnerWhenIndexedProjectIsStale(t *testing.T) {
 	t.Parallel()
@@ -124,22 +67,6 @@ func TestEachKindKeepsItsBestMatchesBesideAnotherKindsBetterOnes(t *testing.T) {
 	}
 }
 
-func TestASearchOfThePresentRefusesWhenTheFillHasNoRecord(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	createInteractionIssue(t, handler, "RGONE", "Orrery calibration", "")
-	if _, err := database.Pool.Exec(context.Background(), "delete from search_items_fill"); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RGONE"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Errorf("GET %s?%s with no fill record answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-}
-
 func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -172,42 +99,6 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 		if accepted == 0 || refused == 0 {
 			t.Errorf("spelling %q: Postgres accepted %d and refused %d of the counts, so the case tests one side only", spelling("- - - "), accepted, refused)
 		}
-	}
-}
-
-func TestASearchOfThePresentWaitsForTheSearchItemsFill(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	issue := createInteractionIssue(t, handler, "RFILL", "Orrery calibration", "")
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, "update search_items_fill set kind = '', id = '', done = false, completed_at = null"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(ctx, "delete from search_items where kind = 'issue' and id = $1", issue.Key); err != nil {
-		t.Fatal(err)
-	}
-	query := url.Values{"q": {"orrery"}, "project": {"RFILL"}, "keywords_only": {"true"}}.Encode()
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
-		response := searchRequestOn(t, handler, path, query)
-		if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "SEARCH_ITEMS_NOT_FILLED" {
-			t.Fatalf("GET %s?%s with the fill unfinished answered %d %s; want 503 SEARCH_ITEMS_NOT_FILLED", path, query, response.Code, response.Body)
-		}
-	}
-	for {
-		if _, err := database.FillSearchItems(ctx); err != nil {
-			t.Fatal(err)
-		}
-		done, err := database.SearchItemsFillDone(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if done {
-			break
-		}
-	}
-	body := searchResponse(t, handler, query)
-	if len(body.Results) != 1 || body.Results[0].ID != issue.Key || body.Total != 1 {
-		t.Fatalf("after the fill finished, q=orrery answered %+v (total %d); want the issue %s alone, total 1", body.Results, body.Total, issue.Key)
 	}
 }
 
@@ -579,9 +470,8 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	ctx := t.Context()
-	server := &server{deps: deps}
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
 		t.Helper()
@@ -612,7 +502,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 
 	snapshot := createInteractionIssue(t, handler, "RSNAP", "sentineltoken survey", "")
 	drainSearchItems(t, ctx, database)
-	tx, err := server.beginKeywordRead(ctx, searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
+	tx, err := served.beginKeywordRead(served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice"))), searchParameters{limit: searchDefaultLimit, viewer: everyProjectViewer}, time.Minute)
 	if err != nil {
 		t.Fatalf("begin the search's transaction: %v", err)
 	}
@@ -630,6 +520,7 @@ func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
+	setSearchReader(t, ctx, control, parameters.viewer)
 	if _, err := control.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("set the control's BM25 plan settings: %v", err)
 	}
@@ -676,12 +567,12 @@ func bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("begin the bm25 read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	setSearchReader(t, ctx, tx, parameters.viewer)
 	how, err := database.SearchRead(ctx, tx)
 	if err != nil {
 		t.Fatalf("read how the database ranks: %v", err)
 	}
 	parameters.builtin = how.Builtin
+	setSearchReader(t, ctx, tx, parameters.viewer)
 	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
@@ -999,9 +890,11 @@ func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
 }
 
 func isStatusCommentItemRead(read searchItemsRead) bool {
-	return read.Alias == "status_item" && read.Index == "search_items_pkey" &&
+	return read.Index == "search_items_pkey" &&
 		(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
-		strings.Contains(read.IndexCond, "kind =")
+		(strings.Contains(read.IndexCond, "kind = 'comment'::text") ||
+			strings.Contains(read.IndexCond, "kind = ANY ('{comment}'::text[])")) &&
+		strings.Contains(read.IndexCond, "id =")
 }
 
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, tree searchPlanTree, kinds searchKinds, path searchBM25Path) {

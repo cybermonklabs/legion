@@ -2,11 +2,8 @@ package store
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 var graphRowSecurityRelations = []string{
@@ -30,8 +27,18 @@ func activateGraphRowSecurity(classes RowSecurityList) {
 	}
 }
 
+// beforeSessionMarks copies classes for a stage that runs before session_tuple_marks exists. The function that passes a
+// session's keys on would name that table, and refuse every new session until the migration that makes it.
+func beforeSessionMarks(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	sessions := classes["agent_sessions"]
+	sessions.sessionTuplesBefore = true
+	classes["agent_sessions"] = sessions
+	return classes
+}
+
 func graphStageRegistry() (RowSecurityList, []string) {
-	classes, tables := contentSQLRegistry(), slices.Clone(graphRowSecurityRelations)
+	classes, tables := beforeSessionMarks(contentFinalRegistry()), slices.Clone(graphRowSecurityRelations)
 	activateGraphRowSecurity(classes)
 	for name, table := range contentMigrationRegistry {
 		if table.TargetOnly {
@@ -40,10 +47,6 @@ func graphStageRegistry() (RowSecurityList, []string) {
 			classes[name] = staged
 			tables = append(tables, name)
 		}
-	}
-	for name, table := range classes {
-		table.sessionTuplesBefore = true
-		classes[name] = table
 	}
 	return classes, tables
 }
@@ -61,71 +64,81 @@ func RowSecurityGraphSQL() (string, error) {
 	return sql.String(), nil
 }
 
-// RowSecurityGraphMigrations adds every graph key before stamping and isolates held-table policies. It also installs the
-// stamps of the TargetOnly tables, which take no policy.
+var (
+	graphColumns = tableStage{
+		Step: "graph_columns", First: "20261225204401", Other: "20261225204440",
+		About:      "Nullable graph protection columns on %s precede every dependent stamper.",
+		AboutOther: "Nullable graph protection and repository target columns precede every dependent stamper.",
+	}
+	graphPolicies = tableStage{
+		Step: "graph_policy", First: "20261225204601", Other: "20261225204640",
+		About:      "Graph row policies restrict %s without locking another existing table.",
+		AboutOther: "Graph policies preserve endpoint protection on the other tables.",
+	}
+)
+
+// RowSecurityGraphMigrations adds every graph key before stamping, and then the policies that read them. It also installs
+// the stamps of the TargetOnly tables, which take no policy.
 func RowSecurityGraphMigrations() ([]RowSecurityMigration, error) {
-	statements, err := rowSecuritySQL(graphStageRegistry())
+	classes, tables := graphStageRegistry()
+	statements, err := rowSecurityStepSQL(beforeSessionMarks(contentFinalRegistry()), classes, tables)
 	if err != nil {
 		return nil, err
 	}
-	var migrations []RowSecurityMigration
-	add := func(name, description, table, sql string) {
-		if sql == "" {
-			return
-		}
-		var up strings.Builder
-		fmt.Fprintf(&up, "-- %s\nset local lock_timeout = '500ms';\n", description)
-		if table != "" {
-			fmt.Fprintf(&up, "lock table only %s in access exclusive mode nowait;\n", pgx.Identifier{"public", table}.Sanitize())
-		}
-		up.WriteString(sql)
-		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
+	columns, err := classes.tableMigrations(graphColumns, statements.Columns)
+	if err != nil {
+		return nil, err
 	}
-	isolate := func(parts map[string]string, columns bool) {
-		for index, table := range liveIsolatedTables {
-			sql, found := parts[table]
-			if !found {
-				continue
-			}
-			name := fmt.Sprintf("202612252046%02d_graph_policy_%s", index+1, table)
-			description := "Graph row policies lock only " + table + "."
-			if columns {
-				name = fmt.Sprintf("202612252044%02d_graph_columns_%s", index+1, table)
-				description = "Nullable graph protection columns on " + table + " precede every dependent stamper."
-			}
-			add(name, description, table, sql)
-			delete(parts, table)
-		}
+	policies, err := classes.tableMigrations(graphPolicies, statements.Policies)
+	if err != nil {
+		return nil, err
 	}
-	isolate(statements.Columns, true)
-	var remaining strings.Builder
-	for _, table := range slices.Sorted(maps.Keys(statements.Columns)) {
-		remaining.WriteString(statements.Columns[table])
-	}
-	add("20261225204440_graph_columns_other", "Nullable graph protection and repository target columns precede every dependent stamper.", "", remaining.String())
-	add("20261225204500_graph_row_security", "Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.", "", statements.Stamps)
-	isolate(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
-	}
-	add("20261225204640_graph_policy_other", "Graph policies preserve endpoint protection on non-held tables.", "", remaining.String())
-	add("20261225204641_graph_reader_columns", "Named graph and repository target grants for operators follow the row policies.", "", statements.Grants)
-	slices.SortFunc(migrations, func(left, right RowSecurityMigration) int { return strings.Compare(left.Name, right.Name) })
-	return migrations, nil
+	return slices.Concat(columns, []RowSecurityMigration{{Name: "20261225204500_graph_row_security",
+		Up: "-- Graph, workflow, priority and backlink rows retain their endpoint protection, and repository rows their targets.\n" +
+			"set local lock_timeout = '500ms';\n" + triggersAtOnce(statements.Stamps)}},
+		policies, []RowSecurityMigration{{Name: "20261225204641_graph_reader_columns",
+			Up: "-- Named graph and repository target grants for operators follow the row policies.\nset local lock_timeout = '500ms';\n" + statements.Grants}}), nil
 }
 
+const graphSessionMarks = "20261228000100_graph_session_marks"
+
+// RowSecurityGraphSessionMarksSQL renders the function that passes a session's keys on, which leaves the tuples of a
+// session that more than 200 of them name to session_tuple_marks. It runs after the migration that makes that table.
+func RowSecurityGraphSessionMarksSQL() (string, error) {
+	return sessionMarksStepSQL(beforeSessionMarks(RowSecurityClasses), RowSecurityClasses,
+		"-- The propagation of a session leaves the graph tuples of a busy session to its mark.\n")
+}
+
+// RowSecurityGraphSessionMarksDownSQL restores the function that stamps every tuple of a session at once.
+func RowSecurityGraphSessionMarksDownSQL() (string, error) {
+	return sessionMarksStepSQL(RowSecurityClasses, beforeSessionMarks(RowSecurityClasses), "")
+}
+
+func sessionMarksStepSQL(before, after RowSecurityList, header string) (string, error) {
+	statements, err := rowSecurityStepSQL(before, after, nil)
+	if err != nil {
+		return "", err
+	}
+	return header + installedTrigger.ReplaceAllString(statements.Stamps, ""), nil
+}
+
+// graphInitialHeldColumns are the first columns of the busy tables among the graph's. The viewer helper of 20261225192320
+// reads the priority tables, so theirs come before it.
 var graphInitialHeldColumns = []struct {
-	table   string
-	columns []RowSecurityColumn
+	version, table string
+	columns        []RowSecurityColumn
 }{
-	{"graph_nodes", []RowSecurityColumn{{"subject_project", "text"}, {"owner", "text"}, {"subject_parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
-	{"graph_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
-	{"refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
-	{"block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"ask_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"comment_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
-	{"message_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
+	{"20261225192311", "priority_nodes", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}}},
+	{"20261225192312", "priority_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
+	{"20261225192313", "workflow_nodes", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}}},
+	{"20261225192314", "workflow_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
+	{"20261225192321", "graph_nodes", []RowSecurityColumn{{"subject_project", "text"}, {"owner", "text"}, {"subject_parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
+	{"20261225192322", "graph_tuples", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}, {"copied_project_keys", "text[]"}}},
+	{"20261225192323", "refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_keys", "text[]"}}},
+	{"20261225192324", "block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
+	{"20261225192325", "ask_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
+	{"20261225192326", "comment_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
+	{"20261225192327", "message_block_refs", []RowSecurityColumn{{"project_key", "text"}, {"owner", "text"}, {"parties", "text[]"}, {"target_project_key", "text"}}},
 }
 
 // RowSecurityGraphKeyMigrations isolates the graph columns needed by the earlier viewer helper.
@@ -137,27 +150,23 @@ func RowSecurityGraphKeyMigrations() ([]RowSecurityMigration, error) {
 	}
 	remainder := strings.ReplaceAll(string(source), "set local lock_timeout = '500ms';\n", "")
 	migrations := make([]RowSecurityMigration, 0, len(graphInitialHeldColumns)+1)
-	for index, entry := range graphInitialHeldColumns {
+	for _, entry := range graphInitialHeldColumns {
 		declaration := "alter table public." + entry.table + "\n"
 		if start := strings.Index(remainder, declaration); start >= 0 {
-			end := strings.Index(remainder[start:], ";")
+			end := strings.Index(remainder[start:], ";\n")
 			if end < 0 {
 				return nil, fmt.Errorf("graph key migration has no column boundary for %s", entry.table)
 			}
-			remainder = remainder[:start] + remainder[start+end+1:]
+			remainder = remainder[:start] + remainder[start+end+len(";\n"):]
 		}
-		var sql strings.Builder
-		fmt.Fprintf(&sql, "-- Nullable graph endpoint columns on %s preserve earlier writers.\nset local lock_timeout = '500ms';\nlock table only public.%s in access exclusive mode nowait;\nalter table public.%s\n", entry.table, entry.table, entry.table)
-		for columnIndex, column := range entry.columns {
-			if columnIndex != 0 {
-				sql.WriteString(",\n")
-			}
-			fmt.Fprintf(&sql, "  add column %s %s", column.Name, column.Type)
+		additions := make([]string, len(entry.columns))
+		for index, column := range entry.columns {
+			additions[index] = "  add column " + column.Name + " " + column.Type
 		}
-		sql.WriteString(";\n")
 		migrations = append(migrations, RowSecurityMigration{
-			Name: fmt.Sprintf("202612251923%02d_graph_endpoint_columns_%s", index+21, entry.table),
-			Up:   sql.String(),
+			Name: entry.version + "_graph_endpoint_columns_" + entry.table,
+			Up: fmt.Sprintf("-- Nullable graph endpoint columns on %s preserve earlier writers.\n", entry.table) +
+				RowSecurityClasses.readsStopped([]string{entry.table}, declaration+strings.Join(additions, ",\n")+";\n"),
 		})
 	}
 	migrations = append(migrations, RowSecurityMigration{Name: name,

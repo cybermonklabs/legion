@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -12,11 +11,11 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys},
-		Method:     http.MethodGet, Pattern: "/legion/admission-blocks", Auth: authAny, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance, store.OwnerFiltersIssueKeys},
+		Method:     http.MethodGet, Pattern: "/legion/admission-blocks", Caller: callerRule{Kind: callerUnscoped}, Versions: onlyV2,
 		Sight:    sightFiltered,
 		Resource: "admission-blocks", Kind: kindReport, Read: readNoHistory,
-		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. For a caller who may not see every project, the observation time is null, and a block names only the issues that they may see, and its p0Holders counts the P0 issues among the active ones that they may see. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     s.getLegionAdmissionBlocks,
 		Shape:       routeShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
 		Refusals: []apicode.Refusal{
@@ -31,13 +30,6 @@ type legionAdmissionBlocksResponse struct {
 }
 
 func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	if _, scoped := s.callerProject(r); scoped {
-		writeError(w, r, apicode.ProjectScope, "a project-scoped credential cannot list Legion admission blocks")
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -59,7 +51,12 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewerHidesRows(ctx) {
+	misses, err := callerMissesProject(ctx, tx)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if misses {
 		var keys []string
 		for _, project := range projects {
 			keys = append(keys, legionAdmissionIssueKeys(project.Admission)...)
@@ -73,23 +70,30 @@ func (s *server) getLegionAdmissionBlocks(w http.ResponseWriter, r *http.Request
 		for _, key := range keys {
 			seen[key] = true
 		}
-		var active []string
+		var holders []string
 		for _, project := range projects {
 			filterLegionAdmission(project.Admission, seen)
 			if project.Admission != nil && project.Admission.P0Holders != nil {
-				active = append(active, project.Admission.Active...)
+				holders = append(holders, project.Admission.Active...)
 			}
 		}
-		resolved, err := readResolvedPriorities(ctx, tx, active)
+		p0, err := p0Among(ctx, tx, holders)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		for _, project := range projects {
-			if project.Admission != nil && project.Admission.P0Holders != nil {
-				count := countVisibleP0Holders(project.Admission.Active, resolved)
-				project.Admission.P0Holders = &count
+		for index, project := range projects {
+			projects[index].ObservedAt = nil
+			if project.Admission == nil || project.Admission.P0Holders == nil {
+				continue
 			}
+			held := 0
+			for _, key := range project.Admission.Active {
+				if p0[key] {
+					held++
+				}
+			}
+			project.Admission.P0Holders = &held
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

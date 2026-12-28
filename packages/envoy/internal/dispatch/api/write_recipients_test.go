@@ -118,7 +118,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		t.Fatal(err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
+		Store: storetest.Request(t, f.db), System: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,

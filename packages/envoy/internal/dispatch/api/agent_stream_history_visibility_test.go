@@ -52,6 +52,7 @@ func TestSessionTransportHistoryRoutesRespectVisibility(t *testing.T) {
 		return page, err
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{agentStream: source})
+	storetest.CompleteSessionHistory(t, database)
 	createPlainIssue(t, handler, "OPEN")
 	createPlainIssue(t, handler, "VAULT")
 	for _, session := range []struct {

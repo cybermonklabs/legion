@@ -170,7 +170,6 @@ func TestTheKeywordRelationAnswersTheContractColumns(t *testing.T) {
 		"spec_version integer",
 		"search tsvector",
 		"deleted_at timestamp with time zone",
-		"match_search tsvector",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the relation's columns:\n got %q\nwant %q", got, want)
@@ -383,8 +382,11 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		select v.id, c.issue_key, ts_rank_cd(v.search, q.tsq, 32) as r,
 		       ts_headline('english', v.body, q.tsq, 'MaxWords=24, MinWords=12, MaxFragments=1') as snippet
 		  from `+TextVersions{Cut: time.Date(2026, 11, 19, 21, 0, 0, 0, time.UTC)}.SQL()+` v
-		  join public.comments c on c.id = v.id::uuid, q
-		 where v.kind = 'comment' and v.match_search @@ regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery and v.search @@ q.tsq
+		  join public.comments c on c.id = v.id::uuid
+		  join (select s.kind, s.id, s.event_seq from public.search_text_versions s
+		         where s.search @@ (select regexp_replace(querytree(tsq), '<[0-9]*-?>', '&', 'g')::tsquery from q)
+		        offset 0) matched on matched.kind = v.kind and matched.id = v.id and matched.event_seq = v.event_seq, q
+		 where v.kind = 'comment' and v.search @@ q.tsq
 		 order by r desc, v.id
 		 limit 100`)
 	t.Logf("plan:\n%s", plan)
@@ -580,40 +582,37 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		t.Fatalf("delete CORE-4's spec version: %v (%d rows)", err, tag.RowsAffected())
 	}
 
-	got := map[string][2]string{}
-	read, err := store.Pool.Query(ctx, `select v.kind || '/' || v.id, v.search::text, v.match_search::text from `+
+	got := map[string]string{}
+	read, err := store.Pool.Query(ctx, `select v.kind || '/' || v.id, v.search::text from `+
 		TextVersions{Cut: started.Add(time.Hour)}.SQL()+` v`)
 	if err != nil {
 		t.Fatalf("read the relation: %v", err)
 	}
 	for read.Next() {
-		var item, search, match string
-		if err := read.Scan(&item, &search, &match); err != nil {
+		var item, search string
+		if err := read.Scan(&item, &search); err != nil {
 			t.Fatalf("scan a version of the relation: %v", err)
 		}
-		got[item] = [2]string{search, match}
+		got[item] = search
 	}
 	if err := read.Err(); err != nil {
 		t.Fatalf("read the relation: %v", err)
 	}
 	for _, row := range []struct {
-		item, what    string
-		search, match string
+		item, what, search string
 	}{
-		{"issue/CORE-1", "an issue version marked 'version'", want["issue/CORE-1"].whole, want["issue/CORE-1"].stored},
-		{"issue/CORE-2", "an issue version marked 'row'", want["issue/CORE-2"].stored, want["issue/CORE-2"].stored},
-		{"issue/CORE-3", "an unmarked issue version", want["issue/CORE-3"].stored, want["issue/CORE-3"].stored},
-		{"comment/" + comment, "a comment's version", want["comment/"+comment].stored, want["comment/"+comment].stored},
-		{"issue/CORE-4", "an issue version marked 'version' whose spec version's row is gone", want["issue/CORE-4"].stored, want["issue/CORE-4"].stored},
+		{"issue/CORE-1", "an issue version marked 'version'", want["issue/CORE-1"].whole},
+		{"issue/CORE-2", "an issue version marked 'row'", want["issue/CORE-2"].stored},
+		{"issue/CORE-3", "an unmarked issue version", want["issue/CORE-3"].stored},
+		{"comment/" + comment, "a comment's version", want["comment/"+comment].stored},
+		{"issue/CORE-4", "an issue version marked 'version' whose spec version's row is gone", want["issue/CORE-4"].stored},
 	} {
 		answered, held := got[row.item]
 		switch {
 		case !held:
 			t.Errorf("%s, %s: the relation holds no version of it", row.what, row.item)
-		case answered[0] != row.search:
-			t.Errorf("%s, %s: the relation's search is %s, want %s", row.what, row.item, answered[0], row.search)
-		case answered[1] != row.match:
-			t.Errorf("%s, %s: the relation's match_search is %s, want %s", row.what, row.item, answered[1], row.match)
+		case answered != row.search:
+			t.Errorf("%s, %s: the relation's search is %s, want %s", row.what, row.item, answered, row.search)
 		}
 	}
 }

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/asks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/asks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightFiltered,
 		Read:  readNoHistory,
 		Description: "The asks of every project, filtered; with no filter, every open ask of every project the caller reads, " +
@@ -17,7 +17,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
-			"author_session=<session> keeps one session's own asks. " +
+			limitedPersonFilterDescription +
+			"author_session=<session> keeps one session's own asks. " + hiddenSessionReadScope +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
 			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +
 			"the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version " +

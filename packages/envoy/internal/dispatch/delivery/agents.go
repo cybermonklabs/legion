@@ -28,8 +28,7 @@ const ResolveSessionTitlesQuery = `select session_id, title from session_titles 
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
 // 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the release fill (store.FillSessionTitles) covering the events stored before
-// it; this reads that table by primary key. The name is the newest title the session stamped,
+// transaction; this reads that table by primary key. The name is the newest title the session stamped,
 // not the title on its newest event: a later write carrying none -- a delivery reply stamps no
 // origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
 // it survives the session ending, unlike Envoy's live, TTL-expiring session registry -- for any
@@ -50,7 +49,8 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 }
 
 // ResolveSessionTitlesWithProtection reads each visible title and its stored protection in the
-// same statement, so a consumer can preserve that protection when it copies the title.
+// same statement, so a consumer can preserve that protection when it copies the title. The
+// protection says whether the title's row has its keys; this read fills none.
 func ResolveSessionTitlesWithProtection(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, map[string]displaymodel.SearchProtection, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	protection := make(map[string]displaymodel.SearchProtection, len(sessionIDs))
@@ -69,7 +69,7 @@ func ResolveSessionTitlesWithProtection(ctx context.Context, q store.Queryer, se
 		if err := rows.Scan(&id, &title, &source.Project, &source.Owner, &source.Parties); err != nil {
 			return nil, nil, err
 		}
-		titles[id], protection[id] = title, source
+		titles[id], protection[id] = title, store.SourceOf("session_titles", id, source)
 	}
 	return titles, protection, rows.Err()
 }

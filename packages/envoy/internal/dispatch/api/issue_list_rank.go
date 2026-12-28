@@ -25,14 +25,19 @@ const (
 	rankArmOne   = `(i.project_key = $1::text)`
 )
 
-var rankListingsV1 = [...]rankListingTexts{
-	rankScopeAll:        rankListingTextsOf(rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})),
-	rankScopeOneProject: rankListingTextsOf(rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})),
+var rankListingsV1, rankListingsV1Limited = rankListingsV1Of(false), rankListingsV1Of(true)
+
+func rankListingsV1Of(limited bool) [rankScopeOneProject + 1]rankListingTexts {
+	order := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
+	return [...]rankListingTexts{
+		rankScopeAll:        rankListingTextsOf(rankArmAllV1, order, limited),
+		rankScopeOneProject: rankListingTextsOf(rankArmOne, order, limited),
+	}
 }
 
-func rankListingTextsOf(arm, order string) rankListingTexts {
+func rankListingTextsOf(arm, order string, limited bool) rankListingTexts {
 	filters := strings.Replace(issueListFilters, issueListProjectFilter, arm, 1)
-	priorityTerms := issuePriorityFilterTermsOver(arm)
+	priorityTerms := issuePriorityFilterTermsOver(arm, limited)
 	build := func(pinned, paged, routed bool, source issueListingSource) string {
 		filters := filters
 		if routed {
@@ -47,14 +52,14 @@ func rankListingTextsOf(arm, order string) rankListingTexts {
 			pageFilters = "where " + arm + " and exists (select 1 " +
 				strings.Replace(filters, "where "+arm, "where true", 1) + " offset 0)"
 		}
-		return orderedIssueListingQuery(filters, priorityTerms, issueListFiltersParameters, pinned, paged, true, source, order, pageFilters)
+		return orderedIssueListingQuery(filters, priorityTerms, issueListFiltersParameters, pinned, paged, true, source, order, pageFilters, limited)
 	}
 	shapes := func(source issueListingSource, routed bool) listingShapes {
 		return listingShapesOf(func(pinned, paged bool) string { return build(pinned, paged, routed, source) })
 	}
 	return rankListingTexts{
-		present: listingTexts{walk: shapes(listingWalk, false), stored: shapes(listingStored, false), resolved: shapes(listingResolved, false)},
-		routed:  listingTexts{walk: shapes(listingWalk, true), stored: shapes(listingStored, true), resolved: shapes(listingResolved, true)},
+		present: listingTexts{walk: shapes(listingWalk, false), resolved: shapes(listingResolved, false)},
+		routed:  listingTexts{walk: shapes(listingWalk, true), resolved: shapes(listingResolved, true)},
 		atCut:   build(false, false, false, listingAtCut), pagedAtCut: build(false, true, false, listingAtCut),
 	}
 }
