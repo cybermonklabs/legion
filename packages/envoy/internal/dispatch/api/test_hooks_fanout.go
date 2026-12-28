@@ -408,6 +408,8 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 			memory.Drop(call.Session)
 		case "responder":
 			memory.SetResponder(call.Session, call.Responding)
+		case "interrupt":
+			memory.SetInterrupt(call.Session, agentstream.Frame(call.Frame))
 		default:
 			memory.Publish(call.Session, agentstream.Frame(call.Frame))
 		}
