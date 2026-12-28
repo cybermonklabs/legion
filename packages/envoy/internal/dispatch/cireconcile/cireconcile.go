@@ -267,20 +267,19 @@ type Reconciler struct {
 	// listener's webhook wrote the mark of a record the bucket holds (cistore's State.WebhookAt),
 	// as this process's reads of the bucket's marks found it (readMarks), which keeps the pass
 	// beside a listener that marks records for MarkWindow (besideMarks); markCursor is the last
-	// record that one of those reads read, past which the next one goes on, and marksReadAt is when
-	// the last of them ended, where each since one of the whole bucket read every record it asked
-	// for, and zero otherwise; servedAt is when
+	// record that one of those reads read, past which the next one goes on, and marksUnreadAt is when
+	// one of them last left out a record that the stream's leader could not read; servedAt is when
 	// this process last began a pass, and servingSince when it began to serve each period with no
-	// gap (serve), which with marksReadAt says whether it knows which listener ran in the last
+	// gap (serve), which with those two says whether it knows which listener ran in the last
 	// MarkWindow (knowsTheLastHour). They decide only which heads a pass reads: no pass clears the
 	// stamps of the open heads, which are in the database every process shares. Only Pass touches
 	// them.
-	headWaits    map[headKey]headWait
-	markedAt     time.Time
-	markCursor   cistore.MarksCursor
-	marksReadAt  time.Time
-	servedAt     time.Time
-	servingSince time.Time
+	headWaits     map[headKey]headWait
+	markedAt      time.Time
+	markCursor    cistore.MarksCursor
+	marksUnreadAt time.Time
+	servedAt      time.Time
+	servingSince  time.Time
 	// givenUp is the heads a pass gave up for good (giveUp) whose stamp and mark did not commit,
 	// each with when: the next pass that takes such a head up gives it up again with no read of
 	// GitHub, whose refusal no read mends. A head is forgotten once its give-up commits, and

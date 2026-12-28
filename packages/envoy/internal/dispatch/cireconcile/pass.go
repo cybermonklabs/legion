@@ -1034,12 +1034,8 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 			return bucketMarks{}
 		}
 	}
-	c.marksRead = err == nil
-	switch {
-	case err != nil:
-		r.marksReadAt = time.Time{}
-	case marks.Whole || !r.marksReadAt.IsZero():
-		r.marksReadAt = now
+	if c.marksRead = err == nil; err != nil {
+		r.marksUnreadAt = now
 	}
 	r.markCursor = marks.Cursor
 	at := marks.Newest

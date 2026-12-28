@@ -94,9 +94,8 @@ func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 // cursor is no place to go on from, and answers the newest and the cursor of the next read. Records
 // that the stream's leader lists and cannot read are a bus.ErrUnreadableSubject, beside the marks of
 // the records that it does read: their cursor is the last record whose mark was read, and the cursor
-// given where there is none, so a next read asks for the newest unread record again. A read whose
-// Spellings lack a key that was not read is not Whole. Where writes come faster than the read, the
-// leader's list of the keys completes the Spellings.
+// given where there is none, so a next read asks for the newest unread record again. A Whole read holds
+// the Spellings of every key that the leader lists, one that it cannot read among them.
 func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor MarksCursor) (Marks, error) {
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
@@ -111,54 +110,48 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 		return marks, nil
 	}
 	var unread error
-	scan := func(from uint64, visit func(kvwatch.Entry), opts ...jetstream.WatchOpt) (kvwatch.WritesScan, error) {
-		scanned, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, marksStall, w.store.logger.Slog(), func(entry kvwatch.Entry) error {
+	scan := func(from uint64, visit func(kvwatch.Entry), opts ...jetstream.WatchOpt) error {
+		_, err := kvwatch.ScanWritesSince(ctx, kv, recordKeys, "webhook marks", from, marksStall, w.store.logger.Slog(), func(entry kvwatch.Entry) error {
 			visit(entry)
 			return nil
 		}, opts...)
 		if !errors.Is(err, bus.ErrUnreadableSubject) {
-			return scanned, err
+			return err
 		}
 		unread = errors.Join(unread, err)
-		return scanned, nil
+		return nil
 	}
 	from := cursor.Revision + 1
 	if whole {
 		from = 0
-		keys, err := scan(max(stream.FirstSeq, 1), func(entry kvwatch.Entry) {
-			marks.Spellings.add(entry.Key)
+		if err := scan(max(stream.FirstSeq, 1), func(entry kvwatch.Entry) {
 			if !entry.Created.Before(since) && (from == 0 || entry.Revision < from) {
 				from = entry.Revision
 			}
-		}, jetstream.MetaOnly())
+		}, jetstream.MetaOnly()); err != nil {
+			return Marks{}, err
+		}
+		keys, err := kv.StoredKeys(ctx, recordKeys, stream.LastSeq)
 		if err != nil {
 			return Marks{}, err
 		}
-		if keys.Behind {
-			listed, err := kv.StoredKeys(ctx, recordKeys, 0)
-			if err != nil {
-				return Marks{}, err
-			}
-			for _, key := range listed {
-				marks.Spellings.add(key)
-			}
+		for _, key := range keys {
+			marks.Spellings.add(key)
 		}
-		marks.Whole = unread == nil
 	}
 	var newest int64
 	var last uint64
 	if from != 0 {
-		values, err := scan(from, func(entry kvwatch.Entry) {
+		if err := scan(from, func(entry kvwatch.Entry) {
+			last = entry.Revision
 			var record markedRecord
 			if json.Unmarshal(entry.Value, &record) == nil && record.Kind != retiredHeadKind &&
 				entry.Key == Key(record.Owner, record.Repo, record.Number, record.SHA) {
 				newest = max(newest, record.markTime())
 			}
-		})
-		if err != nil {
+		}); err != nil {
 			return Marks{}, err
 		}
-		last = values.Last
 	}
 	switch {
 	case unread == nil:

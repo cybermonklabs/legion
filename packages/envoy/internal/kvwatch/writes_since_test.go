@@ -180,8 +180,7 @@ func TestAScanOfTheWritesSinceARevisionGoesOnPastWhatItsWatchesLeaveOut(t *testi
 
 // TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause: each entry that the scan hands
 // over writes another, so the leader always holds a newer one. The scan makes three more watches past
-// the newest write at its start, and says that it ended behind the leader. One from the revision after
-// its last hands over the rest.
+// the newest write at its start and ends, and one from the revision after its last hands over the rest.
 // So it does where the leader cannot read that newest write, and the scan takes the one behind it from the
 // leader: the first entry handed over writes two.
 func TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause(t *testing.T) {
@@ -234,7 +233,7 @@ func scanBesideWritesThatNeverPause(t *testing.T, held, kv bus.KeyValue, watches
 	var last uint64
 	scan := func(from uint64, unread bool, visit func()) []string {
 		var got []string
-		scanned, err := kvwatch.ScanWritesSince(ctx, kv, jetstream.AllKeys, "read writes", from, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+		_, err := kvwatch.ScanWritesSince(ctx, kv, jetstream.AllKeys, "read writes", from, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
 			if got = append(got, entry.Key); len(got) == enough {
 				return errors.New("the scan does not end")
 			}
@@ -244,9 +243,6 @@ func scanBesideWritesThatNeverPause(t *testing.T, held, kv bus.KeyValue, watches
 		})
 		if errors.Is(err, bus.ErrUnreadableSubject) != unread || (err != nil && !unread) {
 			t.Fatalf("scan from revision %d: %v, after %v, want a write not read: %t", from, err, got, unread)
-		}
-		if behind := from == 1; scanned.Behind != behind || scanned.Last != last {
-			t.Fatalf("scan from revision %d = %+v, want it behind the leader: %t, and its last write at %d", from, scanned, behind, last)
 		}
 		return got
 	}
@@ -307,7 +303,7 @@ func TestAScanOfTheWritesSinceARevisionFailsWhereTheNewestRevisionIsNotRead(t *t
 	}
 	unread := bus.NewKeyValue(kvwatchtest.ClosedLeaderReads(t, kv), kv.WatchHandle(), kv.Streams())
 	scan, err := kvwatch.ScanWritesSince(ctx, unread, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
-	if !errors.Is(err, natsgo.ErrConnectionClosed) || scan != (kvwatch.WritesScan{}) {
+	if !errors.Is(err, natsgo.ErrConnectionClosed) || scan != (kvwatch.KeyScan{}) {
 		t.Fatalf("a scan whose read of the newest revision fails = %+v (%v), want no count and nats.ErrConnectionClosed", scan, err)
 	}
 }
@@ -334,7 +330,7 @@ func TestAScanWhoseNewestWriteIsUnreadRefusesACopyThatDoesNotLead(t *testing.T) 
 			}
 			behind := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), answeredBy{JetStream: kv.Streams(), cluster: answered.cluster})
 			scan, err := kvwatch.ScanWritesSince(ctx, behind, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
-			if !errors.Is(err, kvwatch.ErrNotFromLeader) || scan != (kvwatch.WritesScan{}) {
+			if !errors.Is(err, kvwatch.ErrNotFromLeader) || scan != (kvwatch.KeyScan{}) {
 				t.Fatalf("a scan whose stream read another copy answered = %+v (%v), want no count and ErrNotFromLeader", scan, err)
 			}
 		})

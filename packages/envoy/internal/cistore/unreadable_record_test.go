@@ -258,15 +258,17 @@ func TestAStoppedRecordTheLeaderCannotReadAgainIsNeverMissing(t *testing.T) {
 // TestTheMarksOfTheRecordsTheLeaderReadsStand: the leader cannot open the block of one record, and the
 // marks it does read are answered beside the error, by a read past a cursor and by a whole one alike.
 // The next read goes on from the last record whose mark was read, and one that found none from its own
-// cursor. A read that did not read every key is not whole. breaksAt is the watch as which the block breaks.
+// cursor. A whole read names the repository of every record, the one that it did not read among them.
+// The block breaks as the watch of that number, breaksAt, is made.
 func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, conn)
-	revisions := make([]uint64, 3)
+	repos := []string{"first-repo", "middle-repo", "last-repo"}
+	revisions := make([]uint64, len(repos))
 	for i := range revisions {
-		h := head{"example-org", "example-repo", strconv.Itoa(81 + i), fmt.Sprintf("%040x", 0x81+i)}
+		h := head{"example-org", repos[i], strconv.Itoa(81 + i), fmt.Sprintf("%040x", 0x81+i)}
 		if err := record(store, h.check("build", uint64(918+i), "completed", "success", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", h.key(), err)
 		}
@@ -293,15 +295,15 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 		cursor          MarksCursor
 		wantUnreadAgain bool
 		breaksAt        int
-		whole           bool
 	}{
-		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0, false},
-		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true, 0, false},
-		{"each record", from, 0, 2, []int{0, 0}, false, from, true, 0, false},
-		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0, false},
-		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true, 0, false},
-		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true, 0, false},
-		{"the newest record, whose key was read before its block broke", MarksCursor{}, 2, 2, []int{3, 2}, true, MarksCursor{revisions[1], now}, true, 1, true},
+		{"the record in the middle", from, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record", from, 2, 2, []int{2, 0}, true, MarksCursor{revisions[1], now}, true, 0},
+		{"each record", from, 0, 2, []int{0, 0}, false, from, true, 0},
+		{"the record in the middle, read whole", MarksCursor{}, 1, 1, []int{1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record, read whole", MarksCursor{}, 2, 2, []int{2, 2}, true, MarksCursor{revisions[1], now}, true, 0},
+		{"each record, read whole", MarksCursor{}, 0, 2, []int{0, 0}, false, MarksCursor{}, true, 0},
+		{"the record in the middle, read whole by watches that end early", MarksCursor{}, 1, 1, []int{1, 0, 1, 0}, true, MarksCursor{revisions[2], now}, false, 0},
+		{"the newest record, whose key was read before its block broke", MarksCursor{}, 2, 2, []int{3, 2}, true, MarksCursor{revisions[1], now}, true, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			broken.Store(row.breaksAt == 0)
@@ -321,8 +323,13 @@ func TestTheMarksOfTheRecordsTheLeaderReadsStand(t *testing.T) {
 			})
 			watches.End(row.delivered...)
 			marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), row.from)
-			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor || marks.Whole != row.whole {
-				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v, whole %t and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor, row.whole)
+			if !errors.Is(err, bus.ErrUnreadableSubject) || marks.Newest.IsZero() == row.marked || marks.Cursor != row.cursor {
+				t.Fatalf("ReadMarks = %+v (%v), want a mark %t, the cursor %+v and bus.ErrUnreadableSubject", marks, err, row.marked, row.cursor)
+			}
+			if whole := row.from.At.IsZero(); marks.Whole != whole {
+				t.Fatalf("the read says whole %t, want %t", marks.Whole, whole)
+			} else if whole {
+				requireNames(t, marks, repos...)
 			}
 			watches.End(0, 0)
 			if _, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), marks.Cursor); errors.Is(err, bus.ErrUnreadableSubject) != row.wantUnreadAgain {
@@ -374,13 +381,18 @@ func TestAReadOfTheMarksBesideWritesThatNeverPauseMissesNoName(t *testing.T) {
 	if made := watches.Made(); made <= early {
 		t.Fatalf("the read made %d watches, want more than the %d that end early", made, early)
 	}
-	for _, h := range []head{rewritten, other} {
+	requireNames(t, marks, rewritten.repo, other.repo)
+}
+
+func requireNames(t *testing.T, marks Marks, repos ...string) {
+	t.Helper()
+	for _, repo := range repos {
 		held := 0
-		for range marks.Spellings.Of(h.owner, h.repo) {
+		for range marks.Spellings.Of("example-org", repo) {
 			held++
 		}
 		if held != 1 {
-			t.Errorf("the read holds %d names of %s/%s, want 1", held, h.owner, h.repo)
+			t.Errorf("the read holds %d names of example-org/%s, want 1", held, repo)
 		}
 	}
 }
