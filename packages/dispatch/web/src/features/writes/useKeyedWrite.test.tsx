@@ -607,13 +607,9 @@ function drawSave(
   client.setQueryData(["things"], "before");
   const attempts: (Error | undefined)[] =
     callback === "onError"
-      ? [
-          new NetworkError("/", new Error("the answer was lost")),
-          new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }),
-        ]
+      ? [new NetworkError("/", new Error("the answer was lost")), verdict]
       : [undefined];
-  const write = jest.fn(async (_variables: unknown, bounds: WriteBounds) => {
-    bounds.sent?.({ method: "POST", path: "/" });
+  const write = jest.fn(async () => {
     const error = attempts.shift();
     if (error !== undefined) throw error;
     return "done";

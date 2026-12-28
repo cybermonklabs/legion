@@ -296,13 +296,7 @@ const inputRefused = () =>
   new ApiError(400, { code: "PRIORITY_INPUT", error: "the title is longer than a title may be" });
 
 const writerRefused = () =>
-  new ApiError(
-    403,
-    { code: "FORBIDDEN", error: "this credential may not write priorities" },
-    undefined,
-    undefined,
-    true
-  );
+  new ApiError(403, { code: "FORBIDDEN", error: "this credential may not write priorities" });
 
 const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
 
@@ -377,7 +371,7 @@ test("a write refused after an attempt of it went unanswered: the next names the
     void rename("Mine", "Old");
     await answer(0, UNAVAILABLE);
     await tick(FIRST_BACKOFF_MS);
-    await answer(1, writerRefused());
+    await answer(1, inputRefused());
     void rename("Mine, more", "Old");
     expect(await sentAt(2)).toEqual({ expected: { title: ["Old", "Mine"] }, title: "Mine, more" });
   });

@@ -171,14 +171,8 @@ function readFailure(): ApiError {
   return new ApiError(500, { code: "INTERNAL", error: "read failed" });
 }
 
-function refusedBeforeItsKey(): ApiError {
-  return new ApiError(
-    403,
-    { code: "FORBIDDEN", error: "this credential may not write issues" },
-    undefined,
-    undefined,
-    true
-  );
+function advancesRefusal(): ApiError {
+  return new ApiError(409, { code: "ADVANCES_REVISION", error: "the priorities moved meanwhile" });
 }
 
 function keysFrom2(count: number): string[] {
@@ -3098,13 +3092,10 @@ test("the last priority removed by a write that may have been made hands the foc
   const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
   getIssue.mockResolvedValue(advancingEvals(4));
   patchIssue
-    .mockImplementationOnce((_key, _input, bounds) => {
-      bounds.sent?.({ method: "PATCH", path: "/api/v1/issues/CORE-1" });
-      return Promise.reject(
-        new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-      );
-    })
-    .mockRejectedValueOnce(refusedBeforeItsKey());
+    .mockRejectedValueOnce(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    )
+    .mockRejectedValueOnce(advancesRefusal());
   const { queryClient, unmount } = renderDetails();
   try {
     const trigger = await waitFor(advancesRowTrigger);

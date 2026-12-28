@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -45,7 +44,6 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			return nil, err
 		}
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
@@ -60,8 +58,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
 	for _, item := range items {
-		owned := item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil
-		if owned && !item.reachesNobody {
+		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
 			if item.item, err = envelope(item.event, item.slug, nil); err != nil {
 				return nil, err
@@ -83,7 +80,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	var failures []error
 	for _, item := range items {
 		answer := model.WriteEventDestinations{Event: item.event}
-		if item.owner == "" {
+		if item.owner == "" || item.event.Type == "message.withdrawn" {
 			result = append(result, answer)
 			continue
 		}

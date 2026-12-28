@@ -699,11 +699,11 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       dialog,
       submit: () => button(dialog, "Confirm").press("Enter"),
       label,
-      busy: follow ? /Unfollowing/ : /Requesting/,
+      busy: follow ? /Unfollowing/ : /Unsubscribing/,
       method: "DELETE",
       url: follow
         ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
-        : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
+        : issueURL(issue.key, `/subscribers/${recipient}`),
     });
   });
 }

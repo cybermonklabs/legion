@@ -2109,7 +2109,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	} else {
 		return contracts.Envelope{}, fmt.Errorf("event requires an owner")
 	}
-	eventID := events.EnvelopeEventID(event.ID)
+	eventID := fmt.Sprintf("dispatch-%d", event.ID)
 	item := contracts.Envelope{
 		EventID:        eventID,
 		Source:         "dispatch",

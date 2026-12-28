@@ -171,9 +171,9 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	}
 }
 
-// An unsubscribe request is counted once its commit returned, whether the listener then takes the
-// topics off the session's record or fails. No removal is counted with it: the session's own
-// program reports that later.
+// A subscription's removal request is counted once its commit returned, whether the listener then
+// removes the subscription, which commits subscription.removed too, or fails, which leaves the
+// request counted and the removal not.
 func TestARemoveRequestCountsItsEvent(t *testing.T) {
 	t.Parallel()
 	for _, failing := range []bool{false, true} {
@@ -190,10 +190,14 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			broker.Count(registry)
 			handler := subscribersHandlerOn(t, database, envoyURL, broker)
 
-			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
+			want, removed := http.StatusNoContent, int64(1)
+			if failing {
+				want, removed = http.StatusBadGateway, 0
+			}
+			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, want)
 			counts := committedCounts(t, registry)
-			if counts["subscription.remove_requested"] != 1 || counts["subscription.removed"] != 0 {
-				t.Fatalf("counted %v, want subscription.remove_requested 1 and subscription.removed 0", counts)
+			if counts["subscription.remove_requested"] != 1 || counts["subscription.removed"] != removed {
+				t.Fatalf("counted %v, want subscription.remove_requested 1 and subscription.removed %d", counts, removed)
 			}
 		})
 	}

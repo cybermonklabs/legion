@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -12,9 +13,8 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
-import { unsubscribeFailure } from "../issue/unsubscribe-words";
-import { subscribedDocument, useUnsubscribe } from "../issue/useUnsubscribe";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
+import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { usePageReadsPending } from "../refs/reference-reads-together";
@@ -22,25 +22,39 @@ import { buildDispatchReference, documentRoute as documentReferenceRoute } from 
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
+  const queryClient = useQueryClient();
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
-  const unsubscribe = useUnsubscribe(
-    subscribedDocument(artifact.id, artifact.name),
-    subscribers.data
-  );
+  const agentText = useCachedAgentText();
+  const unsubscribe = useKeyedWrite({
+    label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
+      `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
+    method: "DELETE",
+    write: async ({ artifactId, sessionId }, bounds) => {
+      await removedEvenIfGone(
+        api.unsubscribeArtifactSession(artifactId, sessionId, bounds),
+        isSubscriberNotFound
+      );
+    },
+    reread: ({ artifactId }) =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
+  });
 
   return (
     <>
       <SubscribedAgents
-        onUnsubscribe={unsubscribe.mutate}
+        onUnsubscribe={(sessionId) =>
+          unsubscribe.mutate({ artifactId: artifact.id, name: artifact.name, sessionId })
+        }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
         subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
-        unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
+        unsubscribing={unsubscribe.isPending ? unsubscribe.variables?.sessionId : undefined}
       />
       {subscribers.isError ? (
         <QueryError
@@ -52,7 +66,13 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
       ) : null}
       {unsubscribe.isError ? (
         <QueryError
-          message={unsubscribeFailure(unsubscribe.error)}
+          message={
+            stoppedNote(
+              unsubscribe,
+              `this agent's unsubscribe from “${(unsubscribe.variables ?? artifact).name}”`,
+              "made"
+            ) ?? "Could not unsubscribe this agent."
+          }
           onRetry={unsubscribe.retry}
           retrying={unsubscribe.isPending}
         />

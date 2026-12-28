@@ -1,6 +1,6 @@
 import { type MouseEventHandler, type ReactNode, useId } from "react";
 
-import { chipRemoveButton, pagePaperBg, pageSend, primaryButton } from "../theme/classes";
+import { pagePaperBg, pageSend, primaryButton } from "../theme/classes";
 import {
   pageInkFill,
   pageLineBorder,
@@ -12,7 +12,6 @@ import { armHeldClick } from "./held-press";
 import { useTooltips } from "./tooltips";
 
 const LOOKS = {
-  "chip-remove": chipRemoveButton,
   "page-send": pageSend,
   primary: primaryButton,
   secondary: secondaryButton,
@@ -20,7 +19,6 @@ const LOOKS = {
 } as const;
 
 const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
-  "chip-remove": `font-medium ${pageMutedText} hover:text-page-failed refused:cursor-not-allowed refused:opacity-50`,
   "page-send": pageSend,
   primary: `rounded-lg px-3 py-2 text-sm font-semibold ${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
   secondary: `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,

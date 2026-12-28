@@ -371,9 +371,7 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
   await expect(reader.read()).rejects.toBe(reason);
 });
 
-const CAPABILITIES = "document-delete,send-at-commit,unsubscribe-request";
-
-test("every request names the page build and each web capability", async () => {
+test("every request names the page build and both web capabilities", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),
@@ -403,10 +401,10 @@ test("every request names the page build and each web capability", async () => {
         return [headers.get("Dispatch-Web-Build"), headers.get("Dispatch-Web-Capabilities")];
       })
     ).toEqual([
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
-      ["/assets/index-current.js", CAPABILITIES],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
+      ["/assets/index-current.js", "document-delete,send-at-commit"],
     ]);
   } finally {
     script.remove();
@@ -420,7 +418,7 @@ test("a page with no build names none, and still names its capabilities", async 
   await createApiClient(stub.fetch).whoAmI();
   const headers = new Headers(stub.requests[0]?.init?.headers);
   expect(headers.get("Dispatch-Web-Build")).toBeNull();
-  expect(headers.get("Dispatch-Web-Capabilities")).toBe(CAPABILITIES);
+  expect(headers.get("Dispatch-Web-Capabilities")).toBe("document-delete,send-at-commit");
 });
 
 for (const kind of ["comment", "message"] as const) {

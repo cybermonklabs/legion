@@ -513,10 +513,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 50,
+        "seconds": 35,
         "specs": [
             "e2e/followers.e2e.ts",
-            "e2e/removal-request.e2e.ts",
             "e2e/tester-details-history-chord-probe.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",

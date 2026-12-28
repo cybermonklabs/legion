@@ -1647,11 +1647,7 @@ test("reload mid Start next finishes the recorded order without repeating its co
         held = true;
         return;
       }
-      await route.fulfill({
-        headers: { "Idempotency-Key": route.request().headers()["idempotency-key"] ?? "" },
-        json: { code: "FORBIDDEN", error: "Rank refused during reload" },
-        status: 403,
-      });
+      await route.fulfill({ status: 403, json: { error: "Rank refused during reload" } });
     });
     await page.goto("/projects/CORE/issues");
     for (const issue of [first, middle, last])
@@ -1718,11 +1714,7 @@ test("reload mid merge moves current open descendants then records one reason an
     await page.route(`**/api/v1/issues/${pendingChild.key}`, async (route) => {
       if (route.request().method() !== "PATCH" || mode === "through") return route.fallback();
       if (mode === "hold") return;
-      await route.fulfill({
-        headers: { "Idempotency-Key": route.request().headers()["idempotency-key"] ?? "" },
-        json: { code: "FORBIDDEN", error: "Move refused during reload" },
-        status: 403,
-      });
+      await route.fulfill({ status: 403, json: { error: "Move refused during reload" } });
     });
     await page.goto("/projects/CORE/issues?group=epic");
     const heading = page.locator("tr", {

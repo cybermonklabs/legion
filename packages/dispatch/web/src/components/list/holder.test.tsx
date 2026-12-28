@@ -492,7 +492,10 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
     await unsubscribePlanner(view.user, true);
     await stopTheLateWrite(view.client);
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Your unsubscribe request may have been saved. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be saved twice."
+      stoppedWriteNote("this agent's unsubscribe", "made", {
+        method: "DELETE",
+        stopped: new SendStoppedError(),
+      })
     );
   } finally {
     realClock();
@@ -504,7 +507,7 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, and the count drops the agent", async () => {
+test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
   let listed: Subscriber[] = [planner];
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -518,9 +521,7 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, a
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /^Subscribers: 0/ })).toBeDefined()
     );
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      "Could not request the unsubscribe."
-    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     view.client.clear();

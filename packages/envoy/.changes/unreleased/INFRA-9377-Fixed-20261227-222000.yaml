@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The copy of a mention no longer waits behind an earlier event of the same issue only because
-  somebody took a message back in between. Dispatch stores that withdrawal as already published, and
-  the order of a mention's copies counted it as an event that was still to be sent.
-time: 2026-12-27T22:20:00Z
-custom:
-  Issue: INFRA-9377

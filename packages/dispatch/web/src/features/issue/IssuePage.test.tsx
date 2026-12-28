@@ -870,12 +870,7 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     const subscribed = await openSubscribedAgents(1);
     expect(within(subscribed).getByText("via notifications.dispatch.>")).toBeDefined();
     const unsubscribeButton = within(subscribed).getByRole("button", { name: "Unsubscribe" });
-    expect(unsubscribeButton).toHaveAttribute("aria-disabled", "true");
-    expect(unsubscribeButton).toHaveAccessibleDescription(
-      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
-    );
-    await userEvent.click(unsubscribeButton);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(unsubscribeButton).toHaveProperty("disabled", true);
   } finally {
     view.unmount();
     restore();
@@ -1226,14 +1221,16 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
   }
 });
 
-test("IssuePage requests an agent's unsubscribe after confirming the dialog, and keeps the agent, marked", async () => {
+test("IssuePage unsubscribes an agent after confirming the dialog", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
+  let currentSubscribers = [subscriber("0123456789abcdef", "Planner (live)")];
   api.getIssueSubscribers = async () => currentSubscribers;
-  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
-    currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
-  });
+  const unsubscribeCalls: [string, string][] = [];
+  api.unsubscribeIssueSession = async (key, sessionId) => {
+    unsubscribeCalls.push([key, sessionId]);
+    currentSubscribers = [];
+  };
   const view = renderIssuePage();
 
   try {
@@ -1244,17 +1241,12 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
+    await waitFor(() => expect(unsubscribeCalls).toEqual([["CORE-1", "0123456789abcdef"]]));
     await waitFor(() =>
-      expect(unsubscribe.mock.calls.map(([key, session]) => [key, session])).toEqual([
-        ["CORE-1", "0123456789abcdef"],
-      ])
+      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
     );
-    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
-    expect(within(subscribed).getByText("Planner (live)")).toBeVisible();
-    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
-    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -1262,7 +1254,10 @@ test("IssuePage requests an agent's unsubscribe after confirming the dialog, and
 test("IssuePage cancels an unsubscribe confirmation without calling the mutation", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
-  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
+  let unsubscribeCalled = false;
+  api.unsubscribeIssueSession = async () => {
+    unsubscribeCalled = true;
+  };
   const view = renderIssuePage();
 
   try {
@@ -1272,11 +1267,10 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(unsubscribe).not.toHaveBeenCalled();
+    expect(unsubscribeCalled).toBe(false);
     expect(within(subscribed).getByText("Planner (live)")).toBeDefined();
   } finally {
     view.unmount();
-    unsubscribe.mockRestore();
     restore();
   }
 });

@@ -8,7 +8,6 @@ import {
   noRoleRecorder,
   pullRequestCloseLine,
 } from "../issue/event-description";
-import { unsubscribeEventLine } from "../issue/unsubscribe-words";
 import { textSourceOf } from "../refs/text-references";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
@@ -290,8 +289,16 @@ function describe(
     case "child.removed":
       return `removed child ${event.payload.child_key}`;
     case "subscription.remove_requested":
+      return [
+        "requested unsubscribe for ",
+        { sessionId: event.payload.session_id, storedTitle: undefined },
+      ];
     case "subscription.removed":
-      return unsubscribeEventLine(event);
+      return [
+        "unsubscribed ",
+        { sessionId: event.payload.session_id, storedTitle: undefined },
+        " from notifications",
+      ];
     case "ask.follower_added":
       return event.actor.kind === "session" && event.actor.id === event.payload.session_id
         ? "followed an ask"

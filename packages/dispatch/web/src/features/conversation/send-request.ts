@@ -24,7 +24,6 @@ import { ownWords } from "../threads/quote-reply";
 import {
   keyExpired,
   retriesUnderItsKey,
-  SendAnewError,
   SendExpiredError,
   SendStoppedError,
   stoppedWriteNote,
@@ -257,13 +256,15 @@ export function movedSendNote(stopped: CarriedAddress): string {
 }
 
 export function sameAddressSendNote(request: SentRequest, refusal: Error): string {
-  const { anew, expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
+  const { expired, recovery, twice, underKey } = SAME_ADDRESS_SEND_WORDS;
   const kind = sendKind(request);
   const { noun } = SEND_KIND_WORDS[kind];
   const place = request.owner.kind === "session" ? recovery.session : recovery.elsewhere;
-  const spent = refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now());
-  const resend = spent || refusal instanceof SendAnewError ? anew(noun) : underKey(noun);
-  return `${spent ? `${expired} ` : ""}${resend} ${twice[kind]} ${recovery.before}${place}.`;
+  const resend =
+    refusal instanceof SendExpiredError || keyExpired(request.sendKey, Date.now())
+      ? expired(noun)
+      : underKey(noun);
+  return `${resend} ${twice[kind]} ${recovery.before}${place}.`;
 }
 
 export class SendMovedError extends SendStoppedError {

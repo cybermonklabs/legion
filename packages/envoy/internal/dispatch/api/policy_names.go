@@ -72,7 +72,6 @@ const (
 	callerSignInApprove           = CallerSignInApprove
 	callerReportSession           = CallerReportSession
 	callerReportDaemon            = CallerReportDaemon
-	callerNamedSession            = CallerNamedSession
 
 	scopeProject       = ScopeProject
 	scopeSession       = ScopeSession

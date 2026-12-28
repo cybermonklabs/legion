@@ -1,45 +1,30 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
 
-import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import {
+  api,
+  isFollowerNotFound,
+  isSubscriberNotFound,
+  removedEvenIfGone,
+  type WriteBounds,
+} from "../../api/client";
+import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { chipRemoveButton } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
-import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
-import {
-  UNFOLLOW_WHILE_REQUESTED,
-  UNSUBSCRIBE,
-  UNSUBSCRIBE_REQUESTED,
-  UNSUBSCRIBE_REQUESTED_NOTE,
-  UNSUBSCRIBE_SENDING,
-  unsubscribeFailure,
-  unsubscribeQuestion,
-  unsubscribeWiderTooltip,
-} from "../issue/unsubscribe-words";
-import {
-  type Subscribed,
-  subscribedDocument,
-  subscribedIssue,
-  useUnsubscribe,
-} from "../issue/useUnsubscribe";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
-import { sessionChipClassName } from "../refs/SessionChip";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
-import { useListedWrite } from "../writes/useListedWrite";
-import { unfollowWrite } from "./unfollow-write";
+import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
+import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
-
-const followersOf = (askId: string) => `followers:${askId}`;
 
 const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
@@ -47,26 +32,33 @@ const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
-interface OwnerSubscription extends Subscribed {
-  readonly list: () => Promise<Subscriber[]>;
-  readonly noun: "issue" | "document";
+interface OwnerSubscription {
+  id: string;
+  label: string;
+  list: () => Promise<Subscriber[]>;
+  noun: "issue" | "document";
+  remove: (sessionId: string, bounds: WriteBounds) => Promise<void>;
 }
 
 function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
   if (owner.issue_key !== null) {
     const key = owner.issue_key;
     return {
-      ...subscribedIssue(key),
+      id: key,
+      label: key,
       list: () => api.getIssueSubscribers(key),
       noun: "issue",
+      remove: (sessionId, bounds) => api.unsubscribeIssueSession(key, sessionId, bounds),
     };
   }
   if (owner.artifact_id !== undefined && owner.artifact_id !== null) {
     const id = owner.artifact_id;
     return {
-      ...subscribedDocument(id, "this document"),
+      id,
+      label: "this document",
       list: () => api.getArtifactSubscribers(id),
       noun: "document",
+      remove: (sessionId, bounds) => api.unsubscribeArtifactSession(id, sessionId, bounds),
     };
   }
   return undefined;
@@ -118,9 +110,7 @@ export function reachRows({
   subscribers: readonly Subscriber[];
 }): Reach {
   const listed = new Set(followers.map((follower) => follower.session_id));
-  const subscribers = requestedFirst(
-    subscriberRows.filter((subscriber) => !listed.has(subscriber.session_id))
-  );
+  const subscribers = subscriberRows.filter((subscriber) => !listed.has(subscriber.session_id));
   for (const subscriber of subscribers) {
     listed.add(subscriber.session_id);
   }
@@ -161,10 +151,9 @@ export function reachRows({
   };
 }
 
-type Confirming = { askId: string; sessionId: string } & (
-  | { kind: "follower" }
-  | { kind: "subscriber"; subscription: OwnerSubscription }
-);
+type Confirming =
+  | { kind: "follower"; sessionId: string }
+  | { kind: "subscriber"; sessionId: string };
 
 export function AskRecipients({
   askId,
@@ -176,6 +165,7 @@ export function AskRecipients({
   routeHolder,
   routeStatus,
 }: AskRecipientsProps): ReactNode {
+  const queryClient = useQueryClient();
   const subscription = ownerSubscription(owner);
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
@@ -204,11 +194,6 @@ export function AskRecipients({
   });
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
-  const asksAnother =
-    confirming !== undefined &&
-    (confirming.askId !== askId ||
-      (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
-  if (asksAnother) setConfirming(undefined);
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -216,30 +201,47 @@ export function AskRecipients({
     subscription?.id,
   ]);
   const unsettled = unfollowUnsettled ?? unsubscribeUnsettled;
-  const unfollow = useListedWrite<string>({
-    ...unfollowWrite,
-    holdThrough: (read) => holdUnfollowThrough(read, null),
-    label: ({ sessionId }) => `${text.cached.sessionText(sessionId, undefined)} taken off this ask`,
-    list: askId,
-    readOf: (ask) => ["ask-thread", ask],
-    request: (press) => askFollowerRequest(press.list, press.sessionId),
-    subjectOf: followersOf,
-    write: (press, bounds) => removeFollower(press.list, press.sessionId, bounds),
+  const unfollow = useKeyedWrite({
+    method: "DELETE",
+    write: (press: { askId: string; sessionId: string }, bounds) =>
+      removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
+    label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
+    reread: (press) =>
+      holdUnfollowThrough(
+        invalidateWaitingForPaused(queryClient, ["ask-thread", press.askId]),
+        null
+      ),
   });
-  const unsubscribe = useUnsubscribe(subscription, subscribers, (read) =>
-    holdUnsubscribeThrough(read, null)
-  );
+  const unsubscribe = useKeyedWrite({
+    method: "DELETE",
+    write: async (
+      press: { sessionId: string; subscription: OwnerSubscription | undefined },
+      bounds
+    ) => {
+      if (press.subscription === undefined) {
+        throw new Error("Ask recipients unsubscribe requires an owner.");
+      }
+      await removedEvenIfGone(
+        press.subscription.remove(press.sessionId, bounds),
+        isSubscriberNotFound
+      );
+    },
+    label: (press) =>
+      `${text.cached.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
+    reread: (press) =>
+      holdUnsubscribeThrough(
+        invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
+        null
+      ),
+  });
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
   const unsubscribeHeld = useHeldThroughAnswer(unsubscribe.isPending);
-  const unfollowing = unfollow.variables;
-  const unsubscribing = unsubscribe.variables;
 
   if (
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError &&
-    ![unfollow, unsubscribe].some((press) => press.isPending || press.isError)
+    !subscribersQuery.isError
   ) {
     return null;
   }
@@ -260,11 +262,7 @@ export function AskRecipients({
     return undefined;
   };
   const stillReachesUnfollowed = (sessionId: string): string => {
-    const row = subscriberRows.find((each) => each.session_id === sessionId);
-    if (row?.unsubscribe_requested === true) {
-      return issueReach(sessionId) ?? UNFOLLOW_WHILE_REQUESTED;
-    }
-    if (subscription !== undefined && row !== undefined) {
+    if (subscription !== undefined && subscriberRows.some((row) => row.session_id === sessionId)) {
       return `Its answer and replies still reach them through the ${subscription.noun} subscription.`;
     }
     return issueReach(sessionId) ?? "Its answer and replies will no longer reach them.";
@@ -278,24 +276,18 @@ export function AskRecipients({
       {followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
-            <li
-              className={sessionChipClassName}
-              data-details-property={`follower:${follower.session_id}`}
-              key={follower.session_id}
-            >
+            <li className={sessionChipClassName} key={follower.session_id}>
               <span title={tooltips ? follower.session_id : undefined}>
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
               <button
-                className={chipRemoveButton}
+                className={sessionRemoveButtonClassName}
                 {...heldPress(unfollowHeld, () =>
-                  setConfirming({ askId, kind: "follower", sessionId: follower.session_id })
+                  setConfirming({ kind: "follower", sessionId: follower.session_id })
                 )}
                 type="button"
               >
-                {unfollow.isPending && unfollowing === follower.session_id
-                  ? "Unfollowing…"
-                  : "Unfollow"}
+                {unfollow.isPending ? "Unfollowing…" : "Unfollow"}
               </button>
             </li>
           ))}
@@ -329,45 +321,36 @@ export function AskRecipients({
           ))}
         </ul>
       )}
-      {subscription === undefined || subscribers.length === 0 ? null : (
+      {subscribers.length === 0 ? null : (
         <>
           <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
-            aria-label={`Via ${subscription.noun} subscription`}
+            aria-label={`Via ${subscription?.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
           >
             {subscribers.map((subscriber) => (
-              <li
-                className={sessionChipClassName}
-                data-details-property={subscriberProperty(subscriber.session_id)}
-                key={subscriber.session_id}
-              >
+              <li className={sessionChipClassName} key={subscriber.session_id}>
                 <span title={tooltips ? subscriber.session_id : undefined}>
                   <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                 </span>
-                {subscriber.unsubscribe_requested === true ? (
-                  <span className="text-xs italic">{UNSUBSCRIBE_REQUESTED}</span>
-                ) : subscriber.removable ? (
+                {subscriber.removable ? (
                   <button
-                    className={chipRemoveButton}
+                    className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
-                      setConfirming({
-                        askId,
-                        kind: "subscriber",
-                        sessionId: subscriber.session_id,
-                        subscription,
-                      })
+                      setConfirming({ kind: "subscriber", sessionId: subscriber.session_id })
                     )}
                     type="button"
                   >
-                    {unsubscribe.isPending && unsubscribing === subscriber.session_id
-                      ? UNSUBSCRIBE_SENDING
-                      : UNSUBSCRIBE}
+                    {unsubscribe.isPending ? "Unsubscribing…" : "Unsubscribe"}
                   </button>
                 ) : (
                   <span
                     className="text-xs italic"
-                    title={tooltips ? unsubscribeWiderTooltip(subscriber.via) : undefined}
+                    title={
+                      tooltips
+                        ? `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
+                        : undefined
+                    }
                   >
                     via {subscriber.via}
                   </span>
@@ -375,9 +358,6 @@ export function AskRecipients({
               </li>
             ))}
           </ul>
-          {subscribers.some((subscriber) => subscriber.unsubscribe_requested === true) ? (
-            <p className={`mt-2 text-xs ${textMutedOnSurface}`}>{UNSUBSCRIBE_REQUESTED_NOTE}</p>
-          ) : null}
         </>
       )}
       {subscribersQuery.isError ? (
@@ -393,14 +373,7 @@ export function AskRecipients({
       {unfollow.isError ? (
         <div className="mt-2">
           <QueryError
-            message={
-              unfollow.error !== null && endedWithoutVerdict(unfollow.error)
-                ? stoppedWriteNote("the unfollow", "made", {
-                    method: "DELETE",
-                    stopped: unfollow.error,
-                  })
-                : "Could not unfollow."
-            }
+            message={stoppedNote(unfollow, "the unfollow", "made") ?? "Could not unfollow."}
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}
           />
@@ -409,7 +382,9 @@ export function AskRecipients({
       {unsubscribe.isError ? (
         <div className="mt-2">
           <QueryError
-            message={unsubscribeFailure(unsubscribe.error)}
+            message={
+              stoppedNote(unsubscribe, "the unsubscribe", "made") ?? "Could not unsubscribe."
+            }
             onRetry={unsubscribe.retry}
             retrying={unsubscribe.isPending}
           />
@@ -417,6 +392,7 @@ export function AskRecipients({
       ) : null}
       {unsettled === undefined ? null : (
         <div className="mt-2">
+          {}
           <QueryError message={`${RECIPIENTS_NOT_LOADED} ${unsettled}.`} />
         </div>
       )}
@@ -428,23 +404,22 @@ export function AskRecipients({
           )} They will be told.`}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unfollow.mutate(confirming.sessionId);
+            unfollow.mutate({ askId, sessionId: confirming.sessionId });
             setConfirming(undefined);
           }}
         />
       ) : (
         <UnsubscribeDialog
-          message={unsubscribeQuestion(
-            text.sessionText(
-              confirming.sessionId,
-              subscribers.find((row) => row.session_id === confirming.sessionId)?.title
-            ),
-            confirming.subscription.label,
-            issueReach(confirming.sessionId)
-          )}
+          message={[
+            `Unsubscribe ${text.sessionText(confirming.sessionId, subscribers.find((row) => row.session_id === confirming.sessionId)?.title)} from ${subscription?.label}?`,
+            issueReach(confirming.sessionId),
+            "They will be told.",
+          ]
+            .filter((part) => part !== undefined)
+            .join(" ")}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
-            unsubscribe.mutate(confirming.sessionId);
+            unsubscribe.mutate({ sessionId: confirming.sessionId, subscription });
             setConfirming(undefined);
           }}
         />

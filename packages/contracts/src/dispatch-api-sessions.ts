@@ -11,7 +11,6 @@ export const subscriptionRemovedEventPayloadFields = /* @__PURE__ */ lazySchema(
     topics: z.array(z.string()).readonly(),
     pending: z.boolean().optional(),
     request_event_id: z.number().int().positive().optional(),
-    reported: z.boolean().optional(),
   })
 );
 
@@ -33,7 +32,6 @@ export const SubscriptionRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema(
       topics: subscriptionRemovedEventPayloadFields.topics.optional(),
       pending: subscriptionRemovedEventPayloadFields.pending,
       request_event_id: subscriptionRemovedEventPayloadFields.request_event_id,
-      reported: subscriptionRemovedEventPayloadFields.reported,
     })
 );
 

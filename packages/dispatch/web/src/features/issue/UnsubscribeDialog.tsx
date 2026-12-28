@@ -14,7 +14,6 @@ import {
   textMutedHoverToSecondary,
 } from "../../theme/shell-classes";
 import { useDialog } from "../shell/useDialog";
-import { UNSUBSCRIBE } from "./unsubscribe-words";
 
 export interface UnsubscribeDialogProps {
   label?: string;
@@ -24,7 +23,7 @@ export interface UnsubscribeDialogProps {
 }
 
 export function UnsubscribeDialog({
-  label = UNSUBSCRIBE,
+  label = "Unsubscribe",
   message,
   onCancel,
   onConfirm,
