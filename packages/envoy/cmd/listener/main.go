@@ -988,6 +988,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := validateNoSessionConsumerGrant(cfg, brokerConfig); err != nil {
+		log.Fatal(err)
+	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()
@@ -1477,7 +1480,7 @@ func main() {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
 		os.Exit(1)
 	}
-	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
+	if err := startConsumerNaming(cfg, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
 		client.Conn.Close()
@@ -1518,12 +1521,10 @@ func main() {
 		sockets.repositories, sockets.laneRefused = repositories, laneRefused
 		repositories.refresh(context.Background())
 	}
-	var private *privateProjects
+	private := privateProjectsFor(cfg, client.Connection, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
-	if len(cfg.EdgeProjects) == 0 {
-		private = newPrivateProjects(client.Connection, logger)
-		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+	if private != nil {
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

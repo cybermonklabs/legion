@@ -1193,6 +1193,9 @@ func (m *sessionRelays) wantedBy(sessionID string, get func(string) (session.Ses
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost, 0
 	}
+	if m.delivery.configuredNoGrant() {
+		return false, relayCancelNotOurs, 0
+	}
 	if m.wantedRead != nil {
 		return m.wantedRead(sessionID)
 	}
@@ -1299,6 +1302,9 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 }
 
 func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
+	if m.delivery.configuredNoGrant() {
+		return nil
+	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
