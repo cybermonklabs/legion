@@ -159,6 +159,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"an empty compute class", func(a *A) { a.NatsComputeClassName = str("") }, "natsComputeClassName", []string{`natsComputeClassName ""`}},
 		{"a compute class that GKE builds in", func(a *A) { a.NatsComputeClassName = str("Balanced") }, "natsComputeClassName",
 			[]string{`natsComputeClassName "Balanced" must be a DNS subdomain`}},
+		{"a compute class longer than a node label's value", func(a *A) {
+			a.NatsComputeClassName = str(strings.Repeat("a", 40) + "." + strings.Repeat("b", 40))
+		}, "natsComputeClassName", []string{"at most 63 characters"}},
 
 		{"an empty priority class", func(a *A) { a.PriorityClassName = str("") }, "priorityClassName", []string{"priorityClassName is empty"}},
 		{"a priority class with an uppercase letter", func(a *A) { a.PriorityClassName = str("Envoy") }, "priorityClassName", []string{"DNS subdomain"}},

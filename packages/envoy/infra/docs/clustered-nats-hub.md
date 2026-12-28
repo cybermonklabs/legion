@@ -100,8 +100,8 @@ settings; certificate contents are watched by the chart's reloader.
 While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
 is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
-A hub server has 60 minutes to start: its startup probe reads nats-server's `/healthz` every 10
-seconds and allows 360 failures. A server with a large store needs that time, and one that the
+A hub server has 90 minutes to start: its startup probe reads nats-server's `/healthz` every 10
+seconds and allows 540 failures. A server with a large store needs that time, and one that the
 kubelet restarts sooner has to begin again. The Kubernetes provider waits for a StatefulSet for 10
 minutes unless its `customTimeouts` say otherwise, so a deploy can end in an error while a server
 is still starting.
@@ -291,9 +291,10 @@ Rendering needs no access to the chart repository.
 
 The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
 Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
-checks of each Deployment that it creates or updates. Passing them does not prove that old
-`Terminating` pods or their processes have exited. The provider's default readiness timeout is
-600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment, or with `roles` each entry's
+checks of each Deployment and StatefulSet that it creates or updates. Passing them does not prove
+that old `Terminating` pods or their processes have exited. The provider's default readiness timeout
+is 600 seconds (10 minutes), shorter than the 90 minutes a hub server has to start; only
+`gcp:Dispatch`'s app Deployment, or with `roles` each entry's
 Deployment, sets longer Create and Update timeouts (see [Dispatch's pods](gcp-dispatch-operations.md#the-pods)). Under the
 [writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule), the Deployments that create
 consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
@@ -643,6 +644,8 @@ first `pulumi up`:
   healthy either way. Google Managed Prometheus's managed collection is on, so the `PodMonitoring`
   kind exists.
 - `namespace` exists, and so does the PriorityClass `priorityClassName` names, if any.
+- The ComputeClass that `natsComputeClassName` names exists, if any. The component does not look for
+  it: without it, the hub's pods stay Pending.
 - The kubeconfig's identity may create, read (get, list, watch), update, patch and delete, in
   `namespace`: Deployments and StatefulSets (`apps`); Services, ConfigMaps, Secrets and
   ServiceAccounts; NetworkPolicies (`networking.k8s.io`); PodDisruptionBudgets (`policy`); and

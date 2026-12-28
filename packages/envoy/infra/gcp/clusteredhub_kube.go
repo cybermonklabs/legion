@@ -340,7 +340,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"configMap":        pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
 		"container": pulumi.Map{
 			"startupProbe": pulumi.Map{
-				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(360),
+				"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(540),
 			},
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
