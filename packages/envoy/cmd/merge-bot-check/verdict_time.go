@@ -809,13 +809,10 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	out.summary = append(out.summary, fmt.Sprintf("the CI gate wrote %d labels that day; %d changed decisions were held to its label", len(r.LabelWrites), len(checked)))
 }
 
-// placedLabel is one of a pull request's merge-window:held events, in GitHub's order of its timeline.
 type placedLabel struct {
 	labeled, app, exact bool
 	second, at          time.Time
-	// decidedAfter is the earliest decision that GitHub's order puts after this event: one whose own
-	// label event is this one or one that GitHub lists after it. It is zero where there is none.
-	decidedAfter time.Time
+	decidedAfter        time.Time
 }
 
 func (l placedLabel) event() string {
@@ -848,22 +845,13 @@ func (l placedLabel) side(t time.Time) int {
 	return 0
 }
 
-// anyLabel is an event of any label, in GitHub's order of the timeline.
 type anyLabel struct {
 	event   string
 	created time.Time
 	held    bool
-	// upto counts the merge-window:held events GitHub lists up to and including this one.
-	upto int
+	upto    int
 }
 
-// placedLabels returns p's merge-window:held events in GitHub's order. own holds the journal rows of
-// p's decisions of its own label events: each such decision comes after the events that GitHub lists
-// up to its own (followedBy). A write of App 5341240 is placed at the time of the one successful
-// write Dispatch journalled for it in its second. Dispatch journals a write after GitHub answers it,
-// so a journalled time that GitHub's order contradicts does not place its write: a time at or after
-// a decision that GitHub's order puts after the write, or a time later than that of a write GitHub
-// lists after it.
 func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedLabel {
 	var labels []placedLabel
 	var events []anyLabel
@@ -932,10 +920,6 @@ func (r *verdictTimeRecord) placedLabels(p *dayPull, own []journalRow) []placedL
 	return labels
 }
 
-// followedBy returns how many of the merge-window:held events GitHub lists before the decision whose
-// journal rows of its own label events are rows. A row names its event's verb and second, not its
-// label or the event, so of the events of any label with that verb in that second, the decision
-// follows only as many as it has rows for, taken from the first that GitHub lists.
 func followedBy(events []anyLabel, rows []journalRow) int {
 	type key struct {
 		event  string
@@ -955,9 +939,6 @@ func followedBy(events []anyLabel, rows []journalRow) int {
 	return n
 }
 
-// heldAt places a pull request's merge-window:held events against a time t: their places and GitHub's
-// order put at least lo and at most hi of them before t. placedLabels keeps no place that GitHub's
-// order contradicts, so lo is at most hi.
 type heldAt struct {
 	labels []placedLabel
 	t      time.Time
@@ -977,8 +958,6 @@ func placeAt(labels []placedLabel, t time.Time) heldAt {
 	return h
 }
 
-// side places event w against t. An event that GitHub lists before one that came before t came
-// before t too.
 func (h heldAt) side(w int) int {
 	if w < h.lo {
 		return -1
@@ -986,7 +965,6 @@ func (h heldAt) side(w int) int {
 	return h.labels[w].side(h.t)
 }
 
-// labeled reports whether merge-window:held stood at t, and whether the events tell.
 func (h heldAt) labeled() (labeled, known bool) {
 	state := func(c int) bool { return c > 0 && h.labels[c-1].labeled }
 	for c := h.lo + 1; c <= h.hi; c++ {
