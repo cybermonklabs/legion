@@ -667,6 +667,68 @@ test("Apply hands the focus to Discard, and on when the rows are read again more
   }
 });
 
+test.each([
+  ["Discard", "discardPendingEdits"],
+  ["Apply to this document", "applyKeptRows"],
+] as const)(
+  "%s keeps the focus and takes no second press while the browser's database takes more than a minute, then hands the focus on",
+  async (name, change) => {
+    const artifactId = documentId();
+    const server = serverWith("shared", 100);
+    await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
+    const transport = scriptedTransport(server);
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+    const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+      new ApiError(404, { error: "not found" })
+    );
+    const removeRows = discardPendingEdits;
+    const slow = Promise.withResolvers<void>();
+    const changeRows = spyOn(pendingStore, change).mockImplementation(async (keys) => {
+      await slow.promise;
+      await removeRows(keys);
+    });
+    const stopFixup = emulateChromiumFocusFixup();
+    const { queryClient, view } = renderSignedIn(
+      "alice",
+      <main>
+        <KeptEditsPanel artifactId={artifactId} />
+      </main>,
+      transport.runtime,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    try {
+      const panel = await screen.findByTestId("kept-edits");
+      await waitFor(() => expect(transport.connections).toHaveLength(1));
+      admitWritable(transport.connections[0]);
+      const control = await within(panel).findByRole("button", { name });
+      act(() => control.focus());
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.keyboard("{Enter}");
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(90_000, 5_000);
+      jest.useRealTimers();
+      expect(changeRows).toHaveBeenCalledTimes(1);
+      expect(control).toHaveFocus();
+
+      slow.resolve();
+      await waitFor(() => expect(screen.queryByTestId("kept-edits")).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(screen.getByRole("main")).toHaveFocus();
+    } finally {
+      jest.useRealTimers();
+      slow.resolve();
+      view.unmount();
+      queryClient.clear();
+      stopFixup();
+      changeRows.mockRestore();
+      getArtifactText.mockRestore();
+      getArtifact.mockRestore();
+    }
+  }
+);
+
 test("Discard removes that entry's rows and no other row", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();

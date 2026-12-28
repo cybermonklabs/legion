@@ -1,5 +1,5 @@
 import { expect, jest, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
@@ -10,6 +10,7 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import {
   ACTION_BOUND_MS,
   ARM_ON_PRESS,
@@ -21,10 +22,9 @@ import {
 import { heldPress } from "../../components/held-press";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { plainWrite, pressStillReaders, writesOf } from "./write-store";
+import { defineWriteKind, plainWrite, pressStillReaders, writesOf } from "./write-store";
 
-function drawn(ui: ReactNode) {
-  const client = signedInClient();
+function drawn(ui: ReactNode, client = signedInClient()) {
   const view = render(ui, {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -686,6 +686,79 @@ test("a write begun in a dialog that closes at its press follows the press to th
     await rename.end();
   }
 });
+
+const THINGS = ["things"];
+const readsAgain = defineWriteKind<null>({
+  kept: (value): value is null => value === null,
+  landed: (client) => void client.invalidateQueries({ queryKey: THINGS }),
+  name: "press-reads-again",
+  undone: (client) => void client.invalidateQueries({ queryKey: THINGS }),
+});
+
+test.each([
+  ["lands", null, true],
+  ["ends with no answer", new SendStoppedError(), true],
+  ["is refused by Dispatch", new ApiError(403, { code: "FORBIDDEN", error: "no" }), false],
+] as const)(
+  "the press of a write that %s ends as the read that its kind starts allows",
+  async (_ends, error, lasts) => {
+    jest.useFakeTimers();
+    const answer = Promise.withResolvers<unknown>();
+    const reread = Promise.withResolvers<string>();
+    const reads = [Promise.resolve("before"), reread.promise];
+    function Things(): ReactNode {
+      const writes = writesOf(useQueryClient());
+      const things = useQuery({ queryFn: () => reads.shift() ?? "after", queryKey: THINGS });
+      const save = () =>
+        void writes
+          .run({
+            detail: null,
+            inline: true,
+            kind: readsAgain,
+            label: "Save",
+            method: "POST",
+            presentation: "indicator",
+            write: () => answer.promise,
+          })
+          .catch(() => undefined);
+      return (
+        <main>
+          <p>{things.data}</p>
+          <button {...heldPress(false, save)} type="button">
+            Save
+          </button>
+        </main>
+      );
+    }
+    const view = drawn(
+      <Things />,
+      new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    const user = userOnFakeClock();
+    try {
+      await tick(0);
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await user.keyboard("{Enter}");
+      const press = pressOfWrite();
+      expect(pressLive(press)).toBe(true);
+      await act(async () => {
+        if (error === null) answer.resolve({ id: "saved" });
+        else answer.reject(error);
+      });
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(reads).toHaveLength(0);
+      expect(pressLive(press)).toBe(lasts);
+      await act(async () => reread.resolve("after"));
+      await tick(ACTION_BOUND_MS + 10_000, 5_000);
+      expect(pressLive(press)).toBe(false);
+    } finally {
+      disarm();
+      view.unmount();
+      view.client.clear();
+      realClock();
+    }
+  }
+);
 
 test("guard: after a dialog's close moves the press to its opener, a reader who presses elsewhere is not moved by the write's late landing", async () => {
   const rename = await renameFromDialog();

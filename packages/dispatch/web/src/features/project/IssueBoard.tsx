@@ -22,7 +22,12 @@ import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
-import { useFocusLossOwner } from "../../components/focus-place";
+import {
+  focusNoScroll,
+  inSightNow,
+  landWhole,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
@@ -46,13 +51,16 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { issuePriority } from "../issue/issue-priority";
 import { ParentStatusDialog } from "../issue/parent-status/ParentStatusDialog";
+import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { closeRefPreview } from "../refs/RefPreview";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { useUserPreference } from "../shell/userPreference";
+import { useWrites } from "../writes/write-store";
 import { boardCellId, boardMoveView, useBoardProjection } from "./board-cache";
 import { useBoardCellRead } from "./board-cell-read";
 import { useBoardClaimRoster } from "./board-claim-roster";
@@ -97,6 +105,37 @@ const COLUMN_SELECTOR = "[data-board-column]";
 
 function cardAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, CARD_SELECTOR);
+}
+
+const cardSelector = (key: string): string => `[data-board-card="${key}"]`;
+
+function partOf(card: Element, control: Element): string {
+  if (control === card) return "";
+  return control.matches(ISSUE_LINK) ? ISSUE_LINK : PRIORITY_TRIGGER_SELECTOR;
+}
+
+interface PickedCard {
+  readonly key: string;
+  readonly unwatch: () => void;
+  scrolled: boolean;
+}
+
+function endPick(picked: RefObject<PickedCard | null>): void {
+  picked.current?.unwatch();
+  picked.current = null;
+}
+
+function followPick(picked: RefObject<PickedCard | null>, key: string): void {
+  if (picked.current?.key === key) return;
+  endPick(picked);
+  const card: PickedCard = {
+    key,
+    scrolled: false,
+    unwatch: watchTheReadersScroll((scrolled) => {
+      card.scrolled ||= scrolled;
+    }),
+  };
+  picked.current = card;
 }
 
 function columnAround(node: Element | null): HTMLElement | null {
@@ -417,13 +456,22 @@ export function IssueBoard({
     landing: string;
     column: string;
     held: Element;
-    scrolled: boolean;
-    at: readonly number[];
-    where: () => number[];
-    press: object;
     ended: boolean;
+    move?: {
+      press: object;
+      scrolled: boolean;
+      at: readonly number[];
+      where: () => number[];
+    };
   } | null>(null);
-  const focusedPriority = useRef<{ column: string; element: Element; key: string } | null>(null);
+  const focusedInCard = useRef<{
+    column: string;
+    element: Element;
+    key: string;
+    part: string;
+  } | null>(null);
+  const pickedCard = useRef<PickedCard | null>(null);
+  const writes = useWrites();
   const followsPriorityPick = usePriorityPick();
   const lastPressedKey = useRef<string | null>(null);
   const questionTookFocusFrom = useRef<Element | null>(null);
@@ -440,67 +488,92 @@ export function IssueBoard({
     laneId === null
       ? `[data-board-column="${status}"]`
       : `[data-board-column="${status}"][data-board-lane="${laneId}"]`;
-  const readPriorityLoss = (): boolean => {
-    const lost = focusedPriority.current;
+  const boardReads = (): boolean =>
+    queryClient
+      .getQueryCache()
+      .findAll({ ...projectReads, predicate: ({ state }) => state.fetchStatus !== "idle" }).length >
+    0;
+  const landForPick = (landing: HTMLElement, inTheCard: boolean): void => {
+    const scrolled = pickedCard.current?.scrolled === true || theReaderIsScrolling();
+    if (scrolled || (!inTheCard && inSightNow(landing, new Map()))) focusNoScroll(landing);
+    else landWhole(landing);
+  };
+  const readPickedCardLoss = (): boolean => {
+    const lost = focusedInCard.current;
     if (lost === null || lost.element.isConnected || !focusOnDocument()) return false;
-    if (!followsPriorityPick(lost)) return false;
-    focusedPriority.current = null;
-    const landing = `[data-board-card="${lost.key}"] ${PRIORITY_TRIGGER_SELECTOR}`;
-    const trigger = boardNode(landing);
-    if (trigger == null) {
-      moveFocus.current = {
-        at: [],
-        column: lost.column,
-        ended: true,
-        held: lost.element,
-        key: lost.key,
-        landing,
-        press: {},
-        scrolled: true,
-        where: () => [],
-      };
-      return readMoveFocusLoss();
-    }
-    trigger.focus();
-    return document.activeElement === trigger;
+    const picked =
+      pickedCard.current?.key === lost.key ||
+      (lost.part === PRIORITY_TRIGGER_SELECTOR && followsPriorityPick(lost));
+    if (!picked) return false;
+    focusedInCard.current = null;
+    followPick(pickedCard, lost.key);
+    moveFocus.current = {
+      column: lost.column,
+      ended: true,
+      held: lost.element,
+      key: lost.key,
+      landing: `${cardSelector(lost.key)} ${lost.part}`.trimEnd(),
+    };
+    return readMoveFocusLoss();
   };
   const readMoveFocusLoss = (): boolean => {
     const claim = moveFocus.current;
-    if (claim === null) return readPriorityLoss();
+    if (claim === null) return readPickedCardLoss();
     const stands =
       document.activeElement === claim.held || (!claim.held.isConnected && focusOnDocument());
     if (!stands) {
       moveFocus.current = null;
-      return readPriorityLoss();
+      return readPickedCardLoss();
     }
-    const reading =
-      queryClient
-        .getQueryCache()
-        .findAll({ ...projectReads, predicate: ({ state }) => state.fetchStatus !== "idle" })
-        .length > 0;
-    const rail = boardNode(projection.empty ? EMPTY_SELECTOR : claim.column);
-    const landing = boardNode(claim.landing) ?? rail ?? null;
+    const drawn = boardNode(claim.landing) ?? null;
+    const landing = drawn ?? boardNode(projection.empty ? EMPTY_SELECTOR : claim.column) ?? null;
     if (landing !== null && landing !== document.activeElement) {
       claim.held = landing;
-      if (claim.scrolled) landing.focus({ preventScroll: true });
-      else landing.focus();
-      claim.at = claim.where();
+      if (claim.move === undefined) {
+        landForPick(landing, drawn !== null);
+      } else {
+        landing.focus({ preventScroll: claim.move.scrolled });
+        claim.move.at = claim.move.where();
+      }
     }
-    if (claim.ended && !reading) moveFocus.current = null;
+    if (claim.ended && !boardReads()) moveFocus.current = null;
     return landing !== null && document.activeElement === landing;
   };
   useFocusLossOwner(boardRef, readMoveFocusLoss);
   useEffect(() => {
-    const endWhereReaderLeft = ({ target }: FocusEvent) => {
-      const claim = moveFocus.current;
-      if (claim?.ended && target !== claim.held) moveFocus.current = null;
+    const leaves = ({ target }: Event) => {
+      const picked = pickedCard.current;
+      if (picked === null || target === moveFocus.current?.held) return;
+      const card = boardRef.current?.querySelector(cardSelector(picked.key));
+      const inTheCard = target instanceof Node && card?.contains(target) === true;
+      if (!inTheCard && card?.querySelector('[aria-expanded="true"]') == null) {
+        endPick(pickedCard);
+      }
     };
-    document.addEventListener("focusin", endWhereReaderLeft, true);
-    return () => document.removeEventListener("focusin", endWhereReaderLeft, true);
+    const focuses = (event: FocusEvent) => {
+      leaves(event);
+      const claim = moveFocus.current;
+      if (claim?.ended && event.target !== claim.held) moveFocus.current = null;
+    };
+    document.addEventListener("focusin", focuses, true);
+    document.addEventListener("pointerdown", leaves, true);
+    return () => {
+      document.removeEventListener("focusin", focuses, true);
+      document.removeEventListener("pointerdown", leaves, true);
+      endPick(pickedCard);
+    };
   }, []);
 
   useLayoutEffect(() => {
     readMoveFocusLoss();
+    const issueKey = pickedCard.current?.key;
+    if (issueKey === undefined) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && cardAround(focused)?.dataset.boardCard === issueKey) {
+      landForPick(focused, true);
+    }
+    if (boardReads()) return;
+    if (pickPressesOf(writes, { field: "priority", issueKey }).length === 0) endPick(pickedCard);
   }, [columns, boardLanes, isCollapsed, projection.reading]);
   useLayoutEffect(() => {
     const next = nextFocus.current;
@@ -577,7 +650,7 @@ export function IssueBoard({
         : laneColumns.find((entry) => entry.status === target.status)?.issues[target.index];
     (issue === undefined
       ? boardNode(laneColumnSelector(target.status, laneId))
-      : boardNode(`[data-board-card="${issue.key}"]`)
+      : boardNode(cardSelector(issue.key))
     )?.focus();
   };
   const move = (direction: MoveDirection) => {
@@ -640,7 +713,7 @@ export function IssueBoard({
     lane: PriorityLane | undefined,
     madeBy: "drag" | "keys"
   ): void {
-    const pressed = boardNode(`[data-board-card="${key}"]`);
+    const pressed = boardNode(cardSelector(key));
     const press = {};
     lastPressedKey.current = key;
     if (moveFocus.current?.key !== key) moveFocus.current = null;
@@ -652,20 +725,17 @@ export function IssueBoard({
       where().some((now, index) => Math.abs(now - (at[index] ?? now)) > 1);
     const inTheCard = (node: Element | null) =>
       node !== null && cardAround(node)?.dataset.boardCard === key;
-    const claim = () => (moveFocus.current?.press === press ? moveFocus.current : null);
+    const claim = () => (moveFocus.current?.move?.press === press ? moveFocus.current : null);
     const ours = (node: Element | null): node is Element =>
       inTheCard(node) || (node !== null && node === claim()?.held);
     const claimFocus = (held: Element, scrolled: boolean) => {
       moveFocus.current = {
-        at: where(),
         column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
         ended: false,
         held,
         key,
-        landing: `[data-board-card="${key}"]`,
-        press,
-        scrolled,
-        where,
+        landing: cardSelector(key),
+        move: { at: where(), press, scrolled, where },
       };
     };
     const placed = () => {
@@ -696,7 +766,7 @@ export function IssueBoard({
         if (own !== null) moveFocus.current = null;
         return;
       }
-      claimFocus(active, (own?.scrolled ?? false) || movedSince(own?.at ?? pressedAt));
+      claimFocus(active, (own?.move?.scrolled ?? false) || movedSince(own?.move?.at ?? pressedAt));
     };
     const listener = { placed, restored };
     const moved =
@@ -706,7 +776,7 @@ export function IssueBoard({
     void moved.finally(() => {
       const own = claim();
       if (own === null) return;
-      const drawOwed = queryClient.isFetching(projectReads) > 0 || !own.held.isConnected;
+      const drawOwed = boardReads() || !own.held.isConnected;
       if (drawOwed) own.ended = true;
       else moveFocus.current = null;
     });
@@ -932,12 +1002,12 @@ export function IssueBoard({
       className="min-w-0"
       onFocusCapture={(event) => {
         const { target } = event;
-        const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
-          ? cardAround(target)?.dataset.boardCard
-          : undefined;
+        if (!event.currentTarget.contains(target)) return;
+        const card = cardAround(target);
+        const key = card?.dataset.boardCard;
         const column = columnAround(target);
-        focusedPriority.current =
-          key === undefined || column === null
+        focusedInCard.current =
+          card === null || key === undefined || column === null
             ? null
             : {
                 column: laneColumnSelector(
@@ -946,6 +1016,7 @@ export function IssueBoard({
                 ),
                 element: target,
                 key,
+                part: partOf(card, target),
               };
       }}
       ref={boardRef}
