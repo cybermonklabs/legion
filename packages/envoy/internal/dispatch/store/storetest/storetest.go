@@ -280,7 +280,8 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 // migrateTemplate gives database the bounds of a build of Open's template whose give-up is end
 // (setTemplateBounds), which stay on it for the builds after, runs this tree's migrations under
 // them and then each of templateSteps, in order (runTemplateSteps). It answers the lock_timeout it
-// set. The build and its tests share this call, so a build without its bounds fails them.
+// set. The build shares this call with
+// TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts, which fails without the bounds.
 func migrateTemplate(ctx context.Context, database *store.Store, end time.Time, bounded bool) (lockTimeout time.Duration, err error) {
 	lockTimeout, _ = setTemplateBounds(database, end, bounded)
 	if err := database.Migrate(ctx); err != nil {
