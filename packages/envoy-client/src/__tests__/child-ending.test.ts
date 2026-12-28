@@ -53,32 +53,36 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
       2_000,
       "was killed by signal SIGKILL",
     ],
-  ])("the NATS test server's docker reader tells %s apart", async (_ending, script, deadlineMs, expected) => {
-    const bin = makeDirectory();
-    writeFileSync(join(bin, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
-    const run = `import { natsServer } from ${JSON.stringify(module)};
+  ])(
+    "the NATS test server's docker reader tells %s apart",
+    async (_ending, script, deadlineMs, expected) => {
+      const bin = makeDirectory();
+      writeFileSync(join(bin, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      const module = join(import.meta.dir, "..", "..", "test", "nats-server.ts");
+      const run = `import { natsServer } from ${JSON.stringify(module)};
 try {
   await natsServer(${JSON.stringify(bin)}).start(performance.now() + ${deadlineMs});
   console.log("started");
 } catch (error) {
   console.log(String(error));
 }`;
-    const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
-    const child = Bun.spawn([process.execPath, "-e", run], {
-      env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
-    expect(stdout).toContain("docker create");
-    expect(stdout).toContain(expected);
-  }, 20_000);
+      const { TESTNATS_SERVER_2_10_29: _native, ...inherited } = process.env;
+      const child = Bun.spawn([process.execPath, "-e", run], {
+        env: { ...inherited, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect({ exitCode: child.exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
+      expect(stdout).toContain("docker create");
+      expect(stdout).toContain(expected);
+    },
+    20_000
+  );
 });
 
 test.each([

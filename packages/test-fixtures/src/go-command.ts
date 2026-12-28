@@ -43,7 +43,10 @@ export async function goOutput(args: readonly string[], command: GoOutputCommand
   return stdout;
 }
 
-async function goOutputUnderNode(args: readonly string[], command: GoOutputCommand): Promise<string> {
+async function goOutputUnderNode(
+  args: readonly string[],
+  command: GoOutputCommand
+): Promise<string> {
   const child = spawn("go", args, {
     cwd: command.cwd,
     stdio: ["ignore", "pipe", "pipe"],

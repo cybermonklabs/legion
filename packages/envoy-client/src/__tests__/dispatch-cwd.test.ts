@@ -469,7 +469,12 @@ describe("defaultExec", () => {
       );
       controller.abort();
       const rejection = await settled("the aborted call's rejection", outcome);
-      expect(rejection).toMatchObject({ name: "AbortError", code: "ABORT_ERR", stdout: "", stderr: "" });
+      expect(rejection).toMatchObject({
+        name: "AbortError",
+        code: "ABORT_ERR",
+        stdout: "",
+        stderr: "",
+      });
       expect(process.kill(pid, 0)).toBe(true);
     } finally {
       controller.abort();
