@@ -208,9 +208,10 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const partReason = (part: string) => total.parts_unknown.find((u) => u.part === part)?.reason;
   const noPart = (part: string) =>
     `The item route gives no time for the part ${part} and no reason.`;
+  const work = routeNumber(total.parts.work, partReason("work"), noPart("work"));
   const parts = Object.entries(total.parts).map(([part, ms]): [string, RouteNumber] => [
     part,
-    routeNumber(ms, partReason(part), noPart(part)),
+    part === "work" ? work : routeNumber(ms, partReason(part), noPart(part)),
   ]);
   const roles = answer.roles.map((r): [string, RouteNumber] => [
     r.role,
@@ -220,7 +221,6 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
       `The item route gives no work for the role ${r.role} and no reason.`
     ),
   ]);
-  const work = routeNumber(total.parts.work, partReason("work"), noPart("work"));
   const nullWork = total.tools.find((t) => typeof t.work_ms !== "number");
   const toolWorkUnknown =
     total.tools_work_unknown ?? (nullWork === undefined ? null : noToolWork(nullWork.class));
@@ -279,7 +279,8 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
     parts_may_include: total.parts_may_include,
     tools: total.tools.map((t) => (typeof t.work_ms === "number" ? t : { ...t, work_ms: null })),
     tools_unknown: total.tools_unknown,
-    tools_work_unknown: total.tools_unknown === null ? toolWorkUnknown : total.tools_work_unknown,
+    tools_work_unknown:
+      total.tools_unknown === null ? toolWorkUnknown : (total.tools_work_unknown ?? null),
     tools_reason: sessions,
     roles: roles.map(([role, n]) => ({
       role,

@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { type ComparisonRequest, type Design, design } from "./method";
+import { type ComparisonRequest, type Design, design, type MeasureResult } from "./method";
 import {
   type ComparisonAnswer,
   type ItemNumbers,
   type ItemParts,
   type ItemSource,
   type ItemSources,
+  type ReadItem,
   readComparison,
   type ToolTime,
   type WindowAnswer,
@@ -15,7 +16,8 @@ import {
 // design: each number of a selection or a period is the item route's number for the same window,
 // with a reason beside each null number and beside each number whose source was read only to a
 // time before the window's end (the short read first when both apply), and none beside a known
-// one; each window shows its share inputs, its null parts with their reasons, and its own sources;
+// number whose source was read through the window's end; each window shows its share inputs, its
+// null parts with their reasons, and its own sources;
 // a part's share and a tool class's share (its `work_ms`) divide by `total.open_ms`; a role's share
 // divides its `parts.work` by `total.parts.work`; a source not read through a window's end makes
 // the measures it feeds not verifiable, with its reason; the proof minimum blocks only the proof
@@ -151,9 +153,10 @@ async function attempt(request: ComparisonRequest) {
 }
 
 // The shipped design gives an hours minimum only to the share of waiting with two selections
-// (4,096 h, which no selection here holds), so a test that expects a time-split verdict, or the
-// reason of an unknown input to one, passes `met`: a minimum of 40 h for each time-split measure of
-// the item answer, which each 4-hour selection's 40 h of agent time open meets exactly.
+// (4,096 h, which a selection here holds only where a test gives it that much agent time), so a
+// test that expects a time-split verdict, or the reason of an unknown input to one, passes `met`: a
+// minimum of 40 h for each time-split measure of the item answer, which each 4-hour selection's
+// 40 h of agent time open meets exactly.
 const timeSplit = [
   "part_share:work",
   "part_share:model_work",
@@ -171,19 +174,29 @@ const met: Design = {
 };
 
 describe("readComparison", () => {
+  /**
+   * The item route for two experiments whose answers differ: `exp-alpha-01` delivers 10 proofs in
+   * each hour, every other experiment the proofs of `item`. Each read is logged in `calls`.
+   */
+  const twoExperiments =
+    (calls: string[]): ReadItem =>
+    (ref, from, to) => {
+      calls.push(`${ref} ${iso(from)} ${iso(to)}`);
+      const one = item(from, to);
+      if (ref !== "exp-alpha-01") return Promise.resolve(one);
+      return Promise.resolve({
+        ...one,
+        delivered: { proofs: (10 * (to - from)) / hour, reason: null },
+      });
+    };
+
   test("reads each selection's whole window and its 4 periods from the item route", async () => {
     const calls: string[] = [];
-    const answer = await readComparison(
-      (ref, from, to) => {
-        calls.push(`${ref} ${iso(from)} ${iso(to)}`);
-        return Promise.resolve(item(from, to));
-      },
-      {
-        baseline: { ref: "EXP/experiment:exp-alpha-02", from: t0, to: t0 + 4 * hour },
-        compared: { ref: "exp-alpha-01", from: t0 + 8 * hour, to: t0 + 12 * hour },
-        changeAt: null,
-      }
-    );
+    const answer = await readComparison(twoExperiments(calls), {
+      baseline: { ref: "EXP/experiment:exp-alpha-02", from: t0, to: t0 + 4 * hour },
+      compared: { ref: "exp-alpha-01", from: t0 + 8 * hour, to: t0 + 12 * hour },
+      changeAt: null,
+    });
     expect(calls.sort()).toEqual(
       [
         `EXP/experiment:exp-alpha-02 ${iso(t0)} ${iso(t0 + 4 * hour)}`,
@@ -196,8 +209,9 @@ describe("readComparison", () => {
         ),
       ].sort()
     );
-    // The selection's numbers are the item route's members for the whole window.
-    const [a] = answer.selections;
+    // The selection's numbers are the item route's members for the whole window, each from the
+    // selection's own experiment.
+    const [a, b] = answer.selections;
     expect(answer.selections.map((s) => s.experiment)).toEqual([
       "EXP/experiment:exp-alpha-02",
       "exp-alpha-01",
@@ -206,6 +220,8 @@ describe("readComparison", () => {
     expect(a?.work_ms).toBeCloseTo(32 * hour, 3);
     expect(a?.usd).toBe(400);
     expect(a?.periods.map((p) => p.proofs)).toEqual([4, 5, 5, 6]);
+    expect([b?.proofs, b?.usd]).toEqual([40, 400]);
+    expect(b?.periods.map((p) => p.proofs)).toEqual([10, 10, 10, 10]);
     const first = item(t0, t0 + hour);
     expect(a?.periods[0]?.parts).toEqual(first.total.parts);
     expect(a?.periods[0]?.tools).toEqual(first.total.tools);
@@ -224,16 +240,87 @@ describe("readComparison", () => {
     expect(words(find(answer, "proofs_per_agent_hour").reason)).toContain("40");
   });
 
+  test("two experiments over the same window: each selection is read with its own experiment and holds its own numbers", async () => {
+    const calls: string[] = [];
+    const answer = await readComparison(twoExperiments(calls), {
+      baseline: { ref: "EXP/experiment:exp-alpha-02", from: t0, to: t0 + 4 * hour },
+      compared: { ref: "exp-alpha-01", from: t0, to: t0 + 4 * hour },
+      changeAt: null,
+    });
+    const windows = [
+      `${iso(t0)} ${iso(t0 + 4 * hour)}`,
+      ...[0, 1, 2, 3].map((i) => `${iso(t0 + i * hour)} ${iso(t0 + (i + 1) * hour)}`),
+    ];
+    expect(calls.sort()).toEqual(
+      [
+        ...windows.map((w) => `EXP/experiment:exp-alpha-02 ${w}`),
+        ...windows.map((w) => `exp-alpha-01 ${w}`),
+      ].sort()
+    );
+    expect(
+      answer.selections.map((s) => [s.experiment, s.proofs, s.periods.map((p) => p.proofs)])
+    ).toEqual([
+      ["EXP/experiment:exp-alpha-02", 20, [4, 5, 5, 6]],
+      ["exp-alpha-01", 40, [10, 10, 10, 10]],
+    ]);
+  });
+
+  test("an 8-hour selection is read as its whole window and 4 periods of 2 hours, each period over its whole window", async () => {
+    // The framework, "The spread": 4 periods of equal length, each a whole number of hours. Each
+    // 2-hour period holds 20 h of agent time open (10 h in each hour) and the proofs of its two
+    // hours: 4 + 5 = 9 in the first and third, 5 + 6 = 11 in the second and fourth.
+    const calls: string[] = [];
+    const answer = await readComparison(
+      (_ref, from, to) => {
+        calls.push(`${iso(from)} ${iso(to)}`);
+        return Promise.resolve(item(from, to));
+      },
+      {
+        baseline: { ref: "x", from: t0, to: t0 + 8 * hour },
+        compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 16 * hour },
+        changeAt: t0 + 8 * hour,
+      }
+    );
+    const windows = (start: number) => [
+      `${iso(start)} ${iso(start + 8 * hour)}`,
+      ...[0, 1, 2, 3].map((i) => `${iso(start + 2 * i * hour)} ${iso(start + 2 * (i + 1) * hour)}`),
+    ];
+    expect(calls.sort()).toEqual([...windows(t0), ...windows(t0 + 8 * hour)].sort());
+    for (const [s, start] of [
+      [answer.selections[0], t0],
+      [answer.selections[1], t0 + 8 * hour],
+    ] as const) {
+      expect([s?.open_ms, s?.proofs]).toEqual([80 * hour, 40]);
+      expect(
+        s?.periods.map((p) => [Date.parse(p.from), Date.parse(p.to), p.open_ms, p.proofs])
+      ).toEqual(
+        [9, 11, 9, 11].map((proofs, i) => [
+          start + 2 * i * hour,
+          start + 2 * (i + 1) * hour,
+          20 * hour,
+          proofs,
+        ])
+      );
+    }
+  });
+
   test("each selection and each period shows its window's share inputs, its null parts with their reasons, and its own sources", async () => {
     // The build wait is null in every window, with the item route's reason. Each read's session
     // records are read an hour after its window ends and its merge
     // facts two hours after, so each window has sources of its own, each read through its end.
+    // Each read's `parts_may_include` names its own window, so each window shows its own note.
     const own = (to: number) =>
       sources({ sessions: source(to + hour), merges: source(to + 2 * hour) });
-    const answer = await readComparison(
-      (_ref, from, to) => Promise.resolve(item(from, to, { sources: own(to) })),
-      beforeAfter
-    );
+    const mayInclude = (from: number, to: number) => [
+      { part: "waiting", reason: `LOST-${iso(from)}-${iso(to)}` },
+    ];
+    const answer = await readComparison((_ref, from, to) => {
+      const one = item(from, to, { sources: own(to) });
+      return Promise.resolve({
+        ...one,
+        total: { ...one.total, parts_may_include: mayInclude(from, to) },
+      });
+    }, beforeAfter);
     // Each window's bounds as RFC 3339 UTC times, each a whole hour (API design, "The
     // comparison"): the whole window first, then its 4 periods.
     expect(answer.selections.map((s) => [s, ...s.periods].map((w) => [w.from, w.to]))).toEqual([
@@ -262,7 +349,7 @@ describe("readComparison", () => {
         expect(w.parts_unknown).toEqual([
           { part: "build_wait", reason: "No build wait facts yet." },
         ]);
-        expect(w.parts_may_include).toEqual(total.parts_may_include);
+        expect(w.parts_may_include).toEqual(mayInclude(wFrom, wTo));
         expect(w.tools).toEqual(total.tools);
         expect([w.tools_unknown, w.tools_work_unknown]).toEqual([null, null]);
         // Each source was read through the window's end: no number was read short.
@@ -286,10 +373,13 @@ describe("readComparison", () => {
       });
     }, beforeAfter);
     expect(windowsOf(answer)).toHaveLength(10);
+    // The API design gives `parts_unknown` as a set of parts: compared in any order.
     for (const w of windowsOf(answer)) {
-      expect(w.parts_unknown.map((u) => u.part)).toEqual(["model_work", "build_wait"]);
-      expectReason(w.parts_unknown[0]?.reason);
-      expect(w.parts_unknown[1]?.reason).toBe("No build wait facts yet.");
+      const byPart = new Map(w.parts_unknown.map((u) => [u.part, u.reason]));
+      expect(w.parts_unknown).toHaveLength(2);
+      expect([...byPart.keys()].sort()).toEqual(["build_wait", "model_work"]);
+      expectReason(byPart.get("model_work"));
+      expect(byPart.get("build_wait")).toBe("No build wait facts yet.");
     }
     expectReason(find(answer, "part_share:model_work").baseline_reason);
   });
@@ -455,7 +545,7 @@ describe("readComparison", () => {
         }
       );
 
-    test("the architect's case: a baseline of 4,000 hours gives the 4,096-hour reason, not the short read", async () => {
+    test("a baseline of 4,000 hours, beside a compared selection read short, gives the 4,096-hour reason, not the short read", async () => {
       const waiting = find(await two(4000, 5000), "part_share:waiting");
       expect(waiting.verdict).toBe("not_verifiable");
       expect(words(waiting.reason)).toEqual(
@@ -671,6 +761,95 @@ describe("readComparison", () => {
     });
   });
 
+  describe("a short read of the model calls decides the proof rate per dollar only at case 4, after the proof minimum", () => {
+    // API design, "The comparison": case 3 for a proof rate is the baseline's and then the compared
+    // selection's `proofs` null or under `smallest_proofs`, and a short read keeps the cost as read
+    // and decides only at case 4. Two selections and the shipped design: 40 delivered proofs. The
+    // baseline runs from 00:00Z to 04:00Z and the compared selection from 08:00Z to 12:00Z; the
+    // model calls of the selection that `short` names are read only through 2 hours after its
+    // start, so its third and fourth periods are read short too. Each whole holds the count given.
+    const calls = "the model calls stopped early";
+    const two = (baselineProofs: number, comparedProofs: number, short: "baseline" | "compared") =>
+      readComparison(
+        (_ref, from, to) => {
+          const compared = from >= t0 + 8 * hour;
+          const start = compared ? t0 + 8 * hour : t0;
+          const one = item(from, to);
+          const read =
+            compared === (short === "compared")
+              ? { ...one, sources: sources({ calls: source(start + 2 * hour, calls) }) }
+              : one;
+          if (to - from !== 4 * hour) return Promise.resolve(read);
+          const proofs = compared ? comparedProofs : baselineProofs;
+          return Promise.resolve({ ...read, delivered: { proofs, reason: null } });
+        },
+        {
+          baseline: { ref: "x", from: t0, to: t0 + 4 * hour },
+          compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
+          changeAt: null,
+        }
+      );
+    const fewer = (name: string, proofs: number) =>
+      `The ${name} selection has ${proofs} delivered proofs, fewer than 40, the smallest number for the two-selection form.`;
+    const starts = { baseline: t0, compared: t0 + 8 * hour };
+    const shortRead = (short: "baseline" | "compared") =>
+      `The model calls are read only through ${iso(starts[short] + 2 * hour)}: ${calls}.`;
+    const spreadReason = (short: "baseline" | "compared") => {
+      const from = new Date(starts[short] + 2 * hour).toISOString().replace(".000Z", "Z");
+      const to = new Date(starts[short] + 3 * hour).toISOString().replace(".000Z", "Z");
+      return `The spread is unknown: the period from ${from} to ${to} has no value (${shortRead(short)}).`;
+    };
+    const reasons = (m: MeasureResult) => ({
+      verdict: m.verdict,
+      baseline_reason: m.baseline_reason,
+      compared_reason: m.compared_reason,
+      spread_reason: m.spread_reason,
+      reason: m.reason,
+    });
+
+    test("a baseline of 39 delivered proofs gives its case-3 reason, whichever selection's calls are read short", async () => {
+      for (const short of ["baseline", "compared"] as const) {
+        const answer = await two(39, 45, short);
+        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
+          verdict: "not_verifiable",
+          baseline_reason: short === "baseline" ? shortRead(short) : null,
+          compared_reason: short === "compared" ? shortRead(short) : null,
+          spread_reason: spreadReason(short),
+          reason: fewer("baseline", 39),
+        });
+        expect(find(answer, "proofs_per_agent_hour").reason).toBe(fewer("baseline", 39));
+      }
+    });
+
+    test("a compared selection of 39 delivered proofs gives its case-3 reason, whichever selection's calls are read short", async () => {
+      for (const short of ["baseline", "compared"] as const) {
+        const answer = await two(40, 39, short);
+        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
+          verdict: "not_verifiable",
+          baseline_reason: short === "baseline" ? shortRead(short) : null,
+          compared_reason: short === "compared" ? shortRead(short) : null,
+          spread_reason: spreadReason(short),
+          reason: fewer("compared", 39),
+        });
+        expect(find(answer, "proofs_per_agent_hour").reason).toBe(fewer("compared", 39));
+      }
+    });
+
+    test("at 40 delivered proofs in each selection, the short read decides the proof rate per dollar at case 4, and only it", async () => {
+      for (const short of ["baseline", "compared"] as const) {
+        const answer = await two(40, 40, short);
+        expect(reasons(find(answer, "proofs_per_dollar"))).toEqual({
+          verdict: "not_verifiable",
+          baseline_reason: short === "baseline" ? shortRead(short) : null,
+          compared_reason: short === "compared" ? shortRead(short) : null,
+          spread_reason: spreadReason(short),
+          reason: shortRead(short),
+        });
+        expect(find(answer, "proofs_per_agent_hour").verdict).not.toBe("not_verifiable");
+      }
+    });
+  });
+
   test("the rule states the design's margin, and the minimum and the spread of the answer's form, in the framework's terms", async () => {
     // The framework, "The comparison": a difference is real only when its absolute value is larger
     // than the margin times the spread; the spread is the before selection's before and after, and
@@ -718,7 +897,8 @@ describe("readComparison", () => {
 
   test("the item route's parts always hold the part work: a null work keeps the route's reason, in the whole and in a role", async () => {
     // API design, "The comparison": `work_ms` is `total.parts.work`, and a role's `work_ms` is its
-    // `parts.work`; an unknown work is null with its reason in `parts_unknown`.
+    // `parts.work`; an unknown work is null with its reason in `parts_unknown`. A share whose own
+    // input and divisor are both null names both reasons, its own input's first.
     // @ts-expect-error: `work` is a member of every time split that the item route gives.
     const withoutWork: ItemParts = { waiting: hour };
     expect(withoutWork).not.toHaveProperty("work");
@@ -755,7 +935,7 @@ describe("readComparison", () => {
       work_ms_reason: "ROLE-NULL",
     });
     expect(find(answer, "proofs_per_agent_hour").baseline_reason).toBe("WORK-NULL");
-    expect(find(answer, "role_share:reviewer").baseline_reason).toBe("ROLE-NULL");
+    expect(find(answer, "role_share:reviewer").baseline_reason).toBe("ROLE-NULL WORK-NULL");
     expect(find(answer, "role_share:implementer").baseline_reason).toBe("WORK-NULL");
   });
 
@@ -1010,7 +1190,7 @@ describe("readComparison", () => {
     expect(answer.selections[1]?.proofs_reason).toContain("the merge facts are behind");
   });
 
-  test("a source read exactly at a window's end covers that window", async () => {
+  test("a source read exactly at a window's end covers that window, and one read 1 ms before its end does not", async () => {
     // The compared selection ends at 08:00Z, and the model calls were read through 08:00Z.
     const answer = await readComparison(
       (_ref, from, to) =>
@@ -1019,6 +1199,48 @@ describe("readComparison", () => {
     );
     expect(find(answer, "proofs_per_dollar").verdict).toBe("too_small_to_tell");
     expect(answer.selections[1]?.usd_reason).toBeNull();
+    // Read through 07:59:59.999Z, 1 ms before the compared selection's end: the compared whole and
+    // its last period are read short, and the proof rate per dollar is not verifiable (case 4).
+    const early = await readComparison(
+      (_ref, from, to) =>
+        Promise.resolve(item(from, to, { sources: sources({ calls: source(t0 + 8 * hour - 1) }) })),
+      beforeAfter
+    );
+    const shortRead = "The model calls are read only through 2026-12-27T07:59:59.999Z.";
+    const [, compared] = early.selections;
+    expect([compared?.usd, compared?.usd_reason]).toEqual([400, shortRead]);
+    expect(compared?.periods.map((p) => p.usd_reason)).toEqual([null, null, null, shortRead]);
+    const dollar = find(early, "proofs_per_dollar");
+    expect([dollar.verdict, dollar.compared_reason, dollar.reason]).toEqual([
+      "not_verifiable",
+      shortRead,
+      shortRead,
+    ]);
+  });
+
+  test("the grade facts and the record read short, or never read, change no number, reason or verdict", async () => {
+    // API design, `sources`: `calls` gives the cost, `merges` the delivered proofs and `sessions`
+    // the agent time, the parts, the tools and the roles; `grades` and `record` give no number of
+    // the comparison. Each window shows its sources as read.
+    const late = sources({
+      grades: source(t0 + hour, "GRADES-SHORT"),
+      record: source(null, "RECORD-NEVER"),
+    });
+    const read = (given: ItemSources) =>
+      readComparison(
+        (_ref, from, to) => Promise.resolve(item(from, to, { sources: given })),
+        beforeAfter,
+        met
+      );
+    const [short, all] = [await read(late), await read(sources())];
+    const withoutSources = (answer: ComparisonAnswer) =>
+      answer.selections.map(({ sources: _s, periods, ...s }) => ({
+        ...s,
+        periods: periods.map(({ sources: _p, ...p }) => p),
+      }));
+    expect(withoutSources(short)).toEqual(withoutSources(all));
+    expect(short.measures).toEqual(all.measures);
+    for (const w of windowsOf(short)) expect(w.sources).toEqual(late);
   });
 
   test("a source behind gives its reason before the item route's tool reasons, and keeps both", async () => {
@@ -1268,6 +1490,24 @@ describe("readComparison", () => {
     expect([first?.open_ms_unknown, first?.tools_work_unknown]).toEqual([null, null]);
   });
 
+  test("a window whose tool list is not complete shows tools_work_unknown as null when the item route leaves the member out", async () => {
+    // API design, "The comparison": each selection and period has `tools_work_unknown`. An item
+    // answer that sends `tools_unknown` and no `tools_work_unknown` member still gives the member,
+    // null, in each window of the answer.
+    const answer = await readComparison((_ref, from, to) => {
+      const { tools_work_unknown: _left, ...total } = item(from, to).total;
+      const listOnly = { ...total, tools_unknown: "LIST-UNKNOWN" } as ItemNumbers["total"];
+      return Promise.resolve({ ...item(from, to), total: listOnly });
+    }, beforeAfter);
+    const shown = JSON.parse(JSON.stringify(answer)) as ComparisonAnswer;
+    for (const s of shown.selections)
+      for (const w of [s, ...s.periods]) {
+        expect(w.tools_unknown).toBe("LIST-UNKNOWN");
+        expect(Object.hasOwn(w, "tools_work_unknown")).toBe(true);
+        expect(w.tools_work_unknown).toBeNull();
+      }
+  });
+
   describe("each selection and period gives a reason beside each null number, and none beside a known one", () => {
     const fields = [
       {
@@ -1357,6 +1597,33 @@ describe("readComparison", () => {
           }
         }
       });
+    }
+  });
+
+  test("a count, a cost, an agent time or a work that the item route leaves out is null with a reason, never shown as it came", async () => {
+    // The API design: a number that is not known is null, with its reason beside it. Each window's
+    // answer here leaves out `delivered.proofs`, `cost.usd`, `total.open_ms` and the part `work`.
+    const answer = await readComparison((_ref, from, to) => {
+      const one = item(from, to);
+      const { work: _work, ...parts } = one.total.parts;
+      return Promise.resolve({
+        ...one,
+        delivered: { reason: null },
+        cost: { usd_unknown: null },
+        total: { ...one.total, open_ms: undefined, parts },
+      } as unknown as ItemNumbers);
+    }, beforeAfter);
+    expect(windowsOf(answer)).toHaveLength(10);
+    for (const w of windowsOf(answer)) {
+      for (const n of [w.proofs, w.usd, w.open_ms, w.work_ms]) expect(n).toBeNull();
+      for (const reason of [w.proofs_reason, w.usd_reason, w.open_ms_unknown, w.work_ms_reason])
+        expectReason(reason);
+    }
+    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar", "part_share:waiting"]) {
+      const m = find(answer, name);
+      expect(m.verdict).toBe("not_verifiable");
+      expect(m.baseline).toBeNull();
+      expectReason(m.baseline_reason);
     }
   });
 
@@ -1456,6 +1723,81 @@ describe("readComparison", () => {
         }
       });
     }
+
+    test("each source read short changes the reasons of the numbers it gives and no other, and the verdicts only of the measures that use them", async () => {
+      // The framework, "The verdict": the session records give the time, the model calls the cost,
+      // and the merge facts the delivered proofs. The API design: a short read of the model cost
+      // alone touches none of the agent time, the parts and the tools; each number stays as read.
+      const feeds = {
+        merges: {
+          reasons: ["proofs_reason"],
+          roles: false,
+          uses: (name: string) => name.startsWith("proofs_per_"),
+        },
+        calls: {
+          reasons: ["usd_reason"],
+          roles: false,
+          uses: (name: string) => name === "proofs_per_dollar",
+        },
+        sessions: {
+          reasons: ["work_ms_reason", "open_ms_reason", "parts_reason", "tools_reason"],
+          roles: true,
+          uses: (name: string) => name !== "proofs_per_dollar",
+        },
+      } as const;
+      const read = (over: Partial<ItemSources>) =>
+        readComparison(
+          (_ref, from, to) => Promise.resolve(item(from, to, { sources: sources(over) })),
+          beforeAfter,
+          met
+        );
+      const fresh = await read({});
+      const reasonFields = [
+        "proofs_reason",
+        "work_ms_reason",
+        "usd_reason",
+        "open_ms_reason",
+        "parts_reason",
+        "tools_reason",
+      ] as const;
+      for (const [name, feed] of Object.entries(feeds)) {
+        const answer = await read({ [name]: source(at, "BEHIND") });
+        const windows = windowsOf(answer);
+        const before = windowsOf(fresh);
+        windows.forEach((w, i) => {
+          const was = before[i] as WindowAnswer;
+          // 04:00Z to 08:00Z and its last two periods end after 06:00Z.
+          const short = Date.parse(w.to) > at;
+          for (const field of reasonFields) {
+            const fed = short && (feed.reasons as readonly string[]).includes(field);
+            expect([name, w.to, field, w[field] !== was[field]]).toEqual([name, w.to, field, fed]);
+          }
+          expect(w.roles.map((r) => r.work_ms_reason !== null)).toEqual(
+            w.roles.map(() => short && feed.roles)
+          );
+          const numbers = (x: WindowAnswer) => [
+            x.proofs,
+            x.work_ms,
+            x.usd,
+            x.open_ms,
+            x.parts,
+            x.tools,
+          ];
+          expect(numbers(w)).toEqual(numbers(was));
+        });
+        for (const m of answer.measures) {
+          const same = find(fresh, m.measure);
+          if (feed.uses(m.measure)) {
+            // The compared whole was read short (case 4). A null baseline value comes first in case
+            // 4 and still decides; a spread of 0 (case 5) comes after it.
+            expect([name, m.measure, m.verdict]).toEqual([name, m.measure, "not_verifiable"]);
+            expect(m.compared_reason).toContain("BEHIND");
+            if (same.baseline_reason !== null) expect(m.reason).toBe(same.reason);
+            else expect(m.reason).toContain("BEHIND");
+          } else expect([name, m]).toEqual([name, same]);
+        }
+      }
+    });
 
     // A short read and a null number each keep their own reason. The reason of a
     // null agent time, a null part (the build wait) and an unknown tool list stays where the item
@@ -1651,23 +1993,28 @@ describe("readComparison", () => {
         );
       const fresh = await read(false);
       const short = await read(true);
-      const after = short.selections[1];
-      if (after === undefined) throw new Error("two selections");
-      for (const w of [after, after.periods[2], after.periods[3]]) {
-        if (w === undefined) throw new Error("a compared window");
-        expect(words(w.usd_reason)).toContain("model");
-        expect(w.usd_reason).toContain(behind.observed_at as string);
-        expect(w.usd_reason).toContain("the calls are behind");
-        expect([w.work_ms_reason, w.open_ms_reason, w.parts_reason, w.tools_reason]).toEqual([
-          null,
-          null,
-          null,
-          null,
-        ]);
+      // The calls are read through 06:00Z: the compared whole and its last two periods are read
+      // short, and no other window.
+      const shortRead = `The model calls are read only through ${behind.observed_at}: the calls are behind.`;
+      expect(short.selections.map((s) => [s, ...s.periods].map((w) => w.usd_reason))).toEqual([
+        [null, null, null, null, null],
+        [shortRead, null, null, shortRead, shortRead],
+      ]);
+      // The delivered proofs come from the merge facts, and the agent time, the parts, the tools and
+      // each role's work from the session records: no other reason of any window names the calls.
+      for (const w of windowsOf(short)) {
+        expect([
+          w.proofs_reason,
+          w.work_ms_reason,
+          w.open_ms_reason,
+          w.parts_reason,
+          w.tools_reason,
+        ]).toEqual([null, null, null, null, null]);
+        expect(w.roles.map((r) => r.work_ms_reason)).toEqual([null, null]);
       }
       const perDollar = find(short, "proofs_per_dollar");
       expect(perDollar.verdict).toBe("not_verifiable");
-      expect(perDollar.reason).toContain("the calls are behind");
+      expect([perDollar.compared_reason, perDollar.reason]).toEqual([shortRead, shortRead]);
       // Every other measure is as with every source read through: the time shares and the proof
       // rate per agent hour keep their verdicts, and some time shares have one.
       const others = fresh.measures.filter((m) => m.measure !== "proofs_per_dollar");
@@ -1855,21 +2202,179 @@ describe("readComparison", () => {
   });
 
   test("selections whose bounds are off the whole hour are refused before any read", async () => {
-    // Two equal four-hour selections, offset by nine minutes.
+    // Two equal four-hour selections, offset by nine minutes; then two equal selections that start
+    // on the hour and end 9 minutes, or 1 ms, past it. API design, "The comparison": a bound that is
+    // not a whole UTC hour is refused, and the refusal names the rule.
     const offset = 9 * 60_000;
     const nine = { ref: "x", from: t0 + offset, to: t0 + 4 * hour + offset };
     const later = { ref: "x", from: t0 + 4 * hour + offset, to: t0 + 8 * hour + offset };
     const onHour = { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour };
+    const endsPast = (past: number) => ({
+      baseline: { ref: "x", from: t0, to: t0 + 4 * hour + past },
+      compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour + past },
+      changeAt: null,
+    });
     for (const request of [
       { baseline: nine, compared: later, changeAt: null },
       { baseline: nine, compared: onHour, changeAt: null },
       { baseline: onHour, compared: nine, changeAt: null },
+      endsPast(offset),
+      endsPast(1),
     ]) {
       const { reads, error } = await attempt(request);
       expect(error).toBeInstanceOf(RangeError);
-      expect(error?.message).toContain("whole UTC hours");
+      expect(error?.message).toBe(
+        "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours."
+      );
       expect(reads).toBe(0);
     }
+  });
+
+  test("each request rule refuses each bound of each selection before any read, with the rule's words", async () => {
+    // The API design, "The comparison": 400 with the text that names the rule, before any read. Each
+    // row breaks one rule at one place; L is the farthest time from 1970 that a Date holds.
+    const L = 8.64e15;
+    const nine = 9 * 60_000;
+    const w = (from: number, to: number, ref = "x") => ({ ref, from, to });
+    const wholeHours =
+      "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours.";
+    const rows: [string, ComparisonRequest, string][] = [
+      [
+        "baseline start off the hour",
+        {
+          baseline: w(t0 + nine, t0 + 4 * hour + nine),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline end off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour + nine),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared start off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour + nine, t0 + 12 * hour + nine),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared end off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour + nine),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline start before the earliest Date",
+        {
+          baseline: w(-L - 4 * hour, -L + 4 * hour),
+          compared: w(t0, t0 + 8 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline end after the latest Date",
+        { baseline: w(L - 4 * hour, L + 4 * hour), compared: w(t0, t0 + 8 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "compared start before the earliest Date",
+        {
+          baseline: w(t0, t0 + 8 * hour),
+          compared: w(-L - 4 * hour, -L + 4 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared end after the latest Date",
+        { baseline: w(t0, t0 + 8 * hour), compared: w(L - 4 * hour, L + 4 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "baseline of zero length",
+        { baseline: w(t0, t0), compared: w(t0 + 8 * hour, t0 + 12 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "compared of negative length",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 12 * hour, t0 + 8 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline of 6 hours",
+        {
+          baseline: w(t0, t0 + 6 * hour),
+          compared: w(t0 + 8 * hour, t0 + 14 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline of 172 hours",
+        {
+          baseline: w(t0, t0 + 172 * hour),
+          compared: w(t0 + 200 * hour, t0 + 372 * hour),
+          changeAt: null,
+        },
+        "A selection must be at most 168 hours (7 days) long.",
+      ],
+      [
+        "4 hours against 8",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour, t0 + 16 * hour),
+          changeAt: null,
+        },
+        "The two selections must be of equal length.",
+      ],
+      [
+        "another experiment with a change time",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 4 * hour, t0 + 8 * hour, "y"),
+          changeAt: t0 + 4 * hour,
+        },
+        "Before and after compares one experiment: with a change time, the compared selection's experiment must be the baseline's.",
+      ],
+      [
+        "a change time after the latest Date",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 4 * hour, t0 + 8 * hour),
+          changeAt: L + hour,
+        },
+        "The change time must be a time from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z.",
+      ],
+    ];
+    for (const [name, request, text] of rows) {
+      const { reads, error } = await attempt(request);
+      expect([name, error?.message, reads]).toEqual([name, text, 0]);
+      expect(error).toBeInstanceOf(RangeError);
+    }
+    // The control: the same shapes on whole hours, of equal length, are read and answered.
+    const answered = await attempt({
+      baseline: w(t0, t0 + 4 * hour),
+      compared: w(t0 + 8 * hour, t0 + 12 * hour),
+      changeAt: null,
+    });
+    expect([answered.error, answered.reads]).toEqual([null, 10]);
   });
 
   test("two valid selections of unequal length are refused before any read, with the rule's words", async () => {
@@ -1909,13 +2414,22 @@ describe("readComparison", () => {
       compared: { ref: "x", from: t0 + 8 * hour, to: t0 + 12 * hour },
       changeAt: null,
     });
-    for (const named of limits) expect(offHour.error?.message).toContain(named);
-    for (const from of [limit + hour, -limit - 12 * hour]) {
-      const far = await attempt({
+    expect(offHour.error?.message).toBe(
+      `A selection must start and end on whole UTC hours from ${limits[0]} to ${limits[1]}, end after it starts, and have a length that is a multiple of 4 hours.`
+    );
+    // Each selection either starts past a limit, or starts inside it and ends past it.
+    const inside = { ref: "x", from: limit - 24 * hour, to: limit - 16 * hour };
+    const across = { ref: "x", from: limit - 4 * hour, to: limit + 4 * hour };
+    for (const request of [
+      ...[limit + hour, -limit - 12 * hour].map((from) => ({
         baseline: { ref: "x", from, to: from + 4 * hour },
         compared: { ref: "x", from: from + 8 * hour, to: from + 12 * hour },
         changeAt: null,
-      });
+      })),
+      { baseline: inside, compared: across, changeAt: null },
+      { baseline: across, compared: inside, changeAt: null },
+    ]) {
+      const far = await attempt(request);
       expect(far.reads).toBe(0);
       expect(far.error).toBeInstanceOf(RangeError);
       // The same rule as a selection off the whole hour.
@@ -1925,8 +2439,9 @@ describe("readComparison", () => {
       const far = await attempt({ ...beforeAfter, changeAt });
       expect(far.reads).toBe(0);
       expect(far.error).toBeInstanceOf(RangeError);
-      expect(far.error?.message).toContain("change time");
-      for (const named of limits) expect(far.error?.message).toContain(named);
+      expect(far.error?.message).toBe(
+        `The change time must be a time from ${limits[0]} to ${limits[1]}.`
+      );
     }
     // The control: the last whole hours a Date holds are read.
     const last = await attempt({
@@ -2038,12 +2553,13 @@ describe("readComparison", () => {
     );
     for (const name of ["tool_share:bash", "tool_share:edit"]) {
       const m = find(answer, name);
-      expect(m.verdict).toBe("not_verifiable");
-      expect(m.compared).toBeNull();
-      expect(m.compared_reason).toContain("LIST-WHOLE");
-      expect(m.compared_reason).not.toContain("WORK-WHOLE");
-      expect(m.spread_reason).toContain("WORK-PERIOD");
-      expect(m.reason).toContain("LIST-WHOLE");
+      expect([m.verdict, m.compared]).toEqual(["not_verifiable", null]);
+      expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.reason]).toEqual([
+        null,
+        "LIST-WHOLE",
+        "The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (WORK-PERIOD).",
+        "LIST-WHOLE",
+      ]);
     }
   });
 
@@ -2131,6 +2647,56 @@ describe("readComparison", () => {
         expect(m.verdict).toBe("not_verifiable");
         expect(m.spread_reason).toContain("SESSIONS-READ-FAILED");
         expect(m.reason).toContain("SESSIONS-READ-FAILED");
+      }
+    });
+
+    test("when the session records are read short or never read, each share keeps the reasons of its inputs", async () => {
+      // API design, "The comparison": when `open_ms` is null, each part and tool share is null with
+      // `open_ms_unknown` as its reason, and when the share's own input is null too, with both, the
+      // input's own first; when the sessions read fails, each role share is null with the work's
+      // reason. In the baseline, from 00:00Z to 04:00Z, the agent time open and the work are null,
+      // the item route gives no roles, and the session records are read short or never read.
+      const cases = [
+        [
+          source(t0 + 2 * hour, "SESSIONS-SHORT"),
+          `The session records are read only through ${iso(t0 + 2 * hour)}: SESSIONS-SHORT.`,
+        ],
+        [source(null, "SESSIONS-FAILED"), "The session records are never read: SESSIONS-FAILED."],
+      ] as const;
+      for (const [sessions, short] of cases) {
+        const answer = await readComparison(
+          (_ref, from, to) => {
+            const one = item(from, to);
+            if (from >= t0 + 4 * hour) return Promise.resolve(one);
+            return Promise.resolve({
+              ...one,
+              total: {
+                ...one.total,
+                open_ms: null,
+                open_ms_unknown: "OPEN-NULL",
+                parts: { ...one.total.parts, work: null },
+                parts_unknown: [...one.total.parts_unknown, { part: "work", reason: "WORK-NULL" }],
+              },
+              roles: [],
+              sources: sources({ sessions }),
+            });
+          },
+          beforeAfter,
+          met
+        );
+        const [baseline] = answer.selections;
+        expect([baseline?.open_ms_unknown, baseline?.roles]).toEqual(["OPEN-NULL", []]);
+        expect(baseline?.work_ms_reason).toBe(`${short} WORK-NULL`);
+        const reasons = Object.fromEntries(
+          answer.measures.map((m) => [m.measure, m.baseline_reason])
+        );
+        expect(reasons).toMatchObject({
+          "part_share:waiting": `${short} OPEN-NULL`,
+          "tool_share:bash": `${short} OPEN-NULL`,
+          "part_share:build_wait": `${short} No build wait facts yet. OPEN-NULL`,
+          "role_share:implementer": `${short} WORK-NULL`,
+          "role_share:reviewer": `${short} WORK-NULL`,
+        });
       }
     });
 

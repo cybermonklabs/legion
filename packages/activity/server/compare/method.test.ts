@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   type Comparison,
+  type ComparisonInput,
   compare,
   type Design,
   design,
@@ -24,8 +25,8 @@ import {
 // before and after a change, 40 with two selections; each time-split measure needs its own
 // smallest agent time open in each selection, and with none it is not verifiable; a
 // null input, or one whose source was read only to a time before the window's end, is not
-// verifiable with its reasons, the short read first, never 0; equal values in every period that
-// gives the spread are not verifiable.
+// verifiable with its reasons, the short read first, never 0; a spread of 0, the same value in
+// each period of each selection that gives the spread, is not verifiable.
 
 const hour = 3_600_000;
 const t0 = Date.parse("2026-12-27T00:00:00Z");
@@ -134,6 +135,16 @@ function measure(result: Comparison, name: string) {
   const found = result.measures.find((m) => m.measure === name);
   if (found === undefined) throw new Error(`no measure ${name}`);
   return found;
+}
+
+/** The message of the error that `run` throws; a test fails when it throws none. */
+function thrown(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    return (error as Error).message;
+  }
+  throw new Error("The call threw no error.");
 }
 
 // The shipped design has an hours minimum only for the share of waiting with two selections, so a
@@ -281,21 +292,77 @@ describe("proofs per agent hour", () => {
     expect(m.reason).toContain("same value");
   });
 
-  test("no agent work in a window leaves the measure not verifiable, because the number it divides by is 0", () => {
-    // The measure divides by the agent work, which is 0 (case 4): the reason names the work and
-    // says that the measure divides by it, which is 0, not that the work is unknown.
+  test("two selections each flat at a different level are not verifiable, and the reason says that each selection's periods are equal", () => {
+    // The framework, case 5: "The spread is 0: in each selection that gives the spread, the measure
+    // has the same value in each of its periods." The baseline's periods each hold 10 proofs for
+    // each agent hour and the compared selection's 20: the values differ between the selections.
+    const flat = (proofs: number) => [0, 1, 2, 3].map(() => ({ proofs, work: hour }));
+    const m = measure(
+      compare({
+        baseline: selection(t0, { proofs: 40, work: 4 * hour }, flat(10)),
+        compared: selection(t0 + 5 * hour, { proofs: 80, work: 4 * hour }, flat(20)),
+        changeAt: null,
+      }),
+      "proofs_per_agent_hour"
+    );
+    expect(m).toEqual({
+      measure: "proofs_per_agent_hour",
+      baseline: 10,
+      baseline_reason: null,
+      compared: 20,
+      compared_reason: null,
+      difference: 10,
+      spread: 0,
+      spread_reason: null,
+      verdict: "not_verifiable",
+      reason:
+        "The spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods, so the periods give no size for chance.",
+    });
+  });
+
+  test("no agent work in a window leaves each measure that divides by it not verifiable, because the number it divides by is 0", () => {
+    // The proof rate per agent hour and each role's share divide by the agent work, which is 0
+    // (case 4): the reason names the work and says that the measure divides by it, which is 0, not
+    // that the work is unknown. The roles' own work stays as given (25 h and 15 h).
     const result = compare({
       baseline: selection(t0, { proofs: 20, work: 0 }, steadyPeriods),
       compared: selection(t0 + 5 * hour, { proofs: 22 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
+    const noWork = "The agent work in the window is 0, and the measure divides by it.";
     const m = measure(result, "proofs_per_agent_hour");
     expect(m.verdict).toBe("not_verifiable");
     expect(m.baseline).toBeNull();
-    for (const reason of [m.reason, m.baseline_reason]) {
-      expect(words(reason)).toEqual(expect.arrayContaining(["work", "0", "divides"]));
-      expect(words(reason)).not.toContain("unknown");
+    for (const reason of [m.reason, m.baseline_reason]) expect(reason).toBe(noWork);
+    for (const name of ["role_share:implementer", "role_share:reviewer"]) {
+      const role = measure(result, name);
+      expect([role.baseline, role.baseline_reason]).toEqual([null, noWork]);
     }
+  });
+
+  test("no agent time or no model cost in a window leaves each measure that divides by it not verifiable, and says so", () => {
+    // The baseline's whole holds 0 ms of agent time open and $0: each share divides by the agent
+    // time and the proof rate per dollar by the cost, so each of those values is null (case 4).
+    const result = compare(
+      {
+        baseline: selection(t0, { openMs: 0, usd: 0 }, steadyPeriods),
+        compared: selection(t0 + 5 * hour, {}, steadyPeriods),
+        changeAt: t0 + 4.5 * hour,
+      },
+      met
+    );
+    const cost = "The model cost in the window is 0, and the measure divides by it.";
+    expect(measure(result, "proofs_per_dollar")).toMatchObject({
+      baseline: null,
+      baseline_reason: cost,
+      verdict: "not_verifiable",
+      reason: cost,
+    });
+    expect(measure(result, "part_share:work")).toMatchObject({
+      baseline: null,
+      baseline_reason: "The agent time in the window is 0, and the measure divides by it.",
+      verdict: "not_verifiable",
+    });
   });
 });
 
@@ -569,14 +636,17 @@ describe("the smallest number of delivered proofs", () => {
     );
     for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
       expect(measure(result, name).verdict).toBe("not_verifiable");
-      expect(words(measure(result, name).reason)).toContain("baseline");
-      expect(measure(result, name).reason).toContain(reason);
+      expect(measure(result, name).reason).toBe(
+        `The baseline selection's delivered proofs are unknown: ${reason}`
+      );
     }
     expect(measure(result, "part_share:work").verdict).toBe("too_small_to_tell");
     expect(measure(result, "part_share:work").reason).toBeNull();
   });
 
-  test("an unknown period leaves the spread unknown, with that period's reason", () => {
+  test("an unknown period leaves the spread unknown, with that period's reason, and the difference stays compared less baseline", () => {
+    // Before: 20 / 40 h = 0.5. After: 22 / 40 h = 0.55. The difference, 0.05, needs no spread: it
+    // is null only when the baseline or the compared value is.
     const periods = steadyPeriods.slice();
     periods[2] = { proofs: null, proofsReason: "a merge's evidence is not complete" };
     const result = compare({
@@ -585,9 +655,20 @@ describe("the smallest number of delivered proofs", () => {
       changeAt: t0 + 4.5 * hour,
     });
     const m = measure(result, "proofs_per_agent_hour");
-    expect(m.verdict).toBe("not_verifiable");
-    expect(m.spread).toBeNull();
-    expect(m.reason).toContain("a merge's evidence is not complete");
+    const spread =
+      "The spread is unknown: the period from 2026-12-27T02:00:00Z to 2026-12-27T03:00:00Z has no value (a merge's evidence is not complete).";
+    expect(m).toEqual({
+      measure: "proofs_per_agent_hour",
+      baseline: 0.5,
+      baseline_reason: null,
+      compared: 0.55,
+      compared_reason: null,
+      difference: expect.closeTo(0.05, 12),
+      spread: null,
+      spread_reason: spread,
+      verdict: "not_verifiable",
+      reason: spread,
+    });
   });
 
   test("with two unknown periods, the reason names the first in time", () => {
@@ -658,25 +739,35 @@ describe("two selections with no change time", () => {
     expect(m.verdict).toBe("real");
   });
 
-  test("an unknown baseline period is named before an unknown compared period", () => {
-    // With two selections both give the spread, the baseline's periods first.
+  test("an unknown baseline period is named before an unknown compared period, whichever selection is earlier in time", () => {
+    // With two selections both give the spread, the baseline's periods first, also when the
+    // compared selection runs before the baseline: the third baseline period is named.
     const before = narrow.map((p, i) =>
       i === 2 ? { proofs: null, proofsReason: "BASELINE-P" } : p
     );
     const after = narrow.map((p, i) =>
       i === 0 ? { proofs: null, proofsReason: "COMPARED-P" } : p
     );
-    const m = measure(
-      compare({
-        baseline: selection(t0, { proofs: 40 }, before),
-        compared: selection(t0 + 5 * hour, { proofs: 40 }, after),
-        changeAt: null,
-      }),
-      "proofs_per_agent_hour"
-    );
-    expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toContain("BASELINE-P");
-    expect(m.reason).not.toContain("COMPARED-P");
+    for (const [baselineFrom, comparedFrom, third] of [
+      [t0, t0 + 5 * hour, "2026-12-27T02:00:00Z to 2026-12-27T03:00:00Z"],
+      [t0 + 5 * hour, t0, "2026-12-27T07:00:00Z to 2026-12-27T08:00:00Z"],
+    ] as const) {
+      const m = measure(
+        compare({
+          baseline: selection(baselineFrom, { proofs: 40 }, before),
+          compared: selection(comparedFrom, { proofs: 40 }, after),
+          changeAt: null,
+        }),
+        "proofs_per_agent_hour"
+      );
+      const spread = `The spread is unknown: the period from ${third} has no value (BASELINE-P).`;
+      expect([m.verdict, m.spread, m.spread_reason, m.reason]).toEqual([
+        "not_verifiable",
+        null,
+        spread,
+        spread,
+      ]);
+    }
   });
 
   test("one flat selection leaves the spread to the other's range, in either order", () => {
@@ -759,7 +850,8 @@ describe("the working time", () => {
 describe("the time split", () => {
   // Each test here that expects a time-split verdict, or the reason of case 4 or 5, passes `met`:
   // the shipped design gives an hours minimum only to the share of waiting with two selections
-  // (4,096 h, which no selection here holds), so without `met` that reason of case 3 comes first.
+  // (4,096 h, which no selection in this block holds), so without `met` that reason of case 3
+  // comes first.
   test("each part's share of the agent time open, and each role's share of the working time", () => {
     // Each 1-hour period holds 10 h of agent time. Before: work 30 h of 40 h = 0.75; after: 36 h
     // of 40 h = 0.9. Before periods: 7, 8, 7.5, 7.5 h of 10 h = 0.7, 0.8, 0.75, 0.75 (spread
@@ -1126,7 +1218,9 @@ describe("the selections", () => {
       compare({ baseline: fourHours(t0), compared, changeAt });
     for (const ref of ["EXP/experiment:exp-alpha-01", "exp-alpha-02"]) {
       expect(pair(of(ref, t0 + 4 * hour), t0 + 4 * hour)).toThrow(RangeError);
-      expect(pair(of(ref, t0 + 4 * hour), t0 + 4 * hour)).toThrow(/one experiment/);
+      expect(thrown(pair(of(ref, t0 + 4 * hour), t0 + 4 * hour))).toBe(
+        "Before and after compares one experiment: with a change time, the compared selection's experiment must be the baseline's."
+      );
     }
     // The controls: one experiment before and after, and two experiments with no change time.
     expect(pair(fourHours(t0 + 4 * hour), t0 + 4 * hour)().form).toBe("before_after");
@@ -1138,7 +1232,7 @@ describe("the selections", () => {
     // 172 hours, is refused.
     expect(twoOf(168)().form).toBe("two_selections");
     expect(twoOf(172)).toThrow(RangeError);
-    expect(twoOf(172)).toThrow(/168 hours/);
+    expect(thrown(twoOf(172))).toBe("A selection must be at most 168 hours (7 days) long.");
   });
 
   test("a selection of zero or negative length is refused, and one of positive length is answered", () => {
@@ -1168,10 +1262,17 @@ describe("the selections", () => {
       });
     const covering = [0, 1, 2, 3].map((i) => window(t0 + i * hour, 1));
     expect(withPeriods(covering)().form).toBe("two_selections");
-    // Three periods; four that start an hour late; four whose last ends an hour late.
-    expect(withPeriods(covering.slice(0, 3))).toThrow(/cover it/);
-    expect(withPeriods([1, 2, 3, 4].map((i) => window(t0 + i * hour, 1)))).toThrow(/cover it/);
-    expect(withPeriods([...covering.slice(0, 3), window(t0 + 3 * hour, 2)])).toThrow(/cover it/);
+    // Three periods; four that start an hour late; four whose last ends an hour late; the four
+    // that cover it and a fifth after them.
+    for (const periods of [
+      covering.slice(0, 3),
+      [1, 2, 3, 4].map((i) => window(t0 + i * hour, 1)),
+      [...covering.slice(0, 3), window(t0 + 3 * hour, 2)],
+      [...covering, window(t0 + 4 * hour, 1)],
+    ])
+      expect(thrown(withPeriods(periods))).toBe(
+        "The baseline selection must come with 4 equal periods, in order, that cover it."
+      );
     // The middle periods, in either selection, with the right count, first and last period: a
     // second period an hour late, or two hours long; a third the same as the second; or the two
     // middle periods swapped. The refusal names the selection whose periods are wrong.
@@ -1187,13 +1288,15 @@ describe("the selections", () => {
     const baseline = selection(t0, {}, steadyPeriods);
     for (const periods of middles(t0)) {
       const pair = () => compare({ baseline: { ...baseline, periods }, compared, changeAt: null });
-      expect(pair).toThrow(/cover it/);
-      expect(pair).toThrow(/baseline selection/);
+      expect(thrown(pair)).toBe(
+        "The baseline selection must come with 4 equal periods, in order, that cover it."
+      );
     }
     for (const periods of middles(t0 + 5 * hour)) {
       const pair = () => compare({ baseline, compared: { ...compared, periods }, changeAt: null });
-      expect(pair).toThrow(/cover it/);
-      expect(pair).toThrow(/compared selection/);
+      expect(thrown(pair)).toBe(
+        "The compared selection must come with 4 equal periods, in order, that cover it."
+      );
     }
   });
 
@@ -1246,6 +1349,156 @@ describe("the selections", () => {
     expect(() =>
       compare({ baseline: selection(t0, {}, steadyPeriods), compared: offset, changeAt: null })
     ).toThrow(RangeError);
+  });
+
+  test("each request rule refuses each bound of each selection, with the rule's words", () => {
+    // The API design, "The comparison": a request that breaks a rule is refused with the text that
+    // names it. Each row breaks one rule at one place; L is the farthest time from 1970 that a Date
+    // holds. The periods do not matter here: the request rules come first.
+    const L = 8.64e15;
+    const nine = 9 * 60_000;
+    const w = (from: number, to: number, ref = "EXP/experiment:exp-alpha-02"): Selection => ({
+      ref,
+      whole: { ...window(from, 1), from, to },
+      periods: [0, 1, 2, 3].map((i) => window(from + i * hour, 1)),
+    });
+    const wholeHours =
+      "A selection must start and end on whole UTC hours from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z, end after it starts, and have a length that is a multiple of 4 hours.";
+    const rows: [string, ComparisonInput, string][] = [
+      [
+        "baseline start off the hour",
+        {
+          baseline: w(t0 + nine, t0 + 4 * hour + nine),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline end off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour + nine),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared start off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour + nine, t0 + 12 * hour + nine),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared end off the hour",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour, t0 + 12 * hour + nine),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline start before the earliest Date",
+        {
+          baseline: w(-L - 4 * hour, -L + 4 * hour),
+          compared: w(t0, t0 + 8 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline end after the latest Date",
+        { baseline: w(L - 4 * hour, L + 4 * hour), compared: w(t0, t0 + 8 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "compared start before the earliest Date",
+        {
+          baseline: w(t0, t0 + 8 * hour),
+          compared: w(-L - 4 * hour, -L + 4 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "compared end after the latest Date",
+        { baseline: w(t0, t0 + 8 * hour), compared: w(L - 4 * hour, L + 4 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "baseline of zero length",
+        { baseline: w(t0, t0), compared: w(t0 + 8 * hour, t0 + 12 * hour), changeAt: null },
+        wholeHours,
+      ],
+      [
+        "compared of negative length",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 12 * hour, t0 + 8 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline of 6 hours",
+        {
+          baseline: w(t0, t0 + 6 * hour),
+          compared: w(t0 + 8 * hour, t0 + 14 * hour),
+          changeAt: null,
+        },
+        wholeHours,
+      ],
+      [
+        "baseline of 172 hours",
+        {
+          baseline: w(t0, t0 + 172 * hour),
+          compared: w(t0 + 200 * hour, t0 + 372 * hour),
+          changeAt: null,
+        },
+        "A selection must be at most 168 hours (7 days) long.",
+      ],
+      [
+        "4 hours against 8",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 8 * hour, t0 + 16 * hour),
+          changeAt: null,
+        },
+        "The two selections must be of equal length.",
+      ],
+      [
+        "another experiment with a change time",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 4 * hour, t0 + 8 * hour, "EXP/experiment:exp-beta-01"),
+          changeAt: t0 + 4 * hour,
+        },
+        "Before and after compares one experiment: with a change time, the compared selection's experiment must be the baseline's.",
+      ],
+      [
+        "a change time after the latest Date",
+        {
+          baseline: w(t0, t0 + 4 * hour),
+          compared: w(t0 + 4 * hour, t0 + 8 * hour),
+          changeAt: L + hour,
+        },
+        "The change time must be a time from -271821-04-20T00:00:00Z to +275760-09-13T00:00:00Z.",
+      ],
+    ];
+    for (const [name, input, text] of rows)
+      expect([name, thrown(() => compare(input))]).toEqual([name, text]);
+    // The control: the same shapes on whole hours, of equal length, are answered.
+    expect(
+      compare({
+        baseline: w(t0, t0 + 4 * hour),
+        compared: w(t0 + 8 * hour, t0 + 12 * hour),
+        changeAt: null,
+      }).form
+    ).toBe("two_selections");
   });
 });
 
@@ -1324,6 +1577,31 @@ describe("the smallest agent time open for a time-split measure", () => {
     expect(work(3_960_000).verdict).not.toBe("not_verifiable");
     expect(work(3_960_000).reason).toBeNull();
     expectUnder(work(3_959_999), "compared", "1.09", "1.1", "before and after");
+  });
+
+  test("an agent time of an exact hundredth of an hour shows as that hundredth: 0.29 h, 1.13 h and 2.01 h", () => {
+    // 0.29 h is 1,044,000 ms, 1.13 h is 4,068,000 ms and 2.01 h is 7,236,000 ms; each is under the
+    // minimum of 3 hours, and the reason gives it rounded down to 2 places, which is itself. A time
+    // half a millisecond under 0.3 h shows as 0.29.
+    const three: Design = {
+      ...design,
+      smallestOpenHours: { before_after: { "part_share:work": 3 }, two_selections: {} },
+    };
+    const work = (comparedOpen: number) =>
+      measure(
+        compare(
+          { baseline: side(t0, 3 * hour), compared: side(t0 + 5 * hour, comparedOpen), changeAt },
+          three
+        ),
+        "part_share:work"
+      );
+    for (const [ms, shown] of [
+      [1_044_000, "0.29"],
+      [4_068_000, "1.13"],
+      [7_236_000, "2.01"],
+      [1_079_999.5, "0.29"],
+    ] as const)
+      expectUnder(work(ms), "compared", shown, "3", "before and after");
   });
 
   test("two selections: 200 hours gives the measure a verdict, 1 ms less does not, and 100 is not enough", () => {
@@ -1415,6 +1693,73 @@ describe("the smallest agent time open for a time-split measure", () => {
     expect(atMinimum.compared).toBeNull();
     expect(atMinimum.reason).toBe(short);
   });
+
+  test("a minimum of 0 hours is met by a known agent time, and an unknown agent time still gives the minimum's reason", () => {
+    // The framework, case 3: the agent time open, as read, is unknown or under the number. An unknown
+    // agent time is not a time at or over 0 hours, so it decides at case 3, not at case 4.
+    const none: Design = {
+      ...design,
+      smallestOpenHours: { before_after: { "part_share:work": 0 }, two_selections: {} },
+    };
+    const work = (baseline: Selection) =>
+      measure(
+        compare({ baseline, compared: side(t0 + 5 * hour, 100 * hour), changeAt }, none),
+        "part_share:work"
+      );
+    const met = work(side(t0, 100 * hour));
+    expect(met.verdict).toBe("too_small_to_tell");
+    expect(met.reason).toBeNull();
+    const unknown = work(side(t0, null, { openReason: "OPEN-UNKNOWN" }));
+    expect(unknown.verdict).toBe("not_verifiable");
+    expect(unknown.reason).toBe("The baseline selection's agent time is unknown: OPEN-UNKNOWN");
+    expect(unknown.baseline_reason).toBe("OPEN-UNKNOWN");
+  });
+
+  test("an agent time that is not a finite number is unknown at the minimum, and no number of hours stands in for it", () => {
+    // The comparison takes a number that is not finite as unknown; at case 3 the agent time open, as
+    // read, is then unknown.
+    for (const open of [Number.POSITIVE_INFINITY, Number.NaN]) {
+      const work = measure(
+        compare(
+          { baseline: side(t0, 100 * hour), compared: side(t0 + 5 * hour, open), changeAt },
+          hours
+        ),
+        "part_share:work"
+      );
+      expect(work.verdict).toBe("not_verifiable");
+      expect(work.reason).toStartWith("The compared selection's agent time is unknown: ");
+      expect(work.reason).not.toContain("hours");
+      expect(work.compared).toBeNull();
+      expect(work.difference).toBeNull();
+    }
+  });
+
+  test("a minimum written with an exponent is read at its power of ten: 1 hour meets 1e-7 hours, and 100 hours is under 1e+21 hours", () => {
+    const at = (smallest: number, open: number) =>
+      measure(
+        compare(
+          { baseline: side(t0, open), compared: side(t0 + 5 * hour, open), changeAt },
+          {
+            ...design,
+            smallestOpenHours: {
+              before_after: { "part_share:work": smallest },
+              two_selections: {},
+            },
+          }
+        ),
+        "part_share:work"
+      );
+    // JavaScript writes each of these numbers with an exponent.
+    expect([String(1e-7), String(1e21)]).toEqual(["1e-7", "1e+21"]);
+    // 75 h of work in 1 h open in both selections: a difference of 0, too small to tell.
+    const met = at(1e-7, hour);
+    expect(met.verdict).toBe("too_small_to_tell");
+    expect(met.reason).toBeNull();
+    const under = at(1e21, 100 * hour);
+    expect(under.verdict).toBe("not_verifiable");
+    expect(words(under.reason)).toContain("baseline");
+    expect(under.reason).toContain("fewer than");
+  });
 });
 
 describe("the shipped design", () => {
@@ -1429,12 +1774,16 @@ describe("the shipped design", () => {
     expect(measure(result, "proofs_per_agent_hour").verdict).toBe("real");
     expect(measure(result, "proofs_per_dollar").verdict).toBe("real");
     const shares = result.measures.filter((m) => !m.measure.startsWith("proofs_"));
-    expect(shares.map((m) => m.measure)).toEqual([
-      "part_share:waiting",
-      "part_share:work",
-      "role_share:implementer",
-      "role_share:reviewer",
-    ]);
+    // The API design gives the measures as a set: compared as a set, in any order.
+    expect(new Set(shares.map((m) => m.measure))).toEqual(
+      new Set([
+        "part_share:waiting",
+        "part_share:work",
+        "role_share:implementer",
+        "role_share:reviewer",
+      ])
+    );
+    expect(shares).toHaveLength(4);
     for (const m of shares) expectNoMinimum(m, "before and after");
   });
 
@@ -1567,11 +1916,10 @@ describe("each number of a measure comes with its own reason", () => {
       ),
       "part_share:work"
     );
-    expect(m.baseline_reason).toContain(before);
-    expect(m.compared_reason).toContain(after);
+    expect(m.baseline_reason).toBe(before);
+    expect(m.compared_reason).toBe(after);
     expect(m.difference).toBeNull();
-    expect(m.reason).toContain(before);
-    expect(m.reason).not.toContain(after);
+    expect(m.reason).toBe(`The baseline selection's agent time is unknown: ${before}`);
   });
 
   test("an unknown spread gives its own reason, also when an unknown whole decides", () => {
@@ -1604,6 +1952,201 @@ describe("each number of a measure comes with its own reason", () => {
     expect(m.spread_reason).toContain(periodWhy);
     expect(m.baseline_reason).toContain(wholeWhy);
     expect(m.reason).toBe(m.baseline_reason);
+  });
+});
+
+describe("when a case decides the verdict, each null number keeps its own reason", () => {
+  // API design, "The comparison": "Every other null keeps its own reason in baseline_reason,
+  // compared_reason or spread_reason". In each test the baseline's period from 01:00Z to 02:00Z
+  // has a null input, so the spread is unknown, while an earlier case decides the verdict.
+  const reasons = (m: MeasureResult) => ({
+    baseline_reason: m.baseline_reason,
+    compared_reason: m.compared_reason,
+    spread_reason: m.spread_reason,
+    reason: m.reason,
+  });
+  const spread = (why: string) =>
+    `The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (${why}).`;
+  const withNull = (input: Numbers) =>
+    steadyPeriods.map((p, i) => (i === 1 ? { ...p, ...input } : p));
+
+  test("a change case: the baseline's, the compared selection's and the spread's reasons stay", () => {
+    const cases = [
+      [
+        t0 + 4 * hour,
+        t0 + 4.5 * hour,
+        "The compared selection starts before the change: it starts at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T04:30:00Z.",
+      ],
+      [
+        t0 + 5 * hour,
+        t0 + 3.5 * hour,
+        "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:30:00Z.",
+      ],
+    ] as const;
+    for (const [comparedFrom, changeAt, decides] of cases) {
+      const m = measure(
+        compare({
+          baseline: selection(
+            t0,
+            { usd: null, usdReason: "BASE-COST" },
+            withNull({ usd: null, usdReason: "PERIOD-COST" })
+          ),
+          compared: selection(comparedFrom, { usd: null, usdReason: "COMP-COST" }, steadyPeriods),
+          changeAt,
+        }),
+        "proofs_per_dollar"
+      );
+      expect(reasons(m)).toEqual({
+        baseline_reason: "BASE-COST",
+        compared_reason: "COMP-COST",
+        spread_reason: spread("PERIOD-COST"),
+        reason: decides,
+      });
+    }
+  });
+
+  test("the compared selection's proofs under the minimum: the spread's reason stays", () => {
+    const m = measure(
+      compare({
+        baseline: selection(t0, {}, withNull({ usd: null, usdReason: "PERIOD-COST" })),
+        compared: selection(t0 + 5 * hour, { proofs: 19 }, steadyPeriods),
+        changeAt: t0 + 4.5 * hour,
+      }),
+      "proofs_per_dollar"
+    );
+    expect(reasons(m)).toEqual({
+      baseline_reason: null,
+      compared_reason: null,
+      spread_reason: spread("PERIOD-COST"),
+      reason:
+        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
+    });
+  });
+
+  test("the compared selection's agent time under the minimum: the spread's reason stays", () => {
+    const m = measure(
+      compare(
+        {
+          baseline: selection(
+            t0,
+            {},
+            steadyPeriods.map((p, i) =>
+              i === 1
+                ? {
+                    proofs: p.proofs,
+                    parts: split({ work: 10 * hour, waiting: null }, { waiting: "PERIOD-WAIT" }),
+                  }
+                : p
+            )
+          ),
+          compared: selection(t0 + 5 * hour, { openMs: 39 * hour }, steadyPeriods),
+          changeAt: t0 + 4.5 * hour,
+        },
+        met
+      ),
+      "part_share:waiting"
+    );
+    expect(reasons(m)).toEqual({
+      baseline_reason: null,
+      compared_reason: null,
+      spread_reason: spread("PERIOD-WAIT"),
+      reason:
+        "The compared selection has 39 hours of agent time, fewer than 40, the smallest number for part_share:waiting in the before and after form.",
+    });
+  });
+});
+
+describe("a share whose agent time open is null keeps every reason", () => {
+  // API design, the comparison: when `open_ms` is null, each part and tool share is null with
+  // `open_ms_unknown` as its reason; when the share's own input is null too, its reason names both,
+  // the input's own reason first and then `open_ms_unknown`. When the session records are not read
+  // through the window's end, each role share is null with the window's reason for its work.
+  const changeAt = t0 + 4.5 * hour;
+  const shares = (baseline: Numbers) =>
+    compare(
+      {
+        baseline: selection(t0, baseline, steadyPeriods),
+        compared: selection(t0 + 5 * hour, { tools: { bash: 4 * hour } }, steadyPeriods),
+        changeAt,
+      },
+      met
+    );
+  const reasons = (result: Comparison, names: string[]) =>
+    names.map((name) => measure(result, name).baseline_reason);
+
+  test("a null input and a null agent time give both reasons, the input's first", () => {
+    const result = shares({
+      openMs: null,
+      openReason: "OPEN-NULL",
+      parts: split({ work: 40 * hour, waiting: null }, { waiting: "PART-NULL" }),
+      toolsReason: "TOOLS-NULL",
+    });
+    expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
+      "PART-NULL OPEN-NULL",
+      "TOOLS-NULL OPEN-NULL",
+    ]);
+  });
+
+  test("a known input and a null agent time give the agent time's reason", () => {
+    const result = shares({ openMs: null, openReason: "OPEN-NULL", tools: { bash: 4 * hour } });
+    expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
+      "OPEN-NULL",
+      "OPEN-NULL",
+    ]);
+  });
+
+  test("with the session records read short, a known input and a null agent time give the short read and the agent time's reason", () => {
+    const result = shares({
+      openMs: null,
+      openReason: "OPEN-NULL",
+      tools: { bash: 4 * hour },
+      sessionsShort: "SESSIONS-SHORT",
+    });
+    expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
+      "SESSIONS-SHORT OPEN-NULL",
+      "SESSIONS-SHORT OPEN-NULL",
+    ]);
+  });
+
+  test("with the session records read short, a null input and a null agent time name the short read once, then the input's reason, then the agent time's", () => {
+    const result = shares({
+      openMs: null,
+      openReason: "OPEN-NULL",
+      parts: split({ work: 40 * hour, waiting: null }, { waiting: "PART-NULL" }),
+      toolsReason: "TOOLS-NULL",
+      sessionsShort: "SESSIONS-SHORT",
+    });
+    expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
+      "SESSIONS-SHORT PART-NULL OPEN-NULL",
+      "SESSIONS-SHORT TOOLS-NULL OPEN-NULL",
+    ]);
+  });
+
+  test("with the session records read short, a null input and a known agent time give the input's reason, which holds the short read once", () => {
+    const result = shares({
+      parts: split({ work: 40 * hour, waiting: null }, { waiting: "PART-NULL" }),
+      toolsReason: "TOOLS-NULL",
+      sessionsShort: "SESSIONS-SHORT",
+    });
+    expect(reasons(result, ["part_share:waiting", "tool_share:bash"])).toEqual([
+      "SESSIONS-SHORT PART-NULL",
+      "SESSIONS-SHORT TOOLS-NULL",
+    ]);
+  });
+
+  test("a window with no roles gives each role share exactly the reason of the window's work", () => {
+    for (const short of [{}, { sessionsShort: "SESSIONS-SHORT" }]) {
+      const result = shares({
+        parts: split({ work: null, waiting: 10 * hour }, { work: "WORK-NULL" }),
+        roleWork: split({}),
+        ...short,
+      });
+      const work = "sessionsShort" in short ? "SESSIONS-SHORT WORK-NULL" : "WORK-NULL";
+      expect(reasons(result, ["role_share:implementer", "role_share:reviewer"])).toEqual([
+        work,
+        work,
+      ]);
+    }
   });
 });
 
@@ -1666,14 +2209,65 @@ describe("the boundaries of a verdict are exact, not rounded", () => {
       name
     );
 
+  /** A measure whose numbers are all known: no reason beside any of them. */
+  const known = (
+    name: string,
+    [baseline, compared, difference, spread]: [number, number, number, number],
+    verdict: MeasureResult["verdict"]
+  ): MeasureResult => ({
+    measure: name,
+    baseline,
+    baseline_reason: null,
+    compared,
+    compared_reason: null,
+    difference,
+    spread,
+    spread_reason: null,
+    verdict,
+    reason: null,
+  });
+
   test("a difference of exactly the spread is too small to tell, however the doubles round", () => {
     // Before periods: 4, 4, 5 and 7 delivered proofs in 10 h each, 0.4 to 0.7: a spread of 3/10.
     // Before: 20 / 40 h = 1/2. After: 32 / 40 h = 4/5. The difference is 3/10, the spread exactly;
     // in doubles 0.8 - 0.5 rounds above 0.7 - 0.4.
     const periods = [4, 4, 5, 7].map((proofs) => ({ proofs, work: 10 * hour }));
     const m = pair("proofs_per_agent_hour", { proofs: 20 }, { proofs: 32 }, periods);
-    expect(m.verdict).toBe("too_small_to_tell");
-    expect(m.difference).toBe(m.spread);
+    expect(m).toEqual(
+      known("proofs_per_agent_hour", [1 / 2, 4 / 5, 3 / 10, 3 / 10], "too_small_to_tell")
+    );
+  });
+
+  test("for the share of waiting at the shipped 4,096 hours, a difference of exactly the spread is too small to tell", () => {
+    // Two selections, each with 4,096 h of agent time open, 1,024 h in each period. The baseline
+    // periods wait 4/10, 4/10, 5/10 and 7/10 of their time (2,048 h of 4,096 in the whole, 1/2),
+    // the compared periods 8/10 each (8/10 in the whole). The spread is the baseline's 3/10, and the
+    // difference is 3/10, the spread exactly; in doubles 0.8 - 0.5 rounds above 0.7 - 0.4.
+    const waiting = (from: number, tenths: number[]): Selection => {
+      const of = (waits: number) => ({ work: 512 * hour, waiting: waits });
+      const whole = tenths.reduce((sum, k) => sum + (1024 * hour * k) / 10, 0);
+      return {
+        ref: "EXP/experiment:exp-alpha-02",
+        whole: window(from, 4, { openMs: 4096 * hour, parts: split(of(whole)) }),
+        periods: tenths.map((k, i) =>
+          window(from + i * hour, 1, {
+            openMs: 1024 * hour,
+            parts: split(of((1024 * hour * k) / 10)),
+          })
+        ),
+      };
+    };
+    const m = measure(
+      compare({
+        baseline: waiting(t0, [4, 4, 5, 7]),
+        compared: waiting(t0 + 5 * hour, [8, 8, 8, 8]),
+        changeAt: null,
+      }),
+      "part_share:waiting"
+    );
+    expect(m).toEqual(
+      known("part_share:waiting", [1 / 2, 8 / 10, 3 / 10, 3 / 10], "too_small_to_tell")
+    );
   });
 
   test("four periods at one rate give a spread of 0, however the doubles round", () => {
@@ -1712,8 +2306,9 @@ describe("the boundaries of a verdict are exact, not rounded", () => {
       { proofs: 32, usd: 4.4 },
       periods
     );
-    expect(m.verdict).toBe("too_small_to_tell");
-    expect(m.difference).toBe(m.spread);
+    expect(m).toEqual(
+      known("proofs_per_dollar", [50 / 11, 80 / 11, 30 / 11, 30 / 11], "too_small_to_tell")
+    );
   });
 
   test("for the proofs per dollar, a tie with costs that a double holds a little under is too small to tell", () => {
@@ -1729,8 +2324,13 @@ describe("the boundaries of a verdict are exact, not rounded", () => {
       { proofs: 312, usd: 0.004056 },
       periods
     );
-    expect(m.verdict).toBe("too_small_to_tell");
-    expect(m.difference).toBe(m.spread);
+    expect(m).toEqual(
+      known(
+        "proofs_per_dollar",
+        [5_000_000 / 104, 8_000_000 / 104, 3_000_000 / 104, 3_000_000 / 104],
+        "too_small_to_tell"
+      )
+    );
   });
 
   test("for the proofs per dollar, four periods at one rate give a spread of 0", () => {
@@ -1812,6 +2412,43 @@ describe("the margin", () => {
     expect(measure(pair(30, { ...design, margin: 1.24 }), "proofs_per_agent_hour").verdict).toBe(
       "real"
     );
+  });
+
+  test("a margin of three decimal places, 1.125, is read whole: exactly 1.125 spreads is too small to tell, and 1.13 spreads is real", () => {
+    // Before: 20 / 32 h = 0.625, spread 0.25, and 1.125 x 0.25 = 0.28125. After: 29 / 32 h = 0.90625,
+    // a difference of exactly 0.28125; 363 / 400 h = 0.9075, a difference of 0.2825 = 1.13 x 0.25,
+    // larger than 0.28125.
+    const eighth: Design = { ...design, margin: 1.125 };
+    const tie = measure(pair(29, eighth), "proofs_per_agent_hour");
+    expect(tie.difference).toBe(0.28125);
+    expect(tie.verdict).toBe("too_small_to_tell");
+    const over = measure(
+      compare(
+        {
+          baseline: selection(t0, { proofs: 20, work: 32 * hour }, eighths),
+          compared: selection(t0 + 5 * hour, { proofs: 363, work: 400 * hour }, eighths),
+          changeAt: t0 + 4.5 * hour,
+        },
+        eighth
+      ),
+      "proofs_per_agent_hour"
+    );
+    expect(over.difference).toBeCloseTo(0.2825, 12);
+    expect(over.verdict).toBe("real");
+  });
+
+  test("a design whose margin or hours minimum is not a number of 0 or more is refused, never read as 0", () => {
+    // The rule compares a difference with the margin times the spread, and agent time with a number
+    // of hours: a negative number or one that is not finite has no place in it.
+    for (const margin of [-1, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(() => pair(32, { ...design, margin })).toThrow(RangeError);
+    const negative: Design = {
+      ...design,
+      smallestOpenHours: { before_after: { "part_share:work": -1 }, two_selections: {} },
+    };
+    expect(() => pair(32, negative)).toThrow(RangeError);
+    // The control: the same comparison under the shipped design gives a verdict.
+    expect(measure(pair(32), "proofs_per_agent_hour").verdict).toBe("real");
   });
 });
 
@@ -1966,6 +2603,51 @@ describe("the method", () => {
     expect(rule).toContain("before and after");
   });
 
+  test("under the shipped design, the rule of each form gives each case in full, in the framework's words", () => {
+    // The framework, "The spread", "The design" and "The verdict", with the shipped margin of 1 and
+    // the proof minimums 20 and 40. Cases 1 and 2 apply only to the before and after form; case 4
+    // looks at the baseline's periods before the compared selection's; case 5 holds in each
+    // selection that gives the spread.
+    const rule = (changeAt: number | null) =>
+      compare({
+        baseline: selection(t0, {}, steadyPeriods),
+        compared: selection(t0 + 5 * hour, {}, steadyPeriods),
+        changeAt,
+      }).method.rule;
+    const opening =
+      "Each selection starts and ends on whole UTC hours and is cut into 4 equal periods of whole hours.";
+    const real =
+      "A difference is real only when its absolute value is larger than the spread; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies:";
+    const three = (smallest: number) =>
+      `(3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${smallest}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection;`;
+    const four = (periods: string) =>
+      `(4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${periods}, each in time order;`;
+    const five =
+      "(5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.";
+    expect(rule(t0 + 4.5 * hour)).toBe(
+      [
+        opening,
+        "The spread of a measure is the largest value of the before selection's periods less the smallest.",
+        real,
+        "(1) the compared selection starts before the change; (2) the before selection ends after the change;",
+        three(20),
+        four("the before selection's periods"),
+        five,
+      ].join(" ")
+    );
+    expect(rule(null)).toBe(
+      [
+        opening,
+        "The spread of a measure is the larger of the two selections' spreads, each the largest value of that selection's periods less the smallest.",
+        real,
+        "(1) and (2), the two cases of the change time, apply only to the before and after form;",
+        three(40),
+        four("the baseline's periods, then the compared selection's"),
+        five,
+      ].join(" ")
+    );
+  });
+
   test("an hours minimum is keyed by a time-split measure; a proof rate has none, and a key for one is not shown", () => {
     const hours: Design["smallestOpenHours"]["before_after"] = {
       "part_share:work": 40,
@@ -1982,5 +2664,304 @@ describe("the method", () => {
     );
     expect(method.smallest_open_hours["part_share:work"]).toBe(40);
     expect(Object.hasOwn(method.smallest_open_hours, "proofs_per_dollar")).toBe(false);
+    // @ts-expect-error: the answer's hours minimums are keyed by time-split measures only.
+    expect(method.smallest_open_hours.proofs_per_dollar).toBeUndefined();
   });
+});
+
+describe("the reasons kept under each deciding case", () => {
+  // The framework, "The verdict": when the baseline value, the compared value or the spread is null,
+  // its reason is in `baseline_reason`, `compared_reason` or `spread_reason`, also when another reason
+  // decides the verdict; `reason` is the first case that applies. Before: 00:00Z to 04:00Z; after:
+  // 05:00Z to 09:00Z. In each row the baseline's whole, the compared selection's whole and the
+  // baseline's second period (01:00Z to 02:00Z) each have a null input with its own reason.
+  const changeAt = t0 + 4.5 * hour;
+  const at = (h: number) => t0 + h * hour;
+  const spreadUnknown = (reason: string) =>
+    `The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (${reason}).`;
+  const nullInSecond = (p: Numbers): Numbers[] =>
+    steadyPeriods.map((q, i) => (i === 1 ? { proofs: q.proofs, ...p } : q));
+  const waiting = (reason: string) =>
+    split({ work: 40 * hour, waiting: null }, { waiting: reason });
+  const rows: {
+    name: string;
+    measure: string;
+    baseline: Numbers;
+    compared: Numbers;
+    period: Numbers;
+    changeAt: number | null;
+    design: Design;
+    reason: string;
+  }[] = [
+    {
+      name: "1: the compared selection starts before the change",
+      measure: "proofs_per_dollar",
+      baseline: { usd: null, usdReason: "USD-B" },
+      compared: { usd: null, usdReason: "USD-C" },
+      period: { usd: null, usdReason: "USD-P" },
+      changeAt: at(5.5),
+      design,
+      reason:
+        "The compared selection starts before the change: it starts at 2026-12-27T05:00:00Z, and the change is at 2026-12-27T05:30:00Z.",
+    },
+    {
+      name: "2: the before selection ends after the change",
+      measure: "proofs_per_dollar",
+      baseline: { usd: null, usdReason: "USD-B" },
+      compared: { usd: null, usdReason: "USD-C" },
+      period: { usd: null, usdReason: "USD-P" },
+      changeAt: at(3.5),
+      design,
+      reason:
+        "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:30:00Z.",
+    },
+    {
+      name: "3: the baseline's delivered proofs are fewer than the minimum",
+      measure: "proofs_per_dollar",
+      baseline: { proofs: 19, usd: null, usdReason: "USD-B" },
+      compared: { usd: null, usdReason: "USD-C" },
+      period: { usd: null, usdReason: "USD-P" },
+      changeAt,
+      design,
+      reason:
+        "The baseline selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
+    },
+    {
+      name: "3: the compared selection's delivered proofs are fewer than the minimum",
+      measure: "proofs_per_dollar",
+      baseline: { usd: null, usdReason: "USD-B" },
+      compared: { proofs: 19, usd: null, usdReason: "USD-C" },
+      period: { usd: null, usdReason: "USD-P" },
+      changeAt,
+      design,
+      reason:
+        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
+    },
+    {
+      name: "3: the measure has no smallest agent time open",
+      measure: "part_share:waiting",
+      baseline: { parts: waiting("WAIT-B") },
+      compared: { parts: waiting("WAIT-C") },
+      period: { parts: split({ work: 10.2 * hour, waiting: null }, { waiting: "WAIT-P" }) },
+      changeAt,
+      design,
+      reason:
+        "The measure part_share:waiting has no smallest agent time open for the before and after form in the design that this comparison applies.",
+    },
+    {
+      name: "3: the baseline's agent time is under the minimum",
+      measure: "part_share:waiting",
+      baseline: { parts: waiting("WAIT-B") },
+      compared: { openMs: 60 * hour, parts: waiting("WAIT-C") },
+      period: { parts: split({ work: 10.2 * hour, waiting: null }, { waiting: "WAIT-P" }) },
+      changeAt,
+      design: {
+        ...design,
+        smallestOpenHours: { before_after: { "part_share:waiting": 60 }, two_selections: {} },
+      },
+      reason:
+        "The baseline selection has 50 hours of agent time, fewer than 60, the smallest number for part_share:waiting in the before and after form.",
+    },
+    {
+      name: "3: the compared selection's agent time is under the minimum",
+      measure: "part_share:waiting",
+      baseline: { openMs: 60 * hour, parts: waiting("WAIT-B") },
+      compared: { parts: waiting("WAIT-C") },
+      period: { parts: split({ work: 10.2 * hour, waiting: null }, { waiting: "WAIT-P" }) },
+      changeAt,
+      design: {
+        ...design,
+        smallestOpenHours: { before_after: { "part_share:waiting": 60 }, two_selections: {} },
+      },
+      reason:
+        "The compared selection has 50 hours of agent time, fewer than 60, the smallest number for part_share:waiting in the before and after form.",
+    },
+    {
+      name: "4: a number that the measure needs is unknown, the baseline's first",
+      measure: "part_share:waiting",
+      baseline: { parts: waiting("WAIT-B") },
+      compared: { parts: waiting("WAIT-C") },
+      period: { parts: split({ work: 10.2 * hour, waiting: null }, { waiting: "WAIT-P" }) },
+      changeAt,
+      design: met,
+      reason: "WAIT-B",
+    },
+  ];
+  for (const row of rows)
+    test(`case ${row.name}: each null keeps its own reason`, () => {
+      const m = measure(
+        compare(
+          {
+            baseline: selection(t0, row.baseline, nullInSecond(row.period)),
+            compared: selection(at(5), row.compared, steadyPeriods),
+            changeAt: row.changeAt,
+          },
+          row.design
+        ),
+        row.measure
+      );
+      const own = row.measure === "proofs_per_dollar" ? "USD" : "WAIT";
+      expect([m.baseline, m.compared, m.difference, m.spread]).toEqual([null, null, null, null]);
+      expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.verdict, m.reason]).toEqual([
+        `${own}-B`,
+        `${own}-C`,
+        spreadUnknown(`${own}-P`),
+        "not_verifiable",
+        row.reason,
+      ]);
+    });
+
+  test("cases 3 and 4 name the baseline first also when the compared selection is earlier in time", () => {
+    // Two selections: the compared one from 00:00Z, the baseline from 05:00Z; both under each
+    // minimum (40 proofs, and 40 h for part_share:work in `met`), or both with a null cost.
+    const pair = (baseline: Numbers, compared: Numbers, name: string) =>
+      measure(
+        compare(
+          {
+            baseline: selection(at(5), baseline, steadyPeriods),
+            compared: selection(t0, compared, steadyPeriods),
+            changeAt: null,
+          },
+          met
+        ),
+        name
+      ).reason;
+    expect(pair({ proofs: 39 }, { proofs: 38 }, "proofs_per_agent_hour")).toBe(
+      "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
+    );
+    expect(pair({ openMs: 30 * hour }, { openMs: 20 * hour }, "part_share:work")).toBe(
+      "The baseline selection has 30 hours of agent time, fewer than 40, the smallest number for part_share:work in the two-selection form."
+    );
+    const cost = (reason: string): Numbers => ({ proofs: 40, usd: null, usdReason: reason });
+    expect(pair(cost("USD-B"), cost("USD-C"), "proofs_per_dollar")).toBe("USD-B");
+  });
+
+  test("case 5: the spread is 0, and no number is null, so no reason stands beside a number", () => {
+    // Each period: 5 proofs for $250, 0.02 proofs for each dollar.
+    const m = measure(
+      compare({
+        baseline: selection(t0, {}, [{}, {}, {}, {}]),
+        compared: selection(at(5), { proofs: 24 }, [{}, {}, {}, {}]),
+        changeAt,
+      }),
+      "proofs_per_dollar"
+    );
+    expect([m.baseline, m.compared, m.spread]).toEqual([0.02, 0.024, 0]);
+    expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.verdict, m.reason]).toEqual([
+      null,
+      null,
+      null,
+      "not_verifiable",
+      "The spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods, so the periods give no size for chance.",
+    ]);
+  });
+
+  // The framework, case 4: a number that the measure needs is unknown, or its source was read short,
+  // or the number that it divides by is 0; for one number the short read comes first, and the API
+  // design keeps both reasons when both inputs are null. Baseline whole only; compared and periods
+  // known.
+  const inputs: {
+    name: string;
+    measure: string;
+    baseline: Numbers;
+    kept: string;
+    reason: string;
+  }[] = [
+    {
+      name: "a null count",
+      measure: "proofs_per_dollar",
+      baseline: { proofs: null, proofsReason: "PROOFS-NULL" },
+      kept: "PROOFS-NULL",
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
+    },
+    {
+      name: "a null divisor",
+      measure: "proofs_per_dollar",
+      baseline: { usd: null, usdReason: "USD-NULL" },
+      kept: "USD-NULL",
+      reason: "USD-NULL",
+    },
+    {
+      name: "a null count and a null divisor",
+      measure: "proofs_per_dollar",
+      baseline: { proofs: null, proofsReason: "PROOFS-NULL", usd: null, usdReason: "USD-NULL" },
+      kept: "PROOFS-NULL USD-NULL",
+      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
+    },
+    {
+      name: "a divisor of 0",
+      measure: "proofs_per_dollar",
+      baseline: { usd: 0 },
+      kept: "The model cost in the window is 0, and the measure divides by it.",
+      reason: "The model cost in the window is 0, and the measure divides by it.",
+    },
+    {
+      name: "a count read short",
+      measure: "proofs_per_dollar",
+      baseline: { proofsShort: "MERGES-SHORT" },
+      kept: "MERGES-SHORT",
+      reason: "MERGES-SHORT",
+    },
+    {
+      name: "a divisor read short",
+      measure: "proofs_per_dollar",
+      baseline: { usdShort: "CALLS-SHORT" },
+      kept: "CALLS-SHORT",
+      reason: "CALLS-SHORT",
+    },
+    {
+      name: "a null count read short",
+      measure: "proofs_per_dollar",
+      baseline: { proofs: null, proofsReason: "PROOFS-NULL", proofsShort: "MERGES-SHORT" },
+      kept: "MERGES-SHORT PROOFS-NULL",
+      reason: "The baseline selection's delivered proofs are unknown: MERGES-SHORT PROOFS-NULL",
+    },
+    {
+      name: "a work of 0",
+      measure: "proofs_per_agent_hour",
+      baseline: { work: 0 },
+      kept: "The agent work in the window is 0, and the measure divides by it.",
+      reason: "The agent work in the window is 0, and the measure divides by it.",
+    },
+    {
+      name: "a null agent time and a null part",
+      measure: "part_share:waiting",
+      baseline: {
+        openMs: null,
+        openReason: "OPEN-NULL",
+        parts: waiting("WAIT-NULL"),
+      },
+      kept: "WAIT-NULL OPEN-NULL",
+      reason: "The baseline selection's agent time is unknown: OPEN-NULL",
+    },
+    {
+      name: "an agent time of 0",
+      measure: "part_share:waiting",
+      baseline: { openMs: 0 },
+      kept: "The agent time in the window is 0, and the measure divides by it.",
+      reason:
+        "The baseline selection has 0 hours of agent time, fewer than 40, the smallest number for part_share:waiting in the before and after form.",
+    },
+  ];
+  for (const row of inputs)
+    test(`${row.name} gives the baseline value its reason`, () => {
+      const m = measure(
+        compare(
+          {
+            baseline: selection(t0, { proofs: 20, ...row.baseline }, steadyPeriods),
+            compared: selection(at(5), { proofs: 20 }, steadyPeriods),
+            changeAt,
+          },
+          met
+        ),
+        row.measure
+      );
+      expect([m.baseline, m.difference, m.verdict]).toEqual([null, null, "not_verifiable"]);
+      expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.reason]).toEqual([
+        row.kept,
+        null,
+        null,
+        row.reason,
+      ]);
+    });
 });

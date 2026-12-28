@@ -165,7 +165,7 @@ export interface Method {
   periods: number;
   margin: number;
   smallest_proofs: number;
-  smallest_open_hours: Record<string, number | null>;
+  smallest_open_hours: Partial<Record<TimeSplitMeasure, number | null>>;
   rule: string;
 }
 
@@ -311,10 +311,24 @@ interface PreparedInput {
 type Measure = { name: string; of: (o: Operands) => Value };
 type Share = Measure & { name: TimeSplitMeasure };
 
-/** `part` divided by `whole`; unknown when either is unknown or when `whole` is 0. */
-function over(part: Value, whole: Value, zeroReason: string): Value {
+/**
+ * `part` divided by `whole`; unknown when either is unknown or when `whole` is 0. A null `whole`
+ * keeps its reason. When `part` is unknown too, the reason names both, `part`'s first, and each
+ * text once: `whole`'s alone when it holds `part`'s, `part`'s alone when it holds `whole`'s, and a
+ * short read (`short`) that both reasons begin with only at the start.
+ */
+function over(part: Value, whole: Value, zeroReason: string, short: string | null = null): Value {
+  if (whole.value === null) {
+    if (part.value !== null || whole.reason.includes(part.reason)) return whole;
+    if (part.reason.includes(whole.reason)) return part;
+    const lead = `${short} `;
+    const rest =
+      short !== null && part.reason.startsWith(lead) && whole.reason.startsWith(lead)
+        ? whole.reason.slice(lead.length)
+        : whole.reason;
+    return { value: null, reason: `${part.reason} ${rest}` };
+  }
   if (part.value === null) return part;
-  if (whole.value === null) return whole;
   if (whole.value.n === 0n) return { value: null, reason: zeroReason };
   return {
     value: ratio(part.value.n * whole.value.d, part.value.d * whole.value.n),
@@ -352,7 +366,8 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
               })
             ),
             o.openMs,
-            noTime
+            noTime,
+            o.window.parts.short
           ),
       })
     ),
@@ -367,7 +382,8 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
                 : { value: null, unknown: tools.unknown, short: tools.short }
             ),
             openMs,
-            noTime
+            noTime,
+            tools.short
           ),
       })
     ),
@@ -378,7 +394,8 @@ function sharesOf(windows: WindowNumbers[]): Share[] {
           over(
             operand(entry(o.window.roleWork, role, { value: 0, unknown: null })),
             o.work,
-            noWork
+            noWork,
+            o.window.roleWork.short
           ),
       })
     ),
@@ -508,11 +525,15 @@ function proofReason(input: ComparisonInput, form: Form, d: Design): string | nu
   });
 }
 
+/** `ms` in hours, rounded down to 2 places, exactly: so a time under a number never shows as it. */
+const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs))) / 100;
+
 /**
  * Case 3 for a time-split measure: the measure's smallest agent time open for the form
  * (with none, the measure is not verifiable), then each selection's agent time, as read; null if
- * both have enough. Unknown agent time gives each of its reasons. The hours shown are rounded down
- * to 2 places, so a time just under the smallest number never shows as that number.
+ * both have enough. Unknown agent time gives each of its reasons, and an agent time that is not a
+ * finite number is unknown, as in `operand`. The hours shown are rounded down to 2 places
+ * (`hoursDown`), so a time just under the smallest number never shows as that number.
  */
 function hoursReason(
   input: ComparisonInput,
@@ -529,9 +550,10 @@ function hoursReason(
     const open = w.openMs.value;
     if (open === null)
       return `The ${name} selection's agent time is unknown: ${reasonOf(w.openMs)}`;
-    if (Number.isFinite(open) && !less(exact(open), leastMs)) return null;
-    const hours = Math.floor((open / hourMs) * 100) / 100;
-    return `The ${name} selection has ${hours} hours of agent time, fewer than ${smallest}, the smallest number for ${measure} in the ${formNames[form]} form.`;
+    if (!Number.isFinite(open))
+      return `The ${name} selection's agent time is unknown: The number ${open} is not finite.`;
+    if (!less(exact(open), leastMs)) return null;
+    return `The ${name} selection has ${hoursDown(exact(open))} hours of agent time, fewer than ${smallest}, the smallest number for ${measure} in the ${formNames[form]} form.`;
   });
 }
 
@@ -551,7 +573,7 @@ function ruleOf(d: Design, form: Form): string {
   const spreadPeriods = twoSelections
     ? "the baseline's periods, then the compared selection's"
     : "the before selection's periods";
-  return `Each selection starts and ends on whole UTC hours and is cut into ${periods} equal periods of whole hours. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: the measure has the same value in each period that gives the spread.`;
+  return `Each selection starts and ends on whole UTC hours and is cut into ${periods} equal periods of whole hours. ${spread} A difference is real only when its absolute value is larger than ${bound}; otherwise it is too small to tell. Not verifiable, with the reason of the first case that applies: ${change} (3) for a proof rate, the baseline selection's delivered proofs, as read, are unknown or fewer than ${d.smallestProofs[form]}, then the same for the compared selection; for a time-split measure, the measure has no smallest agent time open in smallest_open_hours, else the baseline selection's agent time open, as read, is unknown or under that number, then the same for the compared selection; (4) a number that the measure needs is unknown, or its source was read only to a time before the end of the window, or the number that it divides by is 0, looked at in the baseline, then the compared selection, then ${spreadPeriods}, each in time order; (5) the spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods.`;
 }
 
 /**
@@ -582,8 +604,9 @@ function spreadOf(from: Prepared[], m: Measure): Value {
 
 /**
  * Cases 4 and 5 for one measure, then its verdict: real only above `margin` times the spread. A
- * spread of 0 means equal values in every period that gives it: such periods give no size for
- * chance, and would make any difference at all read real.
+ * spread of 0 means that in each selection that gives the spread, the measure has the same value in
+ * each of its periods: such periods give no size for chance, and would make any difference at all
+ * read real.
  */
 function judge(
   input: PreparedInput,
@@ -601,7 +624,7 @@ function judge(
   );
   const flatReason =
     spread.value?.n === 0n
-      ? "The measure has the same value in each period that gives the spread, so the periods give no size for chance."
+      ? "The spread is 0: in each selection that gives the spread, the measure has the same value in each of its periods, so the periods give no size for chance."
       : null;
   const reason = blocked ?? a.reason ?? b.reason ?? spread.reason ?? flatReason;
   let verdict: Verdict = "not_verifiable";
