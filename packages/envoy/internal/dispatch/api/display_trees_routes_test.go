@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -562,6 +563,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			targets = append(targets, world.fill(t, at))
 		}
 		walk := func(t *testing.T) {
+			defer failOnPanic(t)
 			reads.Add(int64(world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
 		}
 		// A read served over POST, or a GET whose read class declares a write, is a fixed point: it
@@ -586,6 +588,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 // storedTextReadsAtOnce bounds the stored-text reads that run at once between two fixed points.
 const storedTextReadsAtOnce = 4
 
+// failOnPanic, deferred first in a subtest of the stored-text walk, fails that subtest alone with
+// the panic's value and stack. A panic left to the testing package runs the cleanups of every
+// ancestor (the world's shutdown) while the walk's other subtests still run, and the next t.Run
+// of one of them then panics "t.Run called during t.Cleanup", which hides the first panic.
+func failOnPanic(t *testing.T) {
+	if r := recover(); r != nil {
+		t.Errorf("panic: %v\n%s", r, debug.Stack())
+	}
+}
+
 func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []string, body any, paths []storedTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -594,6 +606,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			continue
 		}
 		t.Run("the document declares the tree of "+path.at(), func(t *testing.T) {
+			defer failOnPanic(t)
 			requireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.schemaPath(), path.entry.form != treeEventEnvelope)
 		})
 	}
