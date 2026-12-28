@@ -721,35 +721,16 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg := givenUpRegistry(t, client)
-	cacheReady(t, "the session cache's first read to end", reg)
-
 	const sessionID = "ses_delete"
-	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
-	if err := reg.Put(sessionID, item); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	entry, err := reg.watcher.KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("Get seeded entry: %v", err)
-	}
-	base := reg.watch().KV()
-	history := &historyFailSessionJS{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
-	held := &holdingCache{Cache: sessionCache{reg}}
-	rebuildWatcher(t, reg, bus.NewKeyValue(base.Legacy(), history, base.Streams()), held)
-	held.holdApply(t, sessionID)
-	if err := reg.Delete(context.Background(), sessionID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
+	history := &historyFailSessionJS{key: sessionID, err: errors.New("injected history failure")}
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue {
+		history.KeyValue = kv.WatchHandle()
+		return bus.NewKeyValue(kv.Legacy(), history, kv.Streams())
+	})
 	if history.failed.Load() == 0 {
 		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
 	}
-
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-	if _, err := reg.Get(sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
-	}
+	requireALateUpdateRestoresNothing(t, reg, late)
 }
 
 // A delete whose read of the key's history answers takes the row out by the marker that it read. The
@@ -757,31 +738,39 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 // that gives up on a stalled machine leaves the same answer: the delete then takes the row out itself.
 func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
+	const sessionID = "ses_delete_answered"
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue { return kv })
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after the delete = %v, want no session", err)
+	}
+	requireALateUpdateRestoresNothing(t, reg, late)
+}
+
+func deleteWithTheWatcherHeld(t *testing.T, sessionID string, through func(bus.KeyValue) bus.KeyValue) (*SessionRegistry, natsgo.KeyValueEntry) {
+	t.Helper()
 	reg := givenUpRegistry(t, setupNATS(t))
 	waitFollowing(t, reg)
-
-	const sessionID = "ses_delete_answered"
-	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
-	if err := reg.Put(sessionID, item); err != nil {
+	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	kv := reg.watch().KV()
-	entry, err := kv.Get(sessionID)
+	registered, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
 	held := &holdingCache{Cache: sessionCache{reg}}
-	rebuildWatcher(t, reg, kv, held)
+	rebuildWatcher(t, reg, through(kv), held)
 	held.holdApply(t, sessionID)
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("Get after the delete = %v, want no session", err)
-	}
+	return reg, registered
+}
 
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-	if _, err := reg.Get(sessionID); err == nil {
+func requireALateUpdateRestoresNothing(t *testing.T, reg *SessionRegistry, late natsgo.KeyValueEntry) {
+	t.Helper()
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(late), kvwatch.Read{})
+	if _, err := reg.Get(late.Key()); err == nil {
 		t.Fatal("Get returned a session restored by a stale watcher update")
 	}
 }
