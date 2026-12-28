@@ -8,6 +8,11 @@ export function hasReadingPane(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= SPLIT_WIDTH;
 }
 
+/** Whether an opened item draws its controls in the More menu of a strip above it. */
+export function hasItemStrip(page: Page): boolean {
+  return (page.viewportSize()?.width ?? SPLIT_WIDTH) < 1280;
+}
+
 export function isPhone(page: Page): boolean {
   return (page.viewportSize()?.width ?? SPLIT_WIDTH) < SPLIT_WIDTH;
 }

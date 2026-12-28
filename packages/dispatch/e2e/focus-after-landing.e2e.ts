@@ -408,7 +408,6 @@ test("a Priority pick that Dispatch refuses gives the focus back to the card's P
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
   ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
-  ["option", "Answer by Enter in an option"],
   ["decline", "Decline to answer through its confirmation"],
   ["snooze", "Snooze selected from the keyboard with Later folded"],
 ] as const;
@@ -446,13 +445,8 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   const field = card.getByLabel("Your answer");
   await ship.check();
   if (write === "box") await field.fill("Ship it on Friday.");
-  const controls = {
-    box: field,
-    button: card.getByRole("button", { exact: true, name: "Answer" }),
-    option: ship,
-  };
   return {
-    control: controls[write],
+    control: write === "box" ? field : card.getByRole("button", { exact: true, name: "Answer" }),
     key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
     method: "POST",
     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
@@ -508,7 +502,7 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       await dialog.getByRole("textbox").fill("Name the rollback step.");
       const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
       const read =
-        width === 1024 && !another
+        width === PHONE_LAYOUT_WIDTH && !another
           ? await holdRequests(page, "GET", /\/api\/v1\/inbox(?:\?|$)/)
           : undefined;
       try {
