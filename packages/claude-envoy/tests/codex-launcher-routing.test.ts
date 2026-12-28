@@ -13,7 +13,6 @@
  *    orders: subscription before refusal, subscription after refusal)
  *  - chained conversation switches
  *  - stopped/closing outcomes cannot become confirmed
- *  - agent identity verification via client.agent()
  *  - shared client lifecycle (destroy does not destroy a shared client)
  *  - production entry point (launcherSocketPath reads env var)
  */
@@ -37,8 +36,6 @@ interface FakeConnection {
 
 interface LauncherTestServer {
   readonly socketPath: string
-  /** The session that agent responses report.  Defaults to "agent-session". */
-  agentSession: string
   nextRequest(): Promise<Record<string, unknown> & { conn: FakeConnection }>
   answer(conn: FakeConnection, id: string, data: Record<string, unknown>): void
   broadcastConversation(fields: Record<string, unknown>): void
@@ -50,7 +47,6 @@ interface LauncherTestServer {
 function launcherServer(): LauncherTestServer {
   const dir = mkdtempSync(join(tmpdir(), "lr-test-"))
   const socketPath = join(dir, "launcher.sock")
-  let agentSession = "agent-session"
   const conns: FakeConnection[] = []
   const received: Array<{ text: string; conn: FakeConnection }> = []
   const waiters: Array<(v: { text: string; conn: FakeConnection }) => void> = []
@@ -70,17 +66,17 @@ function launcherServer(): LauncherTestServer {
             conn.streamIds.push(parsed.id as string)
             // Auto-respond: handled below as a subscription, not queued.
           } else if (parsed.kind === "agent") {
-            // Auto-respond to agent identity requests.
+            // Auto-respond to agent identity requests (not currently
+            // sent by the delivery adapter, but keeps the mock robust).
             conn.socket.write(
               `${JSON.stringify({
                 id: parsed.id,
                 state: "ok",
-                session: agentSession,
+                session: "agent-session",
                 role: "agent",
                 saved: "/tmp/saved",
               })}\n`,
             )
-            // Do not queue — the agent request is consumed here.
             continue
           }
         } catch {
@@ -101,8 +97,6 @@ function launcherServer(): LauncherTestServer {
 
   return {
     socketPath,
-    get agentSession() { return agentSession },
-    set agentSession(v: string) { agentSession = v },
     nextRequest() {
       const e = received.shift()
       if (e) return Promise.resolve({ ...(JSON.parse(e.text) as Record<string, unknown>), conn: e.conn })
@@ -917,48 +911,6 @@ describe("conversation switch: per-agent socket model", () => {
     const result = await p
     expect(result.outcome).toBe("closing")
     expect(result.outcome).not.toBe("confirmed")
-
-    ac.abort()
-    lead.destroy()
-  })
-
-  /**
-   * Agent identity verification: the delivery adapter calls
-   * client.agent() at construction and waits for the response before
-   * the first deliver.  Verify the mock server responds correctly
-   * and the agent identity is available.
-   */
-  test("agent identity is verified before the first deliver", async () => {
-    srv = launcherServer()
-    srv.agentSession = "verified-root"
-    const ac = new AbortController()
-    const warnings: string[] = []
-
-    const lead = createLauncherTurnDelivery({
-      socketPath: srv.socketPath,
-      sessionId: "ses-lead",
-      rootId: "root-lead",
-      warn: (t) => { warnings.push(t) },
-      signal: ac.signal,
-    })
-
-    await waitForStream(srv)
-
-    // The agent session differs from rootId — a warning is logged.
-    // The deliver still works (agent verification is non-fatal).
-    const p = lead.deliver(inboxItem("verified msg", "evt-verified"), ac.signal)
-    const req = await drainDeliver(srv)
-    srv.answer(req.conn, req.id as string, {
-      state: "started",
-      turn: "vt-1",
-      proof: "turn",
-    })
-
-    expect((await p).outcome).toBe("confirmed")
-    // The warning about differing session should be present.
-    expect(warnings.some((w) =>
-      w.includes("agent session verified-root differs from rootId root-lead"),
-    )).toBe(true)
 
     ac.abort()
     lead.destroy()

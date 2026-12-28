@@ -1793,12 +1793,14 @@ function startCodexThreadRuntime(
     delivery = codexDelivery
     let deliver = codexDelivery.deliver
 
-    // When a launcher socket is available, create a launcher delivery
-    // that sends turns through the launcher protocol instead of the
-    // filesystem inbox.  The launcher client uses the existing socket
-    // connection and the agent identity from the actual launch as the
-    // authoritative root (separate from the Envoy session ID).
-    const launcherSocket = launcherSocketPath()
+    // When a launcher socket is available AND this is a pod session
+    // (single thread), create a launcher delivery.  The contract says
+    // one socket per agent.  When podSession is absent, multiple
+    // threads can run (codex-server.ts:1269-1273) and would each open
+    // a conversation subscription on the same socket: a helper thread
+    // could then take a message intended for the root.  The filesystem
+    // delivery handles multi-thread correctly on its own.
+    const launcherSocket = podSession !== undefined ? launcherSocketPath() : undefined
     if (launcherSocket !== undefined) {
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
@@ -1808,11 +1810,18 @@ function startCodexThreadRuntime(
         signal: stopping.signal,
       })
       launcherDelivery = ld
-      deliver = async (item, _deliveryKey?, _handoff?) => {
+      // The launcher handles its own turn lifecycle (busy wait,
+      // conversation switch, proof).  deliveryKey is a filesystem-
+      // inbox concern (queue vs immediate write); the launcher
+      // protocol replaces both paths.
+      deliver = async (item, _deliveryKey?) => {
         const result = await ld.deliver(item, stopping.signal)
         if (result.outcome === "confirmed") {
           codexDelivery.turnStarted()
         }
+        // stopped: launcher keeps the message for the next turn.
+        // closing: agent is being ended; Envoy keeps the message.
+        // Neither calls turnStarted.
       }
     }
     if (recordEnded) codexDelivery.sessionEnded()

@@ -167,29 +167,6 @@ export function createLauncherTurnDelivery(
     onDisconnected: () => warn("launcher: socket disconnected"),
   })
 
-  // Verify the agent identity from the launcher.  The agent()
-  // response carries the session field — the authoritative root
-  // identity from the actual launch.  The deliver loop waits for
-  // this before the first deliver.
-  let agentVerified = false
-  const agentReady = client.agent().then(
-    (identity) => {
-      agentVerified = true
-      if (identity.session !== rootId) {
-        warn(
-          `launcher: agent session ${identity.session} differs from ` +
-          `rootId ${rootId}; using agent session as authoritative root`,
-        )
-      }
-    },
-    (error) => {
-      // Non-fatal: launcher might not support agent yet, or the
-      // socket may not be ready.
-      warn(`launcher: agent identity request failed: ${messageFor(error)}`)
-      agentVerified = true
-    },
-  )
-
   /** Accept latestConversation as the new conversationId. */
   function commitConversationSwitch(): void {
     conversationId = latestConversation
@@ -304,11 +281,6 @@ export function createLauncherTurnDelivery(
     }
     const blocks = contentBlocks(item)
     const combined = AbortSignal.any([signal, deliverySignal])
-
-    // Wait for the agent identity verification before the first
-    // deliver.  This ensures rootId consistency with the socket.
-    await agentReady
-    combined.throwIfAborted()
 
     let existing: LauncherExistingMessage | undefined
 
