@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-var errCheckJobsListingChanged = errors.New("the attempt's numbered jobs listing changed while it was read: GitHub's total_count changed between pages, or its pages did not hold exactly the jobs it counted")
+var errCheckJobsListingChanged = errors.New("the attempt's numbered jobs listing changed while it was read: GitHub's total_count changed between pages, a page named a job of another run or attempt, or its pages did not hold exactly the jobs it counted")
 
 type checkJobsListing struct {
 	attempt   int
@@ -32,8 +32,11 @@ func (r *Reconcile) checkJobsListingOf(ctx context.Context, request *DeliveryChe
 		Scan(&listedAttempt, &nextPage, &total, &restarted, &listed); err != nil {
 		return checkJobsListing{}, fmt.Errorf("read the jobs listing of the gap of run %d: %w", runID, err)
 	}
-	if listedAttempt == nil || *listedAttempt != attempt || nextPage == nil || *nextPage < 1 {
+	switch {
+	case listedAttempt == nil || *listedAttempt != attempt:
 		return checkJobsListing{attempt: attempt, nextPage: 1}, nil
+	case nextPage == nil || *nextPage < 1:
+		return checkJobsListing{attempt: attempt, nextPage: 1, restarted: restarted != nil && *restarted}, nil
 	}
 	listing := checkJobsListing{attempt: attempt, nextPage: *nextPage, total: total, restarted: restarted != nil && *restarted}
 	if len(listed) > 0 {
@@ -62,9 +65,12 @@ func (r *Reconcile) recordCheckJobsListing(ctx context.Context, request *Deliver
 	})
 }
 
+// clearCheckJobsListing drops the pages a gap's listing recorded, where a pass ended it without
+// settling the gap, so the next pass lists the attempt from page 1. It keeps jobs_attempt and
+// jobs_restarted: a listing of the same attempt that started again once does not start again.
 func (r *Reconcile) clearCheckJobsListing(ctx context.Context, request *DeliveryCheckCatchup, runID int64) error {
 	return r.fencedCheckWrite(ctx, request, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update delivery_check_catchup_gaps set `+clearCheckJobsListing+`
+		if _, err := tx.Exec(ctx, `update delivery_check_catchup_gaps set jobs_next_page = null, jobs_total = null, jobs_listed = null
 			where repo = $1 and requested_at = $2 and run_id = $3 and outcome is null`, request.repo, request.RequestedAt, runID); err != nil {
 			return fmt.Errorf("clear the jobs listing of run %d: %w", runID, err)
 		}
@@ -74,9 +80,10 @@ func (r *Reconcile) clearCheckJobsListing(ctx context.Context, request *Delivery
 
 // readCheckGapJobs reads the numbered jobs listing of attempt of run runID, resuming at the page
 // after the last one a pass recorded on the gap. It answers every job of the attempt, an empty list
-// only where the listing proves an empty attempt; errAttemptJobsEmptyUnproved where its first page
-// lists no job and proves none; and errCheckJobsListingChanged where the listing changed while it
-// was read after it already started again once.
+// only where the listing proves an empty attempt (a single page with total_count 0, a jobs key
+// listing no job, and no Link header); errAttemptJobsEmptyUnproved where its first page lists no
+// job and proves none; and errCheckJobsListingChanged where the listing changed while it was read
+// after it already started again once.
 func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, request *DeliveryCheckCatchup, runID int64, attempt int) ([]FetchedJob, error) {
 	listing, err := r.checkJobsListingOf(ctx, request, runID, attempt)
 	if err != nil {
@@ -93,20 +100,26 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 			return nil, fmt.Errorf("read the jobs of run %d attempt %d: %w", runID, attempt, err)
 		}
 		var payload struct {
-			TotalCount *int              `json:"total_count"`
-			Jobs       []json.RawMessage `json:"jobs"`
+			TotalCount *int               `json:"total_count"`
+			Jobs       *[]json.RawMessage `json:"jobs"`
 		}
 		if err := json.Unmarshal(page.Body, &payload); err != nil {
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
 		}
-		if _, _, err := decodeJobsPage(page.Body, runID, attempt); err != nil {
+		var changed string
+		if _, _, err := decodeJobsPage(page.Body, runID, attempt); errors.Is(err, errJobOfOtherAttempt) {
+			changed = fmt.Sprintf("page %d: %s", number, err)
+		} else if err != nil {
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
 		}
-		total := payload.TotalCount
-		var changed string
+		total, named, listed := payload.TotalCount, payload.Jobs != nil, []json.RawMessage{}
+		if named {
+			listed = *payload.Jobs
+		}
 		switch {
-		case number == 1 && len(payload.Jobs) == 0:
-			if total != nil && *total == 0 && !page.Linked {
+		case changed != "":
+		case number == 1 && len(listed) == 0:
+			if total != nil && *total == 0 && named && !page.Linked {
 				return []FetchedJob{}, r.clearCheckJobsListing(ctx, request, runID)
 			}
 			return nil, errors.Join(fmt.Errorf("run %d attempt %d: %w", runID, attempt, errAttemptJobsEmptyUnproved), r.clearCheckJobsListing(ctx, request, runID))
@@ -114,16 +127,16 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 			return nil, fmt.Errorf("the jobs of run %d attempt %d (page %d) name no total_count", runID, attempt, number)
 		case listing.total != nil && *total != *listing.total:
 			changed = fmt.Sprintf("page %d counts %d jobs, and the pages before counted %d", number, *total, *listing.total)
-		case len(payload.Jobs) == 0:
+		case len(listed) == 0:
 			changed = fmt.Sprintf("page %d lists no job, with %d of the %d counted listed", number, len(listing.listed), *total)
-		case page.Next != 0 && len(listing.listed)+len(payload.Jobs) >= *total:
+		case page.Next != 0 && len(listing.listed)+len(listed) >= *total:
 			changed = fmt.Sprintf("page %d links a next page, with all %d counted listed", number, *total)
-		case page.Next == 0 && len(listing.listed)+len(payload.Jobs) != *total:
-			changed = fmt.Sprintf("the pages end with %d of the %d counted listed", len(listing.listed)+len(payload.Jobs), *total)
+		case page.Next == 0 && len(listing.listed)+len(listed) != *total:
+			changed = fmt.Sprintf("the pages end with %d of the %d counted listed", len(listing.listed)+len(listed), *total)
 		}
 		if changed == "" {
 			listing.total = total
-			listing.listed = append(listing.listed, payload.Jobs...)
+			listing.listed = append(listing.listed, listed...)
 			if page.Next == 0 {
 				jobs, err := checkJobsOf(listing.listed, runID, attempt)
 				if errors.Is(err, errCheckJobsListingChanged) {
@@ -133,7 +146,7 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 				}
 			} else {
 				listing.nextPage = page.Next
-				if err := r.recordCheckJobsListing(ctx, request, runID, listing, payload.Jobs, number == 1); err != nil {
+				if err := r.recordCheckJobsListing(ctx, request, runID, listing, listed, number == 1); err != nil {
 					return nil, err
 				}
 				continue

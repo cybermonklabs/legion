@@ -46,7 +46,8 @@ import (
 // Dispatch holds no creation of that run, the first pass reads it from GitHub, and a 404 or 410
 // stops the request (reread_bound_not_found). A pass that finds no pinned start stops the request
 // (no_listing_bound), and so does one that finds the start after the end (inverted_range). The
-// listing halves the window until each part holds at most 500 runs or can be halved no more; a
+// listing halves the window until each part holds at most 500 runs and its pages, estimated from
+// the length of its first page, fit one pass's budget, or until the part can be halved no more; a
 // part that cannot be halved and holds more runs than GitHub lists stops the request
 // (window_over_result_cap), and so does one whose pages exceed one pass's budget
 // (window_over_pass_budget). A part the budget cuts is recorded as pending_until and listed first
@@ -60,7 +61,9 @@ import (
 // and a PR-checks row that names no path (stored before Dispatch recorded paths), which the gap's
 // read drops where GitHub places it under another workflow. It also carries every gap an earlier
 // request of the same workflow still owes (open or unavailable in the latest earlier request that
-// names the run), so a newer request never drops a run an earlier one could not read. A run is a
+// names the run), so a newer request never drops a run an earlier one could not read; it leaves out
+// only a run whose stored row names another workflow, a path a read recorded there. A run with no
+// stored row is carried: a missing row is no sign of another workflow. A run is a
 // gap unless the stored row holds the listed attempt completed as a PR-checks run with a final
 // jobs proof its job rows still match; a jobs-unfetchable mark hides no gap. A request with
 // RereadProved skips no run on that rule: every run of the listing and every stored run of the
@@ -74,19 +77,24 @@ import (
 // an attempt older than the one listed or stored leaves the gap open with a warning. For a
 // completed attempt, including one newer than expected, it checks and locks the stored row if
 // it exists. It skips the jobs read if that row holds a later attempt; it does not wait for a
-// first insert until settlement. No lock is held during the numbered jobs read, which refuses
-// jobs that name a different run or attempt.
+// first insert until settlement. No lock is held during the numbered jobs read, in which a page
+// holding a job of a different run or attempt is a change of the listing.
 //
 // The numbered jobs listing (GET .../actions/runs/{id}/attempts/{n}/jobs) is owed work that passes
 // share (check_catchup_jobs.go): each page read is recorded on the gap at once (jobs_attempt,
 // jobs_next_page, jobs_total, jobs_listed), so the next pass reads on from the page after it and
 // reads no page twice; the gap counts in_progress meanwhile. A page that names another total_count
-// than the pages before, or pages that end without holding exactly the jobs counted, each once,
-// start the listing again from page 1 once (jobs_restarted); a second change leaves the gap
-// unavailable with reason jobs_listing_changed.
+// than the pages before, a page holding a job of another run or attempt, or pages that end without
+// holding exactly the jobs counted, each once, start the listing again from page 1 once
+// (jobs_restarted); a second change leaves the gap unavailable with reason jobs_listing_changed. A
+// pass that ends the listing without settling the gap drops its pages but keeps jobs_attempt and
+// jobs_restarted, so a listing of the same attempt starts again only once.
 //
-// Before writing, it locks the run key and then the stored row. The gap stays open if GitHub or
-// the stored row names another workflow path.
+// Where GitHub's read names another workflow, the run is no gap: the pass drops the gap where
+// Dispatch stores no row of the run (writing none), a row with no path (recording GitHub's path
+// there) or a row that already names GitHub's path. The gap stays open where the stored row names a
+// third workflow. Before writing, it locks the run key and then the stored row, and the gap stays
+// open if the stored row names another workflow path.
 // The transaction decides the row's classification and its facts apart. It first classifies a row
 // stored as a deploy run of the PR-checks path as a PR-checks run, changing its kind alone (and
 // recording GitHub's path where the row names none). It then writes the run's facts only where
@@ -96,9 +104,10 @@ import (
 // empty attempt, no job row and an empty proof of that attempt. A gap closes only on that write, in
 // that transaction: where the row is then a PR-checks run of the attempt read, with a completion,
 // and holds the final jobs proof the write took, or where GitHub's run read says the attempt
-// completed and its numbered listing proves an empty attempt: one page that lists no job, names a
-// total_count of exactly 0 and carries no Link header (githubapp.ErrEmptyPageLinksNext). No proof
-// that Dispatch already stores closes a gap, whichever release, listing or envelope wrote it.
+// completed and its numbered listing proves an empty attempt: one page whose jobs key lists no job,
+// names a total_count of exactly 0 and carries no Link header (githubapp.ErrEmptyPageLinksNext).
+// No proof that Dispatch already stores closes a gap, whichever release, listing or envelope
+// wrote it.
 //
 // A run whose read answers 404 is proved deleted (outcome deleted) only where, in the same pass,
 // the read of its repository (GET /repos/{owner}/{repo}) answers 200 naming that repository; the
@@ -111,7 +120,7 @@ import (
 // run_read_status 410; jobs_not_found where the run's read succeeds and the numbered jobs listing
 // of the attempt it names answers 404 at the gap's fifth try or a later one; jobs_empty_unproved
 // where that listing lists no job and proves no empty attempt (a total_count missing or other than
-// 0, or a Link header on the empty page) at the gap's fifth try or a later one;
+// 0, no jobs key, or a Link header on the empty page) at the gap's fifth try or a later one;
 // jobs_listing_changed as above. Before it records a reason, the pass takes the same locks as for
 // proof, even if the stored row does not exist, and keeps the gap open where Dispatch holds a later
 // attempt than the one that failed. Each is recorded once, logged once at ERROR (`dispatch
@@ -227,9 +236,12 @@ func (request *DeliveryCheckCatchup) finished() bool {
 // requests, or 1,300 with a restart's extra pass, about a quarter of the 5,000 an hour that GitHub
 // gives an App installation at the least; the five-minute listing, the intakes and the pass's other
 // steps spend from the same installation budget. A listing window of at most 500 runs takes at most
-// 50 pages. From the ordinary BackfillWindow bound, at most 21 first pages reach such a window, so
-// a pass with a cold token and no retry or redirect records at least one window, unless GitHub
-// counts over 500 runs created within two seconds. A gap costs one run read
+// 50 pages of 10; one whose first page is so short that its pages would outrun the budget is halved
+// again. From the ordinary BackfillWindow bound, at most 21 first pages reach a window of at most
+// 500 runs, so a pass with a cold token and no retry or redirect records at least one window,
+// unless GitHub counts over 500 runs created within two seconds: such a part, which cannot be
+// halved, is listed whole in up to 98 pages, by the next pass where the budget cuts it
+// (pending_until), and one of more pages stops the request. A gap costs one run read
 // and, once its run completed, one jobs page per 40 jobs: a pass reads 100 gaps of runs in
 // progress, or 50 of completed runs with up to 40 jobs, a token's requests fewer. The next pass
 // lists on from the last window recorded, and the gaps left unread stay open, read before the gaps
@@ -592,6 +604,9 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 		if err := recordCheckGaps(ctx, tx, request, storedGaps, now); err != nil {
 			return err
 		}
+		// A run whose stored row names another workflow is owed by no PR-checks request: a read
+		// recorded GitHub's path there. A run with no stored row, or one stored with no path, is still
+		// carried: a missing row is no sign of another workflow.
 		if _, err := tx.Exec(ctx, `
 			insert into delivery_check_catchup_gaps as g (repo, requested_at, run_id, attempt, found_at)
 			select $1::text, $2::timestamptz, owed.run_id, owed.attempt, $3::timestamptz
@@ -602,9 +617,13 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 				where earlier.repo = $1 and earlier.requested_at < $2 and c.workflow_path = $4
 				order by earlier.run_id, earlier.requested_at desc
 			) as owed
-			where owed.outcome is null or owed.outcome = 'unavailable'
+			where (owed.outcome is null or owed.outcome = 'unavailable')
+				and not exists (
+					select from delivery_runs r
+					where r.repo = $5 and r.run_id = owed.run_id and r.workflow_path is not null
+						and not `+workflowPathIsSQL("r.workflow_path", "$4")+`)
 			on conflict (repo, requested_at, run_id) do update set attempt = greatest(g.attempt, excluded.attempt)`,
-			request.repo, request.RequestedAt, now, workflowPath); err != nil {
+			request.repo, request.RequestedAt, now, workflowPath, repoFull); err != nil {
 			return fmt.Errorf("carry the gaps earlier requests still owe: %w", err)
 		}
 		err := tx.QueryRow(ctx, `
@@ -669,7 +688,8 @@ func (r *Reconcile) checkRereadSince(ctx context.Context, owner, repo, repoFull 
 // checkCatchupWindowRuns bounds the runs of a listing window the catch-up lists whole where the
 // window can still be halved, and checkCatchupWindowPages the pages of a window it lists whole: a
 // window over that cannot be listed within one pass's budget of CheckCatchupRequestsPerPass, with
-// its token's lookup and mint.
+// its token's lookup and mint. A window whose first page shows more pages than that is halved where
+// it can be, and stops the request (window_over_pass_budget) where it cannot.
 const (
 	checkCatchupWindowRuns  = 500
 	checkCatchupWindowPages = CheckCatchupRequestsPerPass - 2
@@ -678,6 +698,9 @@ const (
 var (
 	errCheckWindowOverResultCap  = errors.New("a window that cannot be halved holds more runs than GitHub lists")
 	errCheckWindowOverPassBudget = errors.New("a window that cannot be halved takes more listing pages than one pass's budget")
+	// errCheckWindowHalve ends the listing of a window that can be halved after its first page,
+	// whose pages would outrun one pass's budget: the walk lists its halves instead.
+	errCheckWindowHalve = errors.New("a window that can be halved takes more listing pages than one pass's budget")
 )
 
 type checkListing struct {
@@ -790,10 +813,16 @@ func (l *checkListing) walk(ctx context.Context, since, until time.Time) error {
 		if firstTotal < 0 {
 			firstTotal = count
 			perPage := len(pageRuns)
+			overBudget := count <= splitAt && perPage > 0 && (count+perPage-1)/perPage > checkCatchupWindowPages
 			switch {
 			case !halvable && count > githubResultCap:
 				return 0, 0, fmt.Errorf("%d runs in [%s, %s]: %w", count, formatWindowBound(since), formatWindowBound(until), errCheckWindowOverResultCap)
-			case count <= splitAt && perPage > 0 && (count+perPage-1)/perPage > checkCatchupWindowPages:
+			case overBudget && halvable:
+				for _, item := range pageRuns {
+					runs = append(runs, fetchedRunFromItem(item))
+				}
+				return 0, 0, fmt.Errorf("%d runs in [%s, %s] at %d a page: %w", count, formatWindowBound(since), formatWindowBound(until), perPage, errCheckWindowHalve)
+			case overBudget:
 				return 0, 0, fmt.Errorf("%d runs in [%s, %s] at %d a page: %w", count, formatWindowBound(since), formatWindowBound(until), perPage, errCheckWindowOverPassBudget)
 			}
 		}
@@ -802,7 +831,8 @@ func (l *checkListing) walk(ctx context.Context, since, until time.Time) error {
 		}
 		return len(pageRuns), count, nil
 	})
-	if err != nil {
+	halve := errors.Is(err, errCheckWindowHalve)
+	if err != nil && !halve {
 		if decoded > 0 && firstTotal <= splitAt && errors.Is(err, githubreads.ErrBudgetSpent) {
 			if begunErr := l.begun(until); begunErr != nil {
 				err = errors.Join(err, begunErr)
@@ -810,7 +840,7 @@ func (l *checkListing) walk(ctx context.Context, since, until time.Time) error {
 		}
 		return fmt.Errorf("%s in [%s, %s]: %w", l.scope, formatWindowBound(since), formatWindowBound(until), err)
 	}
-	if total > splitAt {
+	if halve || total > splitAt {
 		if err := l.parent(runs); err != nil {
 			return err
 		}
@@ -836,6 +866,12 @@ func (l *checkListing) walk(ctx context.Context, since, until time.Time) error {
 	}
 	l.pages = 0
 	return nil
+}
+
+// workflowPathIsSQL is workflowPathIs as an SQL condition on the expressions path and setting: path
+// is setting, or setting names a bare file and path is that file under .github/workflows/.
+func workflowPathIsSQL(path, setting string) string {
+	return "(" + path + " = " + setting + " or (strpos(" + setting + ", '/') = 0 and " + path + " = ('.github/workflows/' || " + setting + ")))"
 }
 
 func storedCheckRuns(ctx context.Context, q store.Queryer, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
@@ -1096,19 +1132,34 @@ func (r *Reconcile) settleCheckGapOfMissingRun(ctx context.Context, owner, repo 
 	return nil
 }
 
-// dropCheckGapOfOtherWorkflow drops the gap of a run Dispatch stores with no workflow path, which
-// GitHub's read places under another workflow: the run is outside the request's population. It
-// records GitHub's path on the stored row, so no later enumeration owes the run again.
+// dropCheckGapOfOtherWorkflow drops the gap of a run whose read GitHub answers under another
+// workflow, path: the run is outside the request's population. It drops the gap where Dispatch
+// stores no row of the run (it writes none), stores one with no workflow path (it records path
+// there, so no later enumeration owes the run again), or stores one that already names path. A
+// stored row naming a third workflow is a contradiction no read settles: the gap stays open.
 func (r *Reconcile) dropCheckGapOfOtherWorkflow(ctx context.Context, request *DeliveryCheckCatchup, settings DeliverySettings, runID int64, path string) (bool, error) {
-	var dropped bool
+	var dropped, stored bool
 	err := r.fencedCheckWrite(ctx, request, func(tx pgx.Tx) error {
 		if err := lockCheckRunKey(ctx, tx, settings.DeployRepo, runID); err != nil {
 			return fmt.Errorf("lock run %d against insertion: %w", runID, err)
 		}
-		tag, err := tx.Exec(ctx, `update delivery_runs set workflow_path = $3 where repo = $1 and run_id = $2 and workflow_path is null`,
-			settings.DeployRepo, runID, path)
-		if err != nil || tag.RowsAffected() != 1 {
-			return err
+		var storedPath *string
+		err := tx.QueryRow(ctx, `select workflow_path from delivery_runs where repo = $1 and run_id = $2 for no key update`,
+			settings.DeployRepo, runID).Scan(&storedPath)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("read the stored run %d: %w", runID, err)
+		case storedPath == nil:
+			stored = true
+			if _, err := tx.Exec(ctx, `update delivery_runs set workflow_path = $3 where repo = $1 and run_id = $2 and workflow_path is null`,
+				settings.DeployRepo, runID, path); err != nil {
+				return fmt.Errorf("record workflow %s on the stored run %d: %w", path, runID, err)
+			}
+		case *storedPath == path:
+			stored = true
+		default:
+			return nil
 		}
 		if _, err := tx.Exec(ctx, `delete from delivery_check_catchup_gaps where repo = $1 and requested_at = $2 and run_id = $3 and outcome is null`,
 			request.repo, request.RequestedAt, runID); err != nil {
@@ -1118,8 +1169,8 @@ func (r *Reconcile) dropCheckGapOfOtherWorkflow(ctx context.Context, request *De
 		return nil
 	})
 	if dropped {
-		r.logger().Info("dispatch delivery: check catch-up: a run stored with no workflow path is of another workflow; it is no gap",
-			"repo", settings.DeployRepo, "requested_at", request.RequestedAt, "run_id", runID, "workflow_path", path)
+		r.logger().Info("dispatch delivery: check catch-up: GitHub's read of the run names another workflow; the run is no gap",
+			"repo", settings.DeployRepo, "requested_at", request.RequestedAt, "run_id", runID, "workflow_path", path, "stored", stored)
 	}
 	return dropped, err
 }

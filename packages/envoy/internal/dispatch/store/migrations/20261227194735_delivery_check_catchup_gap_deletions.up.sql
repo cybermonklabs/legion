@@ -21,12 +21,15 @@
 -- read is recorded at once, so the next pass reads on from the page after it and reads no page
 -- twice. jobs_attempt is the attempt the listing is of, jobs_next_page the page the next read asks
 -- for (null while no listing is partway), jobs_total the total_count every page so far named,
--- jobs_restarted whether the listing started again from page 1 once, and jobs_listed the jobs of
--- the pages read, as GitHub sent them. A page that names another total_count, or pages that end
--- without holding exactly the jobs counted, start the listing again from page 1 once; the second
--- time the gap is unavailable with reason jobs_listing_changed and the failed attempt. A gap with a
--- listing partway counts in_progress (delivery_check_catchups.in_progress, 20261227194734). A gap
--- that closes or becomes unavailable clears the listing.
+-- jobs_restarted whether the listing of jobs_attempt started again from page 1 once, and
+-- jobs_listed the jobs of the pages read, as GitHub sent them. A page that names another
+-- total_count, a page holding a job of another run or attempt, or pages that end without holding
+-- exactly the jobs counted, start the listing again from page 1 once; the second time the gap is
+-- unavailable with reason jobs_listing_changed and the failed attempt. A gap with a listing partway
+-- counts in_progress (delivery_check_catchups.in_progress, 20261227194734). A gap that closes or
+-- becomes unavailable clears the listing. A pass that ends the listing without settling the gap
+-- clears jobs_next_page, jobs_total and jobs_listed and keeps jobs_attempt and jobs_restarted, so
+-- the listing of that attempt starts again only once.
 --
 -- One table to a migration, as 20261221052955 says why. Catalog changes alone: nullable columns
 -- with no default, and the check replaced in one statement, added not valid. The new check admits

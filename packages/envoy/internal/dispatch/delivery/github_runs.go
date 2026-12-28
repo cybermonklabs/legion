@@ -550,6 +550,10 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	return decodeJobsPage(body, 0, 0)
 }
 
+// errJobOfOtherAttempt is a jobs page that holds a job naming another run or another attempt than
+// the one listed.
+var errJobOfOtherAttempt = errors.New("a job of the page names another run or attempt")
+
 func decodeJobsPage(body []byte, runID int64, attempt int) ([]FetchedJob, int, error) {
 	var payload jobsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -559,10 +563,10 @@ func decodeJobsPage(body []byte, runID int64, attempt int) ([]FetchedJob, int, e
 	for i, j := range payload.Jobs {
 		if runID != 0 {
 			if j.RunID != nil && *j.RunID != runID {
-				return nil, 0, fmt.Errorf("job %d names run %d, want %d", j.ID, *j.RunID, runID)
+				return nil, 0, fmt.Errorf("job %d names run %d, want %d: %w", j.ID, *j.RunID, runID, errJobOfOtherAttempt)
 			}
 			if j.RunAttempt != nil && *j.RunAttempt != attempt {
-				return nil, 0, fmt.Errorf("job %d names attempt %d, want %d", j.ID, *j.RunAttempt, attempt)
+				return nil, 0, fmt.Errorf("job %d names attempt %d, want %d: %w", j.ID, *j.RunAttempt, attempt, errJobOfOtherAttempt)
 			}
 		}
 		steps := make([]FetchedStep, len(j.Steps))

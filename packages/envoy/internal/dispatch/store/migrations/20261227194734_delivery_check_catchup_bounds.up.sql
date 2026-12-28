@@ -34,7 +34,8 @@
 --
 -- stop_reason is why a pass stopped the request's enumeration for good: inverted_range,
 -- window_over_result_cap (a window that cannot be halved holds more runs than GitHub lists, 1,000),
--- window_over_pass_budget (it takes more listing pages than one pass's budget leaves),
+-- window_over_pass_budget (a window that cannot be halved takes more listing pages than one pass's
+-- budget leaves; one that can be halved is halved instead),
 -- no_listing_bound (no listing start was pinned) or reread_bound_not_found (GitHub answers 404 or
 -- 410 to the read of reread_from_run_id, whose creation Dispatch does not hold). A stopped request
 -- is finished: no pass reads it again, and it never passes the merge gate, which needs no

@@ -13,31 +13,38 @@ body: |-
   fall in it, whatever their kind, and PR-checks rows with no path. An ordinary request skips a
   completed PR-checks run at that attempt only if Dispatch already has its final jobs proof; a
   jobs-unfetchable mark skips nothing. A newer request carries every gap an earlier request of the
-  same workflow still owes, open or unavailable. A pass stops a request for good, with
+  same workflow still owes, open or unavailable, except a run whose stored row names another
+  workflow; a run with no stored row is carried. A pass stops a request for good, with
   `stop_reason`, where the window has no start (`no_listing_bound`), starts after its end
   (`inverted_range`), the reread's bound run answers 404 or 410 (`reread_bound_not_found`), or a
   part that cannot be halved holds more runs than GitHub lists (`window_over_result_cap`) or more
-  pages than one pass's budget (`window_over_pass_budget`). The listing goes in parts of at most
-  500 runs and records its progress in the request row after each part (`listed_through`,
-  `listing_pages`, and `pending_until` for a part the budget cut), so a pass the budget ends keeps
-  it and the next pass lists on. Each pass then
+  pages than one pass's budget (`window_over_pass_budget`); a part that can be halved is halved
+  instead. The listing goes in parts of at most 500 runs whose pages fit one pass, and records its
+  progress in the request row after each part (`listed_through`, `listing_pages`, and
+  `pending_until` for a part the budget cut), so a pass the budget ends keeps it and the next pass
+  lists on. Each pass then
   reads the open gaps least recently tried first, and commits each gap's try (`tries`,
   `last_tried_at`) before its read. A by-ID answer for the wrong run or an older attempt leaves
   the gap open, logs a warning, and writes no run, jobs, or outcome. A later attempt is eligible
   for proof from its own numbered jobs listing. Before asking for jobs, the pass locks the
   stored row if present and skips the read if it holds a later attempt. It waits for an insert
-  only at settlement, not before the jobs read. A job that names a
-  different run or attempt invalidates the entire listing. The REST client refuses workflow-run
+  only at settlement, not before the jobs read. Where the run's read names another workflow, the
+  run is no gap: the pass drops it where Dispatch stores no row of the run, a row with no path
+  (recording GitHub's path there) or a row that already names that path. The REST client refuses
+  workflow-run
   redirects off the configured GitHub API origin or to a different run, attempt, or resource
   (`githubapp.ErrWorkflowRunRedirect`), including for numbered jobs. The numbered jobs listing of a
   gap is read page by page and each page recorded on the gap (`jobs_attempt`, `jobs_next_page`,
   `jobs_total`, `jobs_listed`), so a listing longer than one pass's budget resumes at the next page
-  and reads no page twice; the gap counts `in_progress` meanwhile. A changed `total_count`, or pages
-  that do not hold exactly the jobs counted, restart the listing from page 1 once. The write stores
+  and reads no page twice; the gap counts `in_progress` meanwhile. A changed `total_count`, a page
+  holding a job of a different run or attempt, or pages that do not hold exactly the jobs counted,
+  restart the listing from page 1 once for that attempt (`jobs_restarted`, kept when a pass ends the
+  listing without settling the gap). The write stores
   exactly the jobs the listing named, dropping rows it does not name, or no job and an empty proof
   of an empty attempt. A gap closes only
   on that pass's own proved write of the jobs, or on a completed attempt whose listing proves it
-  empty (one page with no job, a `total_count` of exactly 0 and no next page). No proof Dispatch
+  empty (one page whose `jobs` key lists no job, a `total_count` of exactly 0 and no next page). No
+  proof Dispatch
   already stores closes one. A run whose read answers 404 is proved `deleted` only where the read of
   its repository in the same pass answers 200 naming it; the gap records both statuses
   (`run_read_status`, `repository_read_status`). A gap GitHub cannot answer otherwise is
@@ -61,8 +68,8 @@ body: |-
   restart's extra pass; a request the budget refuses ends the pass's reads, and the GitHub client no
   longer notes a request a budget refuses as a failed GitHub read (the CI loss recovery's budget
   too), so a capped pass leaves `GET /healthz`'s delivery reconcile read as it was. The run write
-  takes the same run lock and locks the stored row. It writes nothing if that row or GitHub names
-  another workflow path, including the deploy workflow. A row an earlier setting stored as a
+  takes the same run lock and locks the stored row. It writes nothing if that row names another
+  workflow path, including the deploy workflow. A row an earlier setting stored as a
   deploy run of the PR-checks path becomes a PR-checks run before the write. The run's facts
   are then written only where Dispatch holds no later attempt or later completion of the same
   attempt, and a gap takes its jobs' proof and closes only where the row is then a PR-checks run of
