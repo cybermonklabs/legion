@@ -899,6 +899,10 @@ var (
 	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
 	// /api/v2/merge-bot/groups and /shadow.
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// MergeBotDayBeforeRetention is a groups or shadow report for a day wholly before the cutoff.
+	MergeBotDayBeforeRetention = Condition{"merge bot day before retention"}
+	MergeBotReadinessQueryInvalid = Condition{"merge bot readiness query invalid"}
+	MergeBotReadinessBeforeRetention = Condition{"merge bot readiness window starts before group history retention"}
 	// DesignGateChangesDayInvalid is GET /api/v2/design-gate-changes's day that is missing or no
 	// UTC date, YYYY-MM-DD.
 	DesignGateChangesDayInvalid = Condition{"design gate changes day invalid"}

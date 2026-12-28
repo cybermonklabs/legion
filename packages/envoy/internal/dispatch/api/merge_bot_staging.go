@@ -142,11 +142,15 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 	if err != nil {
 		return mergeBotStagingsV2{}, err
 	}
+	return mergeBotStagingsV2{Stagings: mergeBotStagingRows(stagings, left, viewer, repo)}, nil
+}
+
+func mergeBotStagingRows(stagings []mergebot.Staging, left []mergebot.StagingLeftTold, viewer model.Viewer, repo string) []mergeBotStagingV2 {
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	for _, l := range left {
 		byStaging[l.Staging] = append(byStaging[l.Staging], l)
 	}
-	answer := mergeBotStagingsV2{Stagings: make([]mergeBotStagingV2, len(stagings))}
+	answer := make([]mergeBotStagingV2, len(stagings))
 	for i, staging := range stagings {
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
@@ -198,9 +202,9 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			row.Left = append(row.Left, entry)
 		}
-		answer.Stagings[i] = row
+		answer[i] = row
 	}
-	return answer, nil
+	return answer
 }
 
 func mergeBotTime(at time.Time) *time.Time {

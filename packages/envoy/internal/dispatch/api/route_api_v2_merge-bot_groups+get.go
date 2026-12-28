@@ -16,11 +16,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"A reason can name the check, lower pull request or unread fact. A day with no group returns an empty list. " +
 			"To a caller who cannot see the issue's project, its rank says only that it has an issue, and its check is empty. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
+			"A UTC day wholly before the retention cutoff returns 410 MERGE_BOT_DAY_NOT_KEPT. " +
 			"A Dispatch with no merge bot records returns 404 FEATURE_OFF. " +
 			"This route reads stored groups and makes no GitHub request.",
 		Handler:  s.getMergeBotGroups,
 		Query:    mergeBotDayQuery{},
-		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}}},
-		Refusals: mergeBotDayRefusals,
+		Shape:    routeShape{Status: http.StatusOK, Response: mergeBotGroupsV2{}, Also: []routeAnswer{{Status: http.StatusNotFound}, {Status: http.StatusGone}}},
+		Refusals: mergeBotGroupDayRefusals,
 	}
 })

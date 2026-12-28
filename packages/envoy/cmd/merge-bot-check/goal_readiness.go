@@ -278,10 +278,34 @@ func goalPopulation(r *goalRecord, readiness goalReadiness, onMain map[string]in
 			continue
 		}
 		var seen []goalSighting
+		if r.FirstReadiness != nil {
+			saved, found := r.FirstReadiness[number]
+			if !found {
+				out.unread("#%d has no retained first readiness record", number)
+				continue
+			}
+			if saved.HistoryIncomplete {
+				out.unread("#%d's first readiness history expired before it reopened", number)
+				continue
+			}
+			if saved.FirstUnknownAt != nil && !saved.FirstUnknownAt.Before(pr.CreatedAt) {
+				seen = append(seen, goalSighting{at: *saved.FirstUnknownAt,
+					goalMark: goalMark{state: goalReadyUnknown, reason: saved.FirstUnknownReason}})
+			}
+			if saved.FirstReadyAt != nil && !saved.FirstReadyAt.Before(pr.CreatedAt) {
+				seen = append(seen, goalSighting{at: *saved.FirstReadyAt, goalMark: goalMark{state: goalIsReady}, rank: saved.Rank})
+			}
+			if saved.FirstRankAt != nil && !saved.FirstRankAt.Before(pr.CreatedAt) {
+				seen = append(seen, goalSighting{at: *saved.FirstRankAt, rank: saved.FirstRank})
+			}
+		}
 		for _, s := range readiness.sightings[number] {
 			if !s.at.Before(pr.CreatedAt) {
 				seen = append(seen, s)
 			}
+		}
+		if r.FirstReadiness != nil {
+			slices.SortStableFunc(seen, func(a, b goalSighting) int { return a.at.Compare(b.at) })
 		}
 		first := slices.IndexFunc(seen, func(s goalSighting) bool { return s.state == goalIsReady && goalUnmerged(pr, s.at) })
 		if first < 0 {

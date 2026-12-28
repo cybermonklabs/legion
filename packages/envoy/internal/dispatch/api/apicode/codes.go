@@ -1293,4 +1293,7 @@ var (
 	// oldest window an answers read renders. The caller reads the whole list again, which answers
 	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
 	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+
+	// MergeBotDayNotKept refuses a UTC day wholly before the merge bot's retention cutoff.
+	MergeBotDayNotKept = v2Only("MERGE_BOT_DAY_NOT_KEPT", http.StatusGone)
 )

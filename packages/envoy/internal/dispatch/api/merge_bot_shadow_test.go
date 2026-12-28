@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -168,6 +169,7 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) })
 	handler, database, _ := newTestServer(t, testServerOptions{
+		clock:            clocktest.New(shadowDay.AddDate(0, 0, 1)),
 		app:              &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase:    githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP}),
 		mergeWindowRepos: []string{shadowRepo},

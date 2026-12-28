@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -75,6 +76,7 @@ type privateNamesRecord struct {
 	Day                string                            `json:"day"`
 	DefaultBranch      string                            `json:"default_branch"`
 	DefaultBranchError string                            `json:"default_branch_error,omitempty"`
+	GroupsNotKept      bool                              `json:"groups_not_kept,omitempty"`
 	Groups             []privateNamesGroup               `json:"groups"`
 	LaterGroups        []privateNamesGroup               `json:"later_groups,omitempty"`
 	Bases              map[string]privateNamesBase       `json:"bases"`
@@ -99,6 +101,11 @@ func collectPrivateNames(ctx context.Context, c *apiClient, o options, r *privat
 		Groups []privateNamesGroup `json:"groups"`
 	}
 	if err := c.dispatchGet(ctx, "groups", o.repo, o.day, &groups); err != nil {
+		var status *dispatchStatusError
+		if errors.As(err, &status) && status.status == http.StatusGone {
+			r.GroupsNotKept = true
+			return nil
+		}
 		return err
 	}
 	r.Groups = groups.Groups
@@ -333,6 +340,10 @@ func privateNamesBound(next *privateNamesGroup, base privateNamesBase, pass time
 
 func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	var out result
+	if r.GroupsNotKept {
+		out.unread("groups for %s are not kept", r.Day)
+		return out
+	}
 	if r.Groups == nil {
 		out.unread("groups for %s are unreadable", r.Day)
 		return out

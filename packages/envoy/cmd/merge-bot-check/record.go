@@ -259,19 +259,32 @@ type recordPublication struct {
 }
 
 type goalRecord struct {
-	Repo            string           `json:"repo"`
-	From            time.Time        `json:"from"`
-	Days            int              `json:"days"`
-	FirstGroupAt    time.Time        `json:"first_group_at"`
-	PullRequests    []pullRequest    `json:"pull_requests"`
-	Merged          []int            `json:"merged"`
-	MergedBefore    []int            `json:"merged_before"`
-	MainHistory     *goalHistory     `json:"main_history"`
-	Groups          []groupRecord    `json:"groups"`
-	Runs            []workflowRun    `json:"runs"`
-	JobMinutes      json.RawMessage  `json:"job_minutes,omitempty"`
-	JobMinutesError string           `json:"job_minutes_error,omitempty"`
-	Stagings        []stagingRead    `json:"stagings"`
-	Journal         []goalJournalRow `json:"journal"`
-	Landed          []landedRecord   `json:"landed"`
+	Repo            string                     `json:"repo"`
+	From            time.Time                  `json:"from"`
+	Days            int                        `json:"days"`
+	FirstGroupAt    time.Time                  `json:"first_group_at"`
+	FirstReadiness  map[int]goalFirstReadiness `json:"first_readiness"`
+	PullRequests    []pullRequest              `json:"pull_requests"`
+	Merged          []int                      `json:"merged"`
+	MergedBefore    []int                      `json:"merged_before"`
+	MainHistory     *goalHistory               `json:"main_history"`
+	Groups          []groupRecord              `json:"groups"`
+	Runs            []workflowRun              `json:"runs"`
+	JobMinutes      json.RawMessage            `json:"job_minutes,omitempty"`
+	JobMinutesError string                     `json:"job_minutes_error,omitempty"`
+	Stagings        []stagingRead              `json:"stagings"`
+	Journal         []goalJournalRow           `json:"journal"`
+	Landed          []landedRecord             `json:"landed"`
+}
+
+type goalFirstReadiness struct {
+	FirstReadyAt       *time.Time `json:"first_ready_at"`
+	FirstReadyGroup    string     `json:"first_ready_group"`
+	Rank               *goalRank  `json:"rank"`
+	FirstUnknownAt     *time.Time `json:"first_unknown_at"`
+	FirstUnknownGroup  string     `json:"first_unknown_group"`
+	FirstUnknownReason string     `json:"first_unknown_reason"`
+	FirstRankAt        *time.Time `json:"first_rank_at"`
+	FirstRank          *goalRank  `json:"first_rank"`
+	HistoryIncomplete  bool       `json:"history_incomplete"`
 }

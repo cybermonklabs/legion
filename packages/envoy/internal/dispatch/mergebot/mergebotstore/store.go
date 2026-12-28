@@ -240,6 +240,9 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
 			return false, fmt.Errorf("prune group history of %s: %w", g.Repo, err)
 		}
+		if _, err := tx.Exec(ctx, expireFirstReadinessSQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention); err != nil {
+			return false, fmt.Errorf("expire first readiness of %s: %w", g.Repo, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
@@ -252,6 +255,16 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+const expireFirstReadinessSQL = `
+	with expired as (
+		update pull_request_heads p set merge_bot_readiness_history_incomplete=true
+		from merge_bot_first_readiness r
+		where p.repo=$1 and r.repo=p.repo and r.number=p.number and p.state in ('closed','merged')
+			and coalesce(p.closed_at,p.merged_at) < $2::timestamptz - $3::interval
+		returning p.repo,p.number
+	)
+	delete from merge_bot_first_readiness r using expired e where e.repo=r.repo and e.number=r.number`
 
 const pruneGroupHistorySQL = `
 	with retention as (

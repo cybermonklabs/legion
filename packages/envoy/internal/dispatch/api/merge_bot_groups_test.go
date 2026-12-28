@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -19,11 +20,11 @@ import (
 
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(day)})
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	priority := 1
 	own := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: day, Private: true}
 	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
@@ -103,5 +104,78 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		{"repo=cybermonklabs&day=2026-12-07", "INVALID_REPOSITORY"},
 	} {
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
+	}
+}
+
+func TestMergeBotDayReadsDistinguishExpiredHistoryFromAnEmptyDay(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		clock: clocktest.New(now), mergeWindowRepos: []string{"acme/widgets"},
+	})
+	for _, route := range []string{"groups", "shadow"} {
+		t.Run(route, func(t *testing.T) {
+			url := "/api/v2/merge-bot/" + route + "?repo=acme/widgets&day="
+			empty := dispatchRequest(t, handler, http.MethodGet, url+"2026-12-29", nil, "alice")
+			if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"groups":[]`) {
+				t.Fatalf("retained empty day = %d %s, want 200 and empty groups", empty.Code, empty.Body.String())
+			}
+			expired := dispatchRequest(t, handler, http.MethodGet, url+"2026-11-27", nil, "alice")
+			assertRankRouteRefusal(t, expired, http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+		})
+	}
+}
+
+func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice", "bob")
+	createTestProject(t, handler, "PRIV")
+	seedExec(t, database, "PRIV made private", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	first := now.Add(-32 * 24 * time.Hour)
+	bot := mergebotstore.New(database.Pool)
+	rank := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "first-rank"}
+	g := mergebot.Group{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), PassAt: first,
+		Judgement: storetest.Judgement(t, database.Pool, first), BaseSHA: "first-base", Size: 4, Mode: mergebot.ModePrint,
+		Members: []mergebot.Member{{Number: 7, Head: "head-7", Rank: rank}}}
+	if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
+		t.Fatalf("record first group: %t %v", recorded, err)
+	}
+	seedExec(t, database, "reopened pull request with expired readiness", `
+		insert into pull_request_heads (repo,number,head_sha,state,merge_bot_readiness_history_incomplete)
+		values ('acme/widgets',8,'head-8','open',true)`)
+	type readiness struct {
+		Number            int             `json:"number"`
+		FirstReadyAt      *time.Time      `json:"first_ready_at"`
+		FirstReadyGroup   string          `json:"first_ready_group"`
+		Rank              *mergeBotRankV2 `json:"rank"`
+		HistoryIncomplete bool            `json:"history_incomplete"`
+	}
+	for _, login := range []string{"alice", "bob"} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9", nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("first readiness as %s = %d %s, want 200", login, response.Code, response.Body.String())
+		}
+		var answer struct {
+			FirstGroupAt   time.Time   `json:"first_group_at"`
+			FirstReadiness []readiness `json:"first_readiness"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
+			t.Fatal(err)
+		}
+		if len(answer.FirstReadiness) != 2 || !answer.FirstGroupAt.Equal(first) {
+			t.Fatalf("first readiness as %s = %+v, want two requested rows and first group at %s", login, answer, first)
+		}
+		ok, expired := answer.FirstReadiness[0], answer.FirstReadiness[1]
+		if ok.Number != 7 || ok.FirstReadyAt == nil || !ok.FirstReadyAt.Equal(first) || ok.FirstReadyGroup != g.ID.String() || ok.Rank == nil {
+			t.Fatalf("first readiness of #7 as %s = %+v", login, ok)
+		}
+		if login == "alice" && ok.Rank.BoardRank != "first-rank" || login == "bob" && (ok.Rank.BoardRank != "" || ok.Rank.IssueKey != "") {
+			t.Errorf("first rank as %s = %+v", login, ok.Rank)
+		}
+		if expired.Number != 8 || expired.FirstReadyAt != nil || !expired.HistoryIncomplete {
+			t.Errorf("first readiness of #8 as %s = %+v, want incomplete history without a new first time", login, expired)
+		}
 	}
 }

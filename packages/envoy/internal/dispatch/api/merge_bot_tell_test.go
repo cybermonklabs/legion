@@ -145,6 +145,56 @@ func TestMergeBotTellerRollsBackAQueuedCommentFailure(t *testing.T) {
 	}
 }
 
+func TestMergeBotTellerUsesTheOldProposalModeAfterPruning(t *testing.T) {
+	t.Parallel()
+	for _, deleteProposal := range []bool{true, false} {
+		t.Run(map[bool]string{true: "missing proposal control", false: "ordinary retention"}[deleteProposal], func(t *testing.T) {
+			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			ctx := t.Context()
+			now := time.Now().UTC()
+			oldAt, floorAt := now.Add(-32*24*time.Hour), now.Add(-31*24*time.Hour)
+			var proposed uuid.UUID
+			if err := database.Pool.QueryRow(ctx, `update merge_bot_groups set pass_at=$2 where repo=$1 returning id`,
+				left.Repo, oldAt).Scan(&proposed); err != nil {
+				t.Fatal(err)
+			}
+			s := mergebotstore.New(database.Pool)
+			for _, pass := range []struct {
+				at   time.Time
+				base string
+			}{{floorAt, "floor"}, {now, "new-base"}} {
+				group := mergebot.Group{Repo: left.Repo, ID: uuid.Must(uuid.NewV7()), PassAt: pass.at,
+					Judgement: storetest.Judgement(t, database.Pool, pass.at), BaseSHA: pass.base, Size: 4, Mode: mergebot.ModeLand}
+				if recorded, err := s.RecordGroup(ctx, group); err != nil || !recorded {
+					t.Fatalf("record %s: %t, %v", pass.base, recorded, err)
+				}
+			}
+			if deleteProposal {
+				if tag, err := database.Pool.Exec(ctx, `delete from merge_bot_groups where repo=$1 and id=$2`, left.Repo, proposed); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("delete the old proposal for the control: %v, %v", tag, err)
+				}
+			}
+			told, tellErr := teller.Tell(ctx, left)
+			if deleteProposal {
+				var receipts int
+				err := database.Pool.QueryRow(ctx, `select count(*) from merge_bot_tells`).Scan(&receipts)
+				if told || tellErr == nil || err != nil || receipts != 0 {
+					t.Fatalf("Tell with a missing proposal = %t %v, receipts %d %v, want rollback", told, tellErr, receipts, err)
+				}
+				return
+			}
+			if !told || tellErr != nil {
+				t.Fatalf("Tell after group pruning = %t %v", told, tellErr)
+			}
+			var body string
+			if err := database.Pool.QueryRow(ctx, `select body from comments where author->>'id'='merge-bot'`).Scan(&body); err != nil ||
+				!strings.Contains(body, "The merge bot is in stage mode:") {
+				t.Fatalf("comment = %q %v, want stage mode from the protected proposal", body, err)
+			}
+		})
+	}
+}
+
 func TestMergeBotTellerQuotesUntrustedEvidence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -19,6 +19,9 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !mergeBotKeepsDay(w, r, day, s.clock().Now()) {
+		return
+	}
 	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -107,7 +107,7 @@ type mergeBotShadowDiagnosticV2 struct {
 }
 
 var mergeBotShadowAnswers = []routeAnswer{
-	{Status: http.StatusNotFound}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
+	{Status: http.StatusNotFound}, {Status: http.StatusGone}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
 }
 
 func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +127,10 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
 		return
 	}
+	now := s.clock().Now()
+	if !mergeBotKeepsDay(w, r, day, now) {
+		return
+	}
 	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -136,7 +140,7 @@ func (s *server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, s.clock().Now())
+	report, err := mergeBotShadow(r.Context(), s.deps.MergeBot, s.deps.GitHub, viewer, repo, day, now)
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
