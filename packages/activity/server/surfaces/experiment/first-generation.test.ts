@@ -7,7 +7,7 @@ import { createSources } from "../../sources";
 import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
@@ -281,8 +281,8 @@ test("Experiment history keeps its checkpoint when the published members have no
   }
 });
 
-test.each(["lagging", "mixed"] as const)(
-  "Experiment history refuses a %s replica and fills the same cut after recovery",
+test.each(["lagging", "mixed", "queued usage", "queued reset"] as const)(
+  "Experiment history refuses %s and fills the same cut after recovery",
   async (fault) => {
     const range = { ...cut, from: Date.parse("2026-12-25T12:00:00Z") };
     const firstCompleteHour = Date.parse("2026-12-26T00:00:00Z");
@@ -295,22 +295,21 @@ test.each(["lagging", "mixed"] as const)(
         const form = await request.formData();
         const sql = String(form.get("query")).replaceAll("\r\n", "\n");
         const lagging = phase === "fault" && fault === "lagging";
+        const queuedTable =
+          phase === "fault"
+            ? fault === "queued usage"
+              ? "transcripts.usage"
+              : fault === "queued reset"
+                ? "transcripts.resets"
+                : null
+            : null;
         const healthyBackend = phase === "recovered" ? "restored" : "current";
         let backend = lagging ? "behind" : healthyBackend;
         let answer: readonly object[];
         if (sql.includes("FROM system.replicas")) {
-          answer = [
-            ["transcripts", "loads"],
-            ["transcripts", "sessions"],
-            ["events", "session_batches"],
-          ].map(([database, table]) => ({
-            database,
-            table,
-            is_readonly: 0,
-            is_session_expired: 0,
-            log_pointer: lagging && table === "loads" ? "20" : "21",
-            log_max_index: "20",
-            inserts_in_queue: "0",
+          answer = replicaStatusRows(sql, (name) => ({
+            log_pointer: lagging && name === "transcripts.loads" ? "20" : "21",
+            queue_size: name === queuedTable ? "1" : "0",
           }));
         } else if (sql === cutHostsSql) {
           const batch = lagging ? 1 : 2;
@@ -335,7 +334,13 @@ test.each(["lagging", "mixed"] as const)(
           const from = Number(form.get("param_from"));
           const to = Number(form.get("param_to"));
           if (phase === "fault" && fault === "mixed") backend = "behind";
-          const available = backend === "behind" ? [row] : [row, { ...row, hour: earlierHour }];
+          const unavailable =
+            backend === "behind" || (queuedTable === "transcripts.usage" && row === cost);
+          const earlier =
+            queuedTable === "transcripts.resets" && row === tool
+              ? { ...tool, hour: earlierHour, calls: 2, ms: 2500 }
+              : { ...row, hour: earlierHour };
+          const available = unavailable ? [row] : [row, earlier];
           answer = available.filter(({ hour }) => from <= hour && hour < to);
         }
         return storeAnswer(answer.map((row) => JSON.stringify(row)).join("\n"), {

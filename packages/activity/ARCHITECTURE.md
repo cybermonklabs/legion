@@ -56,9 +56,11 @@ When the last connection closes, SQLite removes the WAL index, and the next conn
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 That rule holds for the core's own reads.
 The observation cut includes loads committed before it.
-Each refresh checks for replication lag before reading transcript data and accepts store answers only from the replica that answered those checks.
-A failure to check the replica, or an answer from a different replica, leaves the saved generation and its change window in place.
-A writer that finds a generation saved without a replica check reads the whole window before using its incremental reads.
+Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
+A required table with unproven status or an answer from another backend leaves the saved generation and its change window in place.
+The receipt identifies raw event sources whose replica status was unavailable even though their public views could answer.
+A writer that finds a generation without the current core replica proof reads the whole retained window before reusing its incremental checkpoint.
+The [source reader guide](server/sources/README.md#replica-lag) describes the counters and the limits of the check.
 A present session row from one of those batches proves the session existed at the cut.
 The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
 When the store cannot prove the membership of a previous member, the writer keeps that member's preceding data, including when a partial merge leaves only an older committed row that cannot prove whether the member still belongs.
@@ -105,6 +107,7 @@ Surfaces with a history step fill older data during the writer's wait, leaving 2
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
+An Experiment history read checks its own backend before fetching a part.
 Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.

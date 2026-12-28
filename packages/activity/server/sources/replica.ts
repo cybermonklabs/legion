@@ -1,19 +1,37 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { z } from "zod";
+import { eventReplicaStatusSources } from "../../shared/contract";
 import type { StoreReader } from "./store";
 
-export const replicaCutTables = [
-  ["transcripts", "loads"],
-  ["transcripts", "sessions"],
-  ["events", "session_batches"],
-] as const;
-const replicaTables = new Set<string>(replicaCutTables.map(([db, table]) => `${db}.${table}`));
-const tableFilter = `FROM system.replicas WHERE (database, table) IN (${replicaCutTables.map(([db, table]) => `('${db}', '${table}')`).join(", ")})`;
+const experimentHistoryTables = [
+  "transcripts.load_starts",
+  "transcripts.loads",
+  "transcripts.resets",
+  "transcripts.usage",
+];
+const activityTables = [
+  ...experimentHistoryTables,
+  "transcripts.sessions",
+  "transcripts.messages",
+  "transcripts.tool_calls",
+  "events.issue_sessions",
+  "events.session_batches",
+  "events.session_invalidations",
+  "events.session_intervals_cuts",
+  "events.session_intervals_epochs",
+  "events.session_state_sets",
+];
 
-export const replicaLogSql = `SELECT database, table, is_readonly, is_session_expired, log_pointer,
-  log_max_index ${tableFilter}`;
-export const replicaQueueSql = `SELECT database, table, is_readonly, is_session_expired,
-  inserts_in_queue ${tableFilter}`;
+const proofTables = {
+  activity: { required: activityTables, extra: eventReplicaStatusSources },
+  experimentHistory: { required: experimentHistoryTables, extra: ["events.tool_call_days"] },
+};
+type ReplicaProof = keyof typeof proofTables;
+
+/** Distinguishes a generation checked for value parts from one checked only for identity rows. */
+export const replicaProofStampPrefix = "value-parts-v1:";
+
+export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
 
 const counter = z
   .union([z.number().int().nonnegative(), z.string().regex(/^\d+$/)])
@@ -25,7 +43,11 @@ const status = z.object({
   is_session_expired: counter,
 });
 const log = status.extend({ log_pointer: counter, log_max_index: counter });
-const queue = status.extend({ inserts_in_queue: counter });
+const queue = status.extend({
+  queue_size: counter,
+  parts_to_check: counter,
+  lost_part_count: counter,
+});
 
 export const replicaRefreshFailure =
   "The transcript store did not prove a replica at the cut, so the activity data refresh failed.";
@@ -40,14 +62,26 @@ export class ReplicaCutError extends Error {
   }
 }
 
-type ReplicaScope = { checking?: true; backend?: string; failure?: ReplicaCutError };
+type ReplicaScope = {
+  proof: ReplicaProof;
+  checking?: true;
+  backend?: string;
+  failure?: ReplicaCutError;
+  unavailable?: readonly string[];
+};
 const scope = new AsyncLocalStorage<ReplicaScope>();
 
 /** Keeps the backend that passed the lag checks with this refresh, including surface reads. */
 export function withReplicaScope<Args extends unknown[], Result>(
-  refresh: (...args: Args) => Promise<Result>
+  refresh: (...args: Args) => Promise<Result>,
+  proof: ReplicaProof = "activity"
 ) {
-  return (...args: Args) => scope.run({}, () => refresh(...args));
+  return (...args: Args) => scope.run({ proof }, () => refresh(...args));
+}
+
+/** Lists the sources whose replica status could not be read in both preflight statements. */
+export function unavailableReplicaStatus() {
+  return scope.getStore()?.unavailable ?? [];
 }
 
 /** Checks the identity even when ClickHouse sends no rows. */
@@ -75,12 +109,25 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
   const current = scope.getStore();
   if (current === undefined) throw new ReplicaCutError("missing refresh scope");
   current.checking = true;
+  const { required, extra } = proofTables[current.proof];
+  const tables = [...required, ...extra];
+  const tableFilter = `FROM system.replicas WHERE (database, table) IN (${tables
+    .map((name) => {
+      const [database, table] = name.split(".");
+      return `('${database}', '${table}')`;
+    })
+    .join(", ")})`;
+  const logSql = `SELECT database, table, is_readonly, is_session_expired, log_pointer,
+    log_max_index ${tableFilter}`;
+  const queueSql = `SELECT database, table, is_readonly, is_session_expired,
+    queue_size, parts_to_check, lost_part_count ${tableFilter}`;
+  const unavailable = new Set<string>();
   const check = async <Row extends z.output<typeof status>>(
     sql: string,
     schema: z.ZodType<Row>,
     healthy: (row: Row) => boolean
   ) => {
-    const missing = new Set(replicaTables);
+    const missing = new Set(tables);
     for await (const row of read(sql, {}, (raw) => schema.parse(raw), signal)) {
       const table = `${row.database}.${row.table}`;
       if (!missing.delete(table))
@@ -90,13 +137,20 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
         throw new ReplicaCutError(`${table} lost its Keeper session`);
       if (!healthy(row)) throw new ReplicaCutError(`replication is behind for ${table}`);
     }
-    if (missing.size > 0)
-      throw new ReplicaCutError(`no replication status for ${[...missing].join(", ")}`);
+    const missingRequired = required.filter((table) => missing.has(table));
+    if (missingRequired.length > 0)
+      throw new ReplicaCutError(`no replication status for ${missingRequired.join(", ")}`);
+    for (const table of missing) unavailable.add(table);
   };
   try {
-    await check(replicaLogSql, log, (row) => row.log_pointer > row.log_max_index);
-    await check(replicaQueueSql, queue, (row) => row.inserts_in_queue === 0n);
+    await check(logSql, log, (row) => row.log_pointer > row.log_max_index);
+    await check(
+      queueSql,
+      queue,
+      (row) => row.queue_size === 0n && row.parts_to_check === 0n && row.lost_part_count === 0n
+    );
     if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");
+    current.unavailable = [...unavailable];
   } catch (cause) {
     signal.throwIfAborted();
     if (cause instanceof ReplicaCutError) throw cause;

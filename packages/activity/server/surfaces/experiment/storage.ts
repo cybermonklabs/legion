@@ -549,7 +549,7 @@ export function refresh(
           return atCut(store, loadWait, hosts, observed, signal, () =>
             readPart(store, hosts, from, to, observed, signal)
           );
-        })();
+        }, "experimentHistory")();
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
           return undefined;

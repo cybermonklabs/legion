@@ -1,5 +1,3 @@
-import { replicaCutTables, replicaLogSql, replicaQueueSql } from "./replica";
-
 /**
  * A successful store answer as the store's door sends it: status 200, `body` as JSONEachRow lines,
  * and the server's count of those lines in `X-ClickHouse-Summary`, without which the reader
@@ -14,6 +12,51 @@ export function storeAnswer(body: string, init: ResponseInit = {}): Response {
 
 const backendHeader = "X-ClickHouse-Server-Display-Name";
 
+const replicaTables = [
+  "transcripts.load_starts",
+  "transcripts.loads",
+  "transcripts.messages",
+  "transcripts.resets",
+  "transcripts.sessions",
+  "transcripts.tool_calls",
+  "transcripts.usage",
+  "events.issue_sessions",
+  "events.session_batches",
+  "events.session_intervals_cuts",
+  "events.session_intervals_epochs",
+  "events.session_invalidations",
+  "events.session_state_sets",
+];
+
+/** Simulates the tables visible to the fixture's login, filtered by the requested SQL. */
+export function replicaStatusRows(
+  sql: string,
+  status: (name: string) => Readonly<Record<string, number | string>> | null = () => ({}),
+  extraTables: readonly string[] = []
+) {
+  return [...replicaTables, ...extraTables].flatMap((name) => {
+    const [database, table] = name.split(".");
+    if (!sql.includes(`('${database}', '${table}')`)) return [];
+    const changes = status(name);
+    if (changes === null) return [];
+    return [
+      {
+        database,
+        table,
+        is_readonly: 0,
+        is_session_expired: 0,
+        log_pointer: "21",
+        log_max_index: "20",
+        inserts_in_queue: "0",
+        queue_size: "0",
+        parts_to_check: "0",
+        lost_part_count: "0",
+        ...changes,
+      },
+    ];
+  });
+}
+
 /** Answers replica checks in HTTP fixtures without changing their domain data. */
 export function withReplicaFixture(fetch: (request: Request) => Response | Promise<Response>) {
   return async (request: Request) => {
@@ -22,18 +65,8 @@ export function withReplicaFixture(fetch: (request: Request) => Response | Promi
       const query = fields.get("query");
       if (typeof query === "string") {
         const sql = query.replaceAll("\r\n", "\n");
-        if (sql === replicaLogSql || sql === replicaQueueSql) {
-          const rows = replicaCutTables.map(([database, table]) =>
-            JSON.stringify({
-              database,
-              table,
-              is_readonly: 0,
-              is_session_expired: 0,
-              log_pointer: "21",
-              log_max_index: "20",
-              inserts_in_queue: "0",
-            })
-          );
+        if (sql.includes("FROM system.replicas")) {
+          const rows = replicaStatusRows(sql).map((row) => JSON.stringify(row));
           return storeAnswer(rows.join("\n"), { headers: { [backendHeader]: "fixture-replica" } });
         }
       }

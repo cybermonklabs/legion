@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { openModel, type RefreshStep } from "../model";
+import { withSelection } from "../selection";
+import { cutHostsSql } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
 import { createReader } from "./store";
-import { storeAnswer } from "./store.fixture";
+import { replicaStatusRows, storeAnswer } from "./store.fixture";
 import type { Sources } from "./types";
 
 const minute = 60_000;
@@ -15,7 +17,6 @@ const loadedAt = from + 43 * minute;
 const host = "fixture-host";
 const sessionId = "fixture-session";
 const signal = new AbortController().signal;
-const tables = ["transcripts.loads", "transcripts.sessions", "events.session_batches"];
 const surfaceSql = "SELECT 1 AS fixture";
 
 const lagStates = [
@@ -75,6 +76,31 @@ const lagStates = [
     answer: "empty",
     noStatus: true,
   },
+  {
+    name: "a first refresh without message replica status",
+    missing: "transcripts.messages",
+    answer: "empty",
+    noStatus: true,
+    firstGeneration: true,
+  },
+  {
+    name: "a reported missing messages part with no pending inserts",
+    missing: "transcripts.messages",
+    answer: "empty",
+    lostPart: true,
+  },
+  {
+    name: "a message part waiting for a check with no pending inserts",
+    missing: "transcripts.messages",
+    answer: "empty",
+    partsToCheck: true,
+  },
+  {
+    name: "a visible GitHub events replica is behind",
+    missing: "events.github_deliveries",
+    answer: "empty",
+    rawEvents: true,
+  },
   { name: "a read-only replica", missing: "transcripts.loads", answer: "empty", readOnly: true },
   {
     name: "an expired Keeper session",
@@ -89,7 +115,7 @@ const lagStates = [
     unreadable: true,
   },
   {
-    name: "an upgrade from a checkpoint that used no replica proof",
+    name: "an upgrade from a checkpoint with only the identity-table proof",
     missing: null,
     answer: "empty",
     upgrade: true,
@@ -117,22 +143,30 @@ for (const state of lagStates) {
         let replica = "fixture-replica-a";
         if (sql.includes("FROM system.replicas")) {
           if (lagging && "unreadable" in state) return new Response("", { status: 403 });
-          rows = tables
-            .filter((name) => !(lagging && noStatus && name === state.missing))
-            .map((fullName) => {
-              const [database, table] = fullName.split(".");
-              const behind = lagging && fullName === state.missing;
-              const inactive = "readOnly" in state || "expired" in state;
+          rows = replicaStatusRows(
+            sql,
+            (name) => {
+              const behind = lagging && name === state.missing;
+              if (behind && noStatus) return null;
+              const logOnly =
+                !queued &&
+                !(
+                  "readOnly" in state ||
+                  "expired" in state ||
+                  "lostPart" in state ||
+                  "partsToCheck" in state
+                );
               return {
-                database,
-                table,
                 is_readonly: behind && "readOnly" in state ? 1 : 0,
                 is_session_expired: behind && "expired" in state ? 1 : 0,
-                log_pointer: behind && !queued && !inactive ? "20" : "21",
-                log_max_index: "20",
-                inserts_in_queue: behind && queued ? "1" : "0",
+                log_pointer: behind && logOnly ? "20" : "21",
+                queue_size: behind && queued ? "1" : "0",
+                parts_to_check: behind && "partsToCheck" in state ? "1" : "0",
+                lost_part_count: behind && "lostPart" in state ? "1" : "0",
               };
-            });
+            },
+            "rawEvents" in state ? ["events.github_deliveries"] : []
+          );
         } else if (sql === queries.changes) {
           if (lagging && changeRead) replica = "fixture-replica-b";
           const previous = Number(form.get("param_previous"));
@@ -213,6 +247,7 @@ for (const state of lagStates) {
       if ("upgrade" in state) {
         const { proveReplica: _unguarded, ...oldSources } = sources;
         await model.refresh(oldSources, laggedCut, signal);
+        model.db.run("UPDATE generation SET replica_proof_generation_id = id");
         expect(members()).toEqual([]);
         phase = "recovered";
         await model.refresh(sources, recoveredCut, signal);
@@ -230,6 +265,8 @@ for (const state of lagStates) {
       if (first) {
         expect(model.current()?.refreshError).toMatch(/replica/i);
         expect(model.current()?.observedAt).toBe(firstCut.observedAt);
+      } else {
+        expect(model.failure()).toMatch(/replica/i);
       }
       phase = "recovered";
       const recovered = await model.refresh(sources, recoveredCut, signal);
@@ -242,3 +279,145 @@ for (const state of lagStates) {
     }
   });
 }
+
+test("holds published Activity points while a committed message part is queued", async () => {
+  const nextFrom = from + 10 * minute;
+  const parts = [
+    { batch: 1, times: [from + minute, from + 20 * minute] },
+    { batch: 2, times: [from + 40 * minute, from + 41 * minute] },
+  ];
+  let phase: "first" | "queued" | "recovered" = "first";
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      const loaded = phase === "first" ? 1 : 2;
+      let rows: unknown[];
+      if (sql.includes("FROM system.replicas")) {
+        rows = replicaStatusRows(sql, (name) => ({
+          queue_size: name === "transcripts.messages" && phase === "queued" ? 1 : 0,
+        }));
+      } else if (sql === queries.changes) {
+        rows = [{ host, sessionId }];
+      } else if (sql.includes("WITH candidates AS (") && sql.includes("experiment_id")) {
+        rows = [
+          {
+            host,
+            sessionId,
+            experimentId: "fixture-experiment",
+            state: "exact",
+            startedAt: from + minute,
+            endedAt: phase === "first" ? from + 25 * minute : loadedAt,
+            title: "fixture session",
+            role: null,
+            evidence: "trial_folder",
+          },
+        ];
+      } else if (sql === queries.visibleSessions) {
+        rows = [{ host, sessionId, state: "exact" }];
+      } else if (sql === cutHostsSql) {
+        rows = [
+          {
+            host,
+            state: "committed",
+            loads: loaded,
+            batch: loaded,
+            block: loaded,
+            at: loaded === 1 ? from + 25 * minute : loadedAt,
+            hash: String(loaded),
+          },
+        ];
+      } else if (sql === queries.activity) {
+        const lower = Number(form.get("param_from"));
+        const upper = Number(form.get("param_to"));
+        rows = parts
+          .filter(({ batch }) => batch <= loaded && (phase !== "queued" || batch !== 2))
+          .flatMap(({ times }) =>
+            times
+              .filter((at) => at >= lower && at < upper)
+              .map((at) => ({ host, sessionId, at, count: 1 }))
+          );
+      } else {
+        rows = [];
+      }
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+        headers: { "X-ClickHouse-Server-Display-Name": "fixture-replica-a" },
+      });
+    },
+  });
+  const model = openModel(":memory:");
+  const sources: Sources = {
+    ...createSources({
+      ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href,
+      ACTIVITY_LEGACY_EXPERIMENT_HOST: host,
+      ACTIVITY_LEGACY_EXPERIMENT_ROOT: "/fixture/trials",
+    }),
+    async *memberships() {},
+    async *markers() {},
+    async *intervals() {},
+    async coverage() {
+      return [];
+    },
+  };
+  const snapshot = () => ({
+    generation: model.current(),
+    points: model.db.query("SELECT at, count FROM activity ORDER BY at").values(),
+  });
+  const receipt = () =>
+    withSelection(
+      model,
+      {
+        scope: { kind: "all" },
+        window: { from: new Date(nextFrom).toISOString(), to: new Date(firstCut.to).toISOString() },
+      },
+      (selection) => selection.receipt
+    );
+  try {
+    const first = await model.refresh(sources, firstCut, signal);
+    const points = [
+      [from + minute, 1],
+      [from + 20 * minute, 1],
+    ];
+    expect(snapshot()).toEqual({ generation: first, points });
+    expect(receipt().coverage).toContainEqual(
+      expect.objectContaining({
+        source: "events.dispatch_events",
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: "Replica status unavailable. Results may be incomplete.",
+      })
+    );
+    phase = "queued";
+    const error = await model
+      .refresh(sources, { ...laggedCut, from: nextFrom }, signal)
+      .catch((cause: unknown) => cause);
+    expect({ error, ...snapshot() }).toEqual({
+      error: expect.objectContaining({ message: expect.stringMatching(/replica/i) }),
+      generation: { ...first, refreshError: expect.stringMatching(/replica/i) },
+      points,
+    });
+    expect(receipt()).toMatchObject({
+      generation: first.id,
+      publishedAt: new Date(first.publishedAt).toISOString(),
+      dataThrough: new Date(first.to).toISOString(),
+      refreshError: expect.stringMatching(/replica/i),
+    });
+    phase = "recovered";
+    const recovered = await model.refresh(sources, { ...recoveredCut, from: nextFrom }, signal);
+    expect(recovered.id).not.toBe(first.id);
+    expect(snapshot()).toEqual({
+      generation: recovered,
+      points: [
+        [from + 20 * minute, 1],
+        [from + 40 * minute, 1],
+        [from + 41 * minute, 1],
+      ],
+    });
+  } finally {
+    model.close();
+    await server.stop(true);
+  }
+});

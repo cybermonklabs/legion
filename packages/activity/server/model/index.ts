@@ -1,11 +1,14 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { sessionsBeingAddedSource } from "../../shared/contract";
+import { eventReplicaStatusSources, sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
   ReplicaCutError,
+  replicaProofStampPrefix,
   replicaRefreshFailure,
+  replicaStatusUnavailable,
   requireReplicaScope,
+  unavailableReplicaStatus,
   withReplicaScope,
 } from "../sources/replica";
 import {
@@ -726,7 +729,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       FROM generation`
   );
   const replicaProofReady = db.query<{ ready: number }, []>(
-    "SELECT id IS NOT NULL AND replica_proof_generation_id = id AS ready FROM generation"
+    `SELECT id IS NOT NULL AND replica_proof_generation_id = '${replicaProofStampPrefix}' || id
+      AS ready FROM generation`
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -736,7 +740,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     revision_answers_generation_id = ?1, issue_claims_generation_id = ?1,
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     link_rows_generation_id = ?1,
-    replica_proof_generation_id = CASE WHEN ?7 THEN ?1 END,
+    replica_proof_generation_id = CASE WHEN ?7 THEN '${replicaProofStampPrefix}' || ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
   const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO changed_sessions
@@ -1540,6 +1544,20 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.run("DELETE FROM stage_session_rows");
         db.run("DELETE FROM stage_cut_held");
         db.run("DELETE FROM stage_link_keys");
+        if (sources.proveReplica) {
+          const unavailable = new Set(unavailableReplicaStatus());
+          const previouslyUnverified = db.query(
+            "SELECT 1 FROM coverage WHERE source = ? AND state = 'unknown'"
+          );
+          const checkedPrevious = replicaProofReady.get()?.ready === 1;
+          for (const source of eventReplicaStatusSources) {
+            if (
+              unavailable.has(source) ||
+              (previous && (!checkedPrevious || previouslyUnverified.get(source) !== null))
+            )
+              coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
+          }
+        }
         let sessionCut = cut;
         const staged = stageWrites();
         const delta =
