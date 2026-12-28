@@ -4,15 +4,18 @@ go_library(
     name = "envoybus",
     srcs = [
         "doc.go",
+        "privacy_answer.go",
         "private_projects.go",
         "requests.go",
         "rooms.go",
+        "session_access.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire",
     ],
 )
 

@@ -366,6 +366,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
+- A listener asks Dispatch about a session on a core NATS subject of its kind: every listener in the cluster on one, and each edge listener on its own, which its grant alone publishes.
+  Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
+  The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
+
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
   Every listener but an edge listener and the listener beside Dispatch holds each broker token to the private projects it names from a synced listing; the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`) takes no broker token, since its start refuses broker authentication beside the setting, and relays no session, so it reads no listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.

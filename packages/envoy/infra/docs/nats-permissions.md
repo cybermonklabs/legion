@@ -42,9 +42,9 @@ Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as
 
 ### Listener grant
 
-`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' and the merge-state purge is the base `HostPermissions` and
-`DispatchPermissions` are built from.
+`ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine.
+`HostPermissions` and `DispatchPermissions` use its shared base.
+The session consumers, merge-state purge and session-access client grant are added separately.
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -301,6 +301,9 @@ at the lane finds no subscriber. A hub's operator user, which `envoy-infra bucke
 subscribes every subject: a push consumer aimed at the lane delivers there while an operator holds
 an exact subscription to its deliver subject.
 
+The shared base also publishes the stream info and leader message-get requests for `envoy_privacy_answer`.
+The host, static-user, edge and webhook grants hold them too, and none of these grants writes the bucket.
+
 The server sends some messages through its own client, which no permission of a user's holds back,
 so any user that holds a JetStream request, every set here but `SessionPermissions`, can have
 `ENVOY_CI_EVENTS` store a message:
@@ -401,6 +404,49 @@ the claims' writes to `$KV.envoy_consumer_repairs.>`, each a publish that expect
 sequence. They hold none of nats.go's other key-value calls (a direct get, a watcher's consumer).
 No listener of this release makes these calls. The edge grant holds them all but the bucket's
 create, so an edge listener writes claims only in a bucket a full listener made.
+
+### Dispatch session-access service
+
+A listener asks Dispatch whether the credential of a session may receive an item of Dispatch's, and tells it which credential a session used.
+`packages/envoy/internal/bus/dispatch_session_access.go` holds both ends; no server of this release calls them.
+These are core NATS requests, not notification topics or JetStream durables:
+
+- A listener in the cluster asks on `dispatch.session-access.v1` (`bus.DispatchSessionAccessSubject`), with a reply under `_INBOX_envoy._session_access.` (`bus.DispatchSessionAccessReplyPrefix`), which every listener in the cluster subscribes.
+
+- An edge listener asks on a subject of its own, `dispatch.session-access.edge.<machine id>.v1` (`bus.EdgeSessionAccessSubject`), with a reply under `_INBOX_envoy._session_access_edge.<machine id>.` (`bus.EdgeSessionAccessReplyPrefix`).
+  Its grant alone holds the two, and the machine id is spelled as in its inbox prefix, so it is one subject token.
+
+- Dispatch's processes share the requests through one queue subscription, `dispatch.session-access.> dispatch-session-access` (`bus.DispatchSessionAccessSubjects`, `bus.DispatchSessionAccessQueue`).
+
+Each reply address ends in one token of 128 random bits, so a listener's address tells nothing about its next one.
+Dispatch reads who asks from the subject that the message itself carries, and answers only at a reply address of that same asker; every other pair of subject and address is neither judged nor answered.
+A push consumer can have the server deliver a stored message to that subscription, but the message keeps its stream subject and names an acknowledgement as its reply, so it is no request.
+An answer to a listener in the cluster can hold the text of the item as its receiver may read it.
+An answer to an edge listener, whose server stands at a public address, holds the verdict alone.
+NATS checks the connection and the subjects, and not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one that the session registered with.
+
+`envoy_privacy_answer` has one key, `answer`, which says whether anything in Dispatch is private, so that a listener need not ask while nothing is.
+
+The grants separate those operations:
+
+- `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions` publish `dispatch.session-access.v1` and subscribe `_INBOX_envoy._session_access.>`.
+  They cannot publish a reply.
+
+- `EdgePermissions` publishes `dispatch.session-access.edge.<machine id>.v1` and subscribes `_INBOX_envoy._session_access_edge.<machine id>.>`, so it can ask neither as a listener in the cluster nor as another edge machine, and reads no answer meant for either.
+
+- `DispatchPermissions` publishes `dispatch.session-access.v1`, `_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access` and `_INBOX_envoy._session_access.>`.
+  The listener beside it asks under the same user.
+  It alone publishes `$KV.envoy_privacy_answer.answer`.
+
+- `HostPermissions` holds neither the request nor its reply.
+  It reads the bucket, as every listener's grant does, and cannot write it.
+
+- `SessionPermissions` holds nothing of the service or the bucket.
+  Its `_INBOX.>` does not match `_INBOX_envoy._session_access.>`, whose first subject token differs.
+
+No grant subscribes `_INBOX_envoy.>` as a whole, which would hold both reply forms.
+The [session-access grant tests](../../natsgrant/session_access_live_test.go) exercise each allowed and refused request and reply, and a broken-in edge user, which asks as itself alone and reads no answer but its own.
+[Stored privacy answer](../../deploy/README.md#stored-privacy-answer) says when to roll the grants out.
 
 ### Session grant
 
@@ -566,15 +612,16 @@ than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is
 background, and so is the known-session bucket's, which raises no bucket it finds with fewer
 copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
 `envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
+this build starts before an edge listener does. It subscribes its own machine's ordinary inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
-other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
+other machine's ordinary replies, every session's relay subject `notifications.envoy.deliver.*`, and its own
 machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
 spelled as its durable spells it, so no edge machine
-subscribes another machine's receipts, and no stream it reads captures them, and no role lane: every
-connection of an edge listener names its inboxes under that prefix, and a shared listener forwards
-a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
-subject.
+subscribes another machine's receipts, and no stream it reads captures them.
+Every connection of an edge listener names its inboxes under that prefix.
+It takes Dispatch's session-access answers on an address of its own, `_INBOX_envoy._session_access_edge.<machine id>.>`, and asks for them on a subject of its own, `dispatch.session-access.edge.<machine id>.v1`, with the machine id spelled the same way.
+It subscribes no role lane: a shared listener forwards a role message held at the edge to the holder's agent subject.
+Its lists name no `agentstream.` subject.
 
 The relay receipts, and the subscription to the relay subjects, are the relay socket's
 (`cmd/listener/relay_socket.go`): the replica serving a session's socket subscribes the session's
@@ -611,6 +658,8 @@ acknowledged undelivered to that session and counted on
 
 What the lists do not hold back:
 
+- NATS does not check the credential that a session-access request names, so the edge can ask whether any person may read any event of Dispatch's, and can report a use of any session.
+  Its answer holds no content, and the subject of each request tells Dispatch that an edge asks.
 - The session consumers' calls name the consumer by `*`, since each session's consumer is named
   for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
   permission can hold these calls to the edge's own consumers. The auth service denies the edge the
@@ -755,6 +804,10 @@ holds it, and the hub's duplicate-durable check reserves for that user the durab
 and `merge-bot-runner-events`.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+It also serves the [session-access service](#dispatch-session-access-service): it publishes
+`_INBOX_envoy._session_access.>` and `_INBOX_envoy._session_access_edge.*.>`, and subscribes `dispatch.session-access.> dispatch-session-access`.
+The co-located listener's requests need the `dispatch.session-access.v1` publication and
+`_INBOX_envoy._session_access.>` subscription as well.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
 `notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
 entries' deny; the protected families deny the barriers where the grant leaves Envoy.

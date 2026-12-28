@@ -430,6 +430,18 @@ To see a hub enforce:
 3. Check that each listener reports `envoy_private_projects_absent 0` and `envoy_private_projects_unknown 0`.
 
 No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
+
+### Stored privacy answer
+
+`envoy-infra topology apply` also creates `envoy_privacy_answer`, a bucket with no expiry whose one key, `answer`, says `open` while nothing in Dispatch is private and `restricted` otherwise.
+No server of this release reads or writes it.
+A listener that reads it must hold Dispatch's messages while the hub refuses that read, so give every hub the bucket and the grants before you deploy such a listener:
+
+1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service).
+
+2. Run `envoy-infra topology apply`.
+
+3. Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
 If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.

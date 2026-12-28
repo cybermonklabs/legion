@@ -19,6 +19,10 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
 		"BucketMissing", "ConnectPrivateProjects", "ConnectRoleService", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNobodyListens", "ErrNotRoleServiceEndpoint", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
+		"ConnectPrivacyAnswer", "ConnectSessionAccess",
+		"PrivacyAnswer", "PrivacyAnswer.Close", "PrivacyAnswer.Connected", "PrivacyAnswer.Read", "PrivacyAnswer.Write",
+		"PrivacyAnswerAbsent", "PrivacyAnswerEntry", "PrivacyAnswerEntry.Kind", "PrivacyAnswerEntry.Revision", "PrivacyAnswerEntry.Value",
+		"PrivacyAnswerKind", "PrivacyAnswerMarker", "PrivacyAnswerMoved", "PrivacyAnswerOpen", "PrivacyAnswerPut", "PrivacyAnswerRestricted", "PrivacyAnswerServerWritten",
 		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
 		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
@@ -34,6 +38,11 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
 		"WithRoleServiceClock",
+		"SessionAccess", "SessionAccess.Close", "SessionAccess.Serve",
+		"SessionAccessAnswer", "SessionAccessAnswer.Allowed", "SessionAccessAnswer.OmitInReplyTo", "SessionAccessAnswer.Payload",
+		"SessionAccessAnswer.PayloadSummary", "SessionAccessAnswer.Settled",
+		"SessionAccessRequest", "SessionAccessRequest.AtEdge", "SessionAccessRequest.Credential", "SessionAccessRequest.Item", "SessionAccessRequest.Session",
+		"WithLockHeld",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")
