@@ -153,7 +153,7 @@ const (
 // A take that TryHold gave up on can reach the database late too. While a later hold of the same
 // holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the
 // holder has no hold, or once its hold is released, no hold ends the row it writes, and the name is
-// free at the TTL. One order of three late statements still frees a live hold's row: such a take from
+// free at the TTL. One order of two late statements still frees a live hold's row: such a take from
 // before hold A lands while the same holder's later hold B has the row, and puts its older id there,
 // and then a Release that A gave up on lands. B learns it at its next renewal.
 type Hold struct {
@@ -169,7 +169,7 @@ type Hold struct {
 	// mu guards deadline, expired, the timer that closes lost at the deadline, and newest: the last
 	// write id this hold made, the take's or a SetToken's. A SetToken's counts before its statement
 	// is sent, so a Release or a Lapse frees the row of one that has no answer yet, without waiting
-	// for tokenMu, which that SetToken holds.
+	// for tokenMu, which that SetToken holds. One that is refused wrote nothing, so it counts no more.
 	mu       sync.Mutex
 	deadline time.Time
 	timer    clock.Timer
@@ -262,6 +262,7 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 	defer h.tokenMu.Unlock()
 	write := newWriteID()
 	h.mu.Lock()
+	before := h.newest
 	h.newest = write
 	h.mu.Unlock()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
@@ -271,6 +272,9 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	if tag.RowsAffected() == 0 {
+		h.mu.Lock()
+		h.newest = before
+		h.mu.Unlock()
 		h.lose()
 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
 	}

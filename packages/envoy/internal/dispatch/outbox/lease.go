@@ -756,7 +756,8 @@ type scanEnd struct {
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
 // has returned, each fenced by the hold's deadline itself, and, where a batch's own failure ended
-// it, once a probe one of the others left unanswered has answered (probeFails). A wake it took and did not use is
+// it, once each probe the others left unanswered has answered, or one of them has found NATS lost
+// (probeFails). A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
 // logged as a sent batch with this process's instance, the span of event ids it sent, how many
 // events it sent at least one envelope of (sent) and how many it marked published (published).
