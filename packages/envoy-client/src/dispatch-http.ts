@@ -177,7 +177,13 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import {
+  type ApproveRoute,
+  BROKER_TOKEN_NOT_ACTIVE,
+  brokerTokenNotActive,
+  credentialDeadline,
+  type RequestCredential,
+} from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
@@ -1062,15 +1068,13 @@ function bodyInterruption(
   };
 }
 
-const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
-
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
   const body: unknown = await response
     .clone()
     .json()
     .catch(() => undefined);
-  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
+  return brokerTokenNotActive(body);
 }
 
 function whyNotAPage(answer: unknown): string | undefined {

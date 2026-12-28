@@ -15,10 +15,8 @@
 // and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
 // the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
-// It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
-// client links nothing of the server by reading its bodies, and clients_test.go holds each of those
-// clients to these types: one that encodes or decodes a body of its own, even one field of one,
-// fails it.
+// It imports the standard library and httpoutage, which imports nothing else, so a client links
+// nothing of the server by reading its bodies.
 //
 // A request's fields are omitempty but where the listener reads an absent field differently from
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A

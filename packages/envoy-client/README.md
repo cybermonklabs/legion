@@ -635,11 +635,9 @@ message the listener kept for one hour because no live session holds the role, w
 milliseconds. The next session to hold the role live before `keptUntil` is handed the message. If
 none does, the listener drops it and sends the publishing session a dead letter, when the publish
 named that session as its source and the listener did not drop it more than an hour late. A
-listener of an earlier release sends no `keptUntil`, and answers 404 for a holder that is not live
-and for a keep that failed. 404 is nothing kept under a rule (`keep: false`, a role token no claim
-can name, or a keep the bus refuses however often it is sent), thrown as an `EnvoyApiError`, and
-the sender's own fallback must run. A sender that keeps a queue of its own passes `keep: false` to
-get the 404. A keep that failed on NATS is a 503 with `Retry-After: 1`, and the sender sends again.
+listener of an earlier release sends no `keptUntil`. 404 is nothing kept, a keep that failed on
+NATS among them, thrown as an `EnvoyApiError`, and the sender's own fallback must run. A sender
+that keeps a queue of its own passes `keep: false` to get the 404.
 Only a listener that tells the stream's refusal apart answers a send, publish or store write the
 stream refuses for the message itself (past the stream's maxima, or a sealed stream) with a 409
 `stream_refused` and no `Retry-After`; the client throws that 409 at once as an `EnvoyApiError`:

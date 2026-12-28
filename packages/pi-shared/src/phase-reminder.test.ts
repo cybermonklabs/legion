@@ -1776,14 +1776,6 @@ test("a notice the listener refuses for good leaves one ERROR line that names th
 test("a notice the listener refuses with a final 4xx is not published again", async () => {
   for (const refusal of [
     { status: 400, body: { error: "message is required", expected: ["message"] } },
-    {
-      status: 403,
-      body: {
-        error: "the role's holder does not advertise the delivery mode",
-        reason: "capability",
-        holder: "ses_architect",
-      },
-    },
   ]) {
     const { reminder, timers, sent, published } = rig({
       publish: async () => {

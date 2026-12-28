@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roleToken, roleTopic } from "@legion/contracts";
+import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -120,7 +121,8 @@ export function finalRefusal(
   const { status } = error.details;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
   if (error.tokenInvalidated) return undefined;
-  return { status, code: error.code ?? error.reason };
+  const code = error.code ?? error.reason;
+  return { status, code: code === undefined ? undefined : scrub(code) };
 }
 
 export function readOwedWithin(

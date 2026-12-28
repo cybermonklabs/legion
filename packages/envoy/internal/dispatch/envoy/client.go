@@ -675,6 +675,8 @@ func (c *Client) Interest(ctx context.Context, sessionID string) (listenerwire.I
 	return interest, nil
 }
 
+const refusalBodyLimit = 64 << 10
+
 // Unsubscribe removes topics from a session's persisted interests and
 // returns the topics the listener actually removed. A 409 stream_refused
 // (listenerwire.CodeStreamRefused: the stream refuses the write however often it is sent) is the
@@ -704,7 +706,8 @@ func (c *Client) Unsubscribe(ctx context.Context, sessionID string, topics []str
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		var refused listenerwire.APIError
-		if response.StatusCode == http.StatusConflict && json.NewDecoder(response.Body).Decode(&refused) == nil &&
+		if response.StatusCode == http.StatusConflict &&
+			json.NewDecoder(io.LimitReader(response.Body, refusalBodyLimit)).Decode(&refused) == nil &&
 			refused.Code == listenerwire.CodeStreamRefused && refused.Error != "" {
 			return nil, listenerRefusal(response, refused.Error)
 		}
