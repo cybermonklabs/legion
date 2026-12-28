@@ -1,0 +1,166 @@
+# Scratch only, never merged: the two tests that apply every later ClickHouse migration, at main 15f332bf
+# with pull requests 13607 and 15058 merged, on ci's runner. ci's own steps are copied from ci.yaml.
+name: Later migrations with 13607
+
+on:
+  push:
+    branches: ['scratch/infra-9932-15058-with-13607']
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: later-migrations
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    env:
+      BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
+      # Empty: this job neither restores nor saves a repository cache, so Bazel would keep each archive
+      # it downloads for no reader, beside the repository unpacked from it.
+      BAZEL_REPOSITORY_CACHE: ''
+    steps:
+      - name: Free disk space
+        id: free-disk
+        background: true
+        working-directory: .
+        run: |
+          df -h /
+          # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
+          # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \
+            /opt/{az,google,microsoft,pipx} \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/julia* \
+            /usr/local/share/chromium \
+            /usr/share/az_* \
+            /usr/share/miniconda \
+            /home/packer \
+            {/etc/skel,/home/runner}/.rustup
+          # The tests' own Docker keeps its images elsewhere.
+          sudo docker image prune --all --force || true
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.after }}
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Bind the comparison base
+        run: |
+          set -euo pipefail
+          main=15f332bf9519921b31bc2c7bc44d1c8b15682f51
+          [[ $(git rev-parse HEAD^) == "$main" ]]
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$main"
+            printf 'LEGION_BASE_KIND=%s\n' merged-range
+            printf 'REGISTRY_MODE=%s\n' merged-range
+            printf 'REGISTRY_BASE_SHA=%s\n' "$main"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$GITHUB_SHA"
+            printf 'TESTED_SHA=%s\n' "$GITHUB_SHA"
+          } >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+      - wait: free-disk
+
+      - name: Run the two targets alone, then beside the package's other small tests
+        run: |
+          set -uo pipefail
+          bazel_flags=(--config=ci --remote_download_minimal
+            --nobuild_runfile_links
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            "--repository_cache=$BAZEL_REPOSITORY_CACHE"
+            --jobs=64)
+          P=//packages/envoy/internal/dispatch/telemetry
+          W=telemetry_containers_later_migrations_test
+          W2=telemetry_containers_migrations_run_again_test
+          out="$RUNNER_TEMP/later"; mkdir -p "$out"; bad=0
+          bazel build "${bazel_flags[@]}" "$P:$W" "$P:$W2" > "$out/build.log" 2>&1 || { tail -60 "$out/build.log"; exit 1; }
+          echo "BUILT the two targets"
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          logs=$(bazel info --config=ci bazel-testlogs 2> /dev/null)/packages/envoy/internal/dispatch/telemetry
+          keep() {
+            local w
+            for w in "$W" "$W2"; do
+              [ -f "$logs/$w/test.log" ] || continue
+              cp "$logs/$w/test.log" "$out/$1.$w.log"
+              tr -d '\026' < "$logs/$w/test.log" | grep -a -E 'Executing test:|Test duration|--- (PASS|FAIL)|_test\.go:[0-9]+: |cap [0-9]+ s|sent again' |
+                cut -c1-600 | sed "s/^/$1 $w | /"
+            done
+          }
+          for t in 1 2 3; do
+            for w in "$W2" "$W"; do
+              rm -f "$logs/$W/test.log" "$logs/$W2/test.log"
+              rc=0; bazel test "${bazel_flags[@]}" --nocache_test_results --local_test_jobs=1 "$P:$w" > "$out/alone$t.$w.bazel.log" 2>&1 || { rc=$?; bad=1; }
+              echo "RUN alone$t exit $rc $(grep -a -E "^$P:$w " "$out/alone$t.$w.bazel.log" | tr -s ' ')"
+              keep "alone$t"
+            done
+          done
+          bazel build "${bazel_flags[@]}" "$P:all" > "$out/build-all.log" 2>&1 || { tail -60 "$out/build-all.log"; exit 1; }
+          echo "BUILT the package"
+          for t in 1 2 3; do
+            rm -f "$logs/$W/test.log" "$logs/$W2/test.log"
+            rc=0; bazel test "${bazel_flags[@]}" --nocache_test_results --test_size_filters=small "$P:all" > "$out/crowd$t.bazel.log" 2>&1 || { rc=$?; bad=1; }
+            echo "RUN crowd$t exit $rc $(grep -a -E "^$P:($W|$W2) " "$out/crowd$t.bazel.log" | tr -s ' ' | tr '\n' ' ') $(grep -a -E '^Executed' "$out/crowd$t.bazel.log")"
+            grep -a -E '^//.*(FAILED|TIMEOUT|NO STATUS)' "$out/crowd$t.bazel.log" || true
+            keep "crowd$t"
+          done
+          echo "WITH13607 bad=$bad"
+          exit "$bad"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: later-migrations
+          path: ${{ runner.temp }}/later
+          if-no-files-found: warn
