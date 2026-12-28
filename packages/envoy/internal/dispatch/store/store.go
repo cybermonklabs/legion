@@ -32,6 +32,7 @@ import (
 type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
+	SearchItemsWorkerIdle          time.Duration
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -72,6 +73,7 @@ type openOptions struct {
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	decorators         []Decorator
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -98,6 +100,11 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 		options.maxConnIdleTime = idle
 		options.hasMaxConnIdleTime = true
 	}
+}
+
+// WithDecorator opens the pool under decorators, as NewPool does.
+func WithDecorator(decorators ...Decorator) OpenOption {
+	return func(o *openOptions) { o.decorators = decorators }
 }
 
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
@@ -158,12 +165,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	wrapped := &Pool{
+	wrapped := (&Pool{
 		pool:        pool,
 		roles:       options.roles,
 		poolSizes:   sizes,
 		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
-	}
+	}).under(options.decorators)
 	if options.leaseCallers != nil {
 		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
 			wrapped.Close()
@@ -291,6 +298,34 @@ func deferredIndexVersion(version int) bool {
 }
 
 const deferredIndexKey int64 = 0x494e424f58494458
+
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
+}
+
+func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
+}
+
+func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
+	on := &Store{
+		Pool:                           s.Pool,
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
+	on.ranking.Store(s.ranking.Load())
+	on.locking.Clock = c
+	on.locking.Timeout = lockTimeout
+	on.locking.IndexBuildTimeout = lockTimeout
+	on.locking.StatementTimeout = statementTimeout
+	on.locking.RetryBudget = lockTimeout
+	return on
+}
 
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
@@ -718,7 +753,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
-	unlock, cancel := duty.LeaseCall()
+	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
 	var freed bool
 	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {

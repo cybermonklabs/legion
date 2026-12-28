@@ -73,7 +73,7 @@ function header(
     design_gates: [],
     open_asks: [],
     progress: { tasks: null, children: null },
-    referenced_by_count: 0,
+    referenced_by_count: null,
   };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const restoreReads = mockHeaderReads();

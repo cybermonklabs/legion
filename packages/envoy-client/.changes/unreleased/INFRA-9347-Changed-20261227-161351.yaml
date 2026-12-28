@@ -1,5 +1,0 @@
-kind: Changed
-body: '`test/dispatch-stack-ready.test.ts` runs only in `//packages/envoy-client:bun_test_dispatch_stack_ready`, which sets `LEGION_E2E_DISPATCH_STACK=1` and starts the Postgres its two rows need. That lane now fails a run that leaves anything in its `$TMPDIR`. The catch-all `:bun_test` made that check over the file''s temporary-directory hooks while it loaded the file and skipped its rows; the lane makes it over the hooks and the rows.'
-time: 2026-12-27T16:13:51Z
-custom:
-    Issue: INFRA-9347

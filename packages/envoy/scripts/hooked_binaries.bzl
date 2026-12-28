@@ -10,7 +10,7 @@ detector, which needs cgo and a C compiler the action does not declare, so only 
 applies the declared files and patch, and nothing else, so the declared files are a sound key."""
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 3300}
+    return {"cpu": 1, "memory": 3300}
 
 def _hooked_test_binaries_impl(ctx):
     sources = {}

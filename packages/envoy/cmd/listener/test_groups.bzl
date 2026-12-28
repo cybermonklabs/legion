@@ -532,7 +532,6 @@ GROUPS = [
         "TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption",
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",
         "TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt",
-        "TestTheEdgeAndTheRelayReadAFramesFieldsAlike",
         "TestTheEdgeRefusesToStartWithoutTheStream",
         "TestTheFanoutRecordsARecipientItCannotReachBeforeItsException",
         "TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt",
