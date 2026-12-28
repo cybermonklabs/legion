@@ -89,6 +89,7 @@ func appendColdReadMemoryUpdates(t *testing.T, memory *memoryHarness, artifactID
 // If this test fails because it is brittle, delete it.
 func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
+
 	shape := admittedShape{name: `\)\_`, markdown: heaviestAdmittedNamed(t, `\)\_`)}
 	memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 	appendColdReadMemoryUpdates(t, memory, artifactID, 4)
