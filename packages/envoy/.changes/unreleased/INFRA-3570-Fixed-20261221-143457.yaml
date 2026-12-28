@@ -17,9 +17,8 @@ body: |-
     still holds is `yes`, and a check it lost was not `yes` there. At such a head no event is
     quiet, an added check's `yes` included.
 
-  A state of no result that replaces a pass, a fail or `unknown`, and every other change of state,
-  is still shown. The settler still appends every event, one for each change and none where a
-  result changes no state, and the event log, the event feed and the Legion daemon read every one.
+  A pass replaced by a fail still notifies followers. The event log, the event feed,
+  and the Legion daemon read quiet events too.
 time: 2026-12-21T14:34:57Z
 custom:
   Issue: INFRA-3570

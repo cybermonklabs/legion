@@ -17,9 +17,10 @@ var _ = declareRoute(routeDecl{
 		"handler runs. An agent credential without the person scope cannot hand an existing ask on. " +
 		"A token with the person scope acts as its person, but for a token the secrets broker minted for a person's " +
 		"pod, which acts for its person and is not the person: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:    (*server).putAskAskedOf,
-	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: askAskedOfInput{}},
+	Handler:     (*server).putAskAskedOf,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPatch, "/asks/{id}"),
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Shape:       routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: askAskedOfInput{}},
 })
