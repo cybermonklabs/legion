@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -14,6 +15,8 @@ import (
 const conversationFileAnswerFixture = "../../../contracts/fixtures/dispatch-events/conversation-file-answer.json"
 
 const conversationFileAsker = "session-asker"
+
+const conversationFileAskerPrefix = "session-ask"
 
 func conversationFileAnswer(t *testing.T, topic string, edit func(event, ask, author map[string]any)) []byte {
 	t.Helper()
@@ -55,6 +58,7 @@ type conversationFileAnswerRow struct {
 func conversationFileAnswerRows(t *testing.T, project, withheldProject string) []conversationFileAnswerRow {
 	own := contracts.LegacyAgentSubject(conversationFileAsker)
 	other := contracts.LegacyAgentSubject(payloadSession)
+	prefix := contracts.LegacyAgentSubject(conversationFileAskerPrefix)
 	lane := contracts.RoleTopicPrefix + "reviewer"
 	return []conversationFileAnswerRow{
 		{"the asker's copy on its own subject", conversationFileAsker, own, own, nil, framePass, ""},
@@ -70,6 +74,17 @@ func conversationFileAnswerRows(t *testing.T, project, withheldProject string) [
 			func(_, ask, _ map[string]any) { ask["issue_key"] = project + "-1" }, frameDrop, withheldDispatchProjectUnread},
 		{"an event of a project the reader may not see", conversationFileAsker, own, own,
 			func(event, _, _ map[string]any) { event["project"] = project }, frameDrop, withheldProject},
+		{"an ask by a session whose id begins the reader's", conversationFileAsker, own, own,
+			func(_, _, author map[string]any) { author["id"] = conversationFileAskerPrefix }, frameDrop, withheldDispatchProjectUnread},
+		{"the copy read by a session whose id begins the asker's, on its own subject", conversationFileAskerPrefix, prefix, prefix, nil, frameDrop, withheldDispatchProjectUnread},
+		{"an event whose issue_key is no issue's key", conversationFileAsker, own, own,
+			func(event, _, _ map[string]any) { event["issue_key"] = "pub" }, frameDrop, withheldDispatchProjectUnread},
+		{"an ask.opened on the file", conversationFileAsker, own, own,
+			func(event, _, _ map[string]any) { event["type"] = "ask.opened" }, frameDrop, withheldDispatchProjectUnread},
+		{"an ask on another file than the event's", conversationFileAsker, own, own,
+			func(_, ask, _ map[string]any) { ask["artifact_id"] = "00000000-0000-4000-8000-000000000099" }, frameDrop, withheldDispatchProjectUnread},
+		{"an event with a key no answer's event carries", conversationFileAsker, own, own,
+			func(event, _, _ map[string]any) { event["pinned"] = true }, frameDrop, withheldDispatchProjectUnread},
 	}
 }
 
@@ -92,7 +107,7 @@ func TestAnEdgeGivesAnAnswerOnAConversationsFileToItsAskerAlone(t *testing.T) {
 func TestAPrivateProjectsListenerGivesAnAnswerOnAConversationsFileToItsAskerAlone(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	for _, sessionID := range []string{conversationFileAsker, payloadSession} {
+	for _, sessionID := range []string{conversationFileAsker, conversationFileAskerPrefix, payloadSession} {
 		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: []string{"INFRA"}, BrokerToken: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -107,5 +122,75 @@ func TestAPrivateProjectsListenerGivesAnAnswerOnAConversationsFileToItsAskerAlon
 		if got := relays.privateWithholds(row.reader, bus.SessionMessage{Subject: row.subject, Data: data}); got.action != row.action || got.reason != row.reason {
 			t.Errorf("%s: action %d (%q), want %d (%q)", row.name, got.action, got.reason, row.action, row.reason)
 		}
+	}
+}
+
+func conversationFileAnswerEnvelope(t *testing.T, topic, asker string) contracts.Envelope {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(conversationFileAnswer(t, topic, func(_, _, author map[string]any) { author["id"] = asker }), &item); err != nil {
+		t.Fatal(err)
+	}
+	item.EventID = id.New()
+	item.DedupeKey = "dispatch-" + item.EventID
+	return item
+}
+
+// The asker's copy of an answer on an ask of a file an agent's conversation holds, handed over by
+// the listener to the session that replaced the asker, reaches that session through a shared
+// listener's relay and an edge listener's relay socket, as a person's direct message does.
+func TestAnAnswerOnAConversationsFileHandedOverReachesTheSessionThatReplacedTheAsker(t *testing.T) {
+	t.Parallel()
+	const replaced, successor, third = "ses_cf_replaced", "ses_cf_successor", "ses_cf_third"
+	before, own := contracts.LegacyAgentSubject(replaced), contracts.LegacyAgentSubject(successor)
+	rows := []struct {
+		name     string
+		withheld string
+		store    func(t *testing.T, route handedRoute) string
+	}{
+		{"the asker's answer handed over to the session that replaced it", "", func(t *testing.T, route handedRoute) string {
+			item := conversationFileAnswerEnvelope(t, before, replaced)
+			route.handOver(t, replaced, successor, route.store(t, before, item, ""))
+			return item.EventID
+		}},
+		{"an answer to a third session's ask, handed over", withheldDispatchProjectUnread, func(t *testing.T, route handedRoute) string {
+			item := conversationFileAnswerEnvelope(t, before, third)
+			route.handOver(t, replaced, successor, route.store(t, before, item, ""))
+			return item.EventID
+		}},
+		{"the replaced asker's answer on the successor's subject with no origin", withheldDispatchProjectUnread, func(t *testing.T, route handedRoute) string {
+			item := conversationFileAnswerEnvelope(t, own, replaced)
+			route.store(t, own, item, "")
+			return item.EventID
+		}},
+	}
+	for _, through := range []struct {
+		name string
+		open func(*testing.T, string) handedRoute
+	}{{"a shared listener's relay", throughTheSharedRelay}, {"an edge listener's relay socket", throughTheEdgeSocket}} {
+		t.Run(through.name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					route := through.open(t, successor)
+					eventID := row.store(t, route)
+					marker := route.mark(t)
+					next := route.next(t)
+					if shown := next == eventID; shown != (row.withheld == "") {
+						t.Fatalf("the successor's next message is %s; the handed answer %s shown = %t, want withheld %q (marker %s)", next, eventID, shown, row.withheld, marker)
+					}
+					if row.withheld == "" {
+						next = route.next(t)
+					}
+					if next != marker {
+						t.Fatalf("the successor's message after it is %s, want the marker %s", next, marker)
+					}
+					if count := route.withheld(row.withheld); row.withheld != "" && count != 1 {
+						t.Errorf("the relay counts %v frames withheld for %s, want 1", count, row.withheld)
+					}
+				})
+			}
+		})
 	}
 }
