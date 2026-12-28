@@ -249,6 +249,7 @@ _SCENARIO_CONTRACTS = [
     "scripts/skill-scenarios/plan-refusal.ts",
     "scripts/skill-scenarios/plan-tasks.ts",
     "scripts/skill-scenarios/record-values.ts",
+    "scripts/skill-scenarios/run-name-parts.ts",
     "scripts/skill-scenarios/scored-runs-contracts.ts",
     "scripts/skill-scenarios/scored-scenarios.ts",
 ]
