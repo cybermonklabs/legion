@@ -1,8 +1,6 @@
 kind: Changed
 body: |-
-  `merge-bot-check required-set` no longer lets a ruleset for the one-job workflow require
-  `private-names`. No workflow posts that check, so a ruleset that requires it fails as an extra
-  required check in either layout.
+  Remove the staging recovery exception for the retired `private-names` check.
 time: 2026-12-22T23:10:47Z
 custom:
   Issue: pr11516
