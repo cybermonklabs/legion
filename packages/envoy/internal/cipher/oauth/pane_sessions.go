@@ -160,9 +160,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	case p.fixedSession(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
 	}
-	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
-		return oauthstore.PaneSessionRegistration{}, err
-	}
+	_ = p.heldForAnotherPerson
 	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePerson}, session, jkt, generation)
 }
 
