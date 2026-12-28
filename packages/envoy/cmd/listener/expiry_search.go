@@ -214,6 +214,7 @@ func (m *sessionRelays) readExpirySearch(ctx context.Context, record session.Kno
 		})
 		for _, read := range behind {
 			stored := read.stored
+			read.stored = bus.StoredMessage{}
 			switch {
 			case errors.Is(read.err, nats.ErrMsgNotFound):
 				read.through = math.MaxUint64

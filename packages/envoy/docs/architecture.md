@@ -1131,7 +1131,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **How an open set finds its next message:** a search asks the stream's leader for the next message on each of the session's filters, up to 64 at once, always going on with the filters furthest behind (`sessionRelays.searchExpiry`).
   No cycle, registration, settling write or consumer's delete waits for it.
-  It reads whole messages, since the facts come from the body.
+  It reads whole messages, since the facts come from the body, and lets each go once it is judged, so a search holds at most the 64 of its last reads.
   A filter is read to its end where the leader lists no more of its mail (`bus.Client.NextStoredMessage`), or at a message behind the walk's saved place that is younger than two thirds of `max_age` less an hour.
   It does not end at the saved place: a cycle that runs can be past it, and it leaves a message there to the older one of its set by the listener's copy alone, so the search that follows the older one's answer has to find that message.
   No cycle has passed a message that is behind the place and that young, so the walk still comes to it; the hour is what the listener's clock can be off.
