@@ -126,7 +126,7 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 
 func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
 	t.Helper()
-	id, createdAt, ok := record.ParseOutboxKey(key)
+	id, createdAt, _, ok := record.ParseOutboxKey(key)
 	if !ok || createdAt.IsZero() {
 		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
 	}
@@ -379,13 +379,13 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the root's architect claim is working", func(t *testing.T) {
 			architect.State, architect.Session, architect.LastTurnStart = supervise.StateWorking, "ses_legion_1_architect", r.now
-			if err := r.claims.PutClaim(ctx, architect); err != nil {
+			if _, err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
 		{"the root's architect claim is idle", func(t *testing.T) {
 			architect.State, architect.LastTurnEnd = supervise.StateIdle, r.now
-			if err := r.claims.PutClaim(ctx, architect); err != nil {
+			if _, err := r.claims.PutClaim(ctx, architect); err != nil {
 				t.Fatalf("write the architect's claim: %v", err)
 			}
 		}},
@@ -423,7 +423,7 @@ func TestStateEventsGolden(t *testing.T) {
 			})
 		}},
 		{"a claim is launching on an issue the daemon does not record", func(t *testing.T) {
-			if err := r.claims.PutClaim(ctx, r.architect(t, "LEGION-7", supervise.StateLaunching, "")); err != nil {
+			if _, err := r.claims.PutClaim(ctx, r.architect(t, "LEGION-7", supervise.StateLaunching, "")); err != nil {
 				t.Fatalf("write the claim of LEGION-7: %v", err)
 			}
 		}},
