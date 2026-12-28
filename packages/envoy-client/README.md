@@ -640,8 +640,8 @@ listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
 attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
-wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
-refusal. A send any attempt of
+wait of half to all of `retryDelayMs` (125–250 ms by default), under the same idempotency key;
+a 4xx whose body does not arrive is still a refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -843,8 +843,9 @@ independent request still goes when a queued short retry is dropped. It checks a
 request's fence and drops it unsent with the fence's error when the fence has ended. A host whose
 send waits, or sends again inside one registration, checks its fence again at each send. The
 registration in flight holds the lane until it ends, however long the host's send takes; the
-transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
-`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s). Within one visit a state-only
+transport bounds each listener call in it (by default `LISTENER_CALL_ATTEMPTS` ×
+`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s; the client's `timeoutMs`,
+`retry` and `retryDelayMs` change it). Within one visit a state-only
 request waits for at most the registration in flight, and an own-input request for that one and
 each own-input request ahead of it; a host's chain adds its preceding steps. A state-only rider
 whose carrying visit ends waits again for a registration of the new visit. Each registration hands
@@ -2421,11 +2422,11 @@ Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
-which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
-`claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
-QA override `ENVOY_SESSION_ID` wins as it does on the
-session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp`,
+`claude` or `codex`) and the session id. For Claude Code, `ENVOY_SESSION_ID` takes precedence over
+`CLAUDE_CODE_SESSION_ID`. Codex uses the pod's registered `AGENT_SESSION_OMP_ID` when present,
+otherwise `CODEX_THREAD_ID`; Oh My Pi uses `DISPATCH_SESSION_ID`. With the host or session missing,
+the command exits 2 unless it also runs with no host (above). An empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for

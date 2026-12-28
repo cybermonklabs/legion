@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A session whose broker token trade a setting stops now names the setting in its "Envoy inbound
+  unavailable" notice, where it said "the trade for the session's token failed: Error (message
+  withheld)". A machine where a person is signed in, and whose session was started without the
+  sign-in client, now names AGENT_SECRETS_SIGNIN_CLIENT_ID and
+  AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE as the settings to set; a missing or malformed broker
+  setting, role key or device login is named the same way, and a `PERSON_SIGNIN_TRADE` other than
+  off or an
+  `AGENT_SECRETS_PERSON` naming nobody signed in here is named by the variable and its cure. The
+  log line for a request sent to the listener without the credential no longer quotes a setting's
+  value: a value pasted into `PERSON_SIGNIN_TRADE` or `AGENT_SECRETS_PERSON` reached the omp log in
+  full; now no line quotes it.
+time: 2026-12-18T04:09:54Z
+custom:
+  Issue: pr10332
