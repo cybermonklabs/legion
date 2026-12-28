@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A write that gives a check a `ci_check` is refused with `400 INVALID_CI_CHECK` where the check already holds a result, also where the writer may not see the issue that recorded it. Before, such a write was taken, and Dispatch removed the `ci_check` again when the document settled. The refusal names nothing of the hidden issue.
+time: 2026-12-28T15:30:00Z
+custom:
+  Issue: INFRA-10019

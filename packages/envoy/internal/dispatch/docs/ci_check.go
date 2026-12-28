@@ -238,8 +238,11 @@ func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, intr
 		if !CarriesCICheck(block.check) {
 			continue
 		}
-		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID)
-		if err != nil {
+		var recorded bool
+		if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesSpecForm, func(q store.Queryer) (err error) {
+			recorded, err = ciCheckRecorded(ctx, q, artifactID, block.blockID)
+			return err
+		}); err != nil {
 			return err
 		}
 		if recorded {
