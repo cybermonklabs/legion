@@ -225,6 +225,7 @@ type fixtureEvent struct {
 	IssueKey                   *string         `json:"issue_key"`
 	ArtifactID                 *string         `json:"artifact_id"`
 	Project                    string          `json:"project"`
+	FileSession                string          `json:"file_session"`
 	Seq                        int32           `json:"seq"`
 	CreatedAt                  time.Time       `json:"created_at"`
 	Payload                    json.RawMessage `json:"payload"`

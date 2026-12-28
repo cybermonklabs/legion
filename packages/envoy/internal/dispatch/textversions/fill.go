@@ -452,7 +452,7 @@ const eventsSizedSQL = `
               row_number() over (order by c.id) as n, count(*) over () as candidates
          from candidates c)
 select s.id, s.type, s.issue_key, s.artifact_id::text,
-       coalesce(s.project_key, i.project_key, ar.project_key, ''), s.seq,
+       coalesce(s.project_key, i.project_key, ar.project_key, ''), coalesce(ar.session_id, ''), s.seq,
        s.created_at, s.payload, s.ask_body, s.payload_size, s.row_body_size, s.candidates
   from sized s
   left join public.issues i on i.key = s.issue_key
@@ -800,7 +800,7 @@ func (f *filler) readLog(ctx context.Context, tx pgx.Tx, query string, after, th
 		var e event
 		var payload []byte
 		var taken int64
-		if err := rows.Scan(&e.ID, &e.Type, &e.IssueKey, &e.ArtifactID, &e.Project, &e.Seq, &e.CreatedAt, &payload, &e.AskBody,
+		if err := rows.Scan(&e.ID, &e.Type, &e.IssueKey, &e.ArtifactID, &e.Project, &e.FileSession, &e.Seq, &e.CreatedAt, &payload, &e.AskBody,
 			&e.PayloadBytes, &e.RowBodyBytes, &taken); err != nil {
 			return nil, 0, fmt.Errorf("keyword fill: read the events after event %d: %w", after, err)
 		}

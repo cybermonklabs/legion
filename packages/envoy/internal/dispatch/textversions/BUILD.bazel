@@ -45,6 +45,7 @@ go_test(
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",
+        "conversation_file_test.go",
         "corrections_test.go",
         "entries_test.go",
         "entry_count_lexemes_test.go",

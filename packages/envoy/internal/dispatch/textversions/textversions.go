@@ -11,6 +11,7 @@ type event struct {
 	IssueKey                   *string
 	ArtifactID                 *string
 	Project                    string
+	FileSession                string
 	Seq                        int32
 	CreatedAt                  time.Time
 	Payload                    json.RawMessage

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's keyword fill writes the keyword version of an ask or a comment on a file of an agent's conversation, written before such posts were refused, with no project, and goes on to the events after it. Before, the fill stopped at that post's event with "the event names no project", tried it again forever (after 1 s, doubling to once a minute), wrote no keyword version of any later event of any project, and refused every search at a past time after that event. Any other event whose keyword version would name no project, an issue's event on such a file among them, still stops the fill.
+time: 2026-12-27T23:01:40Z
+custom:
+    Issue: INFRA-9398

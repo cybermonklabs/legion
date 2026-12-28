@@ -32,23 +32,15 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		from artifacts a where a.session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
 		t.Fatalf("store the conversation file's ask: %v", err)
 	}
-	seedExec(t, database, "legacy posts' creation events and versions", `
+	seedExec(t, database, "legacy posts' creation events", `
 		with comment_event as (
 			insert into events (artifact_id, seq, type, actor, payload, notify)
 			select c.artifact_id, 1, 'comment.created', c.author, to_jsonb(c), false
-			from comments c where c.id = $1::uuid returning id, created_at
-		), ask_event as (
-			insert into events (artifact_id, seq, type, actor, payload, notify)
-			select a.artifact_id, 2, 'ask.opened', a.author, to_jsonb(a), false
-			from asks a where a.id = $2::uuid returning id, created_at
+			from comments c where c.id = $1::uuid
 		)
-		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select 'comment', c.id::text, 'HOME', e.id, 1, e.created_at, c.body, 'event', to_tsvector('english', c.body)
-		from comments c cross join comment_event e where c.id = $1::uuid
-		union all
-		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, body, 'event', to_tsvector('english', body)
-		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, a.answer) as body) text
-		where a.id = $2::uuid`, comment, ask)
+		insert into events (artifact_id, seq, type, actor, payload, notify)
+		select a.artifact_id, 2, 'ask.opened', a.author, to_jsonb(a), false
+		from asks a where a.id = $2::uuid`, comment, ask)
 	const identity = "owner-rule"
 	seedExec(t, database, "the window of the conversation file's ask", `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
@@ -59,6 +51,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		return err
 	})
 	cut := databaseCut(t, database)
+	fillTextVersionsPast(t, database, cut)
 	versions := store.TextVersions{Cut: cut.Time()}
 	readers := []struct {
 		name  string
@@ -127,7 +120,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			returning id, seq, created_at, payload
 		), written_versions as (
 			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'ask', a.id::text, 'HOME', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
+			select 'ask', a.id::text, '', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
 			from written a join written_events e on e.payload->>'id' = a.id::text
 			returning id
 		)
