@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The CI repair sends no read under a GitHub count it has not seen, and owner groups of one
+  installation no longer each send the request that fills its window. Before the first request of
+  a pass that an installation's token signs, the repair asks GitHub that installation's REST core
+  and GraphQL counts once (GET /rate_limit, which GitHub charges to neither) and checks each
+  request against them, with GitHub's reset times, so a fresh process, or one whose last answer
+  lags another process's spending, no longer sends a first read above the 60% ceiling. Where that
+  reading fails, or the pass knows no open window of the counter a request draws on, the repair
+  sends nothing more for the installation in the pass and its receipts stay owed. The requests in
+  flight now count once for each installation and counter across the whole pass, so two owner
+  groups whose repositories one installation signs no longer both see room for the last request.
+time: 2026-12-28T08:36:45Z
+custom:
+  Issue: INFRA-3663

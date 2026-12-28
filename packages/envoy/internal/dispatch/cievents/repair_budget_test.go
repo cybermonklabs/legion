@@ -379,6 +379,9 @@ type budgetAccount struct {
 	burstTo     int
 	holdFirst   int
 	held        chan struct{}
+	// graphQLBurstTo, where set, is the GraphQL count GitHub's answer to a status query reports at
+	// least: other callers spent up to it while the query was on its way.
+	graphQLBurstTo int
 }
 
 type budgetCounts struct {
@@ -619,6 +622,7 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.counts[a.name].queries++
 			g.objects[strings.TrimPrefix(query.Variables.Context, "ci/")]++
 			a.graphQLUsed++
+			a.graphQLUsed = max(a.graphQLUsed, a.graphQLBurstTo)
 		}
 		g.mu.Unlock()
 		if !ok {
@@ -1722,7 +1726,7 @@ func TestARequestStaysCountedWhileItsAnswerIsSettled(t *testing.T) {
 	if !errors.Is(err, errAtCeiling) {
 		t.Errorf("the request whose check ran while the one before it settled returned %v, want the ceiling's refusal", err)
 	}
-	if got := r.inFlight(unsettledKey{101, githubrate.Core}, 0); got != 0 {
+	if got := r.unsettled.inFlight(unsettledKey{101, githubrate.Core}); got != 0 {
 		t.Errorf("after the answer settled, %d requests are in flight, want none", got)
 	}
 	if got := r.unsettled.count(unsettledKey{101, githubrate.Core}); got != 1 {
@@ -1958,14 +1962,15 @@ func TestAStatusReadStopsAtTheGraphQLWindowsCeiling(t *testing.T) {
 	}
 }
 
-// A status query GitHub answers with its data and no GraphQL points left is read: the query that
-// spends the installation's last point is answered 200 with the status and X-RateLimit-Remaining 0,
-// which the client records as a wait for the next query, and the repair publishes the answer, so
-// the receipt's read ends with no error and its object is read once. The control: a reader that
-// took that answer for GitHub's refusal of the query fails the read and leaves its receipt unread.
+// A status query GitHub answers with its data and no GraphQL points left is read: the pass reads
+// acme's GraphQL count at 1 before the query, other callers spend the rest while the query is on
+// its way, and GitHub answers it 200 with the status and X-RateLimit-Remaining 0, which the client
+// records as a wait for the next query. The repair publishes the answer, so the receipt's read ends
+// with no error and its object is read once. The control: a reader that took that answer for
+// GitHub's refusal of the query fails the read and leaves its receipt unread.
 func TestAStatusQueryThatSpendsTheLastPointIsRead(t *testing.T) {
 	t.Parallel()
-	acme := &budgetAccount{name: "acme", id: 101, statuses: 1, used: 1, graphQLUsed: gitHubGraphQLLimit - 1,
+	acme := &budgetAccount{name: "acme", id: 101, statuses: 1, used: 1, graphQLUsed: 1, graphQLBurstTo: gitHubGraphQLLimit,
 		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	holds := &budgetHolds{}
 	rig := newBudgetRig(t, budgetSetup{limits: holds}, acme)

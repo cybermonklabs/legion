@@ -1647,6 +1647,34 @@ func (c *Client) RateWindow(installationID int64, resource, callerKind string) (
 	return githubrate.Window{}, 0, false
 }
 
+// ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
+// installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
+// client's Counter (RateBucket), and returns them as GitHub named them, each with GitHub's reset.
+// A reading the Counter does not take, because it names another reset than the window the Counter
+// holds, leaves that window as it was; RateWindow names whichever the Counter holds.
+func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core, graphql githubrate.Bucket, err error) {
+	if c == nil {
+		return core, graphql, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return core, graphql, fmt.Errorf("mint a token of installation %d: %w", installationID, err)
+	}
+	body, status, header, err := c.Read(ctx, token, "/rate_limit")
+	if err == nil {
+		err = CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return core, graphql, fmt.Errorf("GET /rate_limit of installation %d: %w", installationID, err)
+	}
+	if core, graphql, err = githubrate.RateLimitBuckets(body); err != nil {
+		return core, graphql, err
+	}
+	_, _ = c.RateBucket(installationID, githubrate.Core, core)
+	_, _ = c.RateBucket(installationID, githubrate.GraphQL, graphql)
+	return core, graphql, nil
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
