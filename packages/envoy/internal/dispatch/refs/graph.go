@@ -2012,12 +2012,12 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		node.NamedDocument = scopes.named(scope)
 		parentNamed := scopes.named(parentScope)
 		switch {
-		case inReplyTo == nil:
-			node.Parent = issueParent(issueKey)
 		case replyBlock != nil:
 			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, parentNamed)
-		default:
+		case inReplyTo != nil:
 			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, parentNamed)
+		default:
+			node.Parent = issueParent(issueKey)
 		}
 		projectNodeParent(&node, parentSeen, true)
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}

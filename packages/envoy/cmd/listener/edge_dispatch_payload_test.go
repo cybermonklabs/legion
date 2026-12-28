@@ -22,7 +22,6 @@ const (
 	broadcastID     = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"
 	commentID       = "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b"
 	documentID      = "6c1f3a52-0000-4000-8000-000000000001"
-	systemActorJSON = `{"kind":"system","id":"dispatch"}`
 )
 
 var (

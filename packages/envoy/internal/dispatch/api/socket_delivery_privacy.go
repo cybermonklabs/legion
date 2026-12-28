@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,26 +24,11 @@ func socketViewerKey(viewer model.Viewer) string {
 	return string(encoded)
 }
 
-// readerContext resolves the view's reader again for each read, and answers the key of what that reader sees. Creating a
-// project ends no access epoch, so the viewer of the subscription would hide a new public project from an open page.
-func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, string, error) {
-	reader := *spec.reader
-	if reader.Credential != nil {
-		viewer, err := h.server.eventReaderViewer(ctx, reader)
-		if err != nil {
-			return nil, "", err
-		}
-		reader.Viewer = &viewer
-	}
-	if reader.Viewer == nil {
-		return nil, "", errNoRequestViewer
-	}
-	return h.server.requestContext(socketReaderContext(ctx, reader)), socketViewerKey(*reader.Viewer), nil
-}
-
-func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
-	epoch, now := h.server.socketAccess.Epoch(), h.clock.Now()
+func (h *deliveryHub) refreshSocketReaders(g *hubGeneration, kept map[*deliverySub]struct{}) {
+	epoch := h.server.socketAccess.Epoch()
+	now := h.clock.Now()
 	h.mu.Lock()
+	maps.DeleteFunc(kept, func(sub *deliverySub, _ struct{}) bool { return g.conns[sub.conn][sub.id] != sub })
 	var pending []*deliverySub
 	for _, subs := range g.conns {
 		for _, sub := range subs {
@@ -51,41 +38,38 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		}
 	}
 	h.mu.Unlock()
-	failed := false
 	for _, sub := range pending {
-		epoch, kept := epoch, sub.caller.Viewer
-		var viewer model.Viewer
-		var current <-chan struct{}
-		keeps := false
-		if failed {
-			// One failed read answers for each reader who may go on without one: a wait for each one's own would hold up
-			// every view.
-			current, keeps = h.server.keepSocketAccess(kept)
-		}
-		if !keeps {
-			check, cancel := h.server.socketReadContext(g.readContext())
-			var err error
-			viewer, err = h.server.socketViewer(check, sub.caller, epoch)
-			cancel()
-			if err == nil && epochEnded(epoch) {
-				return
+		check, cancel := h.server.socketReadContext(g.readContext())
+		viewer, unread, err := h.server.socketViewer(check, sub.caller, epoch)
+		cancel()
+		if err != nil {
+			h.mu.Lock()
+			sub.rereadAt = h.clock.Now().Add(deliveryLiveRetry)
+			if g.ctx.Err() == nil && g.conns[sub.conn][sub.id] == sub {
+				sub.tellUnreadLocked()
 			}
-			if err != nil {
-				failed = true
-				if current, keeps = h.server.keepSocketAccess(kept); !keeps {
-					h.rereadLater(g, sub, err)
-					continue
-				}
-			}
+			h.mu.Unlock()
+			continue
 		}
-		if keeps {
-			viewer, epoch = *kept, current
+		if epochEnded(epoch) {
+			return
 		}
 		h.mu.Lock()
+		sub.rereadAt = time.Time{}
+		if unread {
+			sub.keptEpoch = epoch
+			h.mu.Unlock()
+			kept[sub] = struct{}{}
+			continue
+		}
 		if g.conns[sub.conn][sub.id] != sub {
 			h.mu.Unlock()
 			continue
 		}
+		_, wasKept := kept[sub]
+		delete(kept, sub)
+		// Row security hides the rows of a project that the list lacks, so a body made from the older list is short.
+		relisted := wasKept && !slices.Equal(sub.caller.Viewer.Sees, viewer.Sees)
 		reader := sub.caller
 		reader.Viewer = &viewer
 		spec := sub.view.spec
@@ -104,24 +88,14 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 				continue
 			}
 		}
-		spec.forReader(reader)
-		sub.caller, sub.readerEpoch, sub.rereadAt = reader, epoch, time.Time{}
-		if view := sub.view; spec.key == view.spec.key {
+		spec.forReader(reader, epoch)
+		sub.caller, sub.readerEpoch = reader, epoch
+		if spec.key == sub.view.spec.key {
 			switch {
-<<<<<<< OURS
 			// What cut the body short may have been given back since, which no change of the view's rows says.
 			case relisted || sub.view.short:
 				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
 			case sub.needsSnapshot || sub.view.staleEpoch():
-||||||| BASE
-			case relisted:
-				h.markDirtyLocked(g, sub.view, h.clock.Now(), deliveryCauseSubscribe)
-			case sub.needsSnapshot || sub.view.staleEpoch():
-=======
-			case kept != nil && !slices.Equal(kept.Sees, viewer.Sees):
-				h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
-			case view.body != nil && (sub.needsSnapshot || view.bodyReader != view.spec.readerKey()):
->>>>>>> THEIRS
 				h.answerOwedLocked(g, sub)
 			}
 			h.mu.Unlock()
@@ -135,59 +109,131 @@ func (h *deliveryHub) refreshSocketReaders(g *hubGeneration) {
 		}
 		sub.view = view
 		view.subs[sub] = struct{}{}
+		// A verdict goes to the whole connection and stands in no delta, so a page of any kind would keep the one that it
+		// was sent under its earlier access.
+		sub.needsVerdict = true
 		h.answerOwedLocked(g, sub)
 		h.mu.Unlock()
 	}
 }
 
-func (h *deliveryHub) rereadLater(g *hubGeneration, sub *deliverySub, err error) {
+// proveBodies moves a scoped body that was made for an ended epoch to the present one where each input that it was made
+// from is still the same, and has it made again where one is not. One read serves every view. While that read fails,
+// such a body goes to nobody before the next try, and the hub goes on with each view that is dirty.
+func (h *deliveryHub) proveBodies(g *hubGeneration) {
 	h.mu.Lock()
-	sub.rereadAt = h.clock.Now().Add(deliveryLiveRetry)
-	kind := sub.view.spec.kind
-	if g.ctx.Err() == nil && g.conns[sub.conn][sub.id] == sub {
-		sub.tellUnreadLocked()
+	if g.proveAt.After(h.clock.Now()) {
+		h.mu.Unlock()
+		return
+	}
+	g.proveAt = time.Time{}
+	unproven, sessions, pulls := map[*deliveryView]<-chan struct{}{}, map[string]string{}, map[string]string{}
+	for _, view := range g.views {
+		if view.body == nil || view.dirty || !view.staleEpoch() {
+			continue
+		}
+		if reader := view.presentReader(); reader != nil && !epochEnded(reader.readerEpoch) {
+			unproven[view] = reader.readerEpoch
+			maps.Copy(sessions, view.inputs.sessions)
+			maps.Copy(pulls, view.inputs.pulls)
+		}
 	}
 	h.mu.Unlock()
-	if g.ctx.Err() == nil {
-		slog.Warn("dispatch: delivery live could not read what a view's reader sees; retrying", "view", kind, "error", err)
+	if len(unproven) == 0 {
+		return
+	}
+	check, cancel := h.server.socketReadContext(g.readContext())
+	inputs, err := readDeliveryInputs(check, h.server.deps.Store.Pool, slices.Collect(maps.Keys(sessions)), slices.Collect(maps.Keys(pulls)))
+	cancel()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err != nil {
+		if g.ctx.Err() == nil {
+			slog.Warn("dispatch: delivery live inputs could not be read; retrying", "views", len(unproven), "error", err)
+		}
+		g.proveAt = h.clock.Now().Add(deliveryLiveRetry)
+		return
+	}
+	for view, epoch := range unproven {
+		if view.dirty {
+			continue
+		}
+		if !view.inputs.sameIn(inputs) {
+			h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
+			continue
+		}
+		view.bodyEpoch = epoch
+		for sub := range view.subs {
+			if !epochEnded(sub.readerEpoch) {
+				h.answerLocked(g, sub)
+			}
+		}
 	}
 }
 
 type queuedDeliveryFrame struct {
-	wire     any
-	epoch    <-chan struct{}
-	viewer   string
-	sub      string
-	hub      *deliveryHub
-	snapshot bool
+	wire               any
+	epoch              <-chan struct{}
+	viewer             string
+	sub                string
+	hub                *deliveryHub
+	snapshot           bool
+	deliveryBody       bool
+	deliverySnapshot   bool
+	verdictOnSubscribe bool
 }
 
 func (h *deliveryHub) sendForViewer(sub *deliverySub, frame any) bool {
+	return h.sendFreshnessForViewer(sub, frame, false)
+}
+
+func (h *deliveryHub) sendFreshnessForViewer(sub *deliverySub, frame any, verdictOnSubscribe bool) bool {
 	if socket, ok := sub.conn.(*liveSocket); ok {
+		viewer := ""
+		if sub.view.spec.reader != nil && sub.view.spec.reader.Viewer != nil {
+			viewer = socketViewerKey(*sub.view.spec.reader.Viewer)
+		}
+		_, freshness := frame.(DeliveryLiveFreshness)
+		isDelivery := sub.view.spec.classes().reads == viewReadsDelivery
+		epoch := sub.readerEpoch
+		if !freshness && isDelivery && sub.view.bodyEpoch != nil {
+			epoch = sub.view.bodyEpoch
+		}
 		_, snapshot := frame.(DeliveryLiveSnapshot)
 		if snapshot {
-			sub.snapshotEpoch = sub.readerEpoch
+			sub.snapshotEpoch = epoch
 		}
 		return socket.Send(queuedDeliveryFrame{
-			wire: frame, epoch: sub.readerEpoch, viewer: sub.view.spec.readerKey(), sub: sub.id, hub: h, snapshot: snapshot,
+			wire:               frame,
+			epoch:              epoch,
+			viewer:             viewer,
+			sub:                sub.id,
+			hub:                h,
+			snapshot:           snapshot,
+			deliveryBody:       !freshness && isDelivery,
+			deliverySnapshot:   snapshot && isDelivery,
+			verdictOnSubscribe: verdictOnSubscribe,
 		})
 	}
 	return sub.conn.Send(frame)
 }
 
 func (h *deliveryHub) answerOwedLocked(g *hubGeneration, sub *deliverySub) {
-	switch view := sub.view; {
+	view := sub.view
+	switch {
 	case view.computing:
-	case view.answers():
-		h.answerLocked(g, sub)
-	default:
+	case view.body == nil || view.dirty:
 		h.markDirtyLocked(g, view, h.clock.Now(), deliveryCauseSubscribe)
+	case view.staleEpoch():
+		signal(g.wakeWork)
+	default:
+		h.answerLocked(g, sub)
 	}
 }
 
-// resendSnapshot answers a frame that the socket threw away, and costs a recompute only where the view has not been
-// made again since. A snapshot sent under an access that still lasts is behind that frame in the queue, and the socket
-// writes it. A reader whose own access has ended is answered when the worker has read it again.
+// resendSnapshot answers a frame that the socket threw away, from the view's body once that is proven for the present
+// epoch. A snapshot sent under an access that still lasts is behind that frame in the queue, and the socket writes it.
+// A reader whose own access has ended is answered when the worker has read it again.
 func (h *deliveryHub) resendSnapshot(socket *liveSocket, id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -216,22 +262,27 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 	}
 	if (!freshness || frame.viewer == "") && !epochEnded(frame.epoch) && (!discarding || frame.snapshot) {
 		delete(socket.deliveryDiscard, frame.sub)
+		if frame.deliverySnapshot && frame.viewer != "" {
+			socket.noteSnapshotFreshness(frame)
+		}
 		return socket.writeFrame(ctx, frame.wire)
 	}
 	server := frame.hub.server
-	worker := poolguard.ForConcurrentWorker(ctx)
-	check, cancel := server.socketReadContext(worker)
+	if server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
+	check, cancel := server.socketReadContext(poolguard.ForConcurrentWorker(ctx))
 	defer cancel()
 	for {
-		reader, epoch, err := server.liveSocketReader(worker, socket)
+		reader, epoch, err := server.liveSocketReader(check, socket)
 		if err != nil || reader.Viewer == nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if freshness && reader.Viewer.Restricted {
 			return true
 		}
-		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
+		newKey := socketViewerKey(*reader.Viewer)
+		if !freshness && (epochEnded(epoch) || newKey != frame.viewer || (frame.deliveryBody && newKey != "" && epochEnded(frame.epoch))) {
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}
@@ -241,32 +292,91 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		}
 		projected, err := server.projectDeliveryFrame(server.requestContext(socketReaderContext(check, reader)), frame)
 		if err != nil {
-			socket.close(gws.CloseTryAgainLater, "")
-			return false
+			return socket.writeUnreadDeliveryFrame(ctx, frame)
 		}
 		if epochEnded(epoch) {
-			if check.Err() != nil && !server.keepsSocketAccess(reader.Viewer) {
-				socket.close(gws.CloseTryAgainLater, "")
-				return false
+			if check.Err() != nil {
+				return socket.writeUnreadDeliveryFrame(ctx, frame)
 			}
 			continue
 		}
+		if fresh, ok := projected.(DeliveryLiveFreshness); ok {
+			if newKey == "" {
+				socket.deliveryFreshnessSent = nil
+			} else {
+				verdict := deliveryFreshnessVerdict{
+					lastError:   fresh.Freshness.LastError,
+					stale:       fresh.Stale,
+					unfetchable: fresh.Freshness.UnfetchableCount,
+				}
+				if !frame.verdictOnSubscribe && socket.deliveryFreshnessSent != nil && freshnessVerdictEqual(*socket.deliveryFreshnessSent, verdict) {
+					return true
+				}
+				socket.deliveryFreshnessSent = &verdict
+			}
+		}
 		if !freshness {
 			delete(socket.deliveryDiscard, frame.sub)
+			if frame.deliverySnapshot && newKey != "" {
+				socket.noteSnapshotFreshness(frame)
+			}
 		}
 		return socket.writeFrame(ctx, projected)
 	}
 }
 
+func (socket *liveSocket) writeUnreadDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if frame.hub.server.nothingRestricted() {
+		return socket.writeOpenDeliveryFrame(ctx, frame)
+	}
+	socket.close(gws.CloseTryAgainLater, "")
+	return false
+}
+
+func (socket *liveSocket) writeOpenDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) bool {
+	if _, freshness := frame.wire.(DeliveryLiveFreshness); !freshness {
+		delete(socket.deliveryDiscard, frame.sub)
+	}
+	// The page now holds this frame's freshness, so the next one projected for it differs from what was last sent.
+	socket.deliveryFreshnessSent = nil
+	return socket.writeFrame(ctx, frame.wire)
+}
+
+func (socket *liveSocket) noteSnapshotFreshness(frame queuedDeliveryFrame) {
+	if socket.deliveryFreshnessSent != nil {
+		return
+	}
+	snap, ok := frame.wire.(DeliveryLiveSnapshot)
+	if !ok {
+		return
+	}
+	var decoded struct {
+		Freshness delivery.DeliveryFreshnessView `json:"freshness"`
+	}
+	if err := json.Unmarshal(snap.Body, &decoded); err != nil {
+		return
+	}
+	verdict := verdictForFreshness(decoded.Freshness, frame.hub.clock.Now())
+	socket.deliveryFreshnessSent = &verdict
+}
+
 func (s *server) projectDeliveryFrame(ctx context.Context, frame queuedDeliveryFrame) (any, error) {
 	fresh, ok := frame.wire.(DeliveryLiveFreshness)
-	if !ok || !viewerHidesRows(ctx) || fresh.Freshness.LastError == nil {
+	if !ok {
 		return frame.wire, nil
 	}
-	lastError := *fresh.Freshness.LastError
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, &lastError); err != nil {
+	viewer, err := s.currentViewer(ctx)
+	if err != nil {
 		return nil, err
 	}
-	fresh.Freshness.LastError = &lastError
+	if viewerSeesEveryRow(viewer) {
+		return frame.wire, nil
+	}
+	if err := s.projectDeliveryFreshness(ctx, &fresh.Freshness); err != nil {
+		return nil, err
+	}
+	if fresh.Freshness.UnfetchableCount, err = delivery.CountUnfetchablePullRequests(ctx, s.deps.Store.Pool); err != nil {
+		return nil, err
+	}
 	return fresh, nil
 }

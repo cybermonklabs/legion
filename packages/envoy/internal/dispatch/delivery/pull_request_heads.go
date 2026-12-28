@@ -3058,6 +3058,9 @@ func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Brok
 					attributor: read.attributor, facts: facts, headRepo: heldHeadRepository(read.payload, read.heldTo, head.Repo),
 				}
 			}
+			if head.commitKeys == nil {
+				head.commitKeys = readCommitKeys(payloadCommitHead(read.payload), attributed.messages)
+			}
 			head.readInputs = readInputsOf(attributed, head.CheckedAt, true)
 		}
 		if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {

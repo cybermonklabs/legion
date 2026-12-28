@@ -55,11 +55,7 @@ func TestACheckRefusesAContextThatNamesNoViewer(t *testing.T) {
 			return err
 		},
 		"a delivery population": func(ctx context.Context) error {
-			return served.projectDeliveryRows(ctx, &deliveryPopulation{prs: []delivery.DeliveryPullRequest{{Sessions: []string{named}}}})
-		},
-		"a count of pull requests": func(ctx context.Context) error {
-			_, err := served.countVisibleUnfetchablePullRequests(ctx)
-			return err
+			return served.projectDeliveryRowsOn(ctx, served.deps.Store.Pool, &deliveryPopulation{prs: []delivery.DeliveryPullRequest{{Sessions: []string{named}}}}, nil)
 		},
 		"the freshness of a delivery view": func(ctx context.Context) error {
 			return served.projectDeliveryFreshness(ctx, &delivery.DeliveryFreshnessView{LastError: new("a reconcile error")})

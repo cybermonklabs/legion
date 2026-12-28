@@ -425,12 +425,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A keyed refusal is stored with each item that it quotes, and a repeat gets it only while its caller can read all of them.
   So a handler that quotes a row outside its path notes that row (`noteRefusalItem`, `internal/dispatch/api/refusal_items.go`).
-<<<<<<< OURS
   The committed empty answer of a document's removal can be replayed after its row is gone, to the same caller, key, method and path alone, under the answer's stored protection and the caller's present access; the replay claims no key and runs no write.
-||||||| BASE
-=======
   A keyed write of a person's own agent mark keeps the messages its unread count read, and its replay answers only while each of them stays readable under the protection captured with it.
->>>>>>> THEIRS
 
 - Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
   An agent's conversation and a run of the command bar count a project's name only while the project exists, so a deletion would also open what the deleted project had closed.

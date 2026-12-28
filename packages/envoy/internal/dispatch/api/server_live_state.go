@@ -12,7 +12,6 @@ import (
 type serverLiveState struct {
 	liveSockets            liveSocketSet
 	socketAccess           store.AccessChanges
-	socketOpenness         socketOpenness
 	agentFrameRelayLatency *metrics.Histogram
 	liveKinds              map[string]liveKind
 

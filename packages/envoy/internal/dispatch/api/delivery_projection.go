@@ -64,6 +64,14 @@ func (s *server) projectDeliverySettings(ctx context.Context, settings delivery.
 	return settings, nil
 }
 
+func (s *server) projectDeliveryFreshness(ctx context.Context, views ...*delivery.DeliveryFreshnessView) error {
+	every, err := s.socketSeesEveryProject(ctx)
+	if err == nil && !every {
+		hideDeliveryFreshness(views...)
+	}
+	return err
+}
+
 func (s *server) projectDeliverySelection(ctx context.Context, pop deliveryPopulation) (deliveryPopulation, error) {
 	if !viewerHidesRows(ctx) {
 		return pop, nil
@@ -116,10 +124,13 @@ func (s *server) projectDeliverySelection(ctx context.Context, pop deliveryPopul
 }
 
 func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTimelineWithMeasures) (deliveryTimelineWithMeasures, error) {
+	if err := s.projectDeliveryFreshness(ctx, &answer.Freshness, &answer.Measures.Freshness); err != nil {
+		return deliveryTimelineWithMeasures{}, err
+	}
 	if !viewerHidesRows(ctx) {
 		return answer, nil
 	}
-	texts := deliveryMeasuresText(&answer.Measures)
+	var texts []*string
 	answer.PRs = slices.Clone(answer.PRs)
 	var from issueKeyProjection
 	for i := range answer.PRs {
@@ -166,10 +177,6 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		titles[key] = value
 		texts = append(texts, value)
 	}
-	if answer.Freshness.LastError != nil {
-		answer.Freshness.LastError = new(*answer.Freshness.LastError)
-		texts = append(texts, answer.Freshness.LastError)
-	}
 	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return deliveryTimelineWithMeasures{}, err
 	}
@@ -182,25 +189,17 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 	return answer, nil
 }
 
-func deliveryMeasuresText(answer *deliveryMeasuresResponse) []*string {
-	if answer.Freshness.LastError == nil {
-		return nil
-	}
-	answer.Freshness.LastError = new(*answer.Freshness.LastError)
-	return []*string{answer.Freshness.LastError}
-}
-
 func (s *server) projectDeliveryMeasures(ctx context.Context, answer deliveryMeasuresResponse) (deliveryMeasuresResponse, error) {
-	if !viewerHidesRows(ctx) {
-		return answer, nil
-	}
-	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, deliveryMeasuresText(&answer)...); err != nil {
+	if err := s.projectDeliveryFreshness(ctx, &answer.Freshness); err != nil {
 		return deliveryMeasuresResponse{}, err
 	}
 	return answer, nil
 }
 
 func (s *server) projectDeliveryPipeline(ctx context.Context, answer deliveryPipelineResponse) (deliveryPipelineResponse, error) {
+	if err := s.projectDeliveryFreshness(ctx, &answer.Freshness); err != nil {
+		return deliveryPipelineResponse{}, err
+	}
 	if !viewerHidesRows(ctx) {
 		return answer, nil
 	}
@@ -220,10 +219,6 @@ func (s *server) projectDeliveryPipeline(ctx context.Context, answer deliveryPip
 	answer.PRChecks.FailingJobs = slices.Clone(answer.PRChecks.FailingJobs)
 	for i := range answer.PRChecks.FailingJobs {
 		texts = append(texts, &answer.PRChecks.FailingJobs[i].Name)
-	}
-	if answer.Freshness.LastError != nil {
-		answer.Freshness.LastError = new(*answer.Freshness.LastError)
-		texts = append(texts, answer.Freshness.LastError)
 	}
 	if err := s.projectRelationshipText(ctx, s.deps.Store.Pool, texts...); err != nil {
 		return deliveryPipelineResponse{}, err

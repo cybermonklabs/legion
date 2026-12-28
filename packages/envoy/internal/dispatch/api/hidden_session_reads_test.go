@@ -716,16 +716,8 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"GET /agents/{session_id}/artifacts/{slug}", "TestTheConversationFileIsReadByWhoSeesItsSession"},
 	{"GET /agents/{session_id}/artifacts/{slug}/versions/{number}", "TestEachVersionOfAConversationFileIsItsWritersOwn"},
 	{"POST /agents/{session_id}/messages", "a send is taken as for an unknown id, and TestAMessageStandsInTheListOfItsSendersSide reads both"},
-<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
 	{"POST /agents/{session_id}/interrupts", "TestTheStopRouteKeepsHiddenSessionReasonsPrivate"},
 	{"GET /agents/{session_id}/stream/history", "TestSessionTransportHistoryRoutesRespectVisibility"},
-||||||| refs/scratch/i20now
-	{"POST /agents/{session_id}/interrupts", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
-	{"GET /agents/{session_id}/stream/history", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
-=======
-	{"POST /agents/{session_id}/interrupts", "not held to who sees the session: it refuses restricted members and lets every full member through (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
-	{"GET /agents/{session_id}/stream/history", "not held to who sees the session: it refuses restricted members and lets every full member through (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
->>>>>>> c61646089d
 	{"POST /agents/{session_id}/stream/_test/publish", "a test hook, which no deployment serves"},
 	{"POST /_test/agents/{session_id}/stream/publish", "a test hook, which no deployment serves"},
 	{"PUT /me/agents/{session_id}/state", "TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker"},
@@ -737,10 +729,10 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"PUT /comments/{id}/followers/{session_id}", "TestFollowerMutationsRefuseUnseenSessionsWithoutWriting"},
 	{"DELETE /comments/{id}/followers/{session_id}", "TestFollowerMutationsRefuseUnseenSessionsWithoutWriting"},
 	{"GET /comments/{id}", "delivery_session is dropped unless the caller's credential proves that session (commentDeliveryPredecessor)"},
-	{"GET /issues/{key}/subscribers", "INFRA-10021 builds it"},
-	{"GET /artifacts/{id}/subscribers", "INFRA-10021 builds it"},
-	{"DELETE /issues/{key}/subscribers/{session_id}", "INFRA-10021 builds it"},
-	{"DELETE /artifacts/{id}/subscribers/{session_id}", "INFRA-10021 builds it"},
+	{"GET /issues/{key}/subscribers", "TestASubscriberListHoldsOnlyTheSessionsAndTitlesItsReaderMaySee, TestASubscriberListReadsAsIfTheHiddenSessionsFollowedNothing"},
+	{"GET /artifacts/{id}/subscribers", "TestASubscriberListHoldsOnlyTheSessionsAndTitlesItsReaderMaySee, TestASubscriberListReadsAsIfTheHiddenSessionsFollowedNothing"},
+	{"DELETE /issues/{key}/subscribers/{session_id}", "TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing"},
+	{"DELETE /artifacts/{id}/subscribers/{session_id}", "TestRemovingAHiddenSubscriberAnswersAsForASessionThatFollowsNothing"},
 }
 
 var pathPlaceholder = regexp.MustCompile(`\{([^{}.]+)`)

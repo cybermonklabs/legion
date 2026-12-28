@@ -332,7 +332,7 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 
 type ownerSwitches struct{ to, back int }
 
-// QueueAsOwner confines a write phase's derived effects, including deferred statements, to a declared owner operation.
+// QueueAsOwner confines a write phase's derived effects to a declared owner operation.
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)

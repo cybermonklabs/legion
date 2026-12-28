@@ -1,10 +1,4 @@
-<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
--- Graph policies preserve endpoint protection on the other tables.
-||||||| refs/scratch/i20now
--- Graph policies preserve endpoint protection on non-held tables.
-=======
 -- A request reads a row of these tables where it may read what the row is about.
->>>>>>> c61646089d
 set local lock_timeout = '500ms';
 lock table "public"."issue_resolved",
   "public"."priority_members"

@@ -189,14 +189,7 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-<<<<<<< OURS
 	return newCheckStatesSettler(deps.systemWork(), leases, checkStatesTestSchedule, hooks)
-||||||| BASE
-	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
-=======
-	deps.Store = cmp.Or(deps.System, deps.Store)
-	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
->>>>>>> THEIRS
 }
 
 func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {

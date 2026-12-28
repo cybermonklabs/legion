@@ -57,7 +57,11 @@ func readDeliveryBody(t *testing.T, database *store.Store, kind, query string) j
 		values.Del("from")
 		values.Del("to")
 	}
-	served := directServer(Deps{Store: database})
+	requests := database
+	if !database.Pool.IsRequest() {
+		requests = storetest.Request(t, database)
+	}
+	served := directServer(Deps{Store: requests, System: database})
 	hub := newDeliveryHub(served, t.Context(), now)
 	ctx := deliveryReaderContext(t, served)
 	var read deliveryViewRead
@@ -140,7 +144,7 @@ func TestEveryLiveViewReadsBesideAHiddenProject(t *testing.T) {
 			if refusal != nil {
 				t.Fatalf("the view is refused: %+v", refusal)
 			}
-			spec.forReader(reader)
+			spec.forReader(reader, served.socketAccess.Epoch())
 			read, err := hub.read(&hubGeneration{ctx: lifetime}, &deliveryView{spec: spec}, spec, 0)
 			if err != nil {
 				t.Fatalf("each read of the view fails: %v", err)

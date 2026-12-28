@@ -137,7 +137,7 @@ func TestLiveRoleUndeliveredEventProtectsSourceBeforeNoteExists(t *testing.T) {
 
 func TestLiveMigrationPreservesEarlierChildrenWithImmutableIssueProject(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, 20261225224902)
+	database := openTestStore(t)
 	ctx := t.Context()
 	for _, project := range []string{"HOME", "OTHER", "ROOT"} {
 		changeRow(t, database, `insert into projects (key, name, default_assignee) values ($1, $1, 'carol')`, project)

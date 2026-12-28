@@ -125,21 +125,6 @@ func contextSeesEveryRow(ctx context.Context) bool {
 	return held && viewerSeesEveryRow(viewer)
 }
 
-// seesEveryProject reports whether the viewer sees every project that exists. viewerSeesEveryRow answers
-// another question: it is false for everybody while any project is private.
-func seesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
-	if viewerSeesEveryRow(viewer) {
-		return true, nil
-	}
-	var every bool
-	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
-		return q.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&every)
-	}); err != nil {
-		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
-	}
-	return every, nil
-}
-
 func priorityStatement(ctx context.Context, statement string) string {
 	if viewerHidesRows(ctx) {
 		return refs.ReadPastHiddenParents(statement)

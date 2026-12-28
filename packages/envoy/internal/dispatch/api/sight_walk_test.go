@@ -307,22 +307,10 @@ var sightBlindExempt = map[string]string{
 		"TestTheAccessAnswersAdmitOnlyTheAccessAccounts holds it",
 	"GET /api/v1/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
 	"GET /api/v2/projects/{key}/privacy-state": "the control viewer is not a listed store; TestThePrivacyStateAnswersOnlyListedStores uses a listed store as the control",
-<<<<<<< OURS
 	"GET /api/v1/agents/{session_id}/stream/history": "the walk's server has no agent conversation relay, so every caller gets one refusal; " +
 		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
 	"GET /api/v2/agents/{session_id}/stream/history": "the walk's server has no agent conversation relay, so every caller gets one refusal; " +
 		"TestSessionTransportHistoryRoutesRespectVisibility holds a hidden session's history, with a viewer who sees it as its control",
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-||||||| BASE
-	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
-		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
-=======
->>>>>>> THEIRS
 }
 
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {

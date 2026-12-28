@@ -182,9 +182,18 @@ type deliveryPopulation struct {
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	titles        map[string]string
+	hiddenParent  map[delivery.PullRequestKey]bool
 	issues        map[string]deliveryIssue
 	components    map[string]delivery.DeliveryComponentView
 	unfetchable   int
+	inputs        deliveryInputs
+}
+
+func (p deliveryPopulation) firstSession(pr delivery.DeliveryPullRequest) (string, bool) {
+	if len(pr.Sessions) == 0 || p.hiddenParent[delivery.PullRequestKey{Repo: pr.Repo, Number: pr.Number}] {
+		return "", false
+	}
+	return pr.Sessions[0], true
 }
 
 func (p deliveryPopulation) labeled() bool {
@@ -246,9 +255,12 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 		},
 	}
 	if withMeasures {
-		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
-			return err
+		independent = append(independent, func(ctx context.Context) error {
+			return store.AsOwnerIn(ctx, pool, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+				var err error
+				pop.unownedP0, err = delivery.ListUnownedP0(ctx, q, "")
+				return err
+			})
 		})
 	}
 	if withWaiting {
@@ -259,6 +271,13 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 	}
 	for _, read := range independent {
 		if err := read(ctx); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
+	if keepsDeliveryInputs(ctx) {
+		sessions, pulls := pop.namedInRows()
+		var err error
+		if pop.inputs, err = readDeliveryInputs(ctx, pool, sessions, pulls); err != nil {
 			return deliveryPopulation{}, err
 		}
 	}
@@ -331,10 +350,10 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	}
 	for _, pr := range p.prs {
 		nameIssue(pr)
-		if len(pr.Sessions) == 0 {
+		first, shown := p.firstSession(pr)
+		if !shown {
 			continue
 		}
-		first := pr.Sessions[0]
 		sessionPRCounts[first]++
 		sessionTitles[first] = delivery.SessionTitle(p.titles, first)
 	}
@@ -372,8 +391,8 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 				}
 			}
 		}
-		if len(pr.Sessions) > 0 {
-			agent := parentAgents.Value(pr.Sessions[0])
+		if first, shown := p.firstSession(pr); shown {
+			agent := parentAgents.Value(first)
 			view.ParentAgent = &agent
 		}
 		return view
@@ -543,13 +562,7 @@ func (s *server) deliveryIssueFactsOn(ctx context.Context, q store.Queryer, keys
 	if len(keys) == 0 {
 		return issues, nil
 	}
-<<<<<<< OURS
-	rows, err := s.deps.Store.Pool.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
-||||||| BASE
-	rows, err := s.deps.Store.Pool.Query(ctx, deliveryIssueFactsQuery, keys)
-=======
 	rows, err := q.Query(ctx, priorityStatement(ctx, deliveryIssueFactsQuery), keys)
->>>>>>> THEIRS
 	if err != nil {
 		return nil, err
 	}

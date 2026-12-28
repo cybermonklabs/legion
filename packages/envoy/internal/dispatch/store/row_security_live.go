@@ -174,23 +174,9 @@ func rowSecurityLiveMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
-	add(liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", "", beforeMarkEnd(stamps))
-	isolate(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
-||||||| refs/scratch/i20now
-	add(liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", "", stamps)
-	isolate(statements.Policies, false)
-	remaining.Reset()
-	for _, table := range slices.Sorted(maps.Keys(statements.Policies)) {
-		remaining.WriteString(statements.Policies[table])
-=======
 	stamps, err := stageStamps(files, "20261225224959", liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", statements.Stamps)
 	if err != nil {
 		return nil, err
->>>>>>> c61646089d
 	}
 	policies, err := classes.tableMigrations(livePolicies, changed)
 	if err != nil {

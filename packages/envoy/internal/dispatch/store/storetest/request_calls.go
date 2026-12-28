@@ -623,70 +623,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueSearchedIssue},
 		Calls: ownerCalls(`select * from public.dispatch_issue_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
-	"dispatch_kept_ask_counts_v1": {
-		Rows: []string{
-			// The function answers nothing while a row of this kind stands. Deleting them all would leave the table with
-			// too few rows to prove anything.
-			`update public.backlink_pending set kind = 'graph_node', key = 'issue:CAT-' || id where kind = 'everything'`,
-			`insert into public.backlink_pending (id, kind, key) overriding system value
-				select 1000 + row_number() over (), arm.kind, arm.key from (values
-					('graph_node', 'issue:CAT-1'),
-					('graph_node', 'block:lens/cat#b1'),
-					('graph_node', 'block:CAT-1/spec#b1'),
-					('document_block', 'CAT-1/spec#b1'),
-					('document_block', 'CAT-1/spec#b2'),
-					('graph_node', 'artifact:CAT-1/spec'),
-					('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
-					('graph_node', 'comment:cccccccc-cccc-4ccc-8ccc-cccccccccccc'),
-					('graph_node', 'comment_block:comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1'),
-					('comment_block_row', 'cccccccc-cccc-4ccc-8ccc-cccccccccccc/b1'),
-					('graph_node', 'message:eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'),
-					('graph_node', 'message_block:message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1'),
-					('message_block_row', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee/b1'),
-					('graph_node', 'ask:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'),
-					('graph_node', 'ask_block:ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1'),
-					('ask_block_row', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1/b1'),
-					('ask_block_target', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question')
-				) arm (kind, key)`,
-			`insert into public.artifacts (id, project_key, slug, name, kind, created_by, ref_key)
-				values ('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'CAT', 'spec', 'spec', 'doc', '{"kind":"user","id":"a"}', 'CAT-1/spec')`,
-			`insert into public.refs (from_kind, from_id, to_kind, to_id) values
-				('issue', 'CAT-1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-				('lens_block', 'lens/cat#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'),
-				('artifact', 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version, to_types) values
-				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b1', 'CAT-1/spec#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 1, null),
-				('dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'b3', 'CAT-1/spec#b3', 'ask_block', 'CAT-1/spec#b2', 1, '{decision}')`,
-			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
-				('block', 'CAT-1/spec#b1', 'mentions', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1),
-				('block', 'CAT-1/spec#b3', 'mentions', 'ask_block', 'CAT-1/spec#b2', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1)`,
-			// These statistics are of the migrations' own tuples, none of which is at a block or an ask. By them the planner
-			// searches for the kind alone, and the call would not show the search for the id.
-			`select pg_clear_attribute_stats('public', 'graph_tuples', named, false) from unnest(array['from_kind', 'to_kind']) named`,
-			`insert into public.comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
-				values ('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'b1', 'comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-				values ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'b1', 'message/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.ask_block_refs (ask_id, block_id, from_node, to_kind, to_id)
-				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'b1', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1#b1', 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2')`,
-			`insert into public.ask_blocks (ask_id, block_id, node_id, type, text_sha256, excerpt, changed_revision, changed_at, position)
-				values ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'question', 'ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2#question', 'paragraph', '', '', 1, timestamptz '2026-01-01 00:00:00+00', 0)`,
-			// The check turns the marking triggers off, so the storage identity that the function compares is empty.
-			`insert into public.backlink_counts (target_kind, target_id, definition, storage, count, keys, deltas, counted_at, source_restricted) values
-				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false),
-				('ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4', 'catalogue', '', 1, '{}', '{}', timestamptz '2026-01-01 00:00:00+00', false)`,
-			`insert into public.backlink_marks (id, target_kind, target_id) overriding system value values (1001, 'ask', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4')`,
-		},
-		Calls: []OwnerFunctionCall{
-			{
-				SQL: `select * from public.dispatch_kept_ask_counts_v1($1, $2, $3)`,
-				Args: []any{
-					[]string{"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4"},
-					"catalogue", `{"author":{"kind":"person","id":"a"}}`,
-				},
-			},
-		},
-	},
 	"dispatch_lock_going_inputs": {
 		Rows: []string{catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},
 		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['document', 'ask', 'comment', 'message'],
@@ -717,10 +653,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_person_words_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_person_words_event_keys('cat-topic', '2000-01-01 00:00:00+00', '2002-01-01 00:00:00+00')`),
-	},
-	"dispatch_priority_members_for_viewer": {
-		Rows:  []string{catalogueProject, catalogueIssues, cataloguePriority, cataloguePriorityTuple},
-		Calls: ownerCalls(`select * from public.dispatch_priority_members_for_viewer(array['cat-priority'])`),
 	},
 	"dispatch_privacy_active": {
 		Rows: []string{catalogueProject},

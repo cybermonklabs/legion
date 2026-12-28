@@ -20,16 +20,6 @@ var writtenAgain = map[string]string{
 	"function session_content_visible": "servers of the release before read a transcript by the first form until the tables behind the last one stand",
 }
 
-// stampRepairs names, for each table whose stamp a later migration writes again, the step of the key fill that takes the
-// rows which the earlier form keyed.
-var stampRepairs = map[string]string{
-	"events":            "events_undelivered_copies",
-	"messages":          "messages_undelivered_copies",
-	"write_suggestions": "write_suggestions_added_sources",
-}
-
-var stampOfTable = regexp.MustCompile(`^(?:function (\w+)_row_security_stamp|trigger zz_row_security_stamp(?:_unfilled)? on (\w+))$`)
-
 var (
 	sqlComment   = regexp.MustCompile(`(?m)--[^\n]*`)
 	writtenNames = map[string]*regexp.Regexp{
@@ -73,27 +63,9 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 		}
 	}
 	again := writtenByMore(files)
-	var steps []string
-	for _, fill := range rowSecurityKeyFills() {
-		steps = append(steps, fill.progress)
-	}
-	repaired := map[string]bool{}
 	for _, object := range slices.Sorted(maps.Keys(again)) {
-		if stamp := stampOfTable.FindStringSubmatch(object); stamp != nil {
-			table := stamp[1] + stamp[2]
-			repaired[table] = true
-			if step := stampRepairs[table]; step == "" || !slices.Contains(steps, step) {
-				t.Errorf("%v write %s, and no step of the key fill takes the rows of the earlier form: the step is %q", again[object], object, step)
-			}
-			continue
-		}
 		if writtenAgain[object] == "" {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
-		}
-	}
-	for table := range stampRepairs {
-		if !repaired[table] {
-			t.Errorf("only one file writes the stamp of %s by now, and stampRepairs still names it", table)
 		}
 	}
 	for object := range writtenAgain {

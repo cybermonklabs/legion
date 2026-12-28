@@ -746,11 +746,6 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 
 func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *seedTable, overrides func(string) map[string]string) error {
 	t.Helper()
-	return seedContentTableWith(t, ctx, conn, table, contentSeedOverrides)
-}
-
-func seedContentTableWith(t *testing.T, ctx context.Context, conn *pgx.Conn, table *seedTable, overrides func(string) map[string]string) error {
-	t.Helper()
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil || held > 0 {
 		return err
@@ -776,9 +771,7 @@ func seedContentTableWith(t *testing.T, ctx context.Context, conn *pgx.Conn, tab
 			if row == nil {
 				row = map[string]string{}
 			}
-			if overrides != nil {
-				maps.Copy(row, overrides(table.name))
-			}
+			maps.Copy(row, overrides(table.name))
 			statement, args, err := seedInsert(table, row, i+1, parents)
 			if err != nil {
 				return err
@@ -876,9 +869,6 @@ func contentSeedOverrides(table string) map[string]string {
 	entry := RowSecurityClasses[table]
 	if entry.Keyed() && statesItsOwnKey(table) && entry.KeyColumn() != "key" && table != "agent_sessions" && table != "word_questions" {
 		row[entry.KeyColumn()] = "'SEEDA'"
-	}
-	if table == "outbox_role_undelivered_notes" {
-		row["posted_at"], row["message_id"] = "null", "null"
 	}
 	return row
 }

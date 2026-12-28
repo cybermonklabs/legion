@@ -8,7 +8,7 @@ import (
 
 const issueRowsStay = "No request changes an issue's project, so a row below an issue keeps the project it was written with."
 
-func issueListAndRunKeyCases() []rowSecurityKeyCase {
+func issueListAndRunKeyCases(*testing.T, *Store) []rowSecurityKeyCase {
 	return []rowSecurityKeyCase{
 		{
 			Name:              "issue-lists",

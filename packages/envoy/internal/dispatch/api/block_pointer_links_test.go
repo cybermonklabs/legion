@@ -314,7 +314,7 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, hidden, "alice", by); err != nil {
 			return err
 		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, hidden, model.ProjectPrivate, by)
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, hidden, model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
 	seedMember(t, database, deps, sightRestricted, "restricted", seen)

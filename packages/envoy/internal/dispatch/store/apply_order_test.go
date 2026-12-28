@@ -990,14 +990,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "(select id from messages order by id desc limit 1)"},
 		},
 	},
-	"messages.undelivered_role": {
-		meets:   "ordinary messages carry no undelivered-summary source role",
-		literal: "null",
-	},
-	"messages.undelivered_event_ids": {
-		meets:   "ordinary messages carry no undelivered-summary event ids",
-		literal: "null",
-	},
 	"near_copy_checks": {
 		meets: "near_copy_checks_check, near_copy_checks_check1 and near_copy_checks_check2, a check that passed and made its issue, and one refused " +
 			"with its spec; near_copy_checks_check3 and near_copy_checks_read_stage_check, a read time with its stage",

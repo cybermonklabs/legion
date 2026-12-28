@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -68,23 +68,23 @@ func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, 
 	if err != nil {
 		return pipelinePopulation{}, err
 	}
-	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
-	if err != nil {
-		return pipelinePopulation{}, err
-	}
 	if keepsDeliveryInputs(ctx) {
-		var heads []string
-		for _, number := range checkRunPulls(pop.checks) {
-			heads = append(heads, settings.DeployRepo+"#"+strconv.Itoa(int(number)))
+		var pulls []string
+		for _, run := range pop.checks.Runs {
+			if run.PRNumber != nil {
+				pulls = append(pulls, deliveryInputPull(settings.DeployRepo, *run.PRNumber))
+			}
 		}
-		inputs, err := s.readDeliveryInputs(ctx, nil, heads)
+		inputs, err := readDeliveryInputs(ctx, q, nil, pulls)
 		if err != nil {
 			return pipelinePopulation{}, err
 		}
-		pop.leadTimes.inputs.heads = inputs.heads
+		if pop.leadTimes.inputs.pulls == nil {
+			pop.leadTimes.inputs.pulls = map[string]string{}
+		}
+		maps.Copy(pop.leadTimes.inputs.pulls, inputs.pulls)
 	}
-	var err error
-	pop.checks, err = s.projectDeliveryCheckRuns(ctx, settings.DeployRepo, pop.checks)
+	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
 	if err != nil {
 		return pipelinePopulation{}, err
 	}

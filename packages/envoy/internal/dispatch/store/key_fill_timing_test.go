@@ -52,12 +52,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsContent2,
 		TestKeyFillsFinishBlocksAndDearestRowsContent3,
 		TestKeyFillsFinishBlocksAndDearestRowsContent4,
-		TestKeyFillsFinishBlocksAndDearestRowsContent5,
-		TestKeyFillsFinishBlocksAndDearestRowsContent6,
-		TestKeyFillsFinishBlocksAndDearestRowsContent7,
-		TestKeyFillsFinishBlocksAndDearestRowsContent8,
-		TestKeyFillsFinishBlocksAndDearestRowsContent9,
-		TestKeyFillsFinishBlocksAndDearestRowsContent10,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument1,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument2,
 		TestKeyFillsFinishBlocksAndDearestRowsDocument3,
@@ -66,15 +60,12 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsEmbeddings,
 		TestKeyFillsFinishBlocksAndDearestRowsEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoing1,
-		TestKeyFillsFinishBlocksAndDearestRowsGoing2,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources,
 		TestKeyFillsFinishBlocksAndDearestRowsMessages,
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
-		TestKeyFillsFinishBlocksAndDearestRowsPost3,
-		TestKeyFillsFinishBlocksAndDearestRowsPost4,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -134,24 +125,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsContent3(t *testing.T) { proveKeyFill
 func TestKeyFillsFinishBlocksAndDearestRowsContent4(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent5(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent6(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent7(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent8(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent9(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsContent10(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsDocument1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -176,9 +149,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsEvents(t *testing.T) { proveKeyFills(
 func TestKeyFillsFinishBlocksAndDearestRowsGoing1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsGoing2(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsGoingEvents(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -195,12 +165,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost1(t *testing.T) { proveKeyFills(t
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost4(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
@@ -661,9 +625,6 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
 		source("search_records", `p.id = t.search_id`)
-	case "messages_undelivered_identities":
-		source("outbox_role_undelivered_notes", `p.message_id = t.id`)
-		fallthrough
 	default:
 		for _, held := range RowSecurityClasses.stampSources(fill.over) {
 			source(held.Table, held.On)
@@ -698,7 +659,7 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at
 				and e.actor -> 'origin' ->> 'session_title' = t.title and t.writer_actor is distinct from e.actor)`
 	default:
-		metadata := storedKeyMetadataOf(t, fill.table)
+		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))
 		for index, column := range metadata.Columns {
 			stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()

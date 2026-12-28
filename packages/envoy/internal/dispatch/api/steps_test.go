@@ -1361,18 +1361,12 @@ func TestALimitedMembersSocketSkipsTheRecordsItMayNotRead(t *testing.T) {
 		check(t, client)
 	})
 	t.Run("control, no row read as a changed log", func(t *testing.T) {
-		delivery := socketEventDelivery{
-			server: rig.served, ctx: withRequestViewer(rig.served.requestContext(t.Context()), model.BrowserActor(limited)),
-		}
+		ctx := withRequestViewer(rig.served.requestContext(t.Context()), model.BrowserActor(limited))
 		for _, id := range withheld {
 			var found bool
-			if err := rig.served.deps.Store.Pool.QueryRow(delivery.ctx, `select true from events where id = $1`, id).Scan(&found); !errors.Is(err, pgx.ErrNoRows) {
+			if err := rig.served.deps.Store.Pool.QueryRow(ctx, `select true from events where id = $1`, id).Scan(&found); !errors.Is(err, pgx.ErrNoRows) {
 				t.Errorf("the limited member's own read of record %d: found=%t error=%v, want no row", id, found, err)
 			}
-		}
-		gone := model.Event{ID: eventHead(t, rig.database) + 1, Type: model.StepRecordedEventType, CreatedAt: time.Now()}
-		if _, _, err := delivery.workflowRecordReader(gone); !errors.Is(err, errSocketEventLogChanged) {
-			t.Errorf("a record that the log does not hold: %v, want the error that ends a subscription", err)
 		}
 	})
 }

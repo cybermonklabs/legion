@@ -196,7 +196,6 @@ type lazyViewer struct {
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
 
-<<<<<<< OURS
 // requestViewerIn is the viewer that ctx carries, in the last form that the request read (renewViewer).
 func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -208,12 +207,7 @@ func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
 	return lazy, carried
 }
 
-func (v *lazyViewer) storeViewer() store.Viewer {
-||||||| BASE
-func (v *lazyViewer) storeViewer() store.Viewer {
-=======
 func storeViewerOf(viewer model.Viewer) store.Viewer {
->>>>>>> THEIRS
 	return store.Viewer{
 		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session,
 		HeldTo: viewer.HeldTo, Open: viewer.Open,

@@ -41,13 +41,7 @@ func plantRowSecurityOwedMark(t *testing.T, database *Store, table string) func(
 			values[column.name] = "now() + interval '1 year'"
 		}
 	}
-	if err := seedContentTableWith(t, t.Context(), conn.Conn(), metadata, func(name string) map[string]string {
-		merged := contentSeedOverrides(name)
-		for column, value := range values {
-			merged[column] = value
-		}
-		return merged
-	}); err != nil {
+	if err := seedContentTable(t, t.Context(), conn.Conn(), metadata, func(string) map[string]string { return values }); err != nil {
 		t.Fatalf("seed owed table %s: %v", table, err)
 	}
 	remove := func() { changeRow(t, database, "delete from "+relation) }

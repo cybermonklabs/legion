@@ -65,10 +65,7 @@ func TestANoteThatJoinsAPostedWindowGetsAMessageOfItsOwn(t *testing.T) {
 	if posted := systemMessages(t, rig.database, "T-1"); len(posted) != 1 {
 		t.Fatalf("T-1 holds %d system messages once the window ended, want one", len(posted))
 	}
-	late := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "a late message"},
-	}).ID
+	late := rig.laterEvent(t, "T-1", model.Actor{Kind: "user", ID: "alice"}).ID
 	if _, err := rig.database.Pool.Exec(ctx, `
 		insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		select $1, role, issue_key, event_type, 3, 'expired', window_opened_at

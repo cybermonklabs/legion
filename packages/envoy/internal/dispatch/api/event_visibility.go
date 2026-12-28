@@ -104,15 +104,9 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
-<<<<<<< OURS
 	receivers              map[string]bool
 	titles                 map[string]string
-	pullRequests           map[stepPullRequestKey]bool
-||||||| BASE
-	pullRequests           map[stepPullRequestKey]bool
-=======
 	pullRequests           map[delivery.PullRequestKey]bool
->>>>>>> THEIRS
 	posts                  map[string]bool
 	hides                  func(contracts.DispatchWorkflowActor) bool
 }
@@ -336,11 +330,17 @@ func eventSessionsOf(event model.Event) (eventSessions, error) {
 				named.listed = append(named.listed, session)
 			}
 		}
-<<<<<<< OURS
 		raw, _ := event.Payload.(json.RawMessage)
 		recipients, err := eventRecipientsOf(event.Type, raw)
 		if err != nil {
 			return eventSessions{}, err
+		}
+		files, err := changedFilesOfAgents(raw)
+		if err != nil {
+			return eventSessions{}, err
+		}
+		for _, file := range files {
+			named.listed = append(named.listed, file.id)
 		}
 		named.receivers, named.titled = recipients.sessions(), recipients.titled()
 		if event.Type == messageAccepted && event.Actor.Kind == "session" {
@@ -364,19 +364,6 @@ func eventClaimHolders(kind string, payload []byte) []contracts.DispatchClaimHol
 func (reader eventReader) titleOf(session, recorded string) string {
 	if !reader.receivers[session] {
 		return ""
-||||||| BASE
-		return sessions, nil
-=======
-		raw, _ := event.Payload.(json.RawMessage)
-		files, err := changedFilesOfAgents(raw)
-		if err != nil {
-			return nil, err
-		}
-		for _, file := range files {
-			sessions = append(sessions, file.id)
-		}
-		return sessions, nil
->>>>>>> THEIRS
 	}
 	return titleFrom(reader.titles, session, recorded)
 }
@@ -563,7 +550,6 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 			}
 		}
 	}
-<<<<<<< OURS
 	recipients, err := eventRecipientsOf(event.Type, payload)
 	if err != nil {
 		return nil, err
@@ -573,14 +559,11 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		return nil, err
 	}
 	changed = changed || hidden
-||||||| BASE
-=======
 	blanked, err := reader.hideChangedFiles(event, fields)
 	if err != nil {
 		return nil, err
 	}
 	changed = changed || blanked
->>>>>>> THEIRS
 	projected, err := projection.Judged(payload, fields, reader.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err

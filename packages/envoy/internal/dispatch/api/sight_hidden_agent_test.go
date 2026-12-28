@@ -231,34 +231,12 @@ type agentTextRule struct {
 }
 
 func hiddenAgentExceptions() []agentTextRule {
-	const receiver = "INFRA-10021 hides the receiver of a delivery: remove this once that is in"
-	delivery := func(text shownAgentText) bool {
-		return slices.Contains([]string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"}, text.event)
-	}
 	return []agentTextRule{
 		{"a route or a target", "somebody typed it, and typed text stays as it was typed", func(_ string, text shownAgentText) bool {
 			return text.value == typedHiddenAgent && text.is("route", "suppressed_route", "target", "thread_target")
 		}},
 		{"the session of a delivery whose own target names it", "every reader reads the target, so a blank would tell a hidden agent from one that does not exist",
 			func(_ string, text shownAgentText) bool { return text.targeted && text.is("session_id") }},
-		{"the session that a post reached through its role", receiver, func(_ string, text shownAgentText) bool {
-			return !text.targeted && text.endsIn("mentions[].session_id", "deliveries[].session_id")
-		}},
-		{"the error of a delivery", receiver, func(_ string, text shownAgentText) bool {
-			return text.endsIn("deliveries[].error", "deliveries[].resolve_error")
-		}},
-		{"the session in a delivery's event", receiver, func(_ string, text shownAgentText) bool {
-			return !text.targeted && delivery(text) && text.endsIn("payload.session_id")
-		}},
-		{"the error in a delivery's event", receiver, func(_ string, text shownAgentText) bool {
-			return delivery(text) && text.endsIn("payload.error")
-		}},
-		{"the agent's title in a delivery's event", receiver, func(_ string, text shownAgentText) bool {
-			return delivery(text) && text.endsIn("payload.title")
-		}},
-		{"a subscriber", "INFRA-10021 leaves a hidden subscriber out: remove this once that is in", func(route string, text shownAgentText) bool {
-			return strings.HasSuffix(route, "/subscribers") && text.is("session_id", "title", "last_seen")
-		}},
 	}
 }
 

@@ -39,19 +39,6 @@ func openEventSessionTargetStore(t *testing.T) *Store {
 	return database
 }
 
-func fillEventKeys(t *testing.T, database *Store) int {
-	t.Helper()
-	statement, err := RowSecurityClasses.fillStatement("events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var changed int
-	if err := database.Pool.QueryRow(t.Context(), statement, "(0,0)", "(4294967295,0)").Scan(&changed); err != nil {
-		t.Fatalf("fill the events' keys: %v", err)
-	}
-	return changed
-}
-
 func eventSessionRequestCount(t *testing.T, database *Store, viewer Viewer, query string, args ...any) int {
 	t.Helper()
 	var role string
@@ -186,7 +173,7 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 			database := openEventSessionTargetStore(t)
 			setSessionHistory(t, database, "")
 			if initial != "unfilled before fill" {
-				changeRow(t, database, `insert into key_fills (table_name, started_at) values ('events', now())`)
+				markPropagationFill(t, database, "events", "started")
 			}
 			session := "event-session-" + initial
 			switch initial {
@@ -225,7 +212,7 @@ func TestAgentStateEventsFollowFirstSessionPlacement(t *testing.T) {
 					`select count(*) from events where id=$1`, id); got != 0 {
 					t.Errorf("the unstarted fill exposes %d incomplete events to a restricted reader, want 0", got)
 				}
-				fillEventKeys(t, database)
+				fillPropagationTable(t, database, RowSecurityClasses, "events")
 			}
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t where id=$1`, id),
 				`{"subject_project":"EVENTHOME","target_project_keys":["EVENTPRIV"],"target_owner_required":false,"target_parties":[],"copied_project_keys":[]}`)
@@ -298,8 +285,13 @@ func TestAgentStateEventFillRestoresSessionTargets(t *testing.T) {
 		"actor":   map[string]any{"kind": "user", "id": "carol", "project": "EVENTHOME"},
 		"payload": map[string]any{"login": "carol", "session_id": session},
 	})
-	if changed := fillEventKeys(t, database); changed != 1 {
-		t.Fatalf("fill changed %d events, want 1", changed)
+	statement, err := RowSecurityClasses.fillStatement("events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed int
+	if err := database.Pool.QueryRow(t.Context(), statement, "(0,0)", "(4294967295,0)").Scan(&changed); err != nil || changed != 1 {
+		t.Fatalf("fill changed %d events (%v), want 1", changed, err)
 	}
 	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from events t
 		where type='user_agent_state.updated' and payload->>'session_id'=$1`, session),

@@ -382,7 +382,6 @@ A migration writes each stamp, policy or function once, in its last form, in the
 Servers of the release before write rows between two files of a release.
 A row that gets no keys at all is what the key fill looks for, but it skips a row that has keys of an earlier rule.
 So a table whose stamp cannot have its last form yet gets no stamp until then.
-A stamp that a release has and a later one changes needs a step of the key fill that takes the rows of the earlier form, as `fillOfEarlierStamp` does; `stampRepairs` names the step.
 
 A full member reads each row that has no project, whoever owns it.
 So a row whose item is not found does not fall to an owner: it takes a reserved target, `*` or `!`, that no project's key can be.

@@ -1,49 +1,5 @@
-<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb:packages/envoy/internal/dispatch/store/migrations/20261225192320_graph_relationship_keys.up.sql
--- Relationship rows store the ownership of their source and the project protection of each endpoint.
-set local lock_timeout = '500ms';
-
-
-
-
-
-
-
-
-alter table public.issue_resolved add column project_key text;
-||||||| refs/scratch/i20now:packages/envoy/internal/dispatch/store/migrations/20261225192320_graph_relationship_keys.up.sql
--- Relationship rows store the ownership of their source and the project protection of each endpoint.
-set local lock_timeout = '500ms';
-
-
-
-
-
-
-
-
-alter table public.workflow_nodes
-  add column project_key text,
-  add column owner text,
-  add column parties text[];
-alter table public.workflow_tuples
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[];
-alter table public.priority_nodes
-  add column project_key text,
-  add column owner text,
-  add column parties text[];
-alter table public.priority_tuples
-  add column project_key text,
-  add column owner text,
-  add column parties text[],
-  add column target_project_keys text[];
-alter table public.issue_resolved add column project_key text;
-=======
 -- A request learns which issues advance a priority where it sees the issue, and the priority itself where it sees that.
 set local lock_timeout = '3s';
->>>>>>> c61646089d:packages/envoy/internal/dispatch/store/migrations/20261225192341_priority_members_for_viewer.up.sql
 
 create or replace function public.dispatch_priority_members_for_viewer(p_priorities text[])
 returns table (issue_key text, priority_id text, own boolean, inherited boolean)

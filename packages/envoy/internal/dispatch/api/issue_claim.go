@@ -22,20 +22,10 @@ import (
 var hiddenClaimHolder = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 
 func claimHolder(actor model.Actor, liveTitle string) string {
-<<<<<<< OURS
 	if actor.SameAs(hiddenClaimHolder) {
 		return "system " + actor.ID + ", a session that you may not see,"
 	}
 	if actor.Kind != "session" {
-||||||| BASE
-	if actor.Kind != "session" {
-=======
-	switch actor.Kind {
-	case "session":
-	case "system":
-		return "another session"
-	default:
->>>>>>> THEIRS
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)

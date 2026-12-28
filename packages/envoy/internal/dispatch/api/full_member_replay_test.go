@@ -86,7 +86,7 @@ func TestAFormerFullMembersKeyedRepeatIsRefusedBeforeItsKeyIsJudged(t *testing.T
 	}
 
 	accessWrite(t, f.database, "make "+accessFull+" full again", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, accessFull, model.MemberFull)
+		_, err := access.SetMemberKind(t.Context(), tx, accessFull, model.MemberFull, noWaitRestriction)
 		return err
 	})
 	requireSaved()

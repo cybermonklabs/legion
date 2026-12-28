@@ -37,17 +37,10 @@ var systemUses = map[string]systemUse{
 	"server.eventLogUnbrokenThrough":      {1, "a position in the whole event log: an id that the caller does not see is no gap in it"},
 	"server.eventSeesUnknownReplySource":  {1, "answers only whether the supplied viewer sees every current project, to withhold copied reply text whose source cannot be identified"},
 	"server.feedEvents":                   {1, "reads positions of the whole event log, and events that it shows the socket only after its viewer is asked for each"},
-<<<<<<< OURS
 	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
 	"server.readDeliveryInputs":           {1, "reads the projects' keys, the keys that decide who sees a session and the issues of pull requests, for every live delivery view at once and also of what a view leaves out: the hub only compares them with those that a body was made from, and sends none of them"},
 	"server.socketSeesEveryProject":       {1, "asks whether the socket's viewer sees every project, which a viewer that a policy hides a project from could not tell"},
 	"server.viewerOf":                     {2, "resolves the caller's viewer, under which its statements then run, and reads whether an open tuple mark of its session must be worked off first"},
-||||||| BASE
-	"server.viewerOf":                     {2, "resolves the caller's viewer, under which its statements then run, and reads whether an open tuple mark of its session must be worked off first"},
-=======
-	"systemLogRead":                       {1, "reads the whole log's identity, positions and replay bounds; emitted scoped rows are read again under the receiving request viewer"},
-	"server.viewerOf":                     {1, "resolves the caller's viewer, under which its statements then run"},
->>>>>>> THEIRS
 	"server.requestViewerOf":              {2, "whether there is a database to resolve the caller's viewer on"},
 	"actorAnswer.finish":                  {1, "whether there is a database to resolve the caller's viewer on"},
 	"server.documentSocketViewer":         {1, "whether there is a database to resolve the caller's viewer on"},

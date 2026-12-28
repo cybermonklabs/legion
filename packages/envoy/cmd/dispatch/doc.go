@@ -664,23 +664,11 @@
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); a
-<<<<<<< OURS
 //     session's first use, which waits for each open row that names the session (lockFirstUse);
 //     copied rows and their message and source rows (lockCopiedRows, lockCopiedMessages,
 //     lockCopiedRowSources); and a GitHub GraphQL lane's slot, a session-level lock on the lane's
 //     own connection (Pool.TakeGraphQLSlot). In privacyanswer: the lock that a restriction holds to
 //     its commit (Guard.Restrict).
-||||||| BASE
-//     session's first use, which waits for each open row that names the session (lockFirstUse); and
-//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
-=======
-//     session's first use, which waits for each open row that names the session (lockFirstUse); and
-//     a GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
-//     Copied-source maintenance's item, message and parent rows use lockCopiedRows,
-//     lockCopiedMessages and lockCopiedRowSources.
->>>>>>> THEIRS
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
@@ -693,29 +681,13 @@
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
 //     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-<<<<<<< OURS
 //     statement_timeout and 1 s lock_timeout (lockCursorRow).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
-//     working runs and a person's runs, which claims, creates and renewals take
-//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
-//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
-||||||| BASE
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
-//   - In mergewindow: an installation's post budget (lockPostBudget). In goingrun: an instance's
-//     working runs and a person's runs, which claims, creates and renewals take
-//     (lockInstanceRuns, lockPersonRuns). In cievents: the rows of the check runs, check suites,
-//     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
-=======
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
 //   - In mergewindow: an installation's post budget (lockPostBudget), and the heads and
 //     journal rows of a decision or unchanged-input fill (decide, fillDecided). In goingrun:
 //     an instance's working runs and a person's runs, which claims, creates and renewals take
 //     (lockInstanceRuns, lockPersonRuns). In cievents: the current and retained pull-request heads
 //     named by a batch, single application or replay (lockHeadRows), then the rows of the check runs,
 //     check suites, workflow runs, workflow jobs and commit statuses a batch applies, each in key order
->>>>>>> THEIRS
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
 //     (lockReceiptObject).

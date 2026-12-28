@@ -153,8 +153,9 @@ func (l RowSecurityList) sourcesOwed(ctx context.Context, q Queryer, named map[s
 	return owed, nil
 }
 
-// sourcesOwedStatement leaves out a parent that no one column names: the key fill alone gives that row its keys, and the
-// source stays unfilled until then.
+// sourcesOwedStatement reads the named rows of table that have no keys, each once alone and once beside every row
+// without keys that its stamp reads: its parents and targets, and the rows whose Changes name it. It leaves out a
+// parent that no one column names: the key fill alone gives that row its keys, and the source stays unfilled until then.
 func (l RowSecurityList) sourcesOwedStatement(table string) string {
 	column, kind := sourceID(table)
 	named := func(row string) string {

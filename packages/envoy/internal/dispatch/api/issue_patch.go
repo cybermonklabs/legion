@@ -1105,7 +1105,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-<<<<<<< OURS
 	if input.Route != nil && *input.Route != "" {
 		if err := ledger.AfterWrites(func(*store.WriteBatch) error {
 			return s.refuseStoredRecipients(ctx, tx, "issues", key, []string{*input.Route}, "be routed this issue")
@@ -1113,12 +1112,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
-||||||| BASE
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
-=======
 	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
->>>>>>> THEIRS
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

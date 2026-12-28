@@ -401,8 +401,7 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 	}
 	var args queryArgs
 	askVisible := args.visible(who, "ask", `k.id::text`)
-	// The predicate hides an address that is null, which an ask that names no document has here.
-	docVisible := `(` + copySourceDocument + ` is null or ` + args.visible(who, "artifact", `a.ref_key`) + `)`
+	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	sourceIDs := args.param(sources)
 	copied, copyDocs, found, unbacked, err := scanCopiedQuestions(q.Query(ctx, `
 		select k.id::text,

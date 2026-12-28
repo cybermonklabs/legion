@@ -159,7 +159,7 @@ func TestOpenDeliveryLiveViewsEndWhenReaderBecomesLimited(t *testing.T) {
 
 	epoch := rig.served.socketAccess.Epoch()
 	accessWrite(t, database, "make bob restricted", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
+		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted, noWaitRestriction)
 		return err
 	})
 	testwait.Receive(t, "the access notice for bob becoming restricted", epoch)
@@ -298,7 +298,7 @@ func TestQueuedFreshnessFrameIsDroppedWhenReaderBecomesLimited(t *testing.T) {
 
 	epoch := rig.served.socketAccess.Epoch()
 	accessWrite(t, database, "make bob restricted", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
+		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted, noWaitRestriction)
 		return err
 	})
 	testwait.Receive(t, "the access notice for bob becoming restricted", epoch)

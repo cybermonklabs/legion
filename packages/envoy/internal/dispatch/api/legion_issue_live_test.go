@@ -595,7 +595,7 @@ func (world heldLegionIssue) resume(t *testing.T, caller model.Actor, view Deliv
 		t.Fatalf("read the projects %v sees: %v", caller, err)
 	}
 	caller.Viewer = &viewer
-	frame := subscribeFrame(legionIssueSub, view)
+	frame := subscribeFrame(t, world.rig.hub, legionIssueSub, view)
 	frame.Caller, frame.readerEpoch, frame.Visible = caller, world.rig.hub.server.socketAccess.Epoch(), viewer.Sees
 	frame.Resume = held
 	conn := newFakeLiveConn()

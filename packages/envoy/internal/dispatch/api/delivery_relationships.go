@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -10,6 +11,87 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// deliveryInputs is what decides, beside its reader's own rights, what a scoped body may name, where a view can miss the
+// change: nothing logs it, or the log gives it a time outside the view's window. The log leaves out the protection keys of
+// a pull request, so they are here for each one that the body's rows were read with.
+type deliveryInputs struct {
+	projects    string
+	members     string
+	unfetchable string
+	sessions    map[string]string
+	pulls       map[string]string
+}
+
+const ownerComparesDeliveryInputs store.OwnerRule = "compare what decides who may see a kept delivery view's rows, and answer none of it"
+
+// A group is left out for one hidden member, so each member counts, also of a group that the body does not show. The
+// columns are those that decide who sees a session or its title: the others, such as the projects that the session has
+// used, change with its ordinary work.
+const deliveryInputsSQL = `
+	select coalesce((select string_agg(key, ' ' order by key) from projects), ''),
+		coalesce((select string_agg(group_id::text || ' ' || session_id, ' ' order by group_id, session_id) from delivery_session_group_members), ''),
+		coalesce((select string_agg(concat_ws(' ', repo || '#' || number, issue_key, target_project_keys::text, target_owner_required, words_unread), ' ' order by repo, number)
+			from delivery_pull_requests where unfetchable_at is not null), ''),
+		coalesce((
+			select jsonb_object_agg(named.id, jsonb_build_array(
+				held.project_key, held.person, held.owner, held.parties, titled.project_key, titled.owner, titled.parties)::text)
+			from (select unnest($1::text[]) as id union select session_id from delivery_session_group_members) named
+			left join agent_sessions held on held.id = named.id
+			left join session_titles titled on titled.session_id = named.id), '{}'),
+		coalesce((
+			select jsonb_object_agg(pull.id, concat_ws(' ',
+				(select string_agg(concat_ws(' ', head.issue_key, head.target_project_keys::text, head.target_owner_required, head.words_unread), ' ' order by head.issue_key)
+					from pull_request_heads head
+					where head.number = split_part(pull.id, '#', 2)::int and lower(head.repo) = split_part(pull.id, '#', 1)),
+				(select concat_ws(' ', item.item_claim_issue_keys::text, item.item_claims_unread, item.item_words_unread)
+					from pull_request_items item
+					where item.number = split_part(pull.id, '#', 2)::int and item.repo = split_part(pull.id, '#', 1))))
+			from unnest($2::text[]) as pull(id)), '{}')`
+
+// readDeliveryInputs names a pull request in pulls as deliveryInputPull does.
+func readDeliveryInputs(ctx context.Context, q store.Queryer, sessions, pulls []string) (deliveryInputs, error) {
+	var inputs deliveryInputs
+	err := store.AsOwnerIn(ctx, q, ownerComparesDeliveryInputs, func(q store.Queryer) error {
+		return q.QueryRow(ctx, deliveryInputsSQL, sessions, pulls).
+			Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.pulls)
+	})
+	return inputs, err
+}
+
+func deliveryInputPull(repo string, number int) string {
+	return refs.RepoKey(repo) + "#" + strconv.Itoa(number)
+}
+
+func (kept deliveryInputs) sameIn(now deliveryInputs) bool {
+	return kept.projects == now.projects && kept.members == now.members && kept.unfetchable == now.unfetchable &&
+		sameKeysIn(kept.sessions, now.sessions) && sameKeysIn(kept.pulls, now.pulls)
+}
+
+func sameKeysIn(kept, now map[string]string) bool {
+	for id, keys := range kept {
+		if now[id] != keys {
+			return false
+		}
+	}
+	return true
+}
+
+// keepsDeliveryInputs reports whether the body that ctx reads for is kept and leaves out what its reader may not see.
+func keepsDeliveryInputs(ctx context.Context) bool {
+	_, socket := model.SocketReader(ctx)
+	return socket && viewerHidesRows(ctx)
+}
+
+func (p deliveryPopulation) namedInRows() (sessions, pulls []string) {
+	for _, rows := range [][]delivery.DeliveryPullRequest{p.prs, p.waiting} {
+		for _, row := range rows {
+			sessions = append(sessions, row.Sessions...)
+			pulls = append(pulls, deliveryInputPull(row.Repo, row.Number))
+		}
+	}
+	return sessions, pulls
+}
 
 func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop *deliveryPopulation, earlier *[]delivery.DeliveryPullRequest) error {
 	viewer, err := s.requestViewer(ctx)
@@ -67,6 +149,12 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 			return denied[delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}] || row.IssueKey != nil && hidden[*row.IssueKey]
 		})
 		for i := range rows {
+			if len(rows[i].Sessions) > 0 && hidesSession(rows[i].Sessions[0]) {
+				if pop.hiddenParent == nil {
+					pop.hiddenParent = make(map[delivery.PullRequestKey]bool)
+				}
+				pop.hiddenParent[delivery.PullRequestKey{Repo: rows[i].Repo, Number: rows[i].Number}] = true
+			}
 			if slices.ContainsFunc(rows[i].Sessions, hidesSession) {
 				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), hidesSession)
 			}
@@ -76,6 +164,23 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 	pop.prs, pop.waiting = project(pop.prs), project(pop.waiting)
 	if earlier != nil {
 		*earlier = project(*earlier)
+	}
+	if len(pop.unownedP0) > 0 {
+		unownedKeys := make([]string, len(pop.unownedP0))
+		for i, issue := range pop.unownedP0 {
+			unownedKeys[i] = issue.Key
+		}
+		seen, err := seenIssueKeys(ctx, q, unownedKeys)
+		if err != nil {
+			return err
+		}
+		allowed := make(map[string]bool, len(seen))
+		for _, key := range seen {
+			allowed[key] = true
+		}
+		pop.unownedP0 = slices.DeleteFunc(pop.unownedP0, func(issue delivery.UnownedIssue) bool {
+			return !allowed[issue.Key]
+		})
 	}
 	return nil
 }

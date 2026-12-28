@@ -124,7 +124,7 @@ func TestAKeyFillGoesOnFromTheBatchThatCommittedLast(t *testing.T) {
 			select 'ALPHA-1', repeat('s', 400) || n, now() from generate_series(1, $1::int) n`, rows)
 		return err
 	}); err != nil {
-		t.Fatalf("store earlier-build sessions of an issue: %v", err)
+		t.Fatalf("store the sessions of an issue: %v", err)
 	}
 	statement, err := classes.fillStatement("issue_sessions")
 	if err != nil {

@@ -317,7 +317,6 @@ var oneRowAtMost = map[string]string{
 	"artifact_versions to artifacts":        "a version belongs to one document",
 	"messages to broadcasts":                "a message belongs to one broadcast",
 	"going_request_posts to going_requests": "a post belongs to one request",
-	"workflow_tuples to workflow_nodes":     "a tuple starts from one node",
 	"request_key_steps to request_keys":     "a step belongs to one keyed request",
 }
 
@@ -350,12 +349,6 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 				if !strings.Contains(propagation, "current_setting('"+keyFillTable+"', true) is distinct from '"+parent+"'") {
 					reason = ""
 				}
-			case parent == "agent_sessions" && step.table == "graph_tuples":
-				if !strings.Contains(propagation, sessionTuplesPrepareSQL()) || !strings.Contains(propagation, sessionTuplesFinishSQL()) ||
-					strings.Contains(propagation, "update public.graph_tuples t ") {
-					t.Errorf("%s: a session's row carries more than 200 of them itself, and leaves them to no mark", link)
-				}
-				continue
 			case reason != "":
 				used[link] = true
 			case !step.above && place[step.table] > place[parent]:

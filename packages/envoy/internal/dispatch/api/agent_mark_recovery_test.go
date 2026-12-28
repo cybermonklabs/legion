@@ -697,7 +697,7 @@ func TestAgentMarkReplayRetainsLegacyDispositionAndClockFreeInput(t *testing.T) 
 	requireCommitted("refuse a full member a count without evidence", brokerTestPerson)
 	requireCommitted("refuse a limited member a count without evidence", agentMarkReplayReader)
 	accessWrite(t, private.database, "open the private project", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, private.deps.Events, privateTestProject, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson})
+		_, _, err := access.SetVisibility(t.Context(), tx, private.deps.Events, privateTestProject, model.ProjectPublic, model.Actor{Kind: "user", ID: brokerTestPerson}, noWaitRestriction)
 		return err
 	})
 	requireAgentMarkReplay(t, marks[brokerTestPerson], request(legacySuccess(brokerTestPerson), pin, brokerTestPerson))
