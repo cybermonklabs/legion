@@ -16,10 +16,10 @@
 // Three kinds of code belong to no API version, so InV1 and InV2 are false for each. A server code
 // is answered off the API (the sign-in routes, the dashboard, the GitHub proxy, a test hook) under
 // one name and one status whatever the version (ServerName, ServerStatus). A frame code is the name
-// of a live-socket frame, which has no status (FrameName). A relayed code is the name and status
-// another system answered and Dispatch passes on (Relayed): it is made at the call that relays it,
-// from text this package never saw, so it is not in All, and a writer judges its shape
-// (IsValidCodeShape) before it writes it.
+// of a socket frame, the live socket's or the agent socket's, which has no status (FrameName). A
+// relayed code is the name and status another system answered and Dispatch passes on (Relayed):
+// it is made at the call that relays it, from text this package never saw, so it is not in All,
+// and a writer judges its shape (IsValidCodeShape) before it writes it.
 //
 // To add a code, declare it in a file of its own named for its name in lower case, as
 // signin_failed_code.go declares SigninFailed, with its doc comment and each condition the change

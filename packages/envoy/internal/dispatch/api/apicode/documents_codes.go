@@ -274,7 +274,7 @@ var (
 	// every process of the server that one of them could not read or answer.
 	TestHookFailed = both("TEST_HOOK_FAILED", http.StatusInternalServerError)
 	// TestHooksOff refuses a document test hook on a server whose document service runs without
-	// its test hooks.
+	// its test hooks, and a write of the safe delete's switches on a server that holds none.
 	TestHooksOff = both("TEST_HOOKS_OFF", http.StatusNotFound)
 )
 

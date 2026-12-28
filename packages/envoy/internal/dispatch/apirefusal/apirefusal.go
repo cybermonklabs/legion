@@ -430,16 +430,30 @@ func JoinMembers(members []Member) []byte {
 }
 
 func codeProblem(encoded []byte, name string) string {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &members); err != nil {
+	members, err := ObjectMembers(encoded)
+	if err != nil {
 		return "the body is no JSON object"
 	}
-	raw, ok := members["code"]
-	if !ok {
+	var codes []json.RawMessage
+	messages := 0
+	for _, member := range members {
+		switch member.Name {
+		case "code":
+			codes = append(codes, member.Value)
+		case "error":
+			messages++
+		}
+	}
+	switch {
+	case len(codes) == 0:
 		return "the body has no code member"
+	case len(codes) > 1:
+		return "the body has more than one code member"
+	case messages > 1:
+		return "the body has more than one error member"
 	}
 	var named string
-	if err := json.Unmarshal(raw, &named); err != nil || named != name {
+	if err := json.Unmarshal(codes[0], &named); err != nil || named != name {
 		return "the body's code is another than the one rendered"
 	}
 	return ""
