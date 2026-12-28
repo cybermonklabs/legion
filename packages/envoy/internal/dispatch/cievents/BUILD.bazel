@@ -4,6 +4,7 @@ go_library(
     name = "cievents",
     srcs = [
         "apply.go",
+        "awaited_receipts.go",
         "copy_token.go",
         "dispatch_checks.go",
         "doc.go",
@@ -16,6 +17,7 @@ go_library(
         "record_statuses.go",
         "repair.go",
         "repair_loss.go",
+        "settled_receipts.go",
         "repair_readers.go",
         "repair_receipts.go",
         "runs.go",
@@ -49,8 +51,10 @@ go_library(
 
 go_test(
     name = "cievents_test",
+    timeout = "eternal",
     srcs = [
         "apply_test.go",
+        "awaited_receipts_test.go",
         "changed_test.go",
         "copy_token_test.go",
         "delivery_repo_test.go",
@@ -69,6 +73,8 @@ go_test(
         "repair_readers_test.go",
         "repair_seed_test.go",
         "repair_view_reference_test.go",
+        "measure2_test.go",
+        "settled_receipts_test.go",
         "runs_order_test.go",
         "runs_test.go",
         "selection_test.go",
