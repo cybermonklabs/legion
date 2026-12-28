@@ -29,7 +29,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -93,25 +91,6 @@ func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterAR
 }
 
 // ───── (2) a base write after the migration shows at once on release 1 ─────
-
-// releaseOneStop answers the Stop a process sends session on its control subject, as the
-// session's host does, naming each of withdrawn as withdrawn, until the test ends.
-func releaseOneStop(t *testing.T, roll *releaseOneRoll, session string, withdrawn ...string) {
-	t.Helper()
-	nc := testnats.Connect(t, roll.nats)
-	answer, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": withdrawn})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nc.Subscribe(contracts.AgentStreamControlSubject(session), func(msg *natsgo.Msg) {
-		_ = msg.Respond(answer)
-	}); err != nil {
-		t.Fatalf("subscribe to %s's control subject: %v", session, err)
-	}
-	if err := nc.Flush(); err != nil {
-		t.Fatalf("flush the Stop's subscription: %v", err)
-	}
-}
 
 // releaseOneBaseWrites has base write what row (1) names on issue: a comment that mentions a session,
 // a broadcast, and messages that it sends, edits (edited), deletes, answers, dismisses and withdraws.
