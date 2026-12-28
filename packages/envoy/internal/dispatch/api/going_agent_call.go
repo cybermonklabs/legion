@@ -271,7 +271,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller resolvedCalle
 }
 
 func (a *AgentListener) serveRead(ctx context.Context, caller resolvedCaller, path string) agentwire.CallAnswer {
-	ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
+	ctx = context.WithValue(withoutAuthTime(ctx), resolvedCallerKey{}, caller)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.s.deps.Origins.Canonical()+path, nil)
 	if err != nil {
 		return agentwire.CallAnswer{Status: http.StatusInternalServerError}

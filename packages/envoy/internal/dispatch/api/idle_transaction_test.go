@@ -47,7 +47,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 	t.Parallel()
 	plain := storetest.Open(t)
 	gate := storetest.NewStatementGate()
-	w := newCookieCommandWitness(t, storetest.Reopened(t, plain, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }), false)
+	w := newCookieCommandWitness(t, testServerOptions{store: storetest.Reopened(t, plain, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate })})
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry timetable")
 	path, _ := w.propose(t, "Rename the ferry timetable", e4Rename(t, issue, "Approved ferry timetable"))
 	plan := w.readPlan(t, path)
