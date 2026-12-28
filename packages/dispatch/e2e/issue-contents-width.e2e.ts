@@ -118,7 +118,8 @@ test("Contents stays within the visible body and reaches its last entry", async 
             exact: true,
           });
           await comment.click();
-          await comment.fill("Keep my draft when Review opens");
+          const draft = "Keep my draft when Review opens\nKeep this second line too";
+          await comment.fill(draft);
           await expect(comment).toBeFocused();
           await expect.poll(async () => {
             const field = await comment.boundingBox();
@@ -126,16 +127,43 @@ test("Contents stays within the visible body and reaches its last entry", async 
             return field !== null && toggle !== null && field.y + field.height <= toggle.y;
           }).toBe(true);
           await page.screenshot({ path: info.outputPath("1024-comment-review.png") });
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+          await nextFrames(page);
+          const reviewPosition = () => page.evaluate(() => ({
+            y: window.scrollY,
+            reserve: getComputedStyle(document.documentElement).getPropertyValue("--review-panel-inset"),
+          }));
+          const before = await reviewPosition();
+          expect(before.y, "the seeded conversation can scroll to its foot").toBeGreaterThan(0);
+          expect(Number.parseFloat(before.reserve), "Review reserves space in the document").toBeGreaterThan(0);
           await review.click();
           await expect(page.getByRole("dialog", { name: "Review panel" })).toBeVisible();
+          await nextFrames(page);
+          const opened = await reviewPosition();
           await page.keyboard.press("Escape");
-          await expect(comment).toHaveValue("Keep my draft when Review opens");
-          await comment.clear();
+          await nextFrames(page);
+          const closed = await reviewPosition();
+          console.log("REVIEW_AT_FOOT", { before, opened, closed });
+          expect(opened.reserve, "Review holds the reading space while its dialog is open").toBe(before.reserve);
+          expect(Math.abs(opened.y - before.y), "opening Review keeps the reading position").toBeLessThanOrEqual(1);
+          expect(Math.abs(closed.y - before.y), "closing Review keeps the reading position").toBeLessThanOrEqual(1);
+          await expect(review).toBeFocused();
+          await expect(comment).toHaveValue(draft);
+          await comment.click();
+          await comment.press("Home");
+          const caret = () => comment.evaluate((node) =>
+            node instanceof HTMLTextAreaElement ? [node.selectionStart, node.selectionEnd] : null
+          );
+          const selected = await caret();
+          expect(selected, "the draft composer is an editable textarea").not.toBeNull();
           await page.setViewportSize({ height: size.height, width: 1023 });
           await expect(pane).toHaveCount(0);
           await expect.poll(async () => (await panel.boundingBox())?.x).toBe(0);
           await page.setViewportSize({ height: size.height, width: 1024 });
           await expect.poll(besideContents).toBeLessThanOrEqual(1);
+          await expect(comment).toHaveValue(draft);
+          await expect(comment).toBeFocused();
+          expect(await caret()).toEqual(selected);
           expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
         }
       });

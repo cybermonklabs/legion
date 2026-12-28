@@ -492,6 +492,7 @@ test("the title is the only edit target and returns focus on cancel and save @ph
       expect(target.x).toBeGreaterThanOrEqual(label.x);
       expect(target.x + target.width).toBeLessThanOrEqual(label.x + label.width + 1);
       expect(target.width).toBeGreaterThanOrEqual(label.width - 12);
+      await expect(header.locator("kbd:visible")).toHaveCount(0);
       await page.screenshot({ path: info.outputPath(`${reader}-${width}-title.png`) });
     }
     await page.setViewportSize({ width: 390, height: 844 });
@@ -524,5 +525,91 @@ test("the title is the only edit target and returns focus on cancel and save @ph
     await field.press("Escape");
     await expect(edit).toBeFocused();
     console.log("TITLE_RETURN", reader, saved);
+  }
+});
+
+// SLOW(>=2s): edit every line of the rendered title on both readers and three widths.
+test("each line of a wrapped title opens the editor and shares its focus ring @phone @webkit", async ({
+  page,
+}, info) => {
+  await createProject({ key: "WRAP", name: "Wrapped titles" });
+  for (const reader of ["tabs", "outline"]) {
+    const issue = await createIssue({ project: "WRAP", title: "Release plan" });
+    const address = `/issues/${issue.key}${reader === "outline" ? "?issue_page=new" : ""}`;
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1 });
+    const edit = header.getByRole("button", { name: "Edit title", exact: true });
+    const field = header.getByRole("textbox", { name: "Issue title" });
+    await page.goto(address);
+    await expect(heading).toHaveAccessibleName("Release plan");
+    for (const width of [390, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => document.fonts.ready);
+      const title = await heading.evaluate((node) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (!measure) throw new Error("No title measurement");
+        measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const available = node.clientWidth - 8;
+        const sample = "Verify the release window and preserve the selected discussion during a change of reader. ";
+        const words = sample.repeat(12).split(" ");
+        let text = "";
+        for (const word of words) {
+          text = `${text} ${word}`.trim();
+          if (measure.measureText(text).width >= available * 2.25) break;
+        }
+        return text;
+      });
+      await patchIssue(issue.key, { title });
+      await page.goto(address);
+      await expect(heading).toHaveAccessibleName(title);
+      await expect(edit).toHaveAccessibleDescription(title);
+      await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
+      await page.evaluate(() => document.fonts.ready);
+      await edit.scrollIntoViewIfNeeded();
+      await edit.press("Shift+Tab");
+      await page.keyboard.press("Tab");
+      await expect(edit).toBeFocused();
+      await page.screenshot({ path: info.outputPath(`${reader}-${width}-focused.png`) });
+      const lines = await heading.evaluate((node) => {
+        const span = node.querySelector("span");
+        const button = node.querySelector("button");
+        if (!span || !button) throw new Error("Missing heading text or edit button");
+        const range = document.createRange();
+        range.selectNodeContents(span);
+        const ring = getComputedStyle(button, "::after");
+        const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
+        return {
+          focus: ring.boxShadow,
+          height: Number.parseFloat(ring.height),
+          textHeight: (rects.at(-1)?.bottom ?? 0) - (rects[0]?.top ?? 0),
+          hits: rects.map((rect) => {
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            return { x, y, hit: document.elementFromPoint(x, y) === button };
+          }),
+        };
+      });
+      expect(lines.hits.length, "the fixture wraps the title").toBeGreaterThanOrEqual(2);
+      expect(lines.hits.length).toBeLessThanOrEqual(4);
+      expect(lines.hits[0]?.hit, "the first painted line opens the title editor").toBe(true);
+      expect(lines.hits.filter(({ hit }) => hit)).toHaveLength(lines.hits.length);
+      expect(lines.focus, "keyboard focus is visible around the title").not.toBe("none");
+      expect(lines.height, "the focus indicator spans all title lines").toBeGreaterThanOrEqual(lines.textHeight);
+      if (width === 1440 && !info.project.use.hasTouch) {
+        await heading.hover();
+        await expect(heading).toHaveCSS("outline-style", "solid");
+        await page.screenshot({ path: info.outputPath(`${reader}-${width}-hover.png`) });
+      }
+      for (const { x, y } of lines.hits) {
+        if (info.project.use.hasTouch) await page.touchscreen.tap(x, y);
+        else await page.mouse.click(x, y);
+        await expect(field).toBeFocused();
+        await expect(field).toHaveValue(title);
+        await field.press("Escape");
+        await expect(edit).toBeFocused();
+      }
+      console.log("WRAPPED_TITLE", reader, width, JSON.stringify(lines));
+    }
   }
 });
