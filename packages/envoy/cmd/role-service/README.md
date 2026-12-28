@@ -159,7 +159,7 @@ The service waits `native.RolePassWait` for that answer, so a caller waits longe
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
-A message of Dispatch never overtakes an older one that is kept for the role without a keep time of its own.
+A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
 Where one still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
@@ -168,6 +168,9 @@ A listener that dies while it hands kept messages over can delay Dispatch's mess
 A kept message that no listener can hand over holds the later ones up until a listener first looks at it after its hour is over.
 That listener ends it, with a notice to its sender.
 A message that Dispatch sends again does not wait for its own kept copy.
+A message also does not wait for a kept one that NATS lists and cannot read, because the listener could not hand that one over either.
+If it had not reached the holder yet, it can arrive after newer messages once NATS reads it again.
+The listener logs `listener role send does not wait for a kept message of its role that NATS lists and cannot read`: check the storage of the stream's leader.
 
 ## HTTP routes
 

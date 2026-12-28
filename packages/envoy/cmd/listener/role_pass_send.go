@@ -193,6 +193,8 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	cfg, lane := *s.d.delivery, keptLane{role: s.role}
 	head, err := readKeptLaneHead(ctx, cfg.client, lane)
 	switch {
+	case s.passesUnreadableCopy(lane, err):
+		return false
 	case err != nil:
 		if s.older == nil {
 			s.older = &olderKept{err: err}
@@ -204,6 +206,9 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	}
 	if s.older == nil || s.older.err != nil || s.older.after != head.cursor.Kept {
 		stored, err := nextKeptCopyOn(ctx, cfg.client, lane, head.cursor.Kept)
+		if s.passesUnreadableCopy(lane, err) {
+			return false
+		}
 		s.older = &olderKept{after: head.cursor.Kept, stored: stored, err: err}
 		if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
 			s.older = nil
@@ -212,6 +217,20 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 	}
 	if !s.handingOver {
 		s.handingOver = startHandover(cfg, s.role, runKeptRoleDrain)
+	}
+	return true
+}
+
+func (s *roleSend) passesUnreadableCopy(lane keptLane, err error) bool {
+	unreadable, ok := errors.AsType[*bus.UnreadableSubjectError](err)
+	if !ok || unreadable.Subject != lane.subject() {
+		return false
+	}
+	s.older = nil
+	if !s.warnedUnread {
+		s.warnedUnread = true
+		s.d.delivery.logger.LogEvent(slog.LevelWarn, "listener role send does not wait for a kept message of its role that NATS lists and cannot read",
+			slog.String("role", s.role), slog.String("event_id", s.item.EventID))
 	}
 	return true
 }

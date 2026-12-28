@@ -113,6 +113,7 @@ type roleSend struct {
 	vouched        *vouchedSend
 	older          *olderKept
 	handingOver    bool
+	warnedUnread   bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {

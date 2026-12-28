@@ -612,6 +612,28 @@ func TestASendWhoseForwardWaitsHoldsNoOtherHandOver(t *testing.T) {
 	receivePassed(t, "the first send", first).require(t, "the first send", http.StatusOK)
 }
 
+func TestSixtyFourHandOversRunAtOnce(t *testing.T) {
+	t.Parallel()
+	const atOnce = 64
+	rig := newPassRig(t)
+	rig.deps.senderLimit = nil
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	_, release := rig.holdForwards(t, func(contracts.Envelope) bool { return true })
+	var running []<-chan passedResult
+	for i := range atOnce {
+		envelope := passEnvelope(passRole, "agent", passSender, fmt.Sprintf("at-once-%d-%s", i, id.New()), "one of many")
+		running = append(running, rig.start(t, passOf(t, passSession(passSender, "INFRA"), envelope)))
+	}
+	testwait.Eventually(t, "each hand-over to run, or one to be answered", func() bool {
+		return len(rig.pass.slots) == atOnce || slices.ContainsFunc(running, func(one <-chan passedResult) bool { return len(one) > 0 })
+	})
+	release()
+	for i, one := range running {
+		what := fmt.Sprintf("hand-over %d of %d", i+1, atOnce)
+		receivePassed(t, what, one).require(t, what, http.StatusOK)
+	}
+}
+
 func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newPassRigOf(t, 1)
