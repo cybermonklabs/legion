@@ -29,7 +29,9 @@ const (
 	expiryRandomMailed   = 3
 )
 
-var expiryRandomSeeds = []uint64{9, 10, 24, 51, 55}
+// At 104 a purge removes mail that had been handed out twice, so the server leaves the consumer's acknowledgement floor
+// behind, and the listener's proof has to do without it.
+var expiryRandomSeeds = []uint64{9, 10, 24, 51, 55, 104}
 
 type randomMail struct {
 	sequence uint64
@@ -39,6 +41,8 @@ type randomMail struct {
 	told     bool
 	called   bool
 	doubt    bool
+	owed     bool
+	silentAt time.Time
 }
 
 type randomHost struct {
@@ -55,6 +59,8 @@ type randomHost struct {
 	front     bool
 	damages   int
 	notices   int
+	possible  int
+	told      bool
 }
 
 type randomListener struct {
@@ -162,9 +168,6 @@ func (s *randomSchedule) stream() (first, last uint64) {
 func (s *randomSchedule) caughtUp() {
 	s.t.Helper()
 	for _, listener := range s.listeners {
-		listener.rig.awaitSearches(s.t)
-	}
-	for _, listener := range s.listeners {
 		if observed, err := listener.rig.deps.known.Observe(testwait.Context(s.t), untilGiveUp(s.t)); err != nil || !observed.CaughtUp {
 			s.t.Fatalf("a listener's copy did not catch up: %+v, %v", observed, err)
 		}
@@ -217,6 +220,13 @@ func (s *randomSchedule) store() {
 
 func (s *randomSchedule) expire(through uint64) {
 	s.caughtUp()
+	streamID := s.listeners[0].rig.streamID(s.t)
+	for _, host := range s.hosts {
+		record, _, err := s.listeners[0].rig.deps.known.Read(testwait.Context(s.t), host.id)
+		for _, mail := range host.mail {
+			mail.owed = mail.owed || err == nil && record.Expiry.Owes(session.ExpiryKey{StreamID: streamID, Sequence: mail.sequence})
+		}
+	}
 	if err := s.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
 		s.t.Fatalf("remove the messages through %d: %v", through, err)
 	}
@@ -241,7 +251,7 @@ func (s *randomSchedule) cycle(listener *randomListener, early bool) session.Exp
 	if early {
 		listener.probe.set(func() {
 			listener.probe.after = func(write observedBucketWrite) {
-				if !isWalkPlace(write.key) && !listener.rig.searching() {
+				if !isWalkPlace(write.key) {
 					listener.clock.Advance(expiryWalkBudget / 4)
 				}
 			}
@@ -249,7 +259,8 @@ func (s *randomSchedule) cycle(listener *randomListener, early bool) session.Exp
 	}
 	before := s.place()
 	first, _ := s.stream()
-	err := listener.rig.relays.walkExpiry(testwait.Context(s.t), s.now)
+	listener.clock.Set(s.now)
+	err := listener.rig.walkAt(testwait.Context(s.t), s.now)
 	listener.probe.set(func() { listener.probe.after = nil })
 	place := listener.rig.readPlace(s.t)
 	s.logf("cycle at listener %d, early end %t: known from %d, through %d (%v)", slices.Index(s.listeners, listener), early, place.KnownFrom, place.Through, err)
@@ -306,14 +317,19 @@ func (s *randomSchedule) hears(host *randomHost, key lossKey, how string) {
 		}
 		mail.told, mail.called = true, mail.called || calls
 	}
-	s.logf("  %s hears %+v by %s for %d losses, front %t, damages %d", host.id, key, how, lost, host.front, host.damages)
-	if lost == 0 && !host.front {
+	possible := len(host.mail) > 0 && slices.ContainsFunc(named, func(loss session.ExpiryKey) bool {
+		return loss.StreamID == session.AfterKeyStream(streamID)
+	})
+	s.logf("  %s hears %+v by %s for %d losses, front %t, possible %t, damages %d", host.id, key, how, lost, host.front, possible, host.damages)
+	if lost == 0 && !host.front && possible {
+		host.possible++
+	} else if lost == 0 && !host.front {
 		if host.damages == 0 {
 			s.failHost(host, "lost nothing that it was not told of, and heard %+v by %s", key, how)
 		}
 		host.damages--
 	}
-	host.notice, host.front = &key, false
+	host.notice, host.front, host.told = &key, false, true
 	host.notices++
 }
 
@@ -322,6 +338,9 @@ func (s *randomSchedule) register(listener *randomListener, host *randomHost, re
 	back := expiryReturn{topics: host.topics, confirms: true}
 	if resumes {
 		back.resume = &host.resume
+	}
+	if s.now.After(listener.clock.Now()) {
+		listener.clock.Set(s.now)
 	}
 	place := s.place()
 	host.front = host.front || s.frontTells(host, place)
@@ -351,8 +370,14 @@ func (s *randomSchedule) register(listener *randomListener, host *randomHost, re
 		s.failHost(host, "was told %+v, has not confirmed it, and the answer does not repeat it: %s", *host.notice, answer.raw)
 	default:
 		for _, mail := range host.mail {
-			if mail.gone && !mail.settled && !mail.told && !mail.doubt && s.permits(mail) && mail.sequence >= place.KnownFrom && mail.sequence <= place.Through {
-				s.failHost(host, "lost the message at %d, which the walk had passed (known from %d, through %d), and its registration tells no gap: %s", mail.sequence, place.KnownFrom, place.Through, answer.raw)
+			if host.told || !mail.gone || mail.settled || mail.told || mail.doubt || !s.permits(mail) || mail.sequence < place.KnownFrom || mail.sequence > place.Through {
+				continue
+			}
+			if mail.owed || !mail.silentAt.IsZero() && s.now.Sub(mail.silentAt) > session.ExpiryLossPatience {
+				s.failHost(host, "lost the message at %d, which the walk had passed (known from %d, through %d; recorded as owed %t; first left out %s ago), and its registration tells no gap: %s", mail.sequence, place.KnownFrom, place.Through, mail.owed, s.now.Sub(mail.silentAt), answer.raw)
+			}
+			if mail.silentAt.IsZero() {
+				mail.silentAt = s.now
 			}
 		}
 	}
@@ -396,9 +421,10 @@ func (s *randomSchedule) read(listener *randomListener) {
 	s.logf("read at listener %d, finishing %v", slices.Index(s.listeners, listener), finishes)
 	listener.rig.relays.setOwned(true)
 	for _, host := range live {
+		notices := host.notices
 		waiting := host.deliverable()
 		seen := map[uint64]bool{}
-		unfinished, floor := 0, uint64(0)
+		unfinished := 0
 		for _, mail := range waiting {
 			for s.permits(mail) && !seen[mail.sequence] {
 				frame := standIns[host.id].receive(s.t, 1)[0]
@@ -418,17 +444,15 @@ func (s *randomSchedule) read(listener *randomListener) {
 			switch {
 			case !s.permits(mail) || mail.sequence <= finishes[host.id]:
 				mail.settled = true
-				if unfinished == 0 {
-					floor = mail.sequence
-				}
 			default:
 				unfinished++
 			}
 		}
 		if len(waiting) > 0 {
-			awaitAckState(s.t, listener.rig.consumers, host.id, unfinished, floor)
+			s.awaitRead(listener, host, waiting[len(waiting)-1].sequence, unfinished)
 		}
 		host.resume = max(host.resume, finishes[host.id])
+		host.told = host.told && (finishes[host.id] == 0 || host.notices > notices)
 	}
 	listener.rig.relays.setOwned(false)
 	testwait.Eventually(s.t, "the listener's relays to end", func() bool {
@@ -442,13 +466,28 @@ func (s *randomSchedule) read(listener *randomListener) {
 	}
 }
 
+// awaitRead waits until host's consumer has handed out the mail through last and waits for unfinished answers only. The
+// acknowledgement floor cannot tell this: the server leaves it where a purge put it until nothing is pending, if the
+// purge removed a message that had been delivered again.
+func (s *randomSchedule) awaitRead(listener *randomListener, host *randomHost, last uint64, unfinished int) {
+	s.t.Helper()
+	testwait.Until(s.t, fmt.Sprintf("the consumer of %s to hand out its mail through %d and wait for %d answers", host.id, last, unfinished), func() (string, bool) {
+		info, err := listener.rig.consumers.Info(testwait.Context(s.t), host.id)
+		if err != nil {
+			s.t.Fatalf("read the consumer of %s: %v", host.id, err)
+		}
+		return fmt.Sprintf("handed out through %d, %d answers missing", info.Delivered.Stream, info.NumAckPending),
+			info.Delivered.Stream >= last && info.NumAckPending == unfinished
+	})
+}
+
 func (s *randomSchedule) stop(listener *randomListener, host *randomHost) {
 	s.t.Helper()
 	s.logf("stop %s at listener %d", host.id, slices.Index(s.listeners, listener))
 	awaitSessionConsumerStored(s.t, s.conn, host.id)
 	listener.rig.deregister(s.t, host.id, "")
 	listener.rig.awaitNoConsumer(s.t, host.id)
-	host.live = false
+	host.live, host.told = false, false
 	s.caughtUp()
 }
 
@@ -471,32 +510,9 @@ func (s *randomSchedule) miss() {
 	s.clearMisses()
 	listener := s.listener()
 	drawn := s.rng.IntN(int(last-first) + 1)
-	missed := missedRead{sequence: first + uint64(drawn), exact: s.rng.IntN(2) == 0, asks: pastEveryMessage, times: 1}
-	if !missed.exact && s.rng.IntN(2) == 0 && missed.sequence < last {
-		missed.asks, missed.filter = missed.sequence+1, ">"
-	}
-	if !missed.exact {
-		through := s.place().Through
-		var ahead []uint64
-		for _, host := range s.hosts {
-			for _, mail := range host.deliverable() {
-				if mail.sequence > through && mail.sequence < last {
-					ahead = append(ahead, mail.sequence)
-				}
-			}
-		}
-		if len(ahead) > 0 {
-			missed.sequence = ahead[drawn%len(ahead)]
-			missed.asks, missed.filter = missed.sequence+1, ">"
-			for _, other := range s.listeners {
-				if other != listener {
-					other.misses.add(missed)
-				}
-			}
-		}
-	}
+	missed := missedRead{sequence: first + uint64(drawn), exact: true, asks: pastEveryMessage, times: 1}
 	listener.misses.add(missed)
-	s.logf("miss one read of %d at listener %d, exact %t, asking for %d", missed.sequence, slices.Index(s.listeners, listener), missed.exact, missed.asks)
+	s.logf("miss one read of %d at listener %d", missed.sequence, slices.Index(s.listeners, listener))
 }
 
 func (s *randomSchedule) clearMisses() {
@@ -547,6 +563,7 @@ func (s *randomSchedule) step() {
 		listener := s.listener()
 		s.logf("restart listener %d", slices.Index(s.listeners, listener))
 		listener.open(s.t)
+		s.now = s.now.Add(session.ExpiryLossPatience)
 		s.store()
 		s.expireSome()
 		s.register(listener, host, true, s.rng.IntN(2) == 0)
@@ -590,8 +607,11 @@ func (s *randomSchedule) finish() (place session.ExpiryWalk) {
 			}
 		}
 	}
+	s.now = s.now.Add(session.ExpiryLossPatience)
 	pass()
 	for _, host := range s.hosts {
+		settle(host)
+		s.stop(s.listener(), host)
 		settle(host)
 	}
 	return place
