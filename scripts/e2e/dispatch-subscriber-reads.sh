@@ -99,7 +99,7 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets >>"$evidence/logs/build-go.log" 2>&1 ||
   fail "./internal/testnats/cmd/fixturebuckets did not build; see $evidence/logs/build-go.log"
 
 check=services
