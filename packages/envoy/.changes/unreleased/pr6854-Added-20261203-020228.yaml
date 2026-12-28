@@ -63,6 +63,10 @@ body: |-
   stored when another revision stands (including when pairs match) and `400 INVALID_ROLE_HOLDER` if
   negative.
 
+  The read role `dispatch_reader` reads the columns of `legion_fences`,
+  `server_process_fence_protocols` and `issue_role_holder_revisions` (migration
+  `20261228145000_dispatch_reader_legion_fence_columns`).
+
   The fence model runs its generated-trace replay and planted faults within a 60-second Bazel
   target. Bazel supplies its model tools, its replay binary and each Go fault's patched replay
   binary.
