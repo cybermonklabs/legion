@@ -1,6 +1,6 @@
-# Scratch: build and test the part `web` of what `ci` of #13391 builds and tests, so that a later attempt
+# Scratch: build and test the part `daemon` of what `ci` of #13391 builds and tests, so that a later attempt
 # reads every result. Each job checks out the commit under test, not this branch.
-name: Fill of 13391, web
+name: Fill of 13391, daemon
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-13391-web-4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d
+  group: legion-fill-13391-daemon-4bc9d9a5baa3a6827a4be3e00b2fec2673cbe24d
   cancel-in-progress: false
 
 jobs:
@@ -156,8 +156,8 @@ jobs:
           for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
             printf '%s=%s\n' "$name" "${!name:?}"
           done > "$RUNNER_TEMP/selection/run.env"
-          [[ $parts == *'"web"'* ]] || parts='[]'
-          [[ $parts == '[]' ]] || parts='["web"]'
+          [[ $parts == *'"daemon"'* ]] || parts='[]'
+          [[ $parts == '[]' ]] || parts='["daemon"]'
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
