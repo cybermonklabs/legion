@@ -547,7 +547,9 @@ Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh
 natives and its parse of the plugin's sources, which a first start would otherwise make inside the
 test's time.
 Oh My Pi stores the parsed files in the order its parses end, so the build sorts them: two builds of
-the same sources give the same bytes, and Bazel can reuse the tests' results.
+the same sources on processors of one kind (with or without AVX2) give the same bytes, and Bazel can
+reuse the tests' results. The build kills an Oh My Pi that has not loaded the plugin after 300 s. The
+load took 23 s in a busy pod, so only a hang reaches that.
 Bazel declares the `omp` tool for linux x86_64 alone (the pinned release's only Linux archive is
 linux-x64), so Bazel skips these targets on another machine. `extensions/envoy.test.ts` runs in
 three targets, each a part of its rows by name:

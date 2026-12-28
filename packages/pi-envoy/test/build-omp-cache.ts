@@ -23,6 +23,8 @@ const home = await mkdtemp(path.join(tmpdir(), "omp-cache-"));
 await mkdir(path.join(home, ".omp", "agent"), { recursive: true });
 const cache = await populatePrivateBuildNatives(path.resolve(output), binary);
 await linkTree(cache, path.join(home, ".omp", "natives"));
+const HANG_MS = 300_000;
+const errors = Bun.file(path.join(home, "stderr"));
 const start = Bun.spawn(
   [
     binary,
@@ -47,11 +49,21 @@ const start = Bun.spawn(
     },
     stdin: "ignore",
     stdout: "ignore",
-    stderr: "pipe",
+    stderr: errors,
+    timeout: HANG_MS,
+    killSignal: "SIGKILL",
   }
 );
-const [code, stderr] = await Promise.all([start.exited, new Response(start.stderr).text()]);
-if (code !== 0) throw new Error(`Oh My Pi exited ${code} while it loaded the plugin: ${stderr}`);
+const code = await start.exited;
+const stderr = await errors.text();
+if (start.signalCode === "SIGKILL") {
+  throw new Error(
+    `Oh My Pi was killed while it loaded the plugin, which may take ${HANG_MS / 1000} s: ${stderr}`
+  );
+}
+if (code !== 0 || stderr.includes("Failed to load extension")) {
+  throw new Error(`Oh My Pi exited ${code} and did not load the plugin: ${stderr}`);
+}
 orderParseCache(home);
 await snapshotPrivateBuildParseCache(parseCachePath(cache), home);
 await writeBuiltSize(cache, binary);
