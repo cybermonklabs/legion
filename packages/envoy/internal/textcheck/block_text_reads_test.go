@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,21 +40,35 @@ var blockTextsUses = map[string][]tableUse{
 		{"document_block_texts", "the table their plans must read by its key"},
 	},
 	"packages/envoy/internal/dispatch/refs/refstest/main-c38ec898-loaders/ask.sql": {
-		{"from document_block_texts t", "the statement of a release before the view, which a test runs beside this one's"},
+		{"from document_block_texts", "the statement of a release before the view, which a test runs beside this one's"},
 	},
 	"packages/envoy/cmd/dispatch-seed/report.go": {
 		{"document_block_texts", "the tables whose rows the seed counts"},
 		{"document_block_texts", "the row count that the seed compares with its estimate"},
 	},
-	"packages/envoy/scripts/corpus-copy-tables.txt": {
-		{"\ndocument_block_texts\n", "the corpus copy, which takes the whole table"},
-	},
-	"packages/envoy/scripts/card_questions.py": {
-		{"insert into document_block_texts (artifact_id, block_id, version, text)", "the load of a corpus, which fills the table"},
-	},
-	"scripts/search-measure/copy_run.py": {
-		{`"document_block_texts": ("document", "artifact_id")`, "the key of the rows a restore deletes"},
-	},
+}
+
+const (
+	// A string that ends on one line and goes on in the next counts as a space.
+	scriptGap   = `(?:\\n|[\s"'\\])`
+	scriptTable = `(?:public"?\."?)?document_block_texts\b`
+)
+
+var scriptRead = regexp.MustCompile(
+	`(?:\b(delete)` + scriptGap + `+)?\b(?:from|join|using)` + scriptGap + `+(?:only` + scriptGap + `+)?` +
+		`(?:[\w.]+(?:\s+(?:as\s+)?\w+)?\s*,` + scriptGap + `*)*` + scriptTable +
+		`|\bcopy` + scriptGap + `+` + scriptTable + `"?\s*(?:\([^)]*\)\s*)?to\b`)
+
+// scriptReads gives the reads of the table in a lower-case text that is not Go, one a line. A list
+// of names, an insert and a delete are no reads.
+func scriptReads(says string) string {
+	var reads strings.Builder
+	for _, found := range scriptRead.FindAllStringSubmatch(says, -1) {
+		if found[1] == "" {
+			reads.WriteString(strings.Join(strings.Fields(found[0]), " ") + "\n")
+		}
+	}
+	return reads.String()
 }
 
 func blockTextsNamed(root string, directories ...string) (map[string]string, error) {
@@ -81,7 +96,9 @@ func blockTextsNamed(root string, directories ...string) (map[string]string, err
 			}
 			read++
 			says := strings.ToLower(string(source))
-			if strings.Contains(says, blockTextsTable) && filepath.Ext(name) == ".go" {
+			if filepath.Ext(name) != ".go" {
+				says = scriptReads(says)
+			} else if strings.Contains(says, blockTextsTable) {
 				if says, err = stringLiterals(at, source); err != nil {
 					return err
 				}
@@ -171,6 +188,9 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 		"web/e2e/read.ts":           "sql`select text from document_block_texts`;\n",
 		"web/e2e/read.test.ts":      "sql`select text from document_block_texts`;\n",
 		"scripts/read.sh":           "psql -c 'select text from document_block_texts'\n",
+		"scripts/lines.py":          "read = (\"select h.text from artifacts a,\\n\"\n        \"document_block_texts h\")\n",
+		"scripts/wrapped.sql":       "select text\nFROM\n  public.document_block_texts;\n",
+		"scripts/names.py":          "tables = [\"artifacts\", \"document_block_texts\"]\nload = \"insert into document_block_texts values (%s)\"\nclear = \"delete from document_block_texts\"\n",
 	} {
 		writeFile(t, filepath.Join(root, at), contents)
 	}
@@ -182,12 +202,12 @@ func TestTheScanFindsAReadPastTheView(t *testing.T) {
 		"server/writer.go": {{"insert into document_block_texts", "the writer"}},
 		"server/gone.go":   {{"delete from document_block_texts", "a use that is gone"}},
 	})
-	for index, want := range []string{"server/gone.go no longer", "scripts/read.sh", "server/built.go", "server/capitals.go", "server/read.go", `server/writer.go says "select max(version)`, "web/e2e/read.ts"} {
+	for index, want := range []string{"server/gone.go no longer", "scripts/lines.py", "scripts/read.sh", "scripts/wrapped.sql", "server/built.go", "server/capitals.go", "server/read.go", `server/writer.go says "select max(version)`, "web/e2e/read.ts"} {
 		if index >= len(problems) || !strings.HasPrefix(problems[index], want) {
 			t.Fatalf("the scan finds\n%s\nwant its problem %d to start %q", strings.Join(problems, "\n"), index, want)
 		}
 	}
-	if len(problems) != 7 {
-		t.Errorf("the scan finds %d problems, want 7:\n%s", len(problems), strings.Join(problems, "\n"))
+	if len(problems) != 9 {
+		t.Errorf("the scan finds %d problems, want 9:\n%s", len(problems), strings.Join(problems, "\n"))
 	}
 }
