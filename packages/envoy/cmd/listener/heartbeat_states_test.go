@@ -19,6 +19,66 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+type registryState struct {
+	status   int
+	State    string `json:"state"`
+	LastSeen int64  `json:"last_seen"`
+}
+
+func readRegistryState(t *testing.T, rig *causeRig, sessionID, query string) registryState {
+	t.Helper()
+	recorder := rig.send(http.MethodGet, "/v1/registry/"+sessionID+query, "", nil)
+	state := registryState{status: recorder.Code}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
+		t.Fatalf("decode GET /v1/registry/%s%s: %v: %s", sessionID, query, err, recorder.Body.String())
+	}
+	return state
+}
+
+func requireRegistryState(t *testing.T, rig *causeRig, s *causeSession, query string, status int, state session.State, lastSeen int64, what string) {
+	t.Helper()
+	got := readRegistryState(t, rig, s.id, query)
+	if got.status != status || got.State != string(state) || got.LastSeen != lastSeen {
+		t.Errorf("%s: GET /v1/registry/%s%s answered %d, state %q, last_seen %d; want %d, state %q, last_seen %d",
+			what, s.id, query, got.status, got.State, got.LastSeen, status, state, lastSeen)
+	}
+	if _, read := rig.harness.sessions.Lookup(s.id); read != state {
+		t.Errorf("%s: the listener's copy reads %s %s, want %s", what, s.id, read, state)
+	}
+}
+
+func TestASessionOnTheUnchangedPathIsLiveThenUnresponsiveThenGoneAsBefore(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	clock := c.a.harness.sessionClock
+	s := newCauseSession(t, "states", "notifications.team.states")
+	c.keep(t, s)
+	live, horizon := c.a.harness.sessions.Windows()
+	if missed := 3 * contracts.SessionHeartbeat; missed >= live {
+		t.Fatalf("three missed heartbeats (%s) reach the live window (%s); the row needs them inside it", missed, live)
+	}
+	var last time.Time
+	for heartbeat := range 3 {
+		clock.Advance(contracts.SessionHeartbeat)
+		c.register(t, s, fmt.Sprintf("heartbeat %d, a heartbeat after the last", heartbeat+1), wantUnchangedPath)
+		last = clock.Now()
+		requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), fmt.Sprintf("after heartbeat %d", heartbeat+1))
+	}
+	if entry, err := c.a.harness.sessions.Get(s.id); err != nil || entry.UpdatedAt != last.UnixMilli() {
+		t.Fatalf("the last heartbeat stored %+v (%v), want its registration time %d", entry, err, last.UnixMilli())
+	}
+
+	clock.Set(last.Add(3 * contracts.SessionHeartbeat))
+	requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), "after three heartbeats the session missed")
+	clock.Set(last.Add(live - time.Millisecond))
+	requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), "a moment before the live window ends")
+	clock.Set(last.Add(live + time.Millisecond))
+	requireRegistryState(t, c.a, s, "", http.StatusNotFound, session.Unresponsive, last.UnixMilli(), "past the live window")
+	requireRegistryState(t, c.a, s, "?include=unresponsive", http.StatusOK, session.Unresponsive, last.UnixMilli(), "past the live window, asked for the unresponsive")
+	clock.Set(last.Add(live + horizon + time.Millisecond))
+	requireRegistryState(t, c.a, s, "?include=unresponsive", http.StatusNotFound, session.Gone, last.UnixMilli(), "past the gone horizon")
+}
+
 type roleExchange struct {
 	call   string
 	status int
@@ -133,64 +193,4 @@ func TestARoleClaimAnswersTheSameAfterUnchangedHeartbeats(t *testing.T) {
 			t.Errorf("%s was answered %v after unchanged heartbeats and %v after full registrations, want the same answer", u.call, u.body, f.body)
 		}
 	}
-}
-
-type registryState struct {
-	status   int
-	State    string `json:"state"`
-	LastSeen int64  `json:"last_seen"`
-}
-
-func readRegistryState(t *testing.T, rig *causeRig, sessionID, query string) registryState {
-	t.Helper()
-	recorder := rig.send(http.MethodGet, "/v1/registry/"+sessionID+query, "", nil)
-	state := registryState{status: recorder.Code}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &state); err != nil {
-		t.Fatalf("decode GET /v1/registry/%s%s: %v: %s", sessionID, query, err, recorder.Body.String())
-	}
-	return state
-}
-
-func requireRegistryState(t *testing.T, rig *causeRig, s *causeSession, query string, status int, state session.State, lastSeen int64, what string) {
-	t.Helper()
-	got := readRegistryState(t, rig, s.id, query)
-	if got.status != status || got.State != string(state) || got.LastSeen != lastSeen {
-		t.Errorf("%s: GET /v1/registry/%s%s answered %d, state %q, last_seen %d; want %d, state %q, last_seen %d",
-			what, s.id, query, got.status, got.State, got.LastSeen, status, state, lastSeen)
-	}
-	if _, read := rig.harness.sessions.Lookup(s.id); read != state {
-		t.Errorf("%s: the listener's copy reads %s %s, want %s", what, s.id, read, state)
-	}
-}
-
-func TestASessionOnTheUnchangedPathIsLiveThenUnresponsiveThenGoneAsBefore(t *testing.T) {
-	t.Parallel()
-	c := newHeartbeatCase(t, causeRigConfig{})
-	clock := c.a.harness.sessionClock
-	s := newCauseSession(t, "states", "notifications.team.states")
-	c.keep(t, s)
-	live, horizon := c.a.harness.sessions.Windows()
-	if missed := 3 * contracts.SessionHeartbeat; missed >= live {
-		t.Fatalf("three missed heartbeats (%s) reach the live window (%s); the row needs them inside it", missed, live)
-	}
-	var last time.Time
-	for heartbeat := range 3 {
-		clock.Advance(contracts.SessionHeartbeat)
-		c.register(t, s, fmt.Sprintf("heartbeat %d, a heartbeat after the last", heartbeat+1), wantUnchangedPath)
-		last = clock.Now()
-		requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), fmt.Sprintf("after heartbeat %d", heartbeat+1))
-	}
-	if entry, err := c.a.harness.sessions.Get(s.id); err != nil || entry.UpdatedAt != last.UnixMilli() {
-		t.Fatalf("the last heartbeat stored %+v (%v), want its registration time %d", entry, err, last.UnixMilli())
-	}
-
-	clock.Set(last.Add(3 * contracts.SessionHeartbeat))
-	requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), "after three heartbeats the session missed")
-	clock.Set(last.Add(live - time.Millisecond))
-	requireRegistryState(t, c.a, s, "", http.StatusOK, session.Live, last.UnixMilli(), "a moment before the live window ends")
-	clock.Set(last.Add(live + time.Millisecond))
-	requireRegistryState(t, c.a, s, "", http.StatusNotFound, session.Unresponsive, last.UnixMilli(), "past the live window")
-	requireRegistryState(t, c.a, s, "?include=unresponsive", http.StatusOK, session.Unresponsive, last.UnixMilli(), "past the live window, asked for the unresponsive")
-	clock.Set(last.Add(live + horizon + time.Millisecond))
-	requireRegistryState(t, c.a, s, "?include=unresponsive", http.StatusNotFound, session.Gone, last.UnixMilli(), "past the gone horizon")
 }

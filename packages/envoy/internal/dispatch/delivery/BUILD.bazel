@@ -229,7 +229,6 @@ go_test(
         "intake_ci_results_test.go",
         "intake_consumer_test.go",
         "intake_delivery_id_test.go",
-        "intake_first_connect_hooks_test.go",
         "intake_first_connect_test.go",
         "intake_former_heads_test.go",
         "intake_handback_natural_test.go",

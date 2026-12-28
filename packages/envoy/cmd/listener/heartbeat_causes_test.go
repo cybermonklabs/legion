@@ -25,104 +25,87 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newLockWindowCase(t *testing.T, name string, cfg causeRigConfig) *lockWindowCase {
+const heartbeatWireSubject = "$JS.API.CONSUMER.INFO.>"
+
+func newHeartbeatCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	t.Helper()
-	w := &lockWindowCase{causeCase: newHeartbeatCase(t, cfg)}
-	w.a.deps.afterRegistrationUnlock = w.unlocked.call
-	w.s = newCauseSession(t, "lock_window_"+name, "notifications.team.lock-window")
-	w.keep(t, w.s)
-	return w
+	return newCauseCaseOn(t, testnats.URL(t), cfg, heartbeatWireSubject)
 }
 
-func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		run  func(t *testing.T)
-	}{
-		{"ARelayRestartCreatesTheConsumerAgain", lockWindowRestart},
-		{"AFilterWriteEndsOnAnOlderInterestRow", lockWindowOlderRow},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			row.run(t)
-		})
-	}
-}
-
-func lockWindowRestart(t *testing.T) {
-	relayClock := clocktest.New(time.Now())
-	w := newLockWindowCase(t, "restart", causeRigConfig{relayClock: relayClock})
-	old := w.a.startSeq(t, w.s.id)
-	var start uint64
-	body := w.s.body.with("title", "a session whose registration is held past its lock")
-	held := w.held(t, body, "the full registration held past its lock", func() {
-		w.recreateAtFloor(t, w.s, relayClock)
-		start = w.a.startSeq(t, w.s.id)
-	})
-	if start <= old {
-		t.Fatalf("the plant did not take: the restart in the window left the consumer of %s at %d, want a start past %d", w.s.id, start, old)
-	}
-	t.Logf("the held registration answered %s, with the consumer at %d once it answered", held.raw, start)
-	awaitPulled(t, w.a.consumers, []string{w.s.id})
-	answer := w.register(t, w.s, "the heartbeat after the held registration answered", wantFullPath)
-	requireConsumerStart(t, answer, start, "the heartbeat after the held registration")
-	if entry, err := w.a.harness.sessions.Get(w.s.id); err != nil || entry.ConsumerStart != start {
-		t.Errorf("the heartbeat after the held registration stored consumer_start %d (%v), want the consumer's new start %d", entry.ConsumerStart, err, start)
-	}
-	requireOnNewestRow(t, w.causeCase, w.s, "after the heartbeat that followed the held registration")
-	requireConsumerStart(t, w.register(t, w.s, "the heartbeat after that full registration", wantUnchangedPath), start, "the unchanged heartbeat after it")
-}
-
-func (k *olderFilterRead) wrap(kv bus.KeyValue) bus.KeyValue {
-	k.KeyValue = kv.Legacy()
-	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())
-}
-
-func lockWindowOlderRow(t *testing.T) {
-	const added = "notifications.team.lock-window-newest"
-	reads := &olderFilterRead{}
-	w := newLockWindowCase(t, "older_row", causeRigConfig{
-		storeOptions: []store.OpenOption{store.WithBucketWrap(reads.wrap)},
-	})
-	interests := openInterestBucket(t, w.url)
-	older, err := interests.Get(w.s.id)
+func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string) []string {
+	t.Helper()
+	row, err := c.a.harness.registry.Get(testwait.Context(t), s.id)
 	if err != nil {
-		t.Fatalf("read the older interest row: %v", err)
+		t.Fatalf("read the interest row of %s: %v", s.id, err)
 	}
-	reads.key, reads.older = w.s.id, older
-	body := w.s.body.with("topics", []string{"notifications.team.lock-window", added})
-	w.held(t, body, "the full registration held past its lock", func() {
-		before := interestRevision(t, interests, w.s.id)
-		if before <= older.Revision() {
-			t.Fatal("the held registration did not store a newer interest row")
-		}
-		entryStore := openSessionStore(t, w.url)
-		entryBefore := entryStore.entry(t, w.s.id)
-		exhausted := w.a.logCount(fenceExhaustionLine, w.s.id)
-		reads.armed.Store(true)
-		err := w.a.deps.consumers.storedFilterWrite(testwait.Context(t), w.a.harness.registry, w.a.deps.sessions, w.s.id, filterAfterUnsubscribe)
-		reads.armed.Store(false)
-		if !errors.Is(err, errFilterOlderRow) || reads.reads.Load() != 3 {
-			t.Fatalf("the filter write ended %v after %d reads, want the older-row end after the corrective read failed", err, reads.reads.Load())
-		}
-		requireCauseLogged(t, w.a, w.s, fenceExhaustionLine, exhausted)
-		if got := interestRevision(t, interests, w.s.id); got != before {
-			t.Errorf("the filter cause moved the interest row from %d to %d; a revision mismatch would hide a missing generation check", before, got)
-		}
-		if after := entryStore.entry(t, w.s.id); after.revision != entryBefore.revision {
-			t.Errorf("the filter cause moved the entry from %d to %d; a revision mismatch would hide a missing generation check", entryBefore.revision, after.revision)
-		}
-		if slices.Contains(w.a.filters(t, w.s.id), added) {
-			t.Fatal("the plant did not leave the older filter standing: the consumer still includes the new topic")
-		}
-	})
-	w.register(t, w.s, "the heartbeat after the held registration answered", wantFullPath)
-	topics := requireOnNewestRow(t, w.causeCase, w.s, "after the heartbeat that followed the held registration")
-	if !slices.Contains(topics, added) {
-		t.Errorf("the newest row lost the topic %s", added)
+	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.id), sessionConsumerFilter(s.id, row.Topics))
+	slices.Sort(want)
+	if got := c.a.filters(t, s.id); !slices.Equal(got, want) {
+		t.Errorf("%s: the consumer of %s filters on %v, want the newest row's %v (topics %v)", what, s.id, got, want, row.Topics)
 	}
-	w.register(t, w.s, "the heartbeat after that full registration", wantUnchangedPath)
+	return row.Topics
+}
+
+func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string) uint64 {
+	t.Helper()
+	entry, err := interests.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read the interest row of %s: %v", sessionID, err)
+	}
+	return entry.Revision()
+}
+
+func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
+	t.Parallel()
+	c := newHeartbeatCase(t, causeRigConfig{})
+	interests := openInterestBucket(t, c.url)
+	s := newCauseSession(t, "fresh_plan", "notifications.team.fresh-plan", causeControllerLane)
+	s.body = s.body.with("client_instance_id", holdingProcess)
+	c.register(t, s, "the first registration, while no claim names the session", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.a.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`, s.id, causeControllerRole, holdingProcess))
+	held := c.register(t, s, "the registration after the session's claim of its project's controller role", wantFullPath)
+	if slices.ContainsFunc(held.Warnings, func(warning string) bool {
+		return strings.HasPrefix(warning, causeControllerLane+" was not registered")
+	}) {
+		t.Fatalf("the plant did not take: the registration after the claim warns of the lane %s: %v", causeControllerLane, held.Warnings)
+	}
+	c.register(t, s, "the heartbeat that finds the session kept with its lane", wantUnchangedPath)
+	if topics := requireOnNewestRow(t, c, s, "while the session holds the role"); !slices.Contains(topics, causeControllerLane) {
+		t.Fatalf("the plant did not take: the interest row of %s holds %v, without the lane %s its claim gives it", s.id, topics, causeControllerLane)
+	}
+
+	before := interestRevision(t, interests, s.id)
+	c.a.postOK(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, s.id, contracts.RoleTopicPrefix+causeControllerRole))
+	claim := storedRoleClaim(t, c.a.harness.registry, causeControllerRole)
+	if claim.HolderSessionID != s.id || !claim.HandedBack {
+		t.Fatalf("the plant did not take: the claim after the hand-back is %+v, want it still held by %s and marked handed back", claim, s.id)
+	}
+	if interestRevision(t, interests, s.id) != before {
+		c.fullThenUnchanged(t, s, "the hand-back, which moved the interest row")
+	} else {
+		c.register(t, s, "the heartbeat after the hand-back, which freed no claim", wantUnchangedPath)
+	}
+
+	sweep, err := c.a.harness.registry.ReapRoleClaims(testwait.Context(t), func(string) bool { return true }, c.a.harness.sessions.TTL(), 0)
+	if err != nil || sweep.Reaped != 1 {
+		t.Fatalf("the plant did not take: the role claim reaper's pass freed %+v, %v; want the handed-back claim", sweep, err)
+	}
+	if freed := storedRoleClaim(t, c.a.harness.registry, causeControllerRole); freed.HolderSessionID != "" {
+		t.Fatalf("the plant did not take: the claim after the reaper's pass is %+v, want none", freed)
+	}
+
+	requireCauseLaneDropped(t, c.register(t, s, "the heartbeat after the reaper freed the handed-back claim", wantFullPath), s)
+	topics := requireOnNewestRow(t, c, s, "after the full registration that followed the freed claim")
+	if slices.Contains(topics, causeControllerLane) {
+		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
+	}
+	for _, filter := range bus.SessionConsumerFilters(nil, []string{causeControllerLane}) {
+		if slices.Contains(c.a.filters(t, s.id), filter) {
+			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
+		}
+	}
+	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 }
 
 type anotherTaskRow struct {
@@ -358,89 +341,6 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.fullThenUnchanged(t, s, "the listener regained its machine's durable binding")
 }
 
-const heartbeatWireSubject = "$JS.API.CONSUMER.INFO.>"
-
-func newHeartbeatCase(t *testing.T, cfg causeRigConfig) *causeCase {
-	t.Helper()
-	return newCauseCaseOn(t, testnats.URL(t), cfg, heartbeatWireSubject)
-}
-
-func requireOnNewestRow(t *testing.T, c *causeCase, s *causeSession, what string) []string {
-	t.Helper()
-	row, err := c.a.harness.registry.Get(testwait.Context(t), s.id)
-	if err != nil {
-		t.Fatalf("read the interest row of %s: %v", s.id, err)
-	}
-	want := bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.id), sessionConsumerFilter(s.id, row.Topics))
-	slices.Sort(want)
-	if got := c.a.filters(t, s.id); !slices.Equal(got, want) {
-		t.Errorf("%s: the consumer of %s filters on %v, want the newest row's %v (topics %v)", what, s.id, got, want, row.Topics)
-	}
-	return row.Topics
-}
-
-func interestRevision(t *testing.T, interests natsgo.KeyValue, sessionID string) uint64 {
-	t.Helper()
-	entry, err := interests.Get(sessionID)
-	if err != nil {
-		t.Fatalf("read the interest row of %s: %v", sessionID, err)
-	}
-	return entry.Revision()
-}
-
-func TestAFreshPlanThatDiffersFromTheKeptRowTakesTheFullPath(t *testing.T) {
-	t.Parallel()
-	c := newHeartbeatCase(t, causeRigConfig{})
-	interests := openInterestBucket(t, c.url)
-	s := newCauseSession(t, "fresh_plan", "notifications.team.fresh-plan", causeControllerLane)
-	s.body = s.body.with("client_instance_id", holdingProcess)
-	c.register(t, s, "the first registration, while no claim names the session", wantFullPath)
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	c.a.postOK(t, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"client_instance_id":%q}`, s.id, causeControllerRole, holdingProcess))
-	held := c.register(t, s, "the registration after the session's claim of its project's controller role", wantFullPath)
-	if slices.ContainsFunc(held.Warnings, func(warning string) bool {
-		return strings.HasPrefix(warning, causeControllerLane+" was not registered")
-	}) {
-		t.Fatalf("the plant did not take: the registration after the claim warns of the lane %s: %v", causeControllerLane, held.Warnings)
-	}
-	c.register(t, s, "the heartbeat that finds the session kept with its lane", wantUnchangedPath)
-	if topics := requireOnNewestRow(t, c, s, "while the session holds the role"); !slices.Contains(topics, causeControllerLane) {
-		t.Fatalf("the plant did not take: the interest row of %s holds %v, without the lane %s its claim gives it", s.id, topics, causeControllerLane)
-	}
-
-	before := interestRevision(t, interests, s.id)
-	c.a.postOK(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, s.id, contracts.RoleTopicPrefix+causeControllerRole))
-	claim := storedRoleClaim(t, c.a.harness.registry, causeControllerRole)
-	if claim.HolderSessionID != s.id || !claim.HandedBack {
-		t.Fatalf("the plant did not take: the claim after the hand-back is %+v, want it still held by %s and marked handed back", claim, s.id)
-	}
-	if interestRevision(t, interests, s.id) != before {
-		c.fullThenUnchanged(t, s, "the hand-back, which moved the interest row")
-	} else {
-		c.register(t, s, "the heartbeat after the hand-back, which freed no claim", wantUnchangedPath)
-	}
-
-	sweep, err := c.a.harness.registry.ReapRoleClaims(testwait.Context(t), func(string) bool { return true }, c.a.harness.sessions.TTL(), 0)
-	if err != nil || sweep.Reaped != 1 {
-		t.Fatalf("the plant did not take: the role claim reaper's pass freed %+v, %v; want the handed-back claim", sweep, err)
-	}
-	if freed := storedRoleClaim(t, c.a.harness.registry, causeControllerRole); freed.HolderSessionID != "" {
-		t.Fatalf("the plant did not take: the claim after the reaper's pass is %+v, want none", freed)
-	}
-
-	requireCauseLaneDropped(t, c.register(t, s, "the heartbeat after the reaper freed the handed-back claim", wantFullPath), s)
-	topics := requireOnNewestRow(t, c, s, "after the full registration that followed the freed claim")
-	if slices.Contains(topics, causeControllerLane) {
-		t.Errorf("after the freed claim the interest row of %s holds %v, want the lane %s gone from it", s.id, topics, causeControllerLane)
-	}
-	for _, filter := range bus.SessionConsumerFilters(nil, []string{causeControllerLane}) {
-		if slices.Contains(c.a.filters(t, s.id), filter) {
-			t.Errorf("after the freed claim the consumer of %s still filters on %s, the lane %s", s.id, filter, causeControllerLane)
-		}
-	}
-	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
-}
-
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
 	relayClock := clocktest.New(time.Now())
@@ -475,6 +375,15 @@ type lockWindowCase struct {
 	unlocked causeHook
 }
 
+func newLockWindowCase(t *testing.T, name string, cfg causeRigConfig) *lockWindowCase {
+	t.Helper()
+	w := &lockWindowCase{causeCase: newHeartbeatCase(t, cfg)}
+	w.a.deps.afterRegistrationUnlock = w.unlocked.call
+	w.s = newCauseSession(t, "lock_window_"+name, "notifications.team.lock-window")
+	w.keep(t, w.s)
+	return w
+}
+
 func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act func()) subscribeAnswer {
 	t.Helper()
 	pause := newCausePause(t, w.s.id)
@@ -502,12 +411,57 @@ func (w *lockWindowCase) held(t *testing.T, body causeBody, what string, act fun
 	return answer
 }
 
+func TestACauseAfterTheLockIsReleasedIsNotErasedByTheFullRegistration(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"ARelayRestartCreatesTheConsumerAgain", lockWindowRestart},
+		{"AFilterWriteEndsOnAnOlderInterestRow", lockWindowOlderRow},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.run(t)
+		})
+	}
+}
+
+func lockWindowRestart(t *testing.T) {
+	relayClock := clocktest.New(time.Now())
+	w := newLockWindowCase(t, "restart", causeRigConfig{relayClock: relayClock})
+	old := w.a.startSeq(t, w.s.id)
+	var start uint64
+	body := w.s.body.with("title", "a session whose registration is held past its lock")
+	held := w.held(t, body, "the full registration held past its lock", func() {
+		w.recreateAtFloor(t, w.s, relayClock)
+		start = w.a.startSeq(t, w.s.id)
+	})
+	if start <= old {
+		t.Fatalf("the plant did not take: the restart in the window left the consumer of %s at %d, want a start past %d", w.s.id, start, old)
+	}
+	t.Logf("the held registration answered %s, with the consumer at %d once it answered", held.raw, start)
+	awaitPulled(t, w.a.consumers, []string{w.s.id})
+	answer := w.register(t, w.s, "the heartbeat after the held registration answered", wantFullPath)
+	requireConsumerStart(t, answer, start, "the heartbeat after the held registration")
+	if entry, err := w.a.harness.sessions.Get(w.s.id); err != nil || entry.ConsumerStart != start {
+		t.Errorf("the heartbeat after the held registration stored consumer_start %d (%v), want the consumer's new start %d", entry.ConsumerStart, err, start)
+	}
+	requireOnNewestRow(t, w.causeCase, w.s, "after the heartbeat that followed the held registration")
+	requireConsumerStart(t, w.register(t, w.s, "the heartbeat after that full registration", wantUnchangedPath), start, "the unchanged heartbeat after it")
+}
+
 type olderFilterRead struct {
 	natsgo.KeyValue
 	key   string
 	older natsgo.KeyValueEntry
 	armed atomic.Bool
 	reads atomic.Int32
+}
+
+func (k *olderFilterRead) wrap(kv bus.KeyValue) bus.KeyValue {
+	k.KeyValue = kv.Legacy()
+	return bus.NewKeyValue(k, kv.WatchHandle(), kv.Streams())
 }
 
 func (k *olderFilterRead) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -520,4 +474,50 @@ func (k *olderFilterRead) Get(key string) (natsgo.KeyValueEntry, error) {
 		}
 	}
 	return k.KeyValue.Get(key)
+}
+
+func lockWindowOlderRow(t *testing.T) {
+	const added = "notifications.team.lock-window-newest"
+	reads := &olderFilterRead{}
+	w := newLockWindowCase(t, "older_row", causeRigConfig{
+		storeOptions: []store.OpenOption{store.WithBucketWrap(reads.wrap)},
+	})
+	interests := openInterestBucket(t, w.url)
+	older, err := interests.Get(w.s.id)
+	if err != nil {
+		t.Fatalf("read the older interest row: %v", err)
+	}
+	reads.key, reads.older = w.s.id, older
+	body := w.s.body.with("topics", []string{"notifications.team.lock-window", added})
+	w.held(t, body, "the full registration held past its lock", func() {
+		before := interestRevision(t, interests, w.s.id)
+		if before <= older.Revision() {
+			t.Fatal("the held registration did not store a newer interest row")
+		}
+		entryStore := openSessionStore(t, w.url)
+		entryBefore := entryStore.entry(t, w.s.id)
+		exhausted := w.a.logCount(fenceExhaustionLine, w.s.id)
+		reads.armed.Store(true)
+		err := w.a.deps.consumers.storedFilterWrite(testwait.Context(t), w.a.harness.registry, w.a.deps.sessions, w.s.id, filterAfterUnsubscribe)
+		reads.armed.Store(false)
+		if !errors.Is(err, errFilterOlderRow) || reads.reads.Load() != 3 {
+			t.Fatalf("the filter write ended %v after %d reads, want the older-row end after the corrective read failed", err, reads.reads.Load())
+		}
+		requireCauseLogged(t, w.a, w.s, fenceExhaustionLine, exhausted)
+		if got := interestRevision(t, interests, w.s.id); got != before {
+			t.Errorf("the filter cause moved the interest row from %d to %d; a revision mismatch would hide a missing generation check", before, got)
+		}
+		if after := entryStore.entry(t, w.s.id); after.revision != entryBefore.revision {
+			t.Errorf("the filter cause moved the entry from %d to %d; a revision mismatch would hide a missing generation check", entryBefore.revision, after.revision)
+		}
+		if slices.Contains(w.a.filters(t, w.s.id), added) {
+			t.Fatal("the plant did not leave the older filter standing: the consumer still includes the new topic")
+		}
+	})
+	w.register(t, w.s, "the heartbeat after the held registration answered", wantFullPath)
+	topics := requireOnNewestRow(t, w.causeCase, w.s, "after the heartbeat that followed the held registration")
+	if !slices.Contains(topics, added) {
+		t.Errorf("the newest row lost the topic %s", added)
+	}
+	w.register(t, w.s, "the heartbeat after that full registration", wantUnchangedPath)
 }

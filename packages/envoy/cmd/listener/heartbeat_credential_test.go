@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func credentialCause(t *testing.T, name string) (*causeCase, *causeSession) {
+	t.Helper()
+	c := newCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, name, "notifications.team.credential")
+	s.caller = &ciphertoken.Caller{Session: s.id, Person: "credential@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"CREDS"}}
+	c.keep(t, s)
+	return c, s
+}
+
 func TestAnUnchangedHeartbeatRecordsItsTokensCredential(t *testing.T) {
 	t.Parallel()
 	c, s := credentialCause(t, "credential")
@@ -31,15 +40,6 @@ func TestAnUnchangedHeartbeatRecordsItsTokensCredential(t *testing.T) {
 	requireCredential("the unchanged heartbeat")
 	c.register(t, s, "a second unchanged heartbeat", wantUnchangedPath)
 	requireCredential("a second unchanged heartbeat")
-}
-
-func credentialCause(t *testing.T, name string) (*causeCase, *causeSession) {
-	t.Helper()
-	c := newCauseCase(t, causeRigConfig{})
-	s := newCauseSession(t, name, "notifications.team.credential")
-	s.caller = &ciphertoken.Caller{Session: s.id, Person: "credential@example.com", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"CREDS"}}
-	c.keep(t, s)
-	return c, s
 }
 
 func TestAHeartbeatWhoseKnownRecordLacksItsScopeTakesTheFullPath(t *testing.T) {
