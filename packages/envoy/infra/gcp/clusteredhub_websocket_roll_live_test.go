@@ -481,7 +481,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 				p, err := cipherclient.ConnectionProof(session.key, session.token, string(nonce))
 				return []byte(p), err
 			}), natsgo.Token(session.token), natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond), natsgo.Timeout(testwait.UntilGiveUp(t)),
-			natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
+			natsgo.IgnoreAuthErrorAbort(), natsgo.DisconnectErrHandler(func(*natsgo.Conn, error) { session.disconnected() }),
 			natsgo.ReconnectHandler(func(*natsgo.Conn) { session.reconnected() }))
 		require.NoError(t, err)
 		session.conn = conn
