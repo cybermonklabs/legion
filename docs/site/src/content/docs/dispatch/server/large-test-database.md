@@ -55,7 +55,7 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
 ```
 
-Run the statement-count regression test separately on a small fixture; it does not need a seeded clone.
+Run the statement-count regression test on a small fixture.
 Keep several comments, ask replies and ask followers in that fixture, so that a query for each row changes the count:
 
 ```sh
