@@ -22,7 +22,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^(?:TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
+        "^(TestTheAgentSecretsClientEnvironmentReadsAreListed|TestABlocksTextIsReadThroughItsView)$$",
     ],  # keep
     data = [":environment_read_sources"],  # keep
     embed = [":textcheck"],
