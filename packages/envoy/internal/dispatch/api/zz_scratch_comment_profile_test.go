@@ -3,12 +3,15 @@ package api
 // SCRATCH for INFRA-9347; never merge. Compiled only through -overlay.
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"sort"
 	"sync"
 	"testing"
@@ -139,6 +142,10 @@ func scratchCommentWriteProfile(t *testing.T, writers int) {
 		run()
 		phases[name] = time.Since(started)
 	}
+	var cpu bytes.Buffer
+	if err := pprof.StartCPUProfile(&cpu); err != nil {
+		t.Logf("SCRATCH cpu profile: %v", err)
+	}
 	posts := make([]string, len(holdings))
 	phase("filler", func() {
 		atOnce(len(filler), func(index int) error {
@@ -169,6 +176,8 @@ func scratchCommentWriteProfile(t *testing.T, writers int) {
 			return nil
 		})
 	})
+	pprof.StopCPUProfile()
+	t.Logf("SCRATCH CPUPROFILE %d %s", writers, base64.StdEncoding.EncodeToString(cpu.Bytes()))
 	phase("settle", func() { w.settle(t) })
 	routes := map[string][2]float64{}
 	for _, one := range timed {
