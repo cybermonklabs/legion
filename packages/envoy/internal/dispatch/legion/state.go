@@ -126,6 +126,9 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+	// Withheld says that BlockedBy lacks an issue that the reader may not see. A read sets it; no
+	// daemon sends it and no stored block holds it.
+	Withheld bool `json:"-"`
 }
 
 // HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
