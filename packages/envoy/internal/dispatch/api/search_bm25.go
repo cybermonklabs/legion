@@ -648,7 +648,7 @@ issue_leads as (
     from (select id, row_number() over (order by sum(1.0 / ($8 + place)) * max(lift) desc, max(updated_at) desc, id) as place
             from (select id, updated_at, lift, row_number() over (partition by list order by r desc, updated_at desc, id) as place
                     from (select id, list, max(r) as r, max(updated_at) as updated_at,
-                                 case when any_value(issue_status) = 'done' then 1 else %[4]g end as lift
+                                 case when any_value(issue_status) in ('done', 'icebox') then 1 else %[4]g end as lift
                             from legs, q where kind = 'issue' and not (id = any(q.own_keys)) group by id, list) per_list) placed
            group by id) ordered
    where place <= %[5]d

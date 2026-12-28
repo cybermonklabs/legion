@@ -297,3 +297,43 @@ func dumpPlacement(results []displaymodel.SearchResult) string {
 	}
 	return b.String()
 }
+
+func TestTheThreeBestIssuesLeadFullSearchAndAnOpenOneIsRaised(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const word = "quillfeather"
+	host := createSearchIssue(t, handler, "LEADS", "Weekly crew log", "Nothing of note.")
+	for range 6 {
+		searchComment(t, handler, host, "alice", word+" "+word+".")
+	}
+	finished := createSearchIssue(t, handler, "LEADS", "Ledger of the north quay", "The "+word+" ledger. The "+word+" quay.")
+	open := createSearchIssue(t, handler, "LEADS", "Roster of the south quay", "The "+word+" roster is kept by the crews of the south quay.")
+	shelved := createSearchIssue(t, handler, "LEADS", "Lanterns of the west quay", "The "+word+" lanterns are lit at dusk by the crews of the west quay, and put out at dawn.")
+	fourth := createSearchIssue(t, handler, "LEADS", "Ropes of the east quay",
+		"The crews of the east quay coil the ropes each evening, count them against the list in the store, "+
+			"mend the worn ones, and hang the rest to dry; one note in the list names "+word+".")
+	for key, status := range map[string]string{finished: "done", shelved: "icebox", fourth: "icebox"} {
+		if _, err := database.Pool.Exec(t.Context(), "update issues set status = $2 where key = $1", key, status); err != nil {
+			t.Fatalf("set %s to %s: %v", key, status, err)
+		}
+	}
+	for _, mode := range []string{"true", "false"} {
+		body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
+		var hits []string
+		for _, result := range body.Results {
+			hits = append(hits, result.Kind+"/"+result.ID)
+		}
+		if want := []string{"issue/" + open, "issue/" + finished, "issue/" + shelved}; len(hits) < 4 || !slices.Equal(hits[:3], want) {
+			t.Fatalf("keywords_only=%s: the page is %v; want it to start with %v, the open issue raised above the better-matching finished one", mode, hits, want)
+		}
+		if at := slices.Index(hits, "issue/"+fourth); at < 4 {
+			t.Errorf("keywords_only=%s: the fourth issue stands at %d of %v; want it below a comment, since three issues lead", mode, at, hits)
+		}
+		for offset := range 5 {
+			page := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}, "limit": {"1"}, "offset": {strconv.Itoa(offset)}}.Encode())
+			if len(page.Results) != 1 || page.Results[0].Kind+"/"+page.Results[0].ID != hits[offset] {
+				t.Errorf("keywords_only=%s: the page of one hit at offset %d is %+v; want %s, the whole page's hit there", mode, offset, page.Results, hits[offset])
+			}
+		}
+	}
+}
