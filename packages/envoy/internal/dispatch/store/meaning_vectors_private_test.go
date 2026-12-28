@@ -143,7 +143,8 @@ func (p partitionedProject) settled(t *testing.T, stage string, want bool) {
 	}
 }
 
-// writeMeanwhile embeds one issue again and deletes the embedding of another, both still in the detached partition.
+// writeMeanwhile embeds one issue again and deletes the embedding of another, both still in the detached partition. The
+// repairs that the two writes queue end before the move goes on.
 func (p partitionedProject) writeMeanwhile(t *testing.T) (embedded, deleted string) {
 	t.Helper()
 	if err := p.db.Pool.QueryRow(t.Context(), `select min(id), max(id) from public.`+p.partition).Scan(&embedded, &deleted); err != nil || embedded == deleted {
@@ -151,7 +152,19 @@ func (p partitionedProject) writeMeanwhile(t *testing.T) (embedded, deleted stri
 	}
 	changeRow(t, p.db, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, embedded)
 	changeRow(t, p.db, `delete from embeddings where kind = 'issue' and id = $1`, deleted)
+	p.repair(t)
 	return embedded, deleted
+}
+
+// endMove runs the job, and then the repairs that its move queues. The move owes no repair to the vector that was written
+// meanwhile, so that one is read before them.
+func (p partitionedProject) endMove(t *testing.T, embedded string) {
+	t.Helper()
+	p.jobs(t)
+	if vectors := repairCount(t, p.db, `select count(*) from meaning_vectors where id = $1 and embedding = array_fill(0.02::real, array[1536])::halfvec(1536)`, embedded); vectors != 1 {
+		t.Errorf("the move leaves %d new vectors of %s, want 1", vectors, embedded)
+	}
+	p.repair(t)
 }
 
 // requireVectors wants each issue's vector once, in table and with the row that was first stored: that of embedded with its
@@ -202,8 +215,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 		p.step(t)
 		embedded, deleted := p.writeMeanwhile(t)
 		p.holdsKey(t, "with the partition detached", true)
-		p.jobs(t)
-		p.repair(t)
+		p.endMove(t, embedded)
 		p.holdsKey(t, "after the job", false)
 		p.requireVectors(t, "after the job", inDefault, embedded, deleted)
 		p.jobs(t)
@@ -236,8 +248,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.holdsKey(t, "control: after a job that only makes partitions", true)
-		p.jobs(t)
-		p.repair(t)
+		p.endMove(t, embedded)
 		p.holdsKey(t, "after the job that ends the move", false)
 		p.requireVectors(t, "after the job that ends the move", inDefault, embedded, deleted)
 		p.settled(t, "after the job that ends the move", true)
@@ -271,8 +282,7 @@ func TestNoNameHoldsTheKeyOfAPrivateProject(t *testing.T) {
 		p.step(t)
 		embedded, deleted := p.writeMeanwhile(t)
 		p.record(t, "public", 2, "cancelled")
-		p.jobs(t)
-		p.repair(t)
+		p.endMove(t, embedded)
 		p.requireVectors(t, "after the job", p.partition, embedded, deleted)
 		p.holdsKey(t, "after the job", true)
 	})
