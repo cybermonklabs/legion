@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  The listener no longer drops a CI result that names no pull request when it arrives before the
-  listener's copy of the CI records holds the commit's first record. It answered such a delivery
-  200 and lost it, so a head could be announced as settled without the result, even while that
-  check still ran. The delivery now waits up to 2 s for the copy, and gets a 503 when the copy
-  does not get there, so that it is sent again. The new metric `envoy_ci_copy_wait_seconds`
-  shows how often and how long deliveries wait.
+  The listener no longer drops a CI result that names no pull request when its copy of the CI
+  records does not hold a record of the commit yet. It answered such a delivery 200 and lost it, so
+  a head could be announced as settled without the result, even while that check still ran. It now
+  asks the bucket's leader for the records its copy may lack, and answers 503 when the leader does
+  not answer, so that the delivery is sent again. The listener's new metric
+  `envoy_ci_held_lookup_seconds` shows how long that takes and how it ends, and Dispatch's new
+  metric `envoy_dispatch_webhook_deliveries_expired_total` counts the deliveries it gave up.
 time: 2026-12-28T11:30:00Z
 custom:
   Issue: INFRA-9656

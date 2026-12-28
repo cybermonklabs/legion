@@ -41,10 +41,11 @@ type ciRepairs struct {
 	verdictAppID string
 	logger       *slog.Logger
 	retry        time.Duration
+	batch        time.Duration
 }
 
 func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
-	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry}
+	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry, batch: bus.ListenerCIRepairsDurableConfig().AckWait / 2}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -108,9 +109,11 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
+		batch, end := context.WithTimeout(ctx, r.batch)
 		for _, msg := range messages {
-			r.settle(msg, r.fold(ctx, msg.Subject, msg.Data))
+			r.settle(msg, r.fold(batch, msg.Subject, msg.Data))
 		}
+		end()
 		if err != nil {
 			if ctx.Err() == nil {
 				r.logger.Warn("listener ci repairs: a pull of the durable failed; it is bound again", "durable", bus.ListenerCIRepairsDurable, "retry_in", r.retry, "error", err)

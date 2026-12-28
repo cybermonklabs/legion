@@ -87,6 +87,8 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
+			sweeper.Expired = startup.met.NewCounter("envoy_dispatch_webhook_deliveries_expired_total",
+				"Failed deliveries of the GitHub App webhook that the redelivery sweep gave up, by event: 72 hours passed since the first failure, or GitHub no longer has the delivery")
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
 			runner.startJob(jobWebhookRedelivery, func() { sweeper.Run(ctx, redeliveryInterval, leases.jobs[jobWebhookRedelivery]) })
 		} else {

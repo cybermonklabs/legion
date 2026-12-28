@@ -260,6 +260,10 @@
 // means the holder has no date. unresolved means the role claim or the holder’s session could not
 // be read.
 //
+// envoy_dispatch_webhook_deliveries_expired_total{event} counts the failed deliveries of the GitHub
+// App webhook that the redelivery sweep gave up: 72 hours passed since the first failure, or GitHub
+// no longer has the delivery. Nothing sends such a delivery again.
+//
 // A role hold waits for a session. It does not count as a publish failure.
 //
 // envoy_dispatch_outbox_fallback_copies_held and

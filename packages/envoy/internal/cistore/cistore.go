@@ -20,7 +20,6 @@ import (
 	"iter"
 	"log/slog"
 	"maps"
-	"math"
 	"math/rand/v2"
 	"slices"
 	"sort"
@@ -59,12 +58,7 @@ const recordBackoffCap = 50 * time.Millisecond
 // the store's clock, rather than copy it.
 const RecordWait = 2 * recordBudget
 
-// heldCopyWait bounds the wait for the copy of a delivery that names no pull request, whose commit
-// the copy holds no record of (commitHeads): the read of the bucket's last sequence and the wait
-// until the copy is there. GitHub gives a delivery 10 s
-// (https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks#respond-within-10-seconds),
-// and the write that follows may take RecordWait of them.
-const heldCopyWait = 2 * time.Second
+const heldLeaderWait = 2 * time.Second
 
 type checkRunID uint64
 
@@ -479,7 +473,7 @@ type Store struct {
 	ownBotApp       string
 	verdictApp      string
 	summaryObserver SummaryObserver
-	copyWaits       *metrics.Histogram
+	heldLookups     *metrics.Histogram
 	ttl             time.Duration
 	maxAge          atomic.Int64
 	casHook         func(key string)
@@ -494,7 +488,7 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
-	copyWaits       *metrics.Histogram
+	heldLookups     *metrics.Histogram
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
@@ -581,13 +575,12 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
-// WithCopyWaits observes in waits each delivery at a commit the copy held no record of, by the
-// seconds until the store knew whether the bucket holds one (commitHeads) and by result: level, the
-// copy was up to date at the first look; waited, it was behind and caught up; behind, it did not
-// within heldCopyWait, and unread, the stream's leader did not answer, both of which the webhook
-// route answers 503.
-func WithCopyWaits(waits *metrics.Histogram) Option {
-	return func(o *openOpts) { o.copyWaits = waits }
+// WithHeldLookups observes in lookups each look for the records of a commit that an answer names with
+// no pull request (RecordHeld), by its seconds and by result: level, the copy was up to date and its
+// records were taken; leader, the records were read from the stream's leader; unanswered, the leader
+// did not answer, and the webhook route answers 503.
+func WithHeldLookups(lookups *metrics.Histogram) Option {
+	return func(o *openOpts) { o.heldLookups = lookups }
 }
 
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
@@ -622,7 +615,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		clock:           o.clock,
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
-		copyWaits:       o.copyWaits,
+		heldLookups:     o.heldLookups,
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
@@ -1625,8 +1618,17 @@ const mergeBotRunMarked = "merge bot run marked"
 // with a 200 that GitHub never redelivers; a copy that has stopped following the bucket for longer
 // than its stale bound is refused for the same reason. It answers kvwatch.ErrRefilling instead,
 // which the webhook route answers 503 before it publishes anything, and the redelivery sweep asks
-// for the delivery again. A commit the copy names no record of is looked up once more when the copy
-// is level with the bucket (commitHeads).
+// for the delivery again.
+//
+// The copy follows the bucket a moment behind, so it may not name a record that is there. The store
+// asks the stream's leader how far the bucket is: a copy that had applied that much names every
+// record of the commit (kvwatch.Level), and for any other the commit's records are read from the
+// leader. Both take at most heldLeaderWait, 2 s of the 10 s GitHub gives a delivery
+// (https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks#respond-within-10-seconds):
+// the write that follows may take RecordWait. Where the leader does not answer, the observation is
+// written onto the records the copy names and RecordHeld answers the leader's error, which the
+// webhook route answers 503, so the delivery comes again and reaches the records the copy did not
+// name. An observation a record already has changes nothing of it.
 //
 // A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
 // observation it has not seen: that is the record's own outcome, and the write goes on to the
@@ -1683,10 +1685,7 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string,
 	if err := s.watcher.Servable(); err != nil {
 		return nil, err
 	}
-	heads, err := s.commitHeads(ctx, owner, repo, sha)
-	if err != nil {
-		return nil, err
-	}
+	heads, unasked := s.commitHeads(ctx, owner, repo, sha)
 	written := make([]contracts.CIHead, 0, len(heads))
 	var refused error
 	for _, head := range heads {
@@ -1706,45 +1705,28 @@ func (s *Store) recordHeld(ctx context.Context, owner, repo, sha, status string,
 			written = append(written, head)
 		}
 	}
-	return written, refused
+	return written, cmp.Or(unasked, refused)
 }
 
-// commitHeads is every record of a commit, for an answer that names no pull request. The copy
-// follows the bucket a moment behind it, so a copy that names no record of the commit may only not
-// have read it yet, and the answer would be dropped with a 200. So such a commit is looked up once
-// more when the copy has applied all the bucket held at the call (kvwatch.Watcher.WaitCaughtUp),
-// within heldCopyWait. Where the copy does not get there, or the stream's leader does not say how
-// far the bucket is, it answers an error, kvwatch.ErrRefilling for the first, and the webhook route
-// answers 503. GitHub sends no failed delivery again by itself; Dispatch's sweep asks for it
-// (internal/dispatch/redeliver), minutes later, by when a head may have settled without it: the
-// wait is the remedy and the 503 the last resort.
-//
-// A copy that names some record of the commit is not waited for, so a second pull request's record
-// of the same commit made a moment ago can still miss the answer.
 func (s *Store) commitHeads(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
-	if heads := s.heldHeads(owner, repo, sha); len(heads) > 0 {
-		return heads, nil
-	}
 	start := s.clock.Now()
-	wait, cancel := s.clock.WithTimeout(ctx, heldCopyWait)
+	ask, cancel := s.clock.WithTimeout(ctx, heldLeaderWait)
 	defer cancel()
-	progress, err := s.watcher.WaitCaughtUp(wait, math.MaxInt64)
-	result := "level"
-	switch {
-	case err != nil && progress.LastSeq == 0:
-		result, err = "unread", fmt.Errorf("cistore: ask how far the bucket is for a commit the copy names no record of: %w", err)
-	case !progress.CaughtUp:
-		result, err = "behind", fmt.Errorf("cistore: the copy names no record of the commit and is at revision %d of the bucket's %d: %w", progress.Applied, progress.LastSeq, kvwatch.ErrRefilling)
-	case progress.Waited:
-		result = "waited"
-	}
-	if s.copyWaits != nil {
-		s.copyWaits.Observe(s.clock.Now().Sub(start).Seconds(), [2]string{"result", result})
+	level, err := s.watcher.Level(ask)
+	heads, result := s.heldHeads(owner, repo, sha), "level"
+	if err == nil && !level {
+		var listed []contracts.CIHead
+		if listed, err = s.recordsOnLeader(ask, owner, repo, sha); err == nil {
+			heads, result = listed, "leader"
+		}
 	}
 	if err != nil {
-		return nil, err
+		result, err = "unanswered", fmt.Errorf("cistore: ask the stream's leader for the records of a commit: %w", err)
 	}
-	return s.heldHeads(owner, repo, sha), nil
+	if s.heldLookups != nil {
+		s.heldLookups.Observe(s.clock.Now().Sub(start).Seconds(), [2]string{"result", result})
+	}
+	return heads, err
 }
 
 func (s *Store) heldHeads(owner, repo, sha string) []contracts.CIHead {

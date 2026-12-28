@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/metrics",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -67,6 +68,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

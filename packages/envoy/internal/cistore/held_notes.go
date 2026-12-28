@@ -1,6 +1,7 @@
 package cistore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -54,7 +55,7 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 	if err := s.watcher.Servable(); err != nil {
 		return err
 	}
-	heads := s.heldHeads(job.Owner, job.Repo, job.SHA)
+	heads, unasked := s.commitHeads(ctx, job.Owner, job.Repo, job.SHA)
 	if len(heads) == 0 {
 		if err := s.notePending(ctx, job); err != nil {
 			return err
@@ -63,9 +64,9 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 		if err != nil {
 			return err
 		}
-		heads = listed
+		heads, unasked = listed, nil
 	}
-	return s.noteOnto(ctx, heads, note, mutate)
+	return cmp.Or(s.noteOnto(ctx, heads, note, mutate), unasked)
 }
 
 // NoteDroppedRun writes the id of a check run the webhook route did not record by the verdict rule
@@ -109,11 +110,8 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mut
 	if err := s.watcher.Servable(); err != nil {
 		return err
 	}
-	heads, err := s.commitHeads(ctx, owner, repo, sha)
-	if err != nil {
-		return err
-	}
-	return s.noteOnto(ctx, heads, note, mutate)
+	heads, unasked := s.commitHeads(ctx, owner, repo, sha)
+	return cmp.Or(s.noteOnto(ctx, heads, note, mutate), unasked)
 }
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, mutate func(*State) bool) error {

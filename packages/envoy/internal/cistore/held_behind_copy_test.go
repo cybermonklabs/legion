@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,7 +49,8 @@ type copyGate struct {
 	ciCache
 	held    sync.RWMutex
 	reached chan string
-	read    chan struct{}
+	stalled atomic.Bool
+	asked   chan struct{}
 }
 
 func (g *copyGate) Apply(entry kvwatch.Entry, read kvwatch.Read) {
@@ -63,8 +67,8 @@ func gateCopy(t *testing.T, s *Store) *copyGate {
 	t.Helper()
 	base := s.watcher.KV()
 	s.watcher.Stop()
-	gate := &copyGate{ciCache: ciCache{s}, reached: make(chan string, 1), read: make(chan struct{}, 1)}
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), gate.read}), gate)
+	gate := &copyGate{ciCache: ciCache{s}, reached: make(chan string, 1), asked: make(chan struct{}, 1)}
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), &gate.stalled, gate.asked}), gate)
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the gated copy's first read: %v", err)
@@ -89,13 +93,23 @@ func (g *copyGate) awaitUnapplied(t *testing.T, h head) {
 	if key := testwait.Receive(t, "the held copy to be given the record", g.reached); key != h.key() {
 		t.Fatalf("the held copy was given %s first, want the record %s", key, h.key())
 	}
-	if heads := g.s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
-		t.Fatalf("the held copy names %v, want no record: the test needs a copy that has not seen it", heads)
+	if heads := g.s.heldHeads(h.owner, h.repo, h.sha); slices.ContainsFunc(heads, func(held contracts.CIHead) bool { return held.Number == h.number }) {
+		t.Fatalf("the held copy names %v, want it without the record of pull request %s", heads, h.number)
 	}
-	progress, err := g.s.watcher.WaitCaughtUp(testwait.Context(t), 0)
-	if err != nil || progress.CaughtUp {
-		t.Fatalf("the copy reads %+v, %v before its commit index holds the record, want it behind: a wait for it would end too early", progress, err)
+	if level, err := g.s.watcher.Level(testwait.Context(t)); err != nil || level {
+		t.Fatalf("the held copy is level: %t (%v), want it behind", level, err)
 	}
+}
+
+func (g *copyGate) unanswered(t *testing.T, fake *clocktest.Fake, write func(context.Context) error) error {
+	t.Helper()
+	g.stalled.Store(true)
+	defer g.stalled.Store(false)
+	answered := make(chan error, 1)
+	go func() { answered <- write(asking(t.Context())) }()
+	testwait.Receive(t, "the stream's leader to be asked", g.asked)
+	fake.Advance(heldLeaderWait)
+	return testwait.Receive(t, "the write to give up on the stream's leader", answered)
 }
 
 type askingKey struct{}
@@ -106,50 +120,49 @@ func asking(ctx context.Context) context.Context {
 
 type askedStreams struct {
 	jetstream.JetStream
-	read chan struct{}
+	stalled *atomic.Bool
+	asked   chan struct{}
 }
 
 func (a askedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := a.JetStream.Stream(ctx, name)
-	if ctx.Value(askingKey{}) != nil {
+	if ctx.Value(askingKey{}) == nil {
+		return a.JetStream.Stream(ctx, name)
+	}
+	said := func() {
 		select {
-		case a.read <- struct{}{}:
+		case a.asked <- struct{}{}:
 		default:
 		}
 	}
-	return stream, err
-}
-
-func awaitWaiting[T any](t *testing.T, g *copyGate, answered <-chan T) {
-	t.Helper()
-	select {
-	case <-g.read:
-	case got := <-answered:
-		t.Fatalf("answered %v at once while the copy lacked the commit's record, want it to wait for the copy: the answer is lost", got)
-	case <-testwait.Context(t).Done():
-		t.Fatal("neither waited for the copy nor answered")
+	if a.stalled.Load() {
+		said()
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
+	defer said()
+	return a.JetStream.Stream(ctx, name)
 }
 
-func TestAnAnswerThatComesBeforeTheCopyHoldsItsRecordIsWritten(t *testing.T) {
-	t.Parallel()
-	const suite = "23001"
-	h := head{"example-org", "example-repo", "71", fmt.Sprintf("%040x", 0x71)}
-	for _, tc := range []struct {
-		name  string
-		write func(context.Context, *Store) error
-		holds func(State) bool
-	}{
+const heldSuite = "23001"
+
+type heldResult struct {
+	name  string
+	write func(context.Context, *Store) error
+	holds func(State) bool
+}
+
+func heldResults(h head) []heldResult {
+	return []heldResult{
 		{"a check run", func(ctx context.Context, s *Store) error {
 			_, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
 			return err
 		}, func(st State) bool { return st.Checks["lint"].CheckRunID == 500 }},
 		{"a check suite", func(ctx context.Context, s *Store) error {
-			observation := completedSuite(h, suite, 1, "2026-11-19T16:00:00Z")
+			observation := completedSuite(h, heldSuite, 1, "2026-11-19T16:00:00Z")
 			observation.Number = ""
 			_, err := s.RecordHeld(ctx, observation)
 			return err
-		}, func(st State) bool { return st.Suites[suite].Status == "completed" }},
+		}, func(st State) bool { return st.Suites[heldSuite].ObservedAt == "2026-11-19T16:00:00Z" }},
 		{"a commit status", func(ctx context.Context, s *Store) error {
 			_, err := s.RecordStatusHeld(ctx, contracts.StatusObservation{
 				Owner: h.owner, Repo: h.repo, SHA: h.sha, ID: "9001", Context: "deploy", State: "success", CreatedAt: "2026-11-19T16:00:00Z",
@@ -158,79 +171,158 @@ func TestAnAnswerThatComesBeforeTheCopyHoldsItsRecordIsWritten(t *testing.T) {
 		}, func(st State) bool { return len(st.Statuses) == 1 }},
 		{"a workflow run", func(ctx context.Context, s *Store) error {
 			_, err := s.RecordSuiteEventHeld(ctx, contracts.SuiteEventObservation{
-				Owner: h.owner, Repo: h.repo, SHA: h.sha, SuiteID: suite, Event: "pull_request",
+				Owner: h.owner, Repo: h.repo, SHA: h.sha, SuiteID: heldSuite, Event: "pull_request",
 				Path: ".github/workflows/ci.yaml", RunID: "4866812923001", Attempt: 1, RunStartedAt: "2026-11-19T15:30:00Z",
 			})
 			return err
-		}, func(st State) bool { return st.SuiteFacts[suite].Event == "pull_request" }},
+		}, func(st State) bool { return st.SuiteFacts[heldSuite].Event == "pull_request" }},
 		{"a dropped check run", func(ctx context.Context, s *Store) error {
 			return s.NoteDroppedRun(ctx, contracts.CIObservation{
-				Owner: h.owner, Repo: h.repo, SHA: h.sha, AppID: contracts.GithubActionsAppID, CheckName: "review", CheckRunID: 700, SuiteID: suite,
+				Owner: h.owner, Repo: h.repo, SHA: h.sha, AppID: contracts.GithubActionsAppID, CheckName: "review", CheckRunID: 700, SuiteID: heldSuite,
 			})
-		}, func(st State) bool { return len(st.DroppedRuns[suite]) == 1 }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			conn := connectOwnNATS(t)
-			s := openStore(t, conn, WithClock(standingFake()))
-			gate := gateCopy(t, s)
-			release := gate.hold(t)
-			if err := s.Record(t.Context(), actionsRun(h, "build", 100, suite, "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
-				t.Fatalf("make the commit's record: %v", err)
-			}
-			gate.awaitUnapplied(t, h)
-			answered := make(chan error, 1)
-			go func() { answered <- tc.write(asking(t.Context()), s) }()
-			awaitWaiting(t, gate, answered)
-			release()
-			if err := testwait.Receive(t, "the answer to be written once the copy holds the record", answered); err != nil {
-				t.Fatalf("the answer came back with %v, want it written once the copy holds the record", err)
-			}
-			if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !tc.holds(st) {
-				t.Fatalf("the record is %+v, want it holding the answer that came before the copy held it", st)
-			}
-		})
+		}, func(st State) bool { return len(st.DroppedRuns[heldSuite]) == 1 }},
+		{"the attempt of a job", func(ctx context.Context, s *Store) error {
+			return s.NoteJobAttempt(ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 100, Attempt: 2})
+		}, func(st State) bool { return st.JobAttempts[100] == 2 }},
 	}
+}
+
+func recordBuild(t *testing.T, s *Store, h head) {
+	t.Helper()
+	if err := s.Record(t.Context(), actionsRun(h, "build", 100, heldSuite, "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
+		t.Fatalf("make the record of pull request %s at the commit: %v", h.number, err)
+	}
+}
+
+func storedRevision(t *testing.T, s *Store, h head) uint64 {
+	t.Helper()
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
+	if err != nil {
+		t.Fatalf("read the record of %s: %v", h.key(), err)
+	}
+	return entry.Revision()
+}
+
+func TestAResultIsWrittenOntoEachRecordOfItsCommitThatTheLeaderHolds(t *testing.T) {
+	t.Parallel()
+	s := openStore(t, connectOwnNATS(t), WithClock(standingFake()))
+	gate := gateCopy(t, s)
+	commits := 0
+	for _, known := range []int{0, 1} {
+		for i, kind := range heldResults(head{}) {
+			commits++
+			sha := fmt.Sprintf("%040x", 0x7100+commits)
+			records := []head{{"example-org", "example-repo", fmt.Sprint(1000 + commits), sha}, {"example-org", "example-repo", fmt.Sprint(2000 + commits), sha}}[:known+1]
+			result := heldResults(records[0])[i]
+			t.Run(fmt.Sprintf("%s where the copy names %d of %d records", kind.name, known, len(records)), func(t *testing.T) {
+				for _, h := range records[:known] {
+					recordBuild(t, s, h)
+					awaitRowAtStored(t, s, h)
+				}
+				release := gate.hold(t)
+				recordBuild(t, s, records[known])
+				gate.awaitUnapplied(t, records[known])
+				if err := result.write(t.Context(), s); err != nil {
+					t.Errorf("the write answered %v, want none", err)
+				}
+				for _, h := range records {
+					if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !result.holds(st) {
+						t.Errorf("the record of pull request %s lost the result: %+v", h.number, st)
+					}
+				}
+				release()
+				for _, h := range records {
+					awaitRowAtStored(t, s, h)
+				}
+			})
+		}
+	}
+}
+
+type steppedCopy struct {
+	ciCache
+	open, rest chan struct{}
+	upto       atomic.Uint64
+}
+
+func (c *steppedCopy) Apply(entry kvwatch.Entry, read kvwatch.Read) {
+	<-c.open
+	if entry.Revision > c.upto.Load() {
+		<-c.rest
+	}
+	c.ciCache.Apply(entry, read)
+}
+
+// A server that holds messages back for a slow copy sends a record written again meanwhile in its new
+// revision alone. The copy then comes to the revision the leader named without the record, and stands
+// there until the new one.
+func TestARecordWrittenAgainWhileTheCopyCatchesUpGetsTheResult(t *testing.T) {
+	t.Parallel()
+	s := openStore(t, connectOwnNATS(t), WithClock(standingFake()))
+	base := s.watcher.KV()
+	s.watcher.Stop()
+	behind := &steppedCopy{ciCache: ciCache{s}, open: make(chan struct{}), rest: make(chan struct{})}
+	asked := make(chan struct{}, 1)
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), &atomic.Bool{}, asked}), behind)
+	s.watcher.Start()
+	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for the copy's first read: %v", err)
+	}
+	kv := s.watcher.KV()
+	filler := []byte(`{"kind":"pending-jobs","owner":"` + strings.Repeat("x", 900<<10) + `"}`)
+	for i := range 340 {
+		value := filler
+		if i < 300 {
+			value = filler[:32]
+		}
+		if _, err := kv.Put(fmt.Sprintf("filler.%d", i), value); err != nil {
+			t.Fatalf("fill the copy's subscription: %v", err)
+		}
+	}
+	h, other := head{"example-org", "example-repo", "71", fmt.Sprintf("%040x", 0x71)}, head{"example-org", "example-repo", "72", fmt.Sprintf("%040x", 0x72)}
+	recordBuild(t, s, h)
+	recordBuild(t, s, other)
+	named := storedRevision(t, s, other)
+
+	answered := make(chan error, 1)
+	go func() {
+		_, err := s.RecordHeld(asking(t.Context()), heldRun(h.owner, h.repo, h.sha))
+		answered <- err
+	}()
+	testwait.Receive(t, "the stream's leader to be asked", asked)
+	if err := s.Record(t.Context(), actionsRun(h, "test", 102, heldSuite, "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
+		t.Fatalf("write the record again: %v", err)
+	}
+	behind.upto.Store(named)
+	close(behind.open)
+	err := testwait.Receive(t, "the result to be answered", answered)
+	close(behind.rest)
+	awaitRowAtStored(t, s, h)
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); err != nil || st.Checks["lint"].CheckRunID != 500 || st.Checks["test"].CheckRunID != 102 {
+		t.Fatalf("RecordHeld answered %v and the record holds %+v, want the result beside the run written meanwhile", err, st.Checks)
+	}
+}
+
+func rigOn(t *testing.T, conn *natsgo.Conn, options ...Option) *missedRig {
+	t.Helper()
+	fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
+	store, logs := openStore(t, conn, append([]Option{WithClock(fake), WithVerify(false)}, options...)...), &logtest.Buffer{}
+	return &missedRig{fake: fake, heldRig: &heldRig{
+		t: t, store: store, z: testSummarizer(store, heldDebounce), pub: &recPub{}, logs: logs, logger: logging.NewWithWriter("test", logs),
+	}}
 }
 
 func TestAHeadWhoseRunningCheckComesBeforeTheCopyHoldsItsRecordIsNotSettled(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Date(2026, 11, 19, 17, 0, 0, 0, time.UTC))
-	store, logs := openStore(t, connectOwnNATS(t), WithClock(fake), WithVerify(false)), &logtest.Buffer{}
-	r := &missedRig{fake: fake, heldRig: &heldRig{
-		t: t, store: store, z: testSummarizer(store, heldDebounce), pub: &recPub{}, logs: logs, logger: logging.NewWithWriter("test", logs),
-	}}
-	h := missedHead(24)
+	r, h := rigOn(t, connectOwnNATS(t)), missedHead(24)
 	gate := gateCopy(t, r.store)
 	release := gate.hold(t)
 	r.record(actionsRun(h, "build", 2401, "", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z"))
 	gate.awaitUnapplied(t, h)
-
-	running := actionsRun(h, "deploy", 2402, "", "2026-11-19T15:36:00Z", "")
-	running.Number = ""
-	type answer struct {
-		heads []contracts.CIHead
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		heads, err := r.store.RecordHeld(asking(t.Context()), running)
-		answered <- answer{heads, err}
-	}()
-	select {
-	case <-gate.read:
-		release()
-	case got := <-answered:
-		answered <- got
-		release()
-	case <-testwait.Context(t).Done():
-		t.Fatal("RecordHeld neither waited for the copy nor answered")
-	}
-	got := testwait.Receive(t, "the running check's answer", answered)
+	heads := r.answer(actionsRun(h, "deploy", 2402, "", "2026-11-19T15:36:00Z", ""))
+	release()
 	if settlements := r.settle(h); settlements != 0 {
-		t.Fatalf("RecordHeld answered %+v and the head was published settled %d times while its check deploy runs, want none", got, settlements)
-	}
-	if got.err != nil || len(got.heads) != 1 {
-		t.Fatalf("RecordHeld answered %+v, want the one record of its commit written", got)
+		t.Fatalf("RecordHeld answered %+v and the head was published settled %d times while its check deploy runs, want none", heads, settlements)
 	}
 	r.answer(actionsRun(h, "deploy", 2402, "", "2026-11-19T15:36:00Z", "2026-11-19T15:40:00Z"))
 	if settlements := r.settle(h); settlements != 1 {
@@ -238,61 +330,69 @@ func TestAHeadWhoseRunningCheckComesBeforeTheCopyHoldsItsRecordIsNotSettled(t *t
 	}
 }
 
-func TestADeliveryIsRefusedWhileTheCopyStaysBehindAndWrittenWhenItIsSentAgain(t *testing.T) {
+func TestAResultWhoseLeaderDoesNotAnswerIsWrittenOntoTheKnownRecordAndRefused(t *testing.T) {
 	t.Parallel()
-	conn := connectOwnNATS(t)
 	fake := standingFake()
-	s := openStore(t, conn, WithClock(fake))
-	h := head{"example-org", "example-repo", "72", fmt.Sprintf("%040x", 0x72)}
+	s := openStore(t, connectOwnNATS(t), WithClock(fake))
 	gate := gateCopy(t, s)
-	release := gate.hold(t)
-	if err := s.Record(t.Context(), actionsRun(h, "build", 100, "", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
-		t.Fatalf("make the commit's record: %v", err)
-	}
-	gate.awaitUnapplied(t, h)
-
-	answered := make(chan error, 1)
-	go func() {
-		_, err := s.RecordHeld(asking(t.Context()), heldRun(h.owner, h.repo, h.sha))
-		answered <- err
-	}()
-	awaitWaiting(t, gate, answered)
-	fake.Advance(heldCopyWait)
-	if err := testwait.Receive(t, "RecordHeld to give up", answered); !errors.Is(err, kvwatch.ErrRefilling) {
-		t.Fatalf("RecordHeld at a copy that stays behind answered %v, want kvwatch.ErrRefilling", err)
-	}
-
-	publisher := &heldRoutePublisher{}
-	posted := make(chan int, 1)
-	go func() {
-		posted <- postHeldRun(asking(t.Context()), t, s, publisher, h.owner, h.repo, h.sha, "lint", "main")
-	}()
-	awaitWaiting(t, gate, posted)
-	fake.Advance(heldCopyWait)
-	if status := testwait.Receive(t, "the webhook to refuse the delivery", posted); status != http.StatusServiceUnavailable || publisher.count() != 0 {
-		t.Fatalf("the webhook answered %d and published %d envelopes while the copy stayed behind, want 503 and none", status, publisher.count())
-	}
-	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); len(st.Checks) != 1 {
-		t.Fatalf("the record holds %+v after the refused delivery, want build alone", st.Checks)
-	}
-
-	release()
-	awaitRowAtStored(t, s, h)
-	if status := postHeldRun(t.Context(), t, s, publisher, h.owner, h.repo, h.sha, "lint", "main"); status != http.StatusOK || publisher.count() == 0 {
-		t.Fatalf("the delivery sent again answered %d and published %d envelopes, want 200 and its job envelope", status, publisher.count())
-	}
-	if run := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks["lint"]; run.CheckRunID != 5000 {
-		t.Fatalf("the record holds lint %+v after the delivery was sent again, want run 5000", run)
+	for i, kind := range heldResults(head{}) {
+		h := head{"example-org", "example-repo", fmt.Sprint(3000 + i), fmt.Sprintf("%040x", 0x7300+i)}
+		result := heldResults(h)[i]
+		t.Run(kind.name, func(t *testing.T) {
+			recordBuild(t, s, h)
+			awaitRowAtStored(t, s, h)
+			err := gate.unanswered(t, fake, func(ctx context.Context) error { return result.write(ctx, s) })
+			if err == nil || errors.Is(err, bus.ErrRefused) {
+				t.Errorf("a write whose leader did not answer answered %v, want an error that has the delivery sent again", err)
+			}
+			if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !result.holds(st) {
+				t.Fatalf("the record the copy names lacks the result: %+v", st)
+			}
+			awaitRowAtStored(t, s, h)
+			before := storedRevision(t, s, h)
+			if err := result.write(t.Context(), s); err != nil {
+				t.Fatalf("the result sent again: %v", err)
+			}
+			if after := storedRevision(t, s, h); after != before {
+				t.Fatalf("the result sent again wrote the record again, revision %d after %d", after, before)
+			}
+		})
 	}
 }
 
-func TestADeliveryIsRefusedWhenTheStreamsLeaderDoesNotSayHowFarTheBucketIs(t *testing.T) {
+func TestARefusedDeliverySentAgainIsPublishedOnceAndSettlesNothingAgain(t *testing.T) {
+	t.Parallel()
+	r, h := rigOn(t, connectOwnNATS(t)), missedHead(25)
+	gate := gateCopy(t, r.store)
+	r.record(actionsRun(h, "build", 2501, "", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z"))
+	if settlements := r.settle(h); settlements != 1 {
+		t.Fatalf("%d settlements of the head before the delivery, want 1", settlements)
+	}
+	publisher := &heldRoutePublisher{}
+	status := 0
+	_ = gate.unanswered(t, r.fake, func(ctx context.Context) error {
+		status = postHeldRun(ctx, t, r.store, publisher, h.owner, h.repo, h.sha, "lint", "main")
+		return nil
+	})
+	if status != http.StatusServiceUnavailable || publisher.count() != 0 {
+		t.Fatalf("the webhook answered %d and published %d envelopes while the leader did not answer, want 503 and none", status, publisher.count())
+	}
+	r.record(completedSuite(h, "901", 1, "2026-12-17T03:11:00Z"))
+	if settlements := r.settle(h); settlements != 2 {
+		t.Fatalf("%d settlements after the refused delivery's result, want 2: the record the copy named has it", settlements)
+	}
+	if status := postHeldRun(t.Context(), t, r.store, publisher, h.owner, h.repo, h.sha, "lint", "main"); status != http.StatusOK || publisher.count() != 1 {
+		t.Fatalf("the delivery sent again answered %d and %d envelopes are published, want 200 and one", status, publisher.count())
+	}
+	if settlements := r.settle(h); settlements != 2 {
+		t.Fatalf("%d settlements after the delivery was sent again, want 2", settlements)
+	}
+}
+
+func TestADeliveryIsRefusedWithNoConnectionToTheBus(t *testing.T) {
 	t.Parallel()
 	conn := connectOwnNATS(t)
 	s := openStore(t, conn)
-	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("cache: %v", err)
-	}
 	publisher := &heldRoutePublisher{}
 	if status := postHeldRun(t.Context(), t, s, publisher, "example-org", "example-repo", fmt.Sprintf("%040x", 0x73), "lint", "main"); status != http.StatusOK || publisher.count() == 0 {
 		t.Fatalf("control: a delivery at a commit with no record answered %d and published %d envelopes, want 200 and its job envelope", status, publisher.count())
@@ -304,80 +404,165 @@ func TestADeliveryIsRefusedWhenTheStreamsLeaderDoesNotSayHowFarTheBucketIs(t *te
 	}
 }
 
-func TestEachLookForACommitTheCopyDoesNotNameIsCountedByItsResult(t *testing.T) {
+func TestAResultThatComesAgainOrLateOnThreeServers(t *testing.T) {
 	t.Parallel()
-	conn := connectOwnNATS(t)
-	fake := standingFake()
-	registry := metrics.New()
-	s := openStore(t, conn, WithClock(fake), WithCopyWaits(registry.NewHistogram("waits", "waits", []float64{1})))
-	gate := gateCopy(t, s)
-	requireCounted := func(what, line string) {
+	conn := bustest.Connect(t, testnats.StartCluster(t, 3).URL())
+	t.Cleanup(conn.Close)
+	r := rigOn(t, conn, WithReplicas(3))
+	settled := func(t *testing.T, h head) int {
 		t.Helper()
-		if text := metricsText(registry); !strings.Contains(text, line+"\n") {
-			t.Fatalf("after %s the numbers lack %q:\n%s", what, line, text)
+		before := r.pub.count()
+		recordBuild(t, r.store, h)
+		r.record(completedSuite(h, heldSuite, 1, "2026-11-19T15:36:00Z"))
+		count := r.settle(h)
+		if count != before+1 {
+			t.Fatalf("%d settlements of the head before the result, want 1", count-before)
 		}
+		return count
 	}
-	look := func(h head) error {
-		_, err := s.RecordHeld(asking(t.Context()), heldRun(h.owner, h.repo, h.sha))
+	for i, kind := range heldResults(head{}) {
+		h := missedHead(300 + i)
+		result := heldResults(h)[i]
+		t.Run(kind.name+" again", func(t *testing.T) {
+			settled(t, h)
+			if err := result.write(t.Context(), r.store); err != nil {
+				t.Fatal(err)
+			}
+			count := r.settle(h)
+			before, revision := getState(t, r.store, h.owner, h.repo, h.number, h.sha), storedRevision(t, r.store, h)
+			if !result.holds(before) {
+				t.Fatalf("the record lacks the result: %+v", before)
+			}
+			if err := result.write(t.Context(), r.store); err != nil {
+				t.Fatal(err)
+			}
+			if again := storedRevision(t, r.store, h); again != revision {
+				t.Errorf("the same result again wrote the record again:\n%+v\nwant\n%+v", getState(t, r.store, h.owner, h.repo, h.number, h.sha), before)
+			}
+			if again := r.settle(h); again != count {
+				t.Errorf("the same result again published %d more settlements, want none", again-count)
+			}
+		})
+	}
+
+	failed := func(observation contracts.CIObservation) contracts.CIObservation {
+		observation.Number, observation.Conclusion = "", "failure"
+		return observation
+	}
+	held := func(s *Store, observation contracts.CIObservation) error {
+		observation.Number = ""
+		_, err := s.RecordHeld(t.Context(), observation)
 		return err
 	}
-	commit := func(n int) head {
-		return head{"example-org", "example-repo", fmt.Sprint(100 + n), fmt.Sprintf("%040x", 0x7700+n)}
+	status := func(s *Store, h head, id, state, created string) error {
+		_, err := s.RecordStatusHeld(t.Context(), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, SHA: h.sha, ID: id, Context: "deploy", State: state, CreatedAt: created})
+		return err
 	}
-	behindOn := func(h head, then func(release func())) error {
-		t.Helper()
-		release := gate.hold(t)
-		defer release()
-		if err := s.Record(t.Context(), actionsRun(h, "build", 100, "", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
-			t.Fatalf("make the commit's record: %v", err)
-		}
-		gate.awaitUnapplied(t, h)
-		answered := make(chan error, 1)
-		go func() { answered <- look(h) }()
-		awaitWaiting(t, gate, answered)
-		then(release)
-		return testwait.Receive(t, "the look to end", answered)
+	attempt := func(s *Store, h head, n int, started string) error {
+		_, err := s.RecordSuiteEventHeld(t.Context(), contracts.SuiteEventObservation{
+			Owner: h.owner, Repo: h.repo, SHA: h.sha, SuiteID: heldSuite, Event: "pull_request", RunID: "4866812923001", Attempt: n, RunStartedAt: started,
+		})
+		return err
 	}
+	for i, late := range []struct {
+		name         string
+		newer, older func(*Store, head) error
+		fact         func(State) any
+	}{
+		{"a check run's start after its end",
+			func(s *Store, h head) error {
+				return held(s, failed(actionsRun(h, "lint", 500, "", "2026-11-19T16:00:00Z", "2026-11-19T16:10:00Z")))
+			},
+			func(s *Store, h head) error {
+				return held(s, actionsRun(h, "lint", 500, "", "2026-11-19T16:00:00Z", ""))
+			},
+			func(st State) any { return st.Checks }},
+		{"an earlier check run of the name",
+			func(s *Store, h head) error {
+				return held(s, failed(actionsRun(h, "lint", 501, "", "2026-11-19T16:05:00Z", "2026-11-19T16:10:00Z")))
+			},
+			func(s *Store, h head) error {
+				return held(s, actionsRun(h, "lint", 500, "", "2026-11-19T15:50:00Z", "2026-11-19T16:00:00Z"))
+			},
+			func(st State) any { return st.Checks }},
+		{"an earlier completion of the suite",
+			func(s *Store, h head) error {
+				return held(s, failed(completedSuite(h, heldSuite, 1, "2026-11-19T16:10:00Z")))
+			},
+			func(s *Store, h head) error { return held(s, completedSuite(h, heldSuite, 1, "2026-11-19T16:00:00Z")) },
+			func(st State) any { return st.Suites }},
+		{"an earlier commit status",
+			func(s *Store, h head) error { return status(s, h, "9002", "failure", "2026-11-19T16:10:00Z") },
+			func(s *Store, h head) error { return status(s, h, "9001", "success", "2026-11-19T16:00:00Z") },
+			func(st State) any { return st.Statuses }},
+		{"an earlier attempt of the workflow run",
+			func(s *Store, h head) error { return attempt(s, h, 2, "2026-11-19T16:05:00Z") },
+			func(s *Store, h head) error { return attempt(s, h, 1, "2026-11-19T15:30:00Z") },
+			func(st State) any {
+				start, _ := attemptStart(st.SuiteFacts[heldSuite], 2)
+				return fmt.Sprint(newestAttempt(st, heldSuite), start)
+			}},
+	} {
+		h := missedHead(320 + i)
+		t.Run(late.name+" late", func(t *testing.T) {
+			settled(t, h)
+			if err := late.newer(r.store, h); err != nil {
+				t.Fatal(err)
+			}
+			count := r.settle(h)
+			before := late.fact(getState(t, r.store, h.owner, h.repo, h.number, h.sha))
+			if err := late.older(r.store, h); err != nil {
+				t.Fatal(err)
+			}
+			if after := late.fact(getState(t, r.store, h.owner, h.repo, h.number, h.sha)); !reflect.DeepEqual(after, before) {
+				t.Errorf("the older result changed the record to %+v, want %+v", after, before)
+			}
+			if again := r.settle(h); again != count {
+				t.Errorf("the older result published %d more settlements, want none", again-count)
+			}
+		})
+	}
+}
 
-	if err := look(commit(0)); err != nil {
+func TestEachLookForTheRecordsOfACommitIsCountedByItsResult(t *testing.T) {
+	t.Parallel()
+	fake, registry, logs := standingFake(), metrics.New(), &logtest.Buffer{}
+	s := openStoreLogging(t, connectOwnNATS(t), logging.NewWithWriter("test", logs), WithClock(fake), WithHeldLookups(registry.NewHistogram("looks", "looks", []float64{1})))
+	gate := gateCopy(t, s)
+	h := head{"example-org", "example-repo", "101", fmt.Sprintf("%040x", 0x7701)}
+	look := func(ctx context.Context) error {
+		_, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
+		return err
+	}
+	requireCounted := func(what string, lines ...string) {
+		t.Helper()
+		for _, line := range lines {
+			if text := metricsText(registry); !strings.Contains(text, line+"\n") {
+				t.Fatalf("after %s the numbers lack %q:\n%s", what, line, text)
+			}
+		}
+	}
+	quiet := logs.String()
+	if err := look(t.Context()); err != nil {
 		t.Fatalf("a look at a level copy: %v", err)
 	}
-	<-gate.read
-	requireCounted("a look at a level copy", `waits_count{result="level"} 1`)
-
-	h := commit(1)
-	if err := behindOn(h, func(func()) { fake.Advance(heldCopyWait) }); !errors.Is(err, kvwatch.ErrRefilling) {
-		t.Fatalf("a look at a copy that stays behind answered %v, want kvwatch.ErrRefilling", err)
+	requireCounted("a look at a level copy", `looks_count{result="level"} 1`)
+	if said := logs.String(); said != quiet {
+		t.Fatalf("a look at a level copy logged %q, want nothing: each delivery makes one", strings.TrimPrefix(said, quiet))
 	}
-	requireCounted("a look that gave up", `waits_count{result="behind"} 1`)
-	requireCounted("a look that gave up", `waits_sum{result="behind"} 2`)
+	release := gate.hold(t)
+	recordBuild(t, s, h)
+	gate.awaitUnapplied(t, h)
+	if err := look(t.Context()); err != nil {
+		t.Fatalf("a look at a copy that is behind: %v", err)
+	}
+	requireCounted("a look at a copy that is behind", `looks_count{result="leader"} 1`)
+	release()
 	awaitRowAtStored(t, s, h)
-	before := metricsText(registry)
-	if err := look(h); err != nil {
-		t.Fatalf("an answer at a commit the copy names: %v", err)
+	if err := gate.unanswered(t, fake, look); err == nil {
+		t.Fatal("a look the leader did not answer answered no error")
 	}
-	if after := metricsText(registry); after != before {
-		t.Fatalf("an answer at a commit the copy names was counted:\n%s\nwant\n%s", after, before)
-	}
-	awaitRowAtStored(t, s, h)
-
-	// The copy can become level between the leader's answer and the look, and is then no wait.
-	for n := 2; !strings.Contains(metricsText(registry), `waits_count{result="waited"} 1`); n++ {
-		if n == 40 {
-			t.Fatalf("no look at a copy that caught up was counted as one that waited:\n%s", metricsText(registry))
-		}
-		h := commit(n)
-		if err := behindOn(h, func(release func()) { release() }); err != nil {
-			t.Fatalf("a look at a copy that caught up: %v", err)
-		}
-		awaitRowAtStored(t, s, h)
-	}
-
-	conn.Close()
-	if err := look(commit(50)); err == nil {
-		t.Fatal("a look with no connection to the bus answered no error")
-	}
-	requireCounted("a look that the leader did not answer", `waits_count{result="unread"} 1`)
+	requireCounted("a look the leader did not answer", `looks_count{result="unanswered"} 1`, `looks_sum{result="unanswered"} 2`, `looks_count{result="level"} 1`)
 }
 
 func metricsText(registry *metrics.Registry) string {
@@ -422,24 +607,18 @@ func postCheckRun(ctx context.Context, t *testing.T, handler http.Handler, h hea
 }
 
 // The busiest minute of 21 to 27 December 2026 had 36 jobs a second, about two deliveries each. The
-// deliveries here are ten times that for the whole of heldCopyWait, each of twice the size of a usual
-// check run delivery, in the body room a listener has by default.
-func TestDeliveriesThatWaitForTheCopyLeaveRoomForOneThatNamesItsPullRequest(t *testing.T) {
+// deliveries here are ten times that for the whole of heldLeaderWait, each of twice the size of a
+// usual check run delivery, in the body room a listener has by default.
+func TestDeliveriesThatWaitForTheLeaderLeaveRoomForOneThatNamesItsPullRequest(t *testing.T) {
 	t.Parallel()
 	const (
-		waiting = 10 * 72 * int(heldCopyWait/time.Second)
+		waiting = 10 * 72 * int(heldLeaderWait/time.Second)
 		size    = 32 << 10
 	)
-	conn := connectOwnNATS(t)
 	fake := standingFake()
-	s := openStore(t, conn, WithClock(fake))
+	s := openStore(t, connectOwnNATS(t), WithClock(fake))
 	gate := gateCopy(t, s)
-	release := gate.hold(t)
-	first := head{"example-org", "example-repo", "75", fmt.Sprintf("%040x", 0x75)}
-	if err := s.Record(t.Context(), actionsRun(first, "build", 100, "", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")); err != nil {
-		t.Fatalf("store a record that the held copy lacks: %v", err)
-	}
-	gate.awaitUnapplied(t, first)
+	gate.stalled.Store(true)
 
 	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	handler := webhook.GitHubHandler("s", "@legion", "", &heldRoutePublisher{}, s, bodies)
@@ -448,25 +627,25 @@ func TestDeliveriesThatWaitForTheCopyLeaveRoomForOneThatNamesItsPullRequest(t *t
 	for i := range waiting {
 		go func() {
 			h := head{"example-org", "example-repo", "", fmt.Sprintf("%040x", 0x7500000+i)}
-			statuses <- postCheckRun(t.Context(), t, handler, h, 7000+i, text)
+			statuses <- postCheckRun(asking(t.Context()), t, handler, h, 7000+i, text)
 		}()
 	}
-	fake.AwaitArmedCountAt(t, "every delivery to wait for the copy", fake.Now().Add(heldCopyWait), waiting)
+	fake.AwaitArmedCountAt(t, "every delivery to wait for the leader", fake.Now().Add(heldLeaderWait), waiting)
 	held, _, over := bodies.Stats()
 	if over || held < int64(waiting)*size {
 		t.Fatalf("%d waiting deliveries hold %d bytes of the room (over it: %t), want each to hold its body and the room not full", waiting, held, over)
 	}
 	named := head{"example-org", "example-repo", "76", fmt.Sprintf("%040x", 0x76)}
 	if status := postCheckRun(t.Context(), t, handler, named, 6000, text); status != http.StatusOK {
-		t.Fatalf("a delivery that names its pull request answered %d beside %d that wait for the copy, want 200", status, waiting)
+		t.Fatalf("a delivery that names its pull request answered %d beside %d that wait for the leader, want 200", status, waiting)
 	}
 	if run := getState(t, s, named.owner, named.repo, named.number, named.sha).Checks["lint"]; run.CheckRunID != 6000 {
 		t.Fatalf("the record holds lint %+v, want run 6000", run)
 	}
-	release()
+	fake.Advance(heldLeaderWait)
 	for range waiting {
-		if status := testwait.Receive(t, "a waiting delivery to be answered once the copy is level", statuses); status != http.StatusOK {
-			t.Fatalf("a delivery that waited for the copy answered %d, want 200", status)
+		if status := testwait.Receive(t, "a waiting delivery to be refused", statuses); status != http.StatusServiceUnavailable {
+			t.Fatalf("a delivery whose leader did not answer was answered %d, want 503", status)
 		}
 	}
 }

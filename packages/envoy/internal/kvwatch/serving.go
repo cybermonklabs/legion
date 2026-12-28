@@ -101,8 +101,23 @@ type Progress struct {
 	CaughtUp bool
 	Applied  uint64
 	LastSeq  uint64
-	// Waited is whether the copy was behind at WaitCaughtUp's first look.
-	Waited bool
+}
+
+// Level asks the stream's leader how far the bucket is, and is whether the copy had applied that much
+// before it asked. A level copy has applied the newest revision of every key the bucket held when the
+// leader answered: a read begins at nothing applied, and gives the keys in the order of their
+// revisions. A copy that only comes to the leader's number after the answer says less: a bucket keeps
+// one revision of a key, so a copy that catches up passes over a key written again meanwhile until it
+// comes to the new revision.
+func (w *Watcher) Level(ctx context.Context) (bool, error) {
+	w.mu.RLock()
+	stream, applied := w.stream, w.applied
+	w.mu.RUnlock()
+	state, err := w.KV().ReadStreamState(ctx)
+	if err != nil {
+		return false, err
+	}
+	return state.FromLeader && state.Created.Equal(stream) && state.LastSeq <= applied, nil
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {
@@ -121,11 +136,10 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		defer timer.Stop()
 		passed = fired
 	}
-	waited := false
 	w.mu.Lock()
 	epoch := w.epoch
 	for {
-		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq, Waited: waited}
+		progress := Progress{Applied: w.applied, LastSeq: state.LastSeq}
 		switch {
 		case w.epoch != epoch || w.stream.IsZero() || !state.Created.Equal(w.stream):
 			w.mu.Unlock()
@@ -143,7 +157,6 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 		}
 		changed := w.appliedChanged
 		w.mu.Unlock()
-		waited, progress.Waited = true, true
 		select {
 		case <-changed:
 		case <-passed:

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -169,6 +170,7 @@ type Sweeper struct {
 	MaxRequests  int
 	MaxDecisions int
 	GitHubReads  githubreads.Recorder
+	Expired      *metrics.Counter
 
 	state             bus.KeyValue
 	budgetUnknownSaid atomic.Bool
@@ -521,6 +523,9 @@ func (s *Sweeper) expire(guid string, next record, claimedAt time.Time, revision
 	_, written, err := s.writeRecord(guid, &next, revision, now)
 	switch {
 	case written:
+		if s.Expired != nil {
+			s.Expired.Inc([2]string{"event", decision.Event})
+		}
 		s.Logger.Error("webhook delivery expired undelivered", append(s.attrs(decision),
 			"requests", next.Attempts+next.Refusals,
 			"first_delivered_at", next.FirstDeliveredAt.Format(time.RFC3339),

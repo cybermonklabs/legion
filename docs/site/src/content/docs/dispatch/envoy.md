@@ -213,12 +213,13 @@ any envelope and configured CI copy. While the listener's copy of the CI records
 than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
 `github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
 The redelivery sweep asks for it again.
-The copy follows its bucket a moment behind. So where the copy holds no record of the commit, the
-delivery waits, for at most 2 s, until the copy has read all that the bucket held when the
-delivery came, and looks once more. A copy that does not get there, or a stream leader that does
-not answer, gives the delivery the same 503. The listener's `/metrics` histogram
-`envoy_ci_copy_wait_seconds` times each such look, by `result`: `level` (the copy was up to date
-at once), `waited` (it caught up), `behind` or `unread` (the two that end in the 503).
+The copy follows its bucket a moment behind. So for each delivery below that names no pull
+request the listener asks the stream's leader how far the bucket is, and where the copy is not
+there yet it reads the commit's records from the leader, all within 2 s. A leader that does not
+answer also fails the delivery with a 503; the records the copy holds have the result by then, and
+the redelivery changes nothing of them. The listener's `/metrics` histogram
+`envoy_ci_held_lookup_seconds` times each such look, by `result`: `level` (the copy was up to
+date), `leader` (the records were read from the leader) or `unanswered` (which ends in the 503).
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
 attempt with that attempt's start. Each record it changes logs a `github recorded` line with
