@@ -173,7 +173,8 @@ fn unnamed(dir: &Path) -> std::io::Result<Time> {
 /// of each output has moved past the unit's last write there. For each file system that holds what is at one of these
 /// paths, what a link there leads to, or what is below that, a file without a name in a directory there must get a later
 /// change time than all of them; where no such file can be made, the wait is 10 ms, the longest tick of a kernel's clock.
-/// Written from the README and not with the engine's `clock::settle`, so that a fault that the two share cannot hide.
+/// Written from the README and not with the engine's `clock::settle`, so that the engine's `take` and `Said::changed`
+/// judge a wait that shares no code with the engine. Its 3 s limit and its grouping by device are the engine's, written again.
 pub fn settle(paths: &[std::path::PathBuf]) {
     use std::collections::BTreeMap;
     use std::os::unix::fs::MetadataExt;

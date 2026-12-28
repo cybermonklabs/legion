@@ -736,21 +736,23 @@ impl Plug {
             if !shared.is_empty() {
                 ran["shared"] = json!(shared);
             }
-            {
-                let mut out = self.out.lock().unwrap();
-                writeln!(out.log, "{log}").unwrap();
-                if let Some(open) = out.open.get_mut(&id) {
-                    open.retain(|(u, _)| *u != name);
-                }
-            }
             // The README: before a `ran` line that names an output, wait until the clock of each output's file system has
             // moved past the unit's last write, so that an output with the time of the line or a later one changed after it.
             let paths: Vec<PathBuf> = (ran["outputs"].as_object().into_iter().flatten())
                 .filter_map(|(_, o)| o["path"].as_str())
                 .map(|p| self.at(p))
                 .collect();
-            if !paths.is_empty() {
+            // PLANT=nowait, a control only: the plug-in does not wait, so that a run shows where the check can see that.
+            if !paths.is_empty() && std::env::var("PLANT").as_deref() != Ok("nowait") {
                 settle(&paths);
+            }
+            // It is done with the unit only now: a request that comes while it waits is still beside this one.
+            {
+                let mut out = self.out.lock().unwrap();
+                writeln!(out.log, "{log}").unwrap();
+                if let Some(open) = out.open.get_mut(&id) {
+                    open.retain(|(u, _)| *u != name);
+                }
             }
             self.say(&json!({"ran": ran}));
         }
