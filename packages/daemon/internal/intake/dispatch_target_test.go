@@ -235,6 +235,24 @@ func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t 
 	}
 }
 
+func TestADispatchTargetWithoutACountIsTheStreamsLastMessage(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	rank := projectEventSubject(spec.Project, projectRankEventTypes[0])
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, rank, []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	consumers.stream = filterAnswers{Stream: consumers.stream, countErr: context.DeadlineExceeded, answers: map[string]func(context.Context) error{
+		rank: func(context.Context) error { return jetstream.ErrMsgNotFound },
+	}}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 3 {
+		t.Errorf("DispatchTarget = %d, %v while the count of a filter that reads as empty gets no answer, want the stream's last message, 3", target, err)
+	}
+}
+
 func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -323,9 +341,13 @@ type filterAnswers struct {
 	jetstream.Stream
 	answers   map[string]func(context.Context) error
 	uncounted bool
+	countErr  error
 }
 
 func (s filterAnswers) Info(ctx context.Context, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
+	if s.countErr != nil {
+		return nil, s.countErr
+	}
 	info, err := s.Stream.Info(ctx, opts...)
 	if err == nil && s.uncounted {
 		info.State.Subjects = nil
