@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_record.go
++++ b/packages/envoy/internal/dispatch/api/search_record.go
+@@ -177,7 +177,7 @@
+ 
+ func (d *searchColdDrops) add(kind, project string) {
+ 	d.Count++
+-	if len(d.Sample) < searchRecordProjectKeys {
++	if true {
+ 		if d.Sample == nil {
+ 			d.Sample = make([][2]string, 0, searchRecordProjectKeys)
+ 		}

@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -338,3 +338,3 @@
+ 		slice := pass.slices[project]
+-		if pass.outcome == meaningFilteredComplete && slice.count <= pass.budget.exactWindows {
++		if pass.outcome == meaningFilteredComplete && slice.count <= 0 {
+ 			slice.path = meaningFilteredCode

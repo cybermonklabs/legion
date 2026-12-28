@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -531,6 +531,9 @@
+ func (s *Store) swapSearchIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, name string) (err error) {
++	if err := s.dropSearchIndex(ctx, conn, locking, name); err != nil {
++		return err
++	}
+ 	tx, err := conn.Begin(ctx)
+ 	if err != nil {
+ 		return fmt.Errorf("begin the swap of the search index %s: %w", name, err)
+ 	}
+ 	defer func() {
+@@ -544,3 +547,3 @@
+-	for _, statement := range searchIndexSwapStatements(name) {
++	for _, statement := range []string{"alter index " + searchIndexNext(name) + " rename to " + name} {
+ 		if _, err := tx.Exec(ctx, statement); err != nil {
+ 			return fmt.Errorf("swap the search index %s: %s: %w", name, statement, err)

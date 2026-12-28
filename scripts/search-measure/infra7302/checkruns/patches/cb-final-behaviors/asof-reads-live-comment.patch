@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_as_of.go
++++ b/packages/envoy/internal/dispatch/api/search_as_of.go
+@@ -289,7 +289,7 @@
+     select case r.kind
+       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
+-      when 'comment' then (select ` + searchStatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
++      when 'comment' then (select ` + searchStatusCommentBodySQL("(select live.body from public.comments live where live.id = tv.id::uuid)", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
+         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
+       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
+     end as text

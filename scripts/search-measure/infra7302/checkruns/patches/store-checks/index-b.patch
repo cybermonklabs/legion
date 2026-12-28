@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/store/search_indexes.go
++++ b/packages/envoy/internal/dispatch/store/search_indexes.go
+@@ -419,6 +419,9 @@
+ 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
+ 		if err != nil {
+ 			return built, err
+ 		}
++		if catalog.current == searchIndexValid {
++			continue
++		}
+ 		if !catalog.settled() {
+ 			running, err := advisoryKeyHeld(ctx, conn, MeaningGraphBuildsKey)

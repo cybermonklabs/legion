@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -278,12 +278,16 @@
+ 	return refreshEverySearchTermStats(ctx, pool, &searchTermStatsSkip{})
+ }
+ 
+ func refreshEverySearchTermStats(ctx context.Context, pool *store.Pool, skip *searchTermStatsSkip) (SearchTermStatsRefreshOutcome, error) {
++	alreadyReported := skip.logged
+ 	gone, err := skip.gone(ctx, pool)
+ 	if err != nil {
+ 		return SearchTermStatsRefreshOutcome{}, err
+ 	}
+ 	if gone != "" {
++		if alreadyReported {
++			return SearchTermStatsRefreshOutcome{}, nil
++		}
+ 		return SearchTermStatsRefreshOutcome{MissingInputs: gone}, nil
+ 	}
+ 	started := time.Now()

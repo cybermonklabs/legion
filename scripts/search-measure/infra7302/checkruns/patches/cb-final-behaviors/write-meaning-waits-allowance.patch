@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -508,7 +508,7 @@
+ 	if meaning != nil {
+ 		var stage relatedStage
+ 		var got bool
+-		stage, got, early = awaitRelatedMeaning(meaningCtx, meaningWait, !input.meaningBy.IsZero(), meaning, keyword)
++		stage, got, early = awaitRelatedMeaning(meaningCtx, meaningCtx, !input.meaningBy.IsZero(), meaning, keyword)
+ 		if got {
+ 			record.meaningMS = milliseconds(stage.took)
+ 			if stage.reason == "" {

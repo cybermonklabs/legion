@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/related_terms.go
++++ b/packages/envoy/internal/dispatch/api/related_terms.go
+@@ -108,7 +108,7 @@
+    where pg_visible_in_snapshot(q.xid, sn.taken) and ` + searchTermQueueProjectSQL + ` = $1
+ ),
+ drained as (
+-  delete from search_term_queue d where d.id in (select id from queued)
++  delete from search_term_queue d where false and d.id in (select id from queued)
+ ),
+ changed as (
+   select distinct on (kind, ` + searchTermQueueItemKeySQL + `)

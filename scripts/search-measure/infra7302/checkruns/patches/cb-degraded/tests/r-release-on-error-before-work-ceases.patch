@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -520,5 +520,8 @@
+ 	q.fatal = cmp.Or(q.fatal, errMeaningQueueStopped)
+ 	q.changed.Broadcast()
++	failed := store.ReadSQLState(q.fatal).PgError() != nil && !store.ReadSQLState(q.fatal).Is(pgerrcode.QueryCanceled)
+ 	q.mu.Unlock()
+-	q.wait.Wait()
++	if !failed {
++		q.wait.Wait()
++	}
+ 	q.mu.Lock()
+@@ -528,4 +531,7 @@
+ 	if held {
+ 		q.s.meaningSearchSlots().releaseFilteredPlace()
+ 	}
++	if failed {
++		q.wait.Wait()
++	}
+ }
