@@ -35,6 +35,7 @@ const NO_KNOWN: LineNames = {
   issues: [],
   lines: new Map(),
   names: new Map<string, string>(),
+  unread: new Set(),
 };
 
 function run(text: string, ...marks: DisplayTree[]): DisplayTree {

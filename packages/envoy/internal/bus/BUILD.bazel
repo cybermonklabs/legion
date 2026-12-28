@@ -34,6 +34,7 @@ go_library(
         "intake.go",
         "keeper.go",
         "kept_expiry.go",
+        "kept_next.go",
         "kv.go",
         "kv_copied.go",
         "kv_create.go",
@@ -196,6 +197,7 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_next_test.go",
         "kept_role_lanes_loss_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
@@ -369,7 +371,10 @@ go_test(
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
     ]) + [
+        "testdata/binding-consumer-info-v2.15.1.json",
+        "testdata/consumer-names-v2.15.1.json",
         "testdata/private-stream-subjects.json",
+        "testdata/stream-info-num-deleted-v2.15.1.json",
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",
     ],  # keep
     deadline = 60,  # keep

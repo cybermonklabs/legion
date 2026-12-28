@@ -136,7 +136,7 @@ func Start(ctx context.Context, settings Settings) (*Hub, error) {
 	if err := h.StartServers(ctx, 0, 1, 2); err != nil {
 		return nil, err
 	}
-	protected, err := calloutinventory.Of(settings.Services)
+	protected, err := calloutinventory.Of(settings.Services, nil)
 	if err != nil {
 		return nil, err
 	}
