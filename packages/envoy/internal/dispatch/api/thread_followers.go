@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"time"
@@ -75,12 +77,12 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !ok {
 		return
 	}
-	state, err := readThreadFollowState(ctx, tx, root, sessionID)
+	stored, known, err := readThreadFollowState(ctx, tx, root, sessionID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	changed, err := setThreadFollow(ctx, tx, state, root, sessionID, follow)
+	changed, err := setThreadFollow(ctx, tx, stored, known, root, sessionID, follow)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -162,14 +164,16 @@ const threadFollowStateQuery = `
 		where t.depth < $3
 	),
 	written as (
-		select max(c.created_at) as at
+		select c.author - 'origin' as author, max(c.created_at) as at
 		from thread t
 		join comments c on c.id = t.id
 		where c.author->>'kind' = 'session' and c.author->>'id' = $2
+		group by c.author - 'origin'
 	)
-	select f.follows, f.since, (select at from written)
+	select f.follows, f.since, written.author, written.at
 	from (select 1) one
 	left join comment_thread_follows f on f.comment_id = $1 and f.session_id = $2
+	left join written on true
 `
 
 func threadRootOf(ctx context.Context, q queryer, commentID string) (root, askID string, err error) {
@@ -202,22 +206,96 @@ func writeThreadRootless(w http.ResponseWriter, r *http.Request, commentID strin
 		"comment %s's thread has no root comment within %d replies above it", commentID, threadreach.MaxDepth))
 }
 
-func readThreadFollowState(ctx context.Context, q queryer, root, sessionID string) (threadFollowState, error) {
-	var state threadFollowState
+// readThreadFollowState reads the session's place in root's thread: stored as it is, and known as ctx's caller can tell it,
+// without each entry of the session's own whose writer the caller sees as dispatch. A write that changed something, and
+// wrote its event, by such an entry would tell the caller who wrote it.
+func readThreadFollowState(ctx context.Context, q queryer, root, sessionID string) (stored, known threadFollowState, err error) {
+	rows, err := q.Query(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth)
+	if err != nil {
+		return stored, known, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
+	}
+	type written struct {
+		by *model.Actor
+		at *time.Time
+	}
+	var comments []written
 	var follows *bool
 	var since *time.Time
-	if err := q.QueryRow(ctx, threadFollowStateQuery, root, sessionID, threadreach.MaxDepth).
-		Scan(&follows, &since, &state.lastWritten); err != nil {
-		return threadFollowState{}, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
+	var comment written
+	if _, err := pgx.ForEachRow(rows, []any{&follows, &since, &comment.by, &comment.at}, func() error {
+		if comment.at != nil {
+			comments = append(comments, comment)
+			stored.wrote(*comment.at)
+		}
+		comment = written{}
+		return nil
+	}); err != nil {
+		return stored, known, fmt.Errorf("read session %s's place in the thread of comment %s: %w", sessionID, root, err)
 	}
 	if follows != nil && since != nil {
-		state.recorded, state.follows, state.since = true, *follows, *since
+		stored.recorded, stored.follows, stored.since = true, *follows, *since
 	}
-	return state, nil
+	if viewer, _ := viewerFrom(ctx); !viewerHidesRows(ctx) || viewer.Session == sessionID {
+		return stored, stored, nil
+	}
+	type choice struct {
+		follows bool
+		at      time.Time
+		by      model.Actor
+	}
+	var choices []choice
+	if stored.recorded {
+		rows, err := q.Query(ctx, threadreach.ChoicesQuery, root, sessionID)
+		if err != nil {
+			return stored, known, fmt.Errorf("read who made session %s follow the thread of comment %s: %w", sessionID, root, err)
+		}
+		var made choice
+		if _, err := pgx.ForEachRow(rows, []any{&made.follows, &made.at, &made.by}, func() error {
+			choices = append(choices, made)
+			made.by = model.Actor{}
+			return nil
+		}); err != nil {
+			return stored, known, fmt.Errorf("read who made session %s follow the thread of comment %s: %w", sessionID, root, err)
+		}
+	}
+	var writers []model.Actor
+	for _, comment := range comments {
+		writers = append(writers, *comment.by)
+	}
+	for _, choice := range choices {
+		if writtenBy(choice.by, sessionID) {
+			writers = append(writers, choice.by)
+		}
+	}
+	hides, err := hiddenActorsOf(ctx, q, writers...)
+	if err != nil {
+		return stored, known, err
+	}
+	for _, comment := range comments {
+		if !hides(*comment.by) {
+			known.wrote(*comment.at)
+		}
+	}
+	for index, choice := range choices {
+		if writtenBy(choice.by, sessionID) && hides(choice.by) {
+			continue
+		}
+		known.recorded, known.follows, known.since = true, choice.follows, choice.at
+		if index == len(choices)-1 {
+			known.since = stored.since
+		}
+	}
+	return stored, known, nil
 }
 
-func setThreadFollow(ctx context.Context, tx pgx.Tx, state threadFollowState, root, sessionID string, follow bool) (bool, error) {
-	if follow && state.following() || !follow && state.leaveStands() {
+func (state *threadFollowState) wrote(at time.Time) {
+	if state.lastWritten == nil || at.After(*state.lastWritten) {
+		state.lastWritten = &at
+	}
+}
+
+func setThreadFollow(ctx context.Context, tx pgx.Tx, stored, known threadFollowState, root, sessionID string, follow bool) (bool, error) {
+	if follow && stored.following() && known.following() || !follow && known.leaveStands() {
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -319,11 +397,15 @@ func (s *server) readCommentThreadFollowers(ctx context.Context, q queryer, root
 		}
 	}
 	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool { return left[follower.SessionID] })
-	followers, titled, err := s.visibleThreadFollowers(ctx, followers)
+	followers, err := s.visibleThreadFollowers(ctx, q, root, followers)
 	if err != nil {
 		return nil, err
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, titled)
+	sessions := make([]string, len(followers))
+	for index, follower := range followers {
+		sessions[index] = follower.SessionID
+	}
+	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}
@@ -333,23 +415,60 @@ func (s *server) readCommentThreadFollowers(ctx context.Context, q queryer, root
 	return followers, nil
 }
 
-func (s *server) visibleThreadFollowers(ctx context.Context, followers []commentThreadFollower) ([]commentThreadFollower, []string, error) {
+// visibleThreadFollowers leaves the followers of root's thread that ctx's reader finds there, each with the way in which an
+// entry that the reader sees names it, and in the place which those entries alone give it.
+func (s *server) visibleThreadFollowers(ctx context.Context, q queryer, root string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
+	viewer := projectionViewer(ctx)
+	if viewerSeesEveryRow(viewer) || len(followers) == 0 {
+		return followers, nil
+	}
 	sessions := make([]string, len(followers))
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
 	}
-	viewer := projectionViewer(ctx)
-	if viewerSeesEveryRow(viewer) {
-		return followers, sessions, nil
-	}
 	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	followers = slices.DeleteFunc(followers, func(follower commentThreadFollower) bool {
-		return !seen[follower.SessionID]
-	})
-	return followers, slices.DeleteFunc(sessions, func(session string) bool { return !seen[session] }), nil
+	reasons, err := threadFollowReasons(ctx, q, []string{root}, nil)
+	if err != nil {
+		return nil, err
+	}
+	namings := make([]agentNaming, len(followers))
+	for index, session := range sessions {
+		namings[index] = agentNaming{Agent: session, Reasons: reasons[root][session]}
+	}
+	shown, err := shownReasons(withHeldViewer(ctx, viewer), q, namings)
+	if err != nil {
+		return nil, err
+	}
+	type placed struct {
+		commentThreadFollower
+		place int64
+	}
+	var found []placed
+	moved := false
+	for index, follower := range followers {
+		if !seen[follower.SessionID] || len(shown[index]) == 0 && follower.SessionID != viewer.Session {
+			continue
+		}
+		at := placed{commentThreadFollower: follower, place: math.MaxInt64}
+		for _, reason := range shown[index] {
+			at.place = min(at.place, reason.place)
+		}
+		if len(shown[index]) != len(namings[index].Reasons) {
+			at.How, moved = shown[index][0].How, true
+		}
+		found = append(found, at)
+	}
+	if moved {
+		slices.SortStableFunc(found, func(a, b placed) int { return cmp.Compare(a.place, b.place) })
+	}
+	listed := make([]commentThreadFollower, len(found))
+	for index := range found {
+		listed[index] = found[index].commentThreadFollower
+	}
+	return listed, nil
 }
 
 func specCredits(ctx context.Context, q queryer, issueKey string, followers []commentThreadFollower) ([]commentThreadFollower, error) {
