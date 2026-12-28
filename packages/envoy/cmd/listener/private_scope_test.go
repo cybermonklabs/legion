@@ -402,7 +402,9 @@ func TestAnUnreadableAgentRecordOfAPrivateIssueReadsAsNoAgentToAnOutsider(t *tes
 
 	ended := kvwatchtest.StartEndedWatches(t, rig.deps.client.Conn.ConnectedUrl(), bus.LegionAgentBucket)
 	unread := kvwatchtest.StartUnreadKeys(t, ended, bus.LegionAgentBucket)
-	if err := agents.Reopen(testwait.Context(t), testnats.Connect(t, unread.URL())); err != nil {
+	conn := testnats.Connect(t, unread.URL())
+	t.Cleanup(conn.Close)
+	if err := agents.Reopen(testwait.Context(t), conn); err != nil {
 		t.Fatalf("open the registry through the relays: %v", err)
 	}
 	for _, row := range []struct {

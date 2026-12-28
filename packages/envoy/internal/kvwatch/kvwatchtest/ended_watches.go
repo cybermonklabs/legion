@@ -7,9 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// StartEndedWatches starts a relay before target, and returns its address. Each watch of bucket made
-// through it delivers its end marker before every key the bucket holds: the relay asks the server for
-// the messages stored from then on alone.
+// StartEndedWatches starts a relay before target, and returns its address. Each watch of bucket's
+// keys made through it delivers its end marker before every key the bucket holds: the relay asks the
+// server for the messages stored from then on alone. The server refuses a watch that names the
+// revision it starts at.
 func StartEndedWatches(t testing.TB, target, bucket string) string {
 	t.Helper()
 	return testnats.StartPublishRewriteRelayOn(t, target, "$JS.API.CONSUMER.CREATE.KV_"+bucket+".>", func(data []byte) ([]byte, error) {
