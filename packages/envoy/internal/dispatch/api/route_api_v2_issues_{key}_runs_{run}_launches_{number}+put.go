@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Auth: authBearer, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/launches/{number}", Caller: callerRule{Kind: callerReportDaemon}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Bind a launch of a projected step run to a worker session. Only the issue's own proven daemon writes it. " +
 			"Send session, the run's positive start ordinal within its step slot, and a fresh binding_id UUID. " +

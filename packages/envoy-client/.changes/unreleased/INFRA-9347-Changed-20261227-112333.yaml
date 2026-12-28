@@ -1,5 +1,5 @@
 kind: Changed
-body: 'The two `dispatch` config subprocess test files run in their own Bazel targets, `//packages/envoy-client:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes`, each under its own 60-second limit, beside `:bun_test_dispatch_io`, which keeps the other four files. Each file and each case still runs in exactly one target.'
+body: 'The two `dispatch` config subprocess test files run in their own Bazel targets, `//packages/envoy-client:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes`, each under its own 60-second limit, beside `:bun_test_dispatch_io`, which keeps the other four files. No other test file moved with them, and each of their cases still runs in one target.'
 time: 2026-12-27T11:23:33Z
 custom:
     Issue: INFRA-9347
