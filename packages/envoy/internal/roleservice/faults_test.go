@@ -218,6 +218,9 @@ func breakCall(s *scene, row actRow, want any, nth int, call storetest.Call, fau
 	}
 	s.revive()
 	s.goOn(row, want, first, again)
+	if fault == storetest.LandsLate && s.faults.Lost() {
+		s.fails("the late write never landed")
+	}
 	return heard
 }
 
