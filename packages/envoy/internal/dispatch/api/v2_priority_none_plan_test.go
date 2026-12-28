@@ -71,8 +71,9 @@ type keySetRead struct {
 // of work_mem and no lower than Postgres's 64 kB, but for the reads of priority=none alone: every
 // issue of AccessTree's resolves a priority, so those answer none, and the reads of every level
 // hold the none arm's key sets there.
+//
+//nolint:paralleltest // its reads run side by side already, and a case beside them would share their processors.
 func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
-	t.Parallel()
 	requireIssueListScaleTests(t)
 	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.Production, true)
 }
@@ -81,6 +82,8 @@ func TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree(t *testing.T) {
 	t.Parallel()
 	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.AccessTree, false)
 }
+
+const keySetServers = 4
 
 func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.Profile, noneAlone bool) {
 	t.Helper()
@@ -145,44 +148,51 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		)
 	}
 	names := v2TextNames()
-	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	var plainWorkMem int64
-	if err := served.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		plainWorkMem = workMemOf(t, ctx, tx)
-		return nil
-	}); err != nil {
-		t.Fatalf("read a plain read's work_mem: %v", err)
-	}
-	for _, read := range reads {
-		v2 := strings.HasPrefix(read.target, "/api/v2/")
-		storedText := v2 && !strings.Contains(read.target, "pinned=true")
-		workMem := databaseWorkMem
-		if v2 {
-			workMem = plainWorkMem
-		}
-		stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
-		for _, statement := range keySetStatements(t, handler, trace, names, read) {
-			name := cmp.Or(names[statement.sql], "the /api/v1 listing")
-			if stored := strings.Contains(name, "_stored"); stored != storedText {
-				t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
+	run, wait := sideBySide(t)
+	defer wait()
+	for server := range keySetServers {
+		run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {
+			trace := &speedTrace{}
+			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+			var plainWorkMem int64
+			if err := served.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
+				plainWorkMem = workMemOf(t, ctx, tx)
+				return nil
+			}); err != nil {
+				t.Fatalf("read a plain read's work_mem: %v", err)
 			}
-			for _, plan := range keySetPlans(t, database, statement, stressed) {
-				what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
-				if storedText && strings.Contains(read.target, "advances=none") {
-					if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {
-						t.Errorf("%s does not probe the stored membership for each issue:\n%s\n%s", what, strings.Join(faults, "\n"), plan.outline)
+			for place := server; place < len(reads); place += keySetServers {
+				read := reads[place]
+				v2 := strings.HasPrefix(read.target, "/api/v2/")
+				storedText := v2 && !strings.Contains(read.target, "pinned=true")
+				workMem := databaseWorkMem
+				if v2 {
+					workMem = plainWorkMem
+				}
+				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
+				for _, statement := range keySetStatements(t, handler, trace, names, read) {
+					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
+					if stored := strings.Contains(name, "_stored"); stored != storedText {
+						t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
 					}
-					continue
-				}
-				if keySetScans(plan.nodes, read.sets) == 0 {
-					t.Errorf("%s reads none of %v, so it proves nothing:\n%s", what, read.sets, plan.outline)
-				}
-				if repeated := keySetReadsPerIssue(plan.nodes, read.sets); len(repeated) > 0 {
-					t.Errorf("%s reads its key set once for each issue it tests:\n%s\n%s", what, strings.Join(repeated, "\n"), plan.outline)
+					for _, plan := range keySetPlans(t, database, statement, stressed) {
+						what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
+						if storedText && strings.Contains(read.target, "advances=none") {
+							if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {
+								t.Errorf("%s does not probe the stored membership for each issue:\n%s\n%s", what, strings.Join(faults, "\n"), plan.outline)
+							}
+							continue
+						}
+						if keySetScans(plan.nodes, read.sets) == 0 {
+							t.Errorf("%s reads none of %v, so it proves nothing:\n%s", what, read.sets, plan.outline)
+						}
+						if repeated := keySetReadsPerIssue(plan.nodes, read.sets); len(repeated) > 0 {
+							t.Errorf("%s reads its key set once for each issue it tests:\n%s\n%s", what, strings.Join(repeated, "\n"), plan.outline)
+						}
+					}
 				}
 			}
-		}
+		})
 	}
 }
 

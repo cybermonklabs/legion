@@ -474,14 +474,17 @@ describe("a command that names the count its content was made at", () => {
   test.each([
     {
       tool: "dispatch_doc_edit",
+      given: "a count",
       args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 0 } },
     },
     {
       tool: "dispatch_doc_edit",
+      given: "--delete-count and a count",
       args: { ...DOC_EDIT.args, precondition: { ...EARLIER, delete_count: 1 }, delete_count: 1 },
     },
     {
       tool: "dispatch_artifact",
+      given: "a count",
       args: {
         issue: "DSP-42",
         name: "plan.md",
@@ -491,7 +494,7 @@ describe("a command that names the count its content was made at", () => {
       },
     },
   ])(
-    "$tool with a count inside --precondition-json is refused before any request, naming --delete-count",
+    "$tool with $given inside --precondition-json is refused before any request, naming --delete-count",
     async (row) => {
       const { sent, fetchImpl } = dispatch(1);
 
