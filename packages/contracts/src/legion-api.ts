@@ -714,9 +714,6 @@ const legionIssue = z.object({
   phaseEntryRole: optionalString,
   entryQueuedAt: optionalTimestamp,
   entryConfirmedAt: optionalTimestamp,
-  architectStalls: z
-    .array(z.enum(["took-nothing", "claim-unreachable", "slow-before-gate"]))
-    .optional(),
   treeMovedAt: optionalTimestamp,
   quietHours: z.number().nonnegative().optional(),
   assignments: z.array(legionAssignment).optional(),

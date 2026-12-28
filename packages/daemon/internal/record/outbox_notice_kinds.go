@@ -69,14 +69,6 @@ const (
 
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-type ArchitectStallArm string
-
-const (
-	ArchitectTookNothing      ArchitectStallArm = "took-nothing"
-	ArchitectClaimUnreachable ArchitectStallArm = "claim-unreachable"
-	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
-)
-
 const AgentDecisionNotice NoticeKind = "agent-decision"
 
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
