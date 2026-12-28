@@ -450,7 +450,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		workflow.admission.ReportCapabilities(s.reportCapabilities)
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
-		plan.nats.log(log)
+		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
 		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
 		err := workflow.openUncountedRuns(opening)

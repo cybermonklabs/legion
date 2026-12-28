@@ -98,6 +98,11 @@ func awaitLeft(t *testing.T, stream jetstream.Stream, consumer string, n uint64)
 	})
 }
 
+func githubProgress(t *testing.T, consumers *Consumers) *consumerProgress {
+	t.Helper()
+	return laneNamed(t, consumers, githubConsumerName(consumers.spec.Project)).progress
+}
+
 func githubLag(t *testing.T, consumers *Consumers) ConsumerLag {
 	t.Helper()
 	return lagNamed(t, consumers.Lag(testwait.Context(t)), githubConsumerName(consumers.spec.Project))
@@ -131,7 +136,7 @@ func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *test
 	reads := watchMessageReads(t, js.Conn())
 
 	wantOldest(t, githubLag(t, consumers), 2, failing, "with two messages naked")
-	if held := heldSequences(consumers.progress.github); !slices.Equal(held, []uint64{failing.Sequence, waiting.Sequence}) {
+	if held := heldSequences(githubProgress(t, consumers)); !slices.Equal(held, []uint64{failing.Sequence, waiting.Sequence}) {
 		t.Errorf("the record after the redeliveries holds %v, want each message once, %d and %d", held, failing.Sequence, waiting.Sequence)
 	}
 	if sent := reads.taken(t); len(sent) != 0 {
@@ -173,7 +178,7 @@ func TestEveryEndOfAMessageTakesItOutOfTheLag(t *testing.T) {
 			stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
 			defer stop()
 			awaitLeft(t, stream, githubConsumerName(spec.Project), 1)
-			awaitHeld(t, consumers.progress.github, "the message "+row.name, waiting.Sequence)
+			awaitHeld(t, githubProgress(t, consumers), "the message "+row.name, waiting.Sequence)
 			if got := calls.Load(); got != row.calls+1 {
 				t.Fatalf("control: the handler ran %d times, want %d and once for the message that waits", got, row.calls)
 			}
@@ -198,7 +203,8 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			consumers := openLagConsumers(t, js, migratedPool(t), spec)
 			acks, redelivered := make(chan jetstream.Msg, 2), make(chan struct{})
 			release := sync.OnceFunc(func() { close(redelivered) })
-			consumers.github = standInAcks{Consumer: consumers.github, ack: func(message jetstream.Msg) error {
+			github := githubConsumerName(spec.Project)
+			consumers.replaceLane(github, standInAcks{Consumer: laneNamed(t, consumers, github).consumer, ack: func(message jetstream.Msg) error {
 				metadata, err := message.Metadata()
 				if err != nil {
 					return err
@@ -209,7 +215,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 				}
 				<-redelivered
 				return message.Ack()
-			}}
+			}})
 			publish(t, js, anotherRepositorysSubject, []byte(`{}`))
 			sent := publishPullRequest(t, js, stream, applies)
 			var calls atomic.Int32
@@ -220,10 +226,10 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			first := testwait.Receive(t, "the first ack", acks)
 			later := publishPullRequest(t, js, stream, waitsAnHour)
 			if row.err == nil {
-				awaitHeld(t, consumers.progress.github, "the ack that seemed sent, and a later message's nak", later.Sequence)
+				awaitHeld(t, githubProgress(t, consumers), "the ack that seemed sent, and a later message's nak", later.Sequence)
 				wantOldestUnknown(t, githubLag(t, consumers), 2, "with an ack lost")
 			} else {
-				awaitHeld(t, consumers.progress.github, "the refused ack, and a later message's nak", sent.Sequence, later.Sequence)
+				awaitHeld(t, githubProgress(t, consumers), "the refused ack, and a later message's nak", sent.Sequence, later.Sequence)
 				wantOldest(t, githubLag(t, consumers), 2, sent, "with an ack refused")
 			}
 
@@ -234,7 +240,7 @@ func TestAnAckTheServerDoesNotGetLeavesTheMessageInTheLag(t *testing.T) {
 			wantOldest(t, githubLag(t, consumers), 2, sent, "with the message delivered again")
 			release()
 			awaitLeft(t, stream, githubConsumerName(spec.Project), 1)
-			awaitHeld(t, consumers.progress.github, "the ack that the server got", later.Sequence)
+			awaitHeld(t, githubProgress(t, consumers), "the ack that the server got", later.Sequence)
 			wantOldest(t, githubLag(t, consumers), 1, later, "with the redelivery acknowledged")
 		})
 	}
@@ -250,7 +256,7 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	stop := runConsumers(t, consumers, pullRequestsByNumber(t, &calls))
 	testwait.Eventually(t, "the pull request naked", func() bool { return calls.Load() >= 1 })
 	stop()
-	awaitHeld(t, consumers.progress.github, "the nak", shared.Sequence)
+	awaitHeld(t, githubProgress(t, consumers), "the nak", shared.Sequence)
 
 	another, err := stream.Consumer(ctx, githubConsumerName(consumers.spec.Project))
 	if err != nil {
@@ -266,7 +272,7 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	next := publishPullRequest(t, js, stream, applies)
 	awaitWaiting(t, stream, githubConsumerName(consumers.spec.Project), 1)
 	wantOldest(t, githubLag(t, consumers), 1, next, "after another process settled the message this one naked")
-	if held := heldSequences(consumers.progress.github); len(held) != 0 {
+	if held := heldSequences(githubProgress(t, consumers)); len(held) != 0 {
 		t.Errorf("the record holds %v, want nothing: the server's ack floor is past it", held)
 	}
 }
@@ -293,7 +299,7 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 			unseen := publishPullRequest(t, js, stream, waitsAnHour)
 			var calls atomic.Int32
 			stop := runConsumers(t, before, pullRequestsByNumber(t, &calls))
-			awaitHeld(t, before.progress.github, "the nak before the restart", unseen.Sequence)
+			awaitHeld(t, githubProgress(t, before), "the nak before the restart", unseen.Sequence)
 			testwait.Eventually(t, "the pull request naked", func() bool { return calls.Load() == 1 })
 			stop()
 			if row.othersDeleted {
@@ -307,7 +313,7 @@ func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
 			defer stop()
 			held := publishPullRequest(t, js, stream, waitsAnHour)
 			testwait.Eventually(t, "the second pull request naked", func() bool { return calls.Load() == 2 })
-			awaitHeld(t, after.progress.github, "the nak after the restart", held.Sequence)
+			awaitHeld(t, githubProgress(t, after), "the nak after the restart", held.Sequence)
 			if info := consumerInfo(t, stream, githubConsumerName(after.spec.Project)); info.NumAckPending != 2 {
 				t.Fatalf("control: the server counts %d messages unacknowledged, want the one of before the restart and the one of after", info.NumAckPending)
 			}
