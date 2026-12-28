@@ -3447,7 +3447,11 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 			return nil, err
 		}
 	}
-	if decoder.More() {
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		var maxBytes *http.MaxBytesError
+		if errors.As(err, &maxBytes) {
+			return nil, tooLarge
+		}
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
 	}
 	return read.Bytes(), nil
