@@ -1044,8 +1044,11 @@ func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 		if found, ok := mirrored[issue.Key]; ok {
 			row = &found
 		}
-		reaches[issue.Key] = record.StopShownStatus(issue, row) != record.DoneStatus
-		if reaches[issue.Key] && parkedHere(issue) {
+		shown := record.StopShownStatus(issue, row)
+		reaches[issue.Key] = shown != record.DoneStatus
+		observed := issue
+		observed.DispatchStatus = shown
+		if reaches[issue.Key] && parkedHere(observed) {
 			through, err := e.parkedIntermediate(ctx, tx, issue)
 			if err != nil {
 				return nil, err
