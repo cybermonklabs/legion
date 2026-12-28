@@ -1575,6 +1575,58 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	}
 }
 
+func TestAFailedReadOfAnIssuesSecondTopicFormFailsThePressAndTheList(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testServerOptions{})
+	rig.register("ses_both", "Both", 500)
+	for _, place := range rig.places {
+		if place.own.IssueKey == nil {
+			continue
+		}
+		t.Run(place.name, func(t *testing.T) {
+			rig.follow("ses_both", place.topic, place.second)
+			unavailable := func(w http.ResponseWriter) { http.Error(w, "listener restarting", http.StatusServiceUnavailable) }
+			reads := 0
+			rig.answerInterest(func(w http.ResponseWriter) {
+				if reads++; reads == 2 {
+					unavailable(w)
+					return
+				}
+				WriteJSON(w, http.StatusOK, map[string]any{"session_id": "ses_both", "topics": []string{place.topic}})
+			})
+			pressed := rig.press(t, place, "ses_both")
+			rig.answerInterest(nil)
+			if code, _ := refusalOf(t, pressed); code != apicode.EnvoyUnavailable.Name() || reads != 2 {
+				t.Fatalf("a press whose second read fails: status=%d body=%s after %d reads, want 503 ENVOY_UNAVAILABLE after 2", pressed.Code, pressed.Body.String(), reads)
+			}
+			rig.requireRequests(t, place, "ses_both")
+			if attempts := rig.attempts(); attempts != 0 {
+				t.Fatalf("the refused press asked the listener to end %d subscriptions, want none", attempts)
+			}
+
+			reads = 0
+			rig.listener.mu.Lock()
+			rig.listener.refuseList = func(w http.ResponseWriter, path string) bool {
+				if path != "/v1/interests/" {
+					return false
+				}
+				if reads++; reads == 2 {
+					unavailable(w)
+				}
+				return reads == 2
+			}
+			rig.listener.mu.Unlock()
+			listed := dispatchRequest(t, rig.handler, http.MethodGet, place.path, nil, "alice")
+			rig.listener.mu.Lock()
+			rig.listener.refuseList = nil
+			rig.listener.mu.Unlock()
+			if code, _ := refusalOf(t, listed); code != apicode.EnvoyUnavailable.Name() {
+				t.Fatalf("a list whose second read fails: status=%d body=%s, want 503 ENVOY_UNAVAILABLE", listed.Code, listed.Body.String())
+			}
+		})
+	}
+}
+
 // The listener stores a record's topics sorted (store.MergedTopics), and a build that reads the
 // record whole keeps that order, so the removal names and removes topics in the stored order
 // however the route's base subjects are read and merged: the topic a 409 NOT_REMOVABLE names is the

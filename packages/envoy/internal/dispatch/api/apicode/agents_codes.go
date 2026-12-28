@@ -44,4 +44,7 @@ var (
 	// oldest window an answers read renders. The caller reads the whole list again, which answers
 	// a cursor of its own. The ?after= read is one a merge on main added after /api/v2's freeze.
 	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
+	// UnsubscribeRequestNotFound is a report of an unsubscribe request whose event_id is
+	// malformed, unknown, of another session, or not an unsubscribe request.
+	UnsubscribeRequestNotFound = v2Only("UNSUBSCRIBE_REQUEST_NOT_FOUND", http.StatusNotFound)
 )
