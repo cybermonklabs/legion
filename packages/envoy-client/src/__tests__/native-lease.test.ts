@@ -983,4 +983,21 @@ describe("the host's request", () => {
     desk.take(claimAnswered(desk.lease, refused, desk.now, least));
     expect(desk.told).toEqual(["held", "lost s2"]);
   });
+
+  test("E3: a grant for a role on its way out is no word to the host, which hears of the next one", () => {
+    const desk = new Desk().start().silent("claim");
+    desk.lease = connected(desk.lease, desk.now);
+    desk.run().lease = giveUp(desk.lease, "release");
+    desk.lease = want(desk.lease, desk.now);
+    const { open } = desk.lease;
+    if (open !== undefined) desk.answer(open);
+    expect(desk.told).toEqual(["held"]);
+    expect(desk.silent().run().since()).toEqual([
+      "claim soft",
+      "claim soft",
+      "release 1",
+      "claim soft",
+    ]);
+    expect(desk.told).toEqual(["held", "held"]);
+  });
 });
