@@ -20,37 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled proves a live query embedding priority over
-// background work: cmd/dispatch paces every call embedqueue makes (embedqueue.Deps.Paced keeps an
-// embed.RateLimitedEmbedder as the queue's pace) and never wraps the client api.Deps holds, so a
-// live search request's own query embedding is never paced or blocked by that limiter, however
-// deep into backoff it currently is. This drives that exact scenario with one shared fake embedder
-// whose errFor discriminates by InputType, matching how the two callers actually differ in
-// production (embedqueue always calls with InputDocument, search's embedQuery always calls with
-// InputQuery): a background goroutine keeps embedqueue's own ProcessBatch throttled and backing
-// off for the whole test, simulating a backlog saturating the model service's quota for bulk
-// document traffic, while concurrent live search requests keep succeeding non-degraded, because
-// their InputQuery calls go straight to the unwrapped fake embedder and are never subject to
-// that backoff at all. That a live search never waits behind the background work is shown by the
-// searches answering while the drain is held in its call to the model service, with everything
-// it holds there: its claim on the pending rows, its share of the token budget and its limiter's
-// slot. A search that waited behind that work would not answer until the drain was let go, which
-// happens only once every search has answered. How soon each search answers is a service level,
-// which TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled holds in benchtime's timing lane.
 func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	t.Parallel()
 	searchWhileEmbedqueueIsThrottled(t, benchtime.EveryRun)
 }
 
-// TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is the row above in benchtime's timing
-// lane (benchtime.TimedRow): each of its five live searches, made while the background drain is
-// held in its call of the model service, answers within a second of its request. That second is
-// a reading of the machine's clock, which a shared runner's load moves as much as the search's own
-// work, so only this twin holds it; that each search answers at all while the drain is held is
-// the row above's, which every run proves.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
@@ -73,10 +48,13 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	embedder.documentsHeld = make(chan struct{}, 1)
 	embedder.releaseDocuments = make(chan struct{})
 	createInteractionIssue(t, handler, "SAT", "Other bulk content that never finishes embedding", "Body.")
+	applySearchUpkeep(t, database)
 
 	bgCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	backgroundDeps := embedqueue.Deps{Store: database, Embedder: embedder}.Paced()
+	backgroundDeps, releaseHold := heldSearchQueue(t, database, embedder)
+	defer releaseHold()
+	backgroundDeps = backgroundDeps.Paced()
 	floor := backgroundDeps.PaceIntervalForTest()
 	done := make(chan struct{})
 	go func() {

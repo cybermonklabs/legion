@@ -366,6 +366,9 @@ const (
 )
 
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+	if strings.HasPrefix(subject, contracts.PrivatePrefix) {
+		return durableAcknowledge, 0
+	}
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
 	}

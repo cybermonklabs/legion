@@ -24,6 +24,7 @@ func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	service := newSchemaRepairService(database)
 	service.settle = time.Hour
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown render-only service: %v", err)
 		}
