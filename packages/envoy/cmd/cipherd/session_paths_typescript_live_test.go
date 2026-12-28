@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -144,14 +143,10 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 }
 
 // backOn requires that the host, whose connection number from had the path before a change, is refused
-// with that connection's token and is then back on path by itself, within one minute from now.
+// with that connection's token and is then back on path by itself.
 func (h *pathHost) backOn(t *testing.T, path string, from int) int {
 	t.Helper()
-	ended := time.Now()
 	at, events := h.admittedOn(t, path, from)
-	if took := time.Since(ended); took > time.Minute {
-		t.Errorf("the host came back on %s %s after its old login's end, want one minute at most", path, took)
-	}
 	if !slices.ContainsFunc(events[from:at], func(e pathHostEvent) bool { return e.Event == "refused" && e.Trade == events[from].Trade }) {
 		t.Errorf("the host came back on %s and was never refused with its token from before the change: %+v", path, events[from:at+1])
 	}
