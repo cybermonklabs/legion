@@ -26,7 +26,8 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("first-review"), reviewOfJoin("owed-review"), consumer)
 			producer := f.take(t, "join", f.team)
 			joiner := f.worker(t, "session-joiner")
-			accepted := f.reportFor(t, producer, f.confirmAt(t, producer, joiner, taskWorkflowHead), joiner,
+			joinerBinding := f.confirmAt(t, producer, joiner, taskWorkflowHead)
+			accepted := f.reportFor(t, producer, joinerBinding, joiner,
 				report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 			first, owed := f.take(t, "first-review", f.team), f.take(t, "owed-review", f.team)
 			firstWorker, owedWorker := f.worker(t, "session-first-reviewer"), f.worker(t, "session-owed-reviewer")
@@ -75,13 +76,21 @@ func TestTaskFailedReviewWhileProducerIsClosedSurvivesRelease(t *testing.T) {
 				f.call(t, http.MethodGet, "/runs/"+producer+"/launches/1?task=join", joiner, nil), http.StatusConflict)
 			release := func() workflowstore.TaskSlot {
 				t.Helper()
+				ended := slices.Clone(closed.Launches)
+				ended[0].BindingID = joinerBinding
+				wrongLaunch := slices.Clone(ended)
+				wrongLaunch[0].Number = 2
 				wantStatus(t, "release requires the exact stopped launch proof",
 					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{{Attempt: producer, Number: 2}},
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": wrongLaunch,
+					}), http.StatusConflict)
+				wantStatus(t, "the close census echo is no proof that the launch ended",
+					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
 					}), http.StatusConflict)
 				wantStatus(t, "release after proving the exact stopped launch ended",
 					f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon, map[string]any{
-						"team_run": f.team, "release_id": closed.ReleaseID, "ended": closed.Launches,
+						"team_run": f.team, "release_id": closed.ReleaseID, "ended": ended,
 					}), http.StatusOK)
 				opened := taskSlotIn(t, f.workflow(t), "join")
 				if opened.Attempt != "" || opened.ClosedAt != nil {
