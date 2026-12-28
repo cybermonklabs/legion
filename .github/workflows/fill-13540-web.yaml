@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-13540-web-2bf950dbf1f0f331f53058c84bf8e747a37f9707
+  group: legion-fill-13540-web-16660894565032c43e8da8ed9a14ec602f006238
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 2bf950dbf1f0f331f53058c84bf8e747a37f9707
+          ref: 16660894565032c43e8da8ed9a14ec602f006238
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == 2bf950dbf1f0f331f53058c84bf8e747a37f9707 ]]
+          [[ "$head" == 16660894565032c43e8da8ed9a14ec602f006238 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=6c212de4db91e0f53111b796d471e59846290d76
-          git merge-base --is-ancestor 6c212de4db91e0f53111b796d471e59846290d76 "$head"
+          base=d47049f41ef4d769d762e8f5d24868a91b3c4e59
+          [[ "$(git show -s --format=%P "$head")" == "d47049f41ef4d769d762e8f5d24868a91b3c4e59 4a695546d18cca85df5fc9390fa761d7a434bcf6" ]]
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -89,7 +89,6 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
-          git -c protocol.version=2 fetch --no-tags --filter=blob:none origin 8a6c8d8a212636f12530680f27bde79f1f24b545
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -98,12 +97,12 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "8a6c8d8a212636f12530680f27bde79f1f24b545" "$TESTED_SHA")
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
-          elif ! git cat-file -e "8a6c8d8a212636f12530680f27bde79f1f24b545:MODULE.bazel" ||
-             [[ $(git show "8a6c8d8a212636f12530680f27bde79f1f24b545:.bazelversion") != "$(<.bazelversion)" ]]; then
+          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
           elif [[ "$shared" == '//...' ]]; then
@@ -113,7 +112,7 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "8a6c8d8a212636f12530680f27bde79f1f24b545"
+            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -595,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: 2bf950dbf1f0f331f53058c84bf8e747a37f9707
+          CI_TEST_HEAD: 4a695546d18cca85df5fc9390fa761d7a434bcf6
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
