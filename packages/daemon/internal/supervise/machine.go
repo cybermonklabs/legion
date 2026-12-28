@@ -634,6 +634,7 @@ type Machine struct {
 	stale                 map[string]bool
 	endRetires            string
 	pauseOwed             int64
+	cutShortEnd           *RequestEnd
 	goroutines            int
 	idle                  *sync.Cond
 	registrationEvents    atomic.Int64
