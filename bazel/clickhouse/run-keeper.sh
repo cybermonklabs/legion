@@ -18,6 +18,7 @@ cat > "$dir/conf.d/zz-service.xml" <<'XML'
         <coordination_settings>
             <min_time_between_fsyncs_ms>0</min_time_between_fsyncs_ms>
             <force_sync>false</force_sync>
+            <max_log_file_size>0</max_log_file_size>
         </coordination_settings>
         <raft_configuration>
             <server><port replace="1" from_env="CLICKHOUSE_RAFT_PORT"/></server>
@@ -26,4 +27,15 @@ cat > "$dir/conf.d/zz-service.xml" <<'XML'
 </clickhouse>
 XML
 cd "$dir"
+(
+  most=0
+  while sleep 1 && kill -0 $$ 2>/dev/null; do
+    total=0 parts=
+    for d in "$TEST_TMPDIR"/clickhouse-*; do
+      kib=$(du -sk -- "$d" 2>/dev/null | cut -f1) || true
+      total=$((total + ${kib:-0})) parts="$parts ${d##*/}=${kib:-0}"
+    done
+    if ((total > most)); then most=$total; echo "ROOM3 total=$total$parts" >&2; fi
+  done
+) &
 exec "$runfiles/$CLICKHOUSE" keeper --config-file=keeper.xml
