@@ -24,7 +24,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { hostTool } from "@legion/test-fixtures/host-tools";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
+import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { until } from "@legion/test-fixtures/wait";
@@ -41,6 +41,7 @@ import {
   unknowns,
 } from "./visible-world";
 
+fileLimit(60_000);
 setDefaultTimeout(60_000);
 beforeEach(() => useRowGuard(60_000));
 
