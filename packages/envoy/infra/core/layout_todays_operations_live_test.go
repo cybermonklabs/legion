@@ -767,10 +767,7 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.False(t, todayPaused(t, requireAPIAnswer(t, d.sides[call.stream].Conn, subject, []byte(`{}`)).Data))
 	case "CONSUMER.MSG.NEXT":
 		storeOn(t, d.sides[call.stream].Conn, d.deliverable(t, call), "pulled")
-		expires := strconv.FormatInt(int64(testwait.UntilGiveUp(t)), 10)
-		msg := requireAPIAnswer(t, c.Conn, subject, []byte(`{"batch":1,"expires":`+expires+`}`))
-		require.Empty(t, msg.Header.Get("Status"), "%s delivered no message: %v", subject, msg.Header)
-		require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+call.stream+"."+call.consumer+"."), "%s delivered %q, no message of its consumer", subject, msg.Reply)
+		requireDeliveredBy(t, call.stream, call.consumer, requireAPIAnswer(t, c.Conn, subject, pullUntilDelivered(t)))
 	case "STREAM.CREATE":
 		require.NoError(t, rigJetStream(t, d.sides[call.stream].Conn).DeleteStream(rigContext(t), call.stream))
 		body, err := json.Marshal(jetstream.StreamConfig{Name: call.stream, Subjects: todaySubjects(t, call.stream), Storage: jetstream.MemoryStorage, AllowDirect: true})
