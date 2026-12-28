@@ -281,6 +281,9 @@ func (j *gitFactsJob) placeholders(ctx context.Context, read *repoRead, commit s
 		return nil, err
 	}
 	source, unknown := readLean(text, nil), "its own text"
+	if source.rewrites {
+		unknown = "its own text can rewrite the placeholder"
+	}
 	if source.certain {
 		modules, err := j.leanModulesAt(ctx, read, commit)
 		if err != nil {

@@ -9,6 +9,7 @@
 #   Batteries.Tactic.HelpCmd takes a rawIdent in its #help commands. No proof file reaches it.
 #   Batteries.CodeAction.Misc, Batteries.Tactic.Case, Batteries.Tactic.Congr and Iris.BI.Lib.Atomic name
 #   parsers of Lean's in their code, which may make another. No proof file reaches them.
+#   Batteries.CodeAction.Misc also names the syntax kinds that Lean gives sorry and admit.
 #   Iris.ProofMode.ProofModeM declares throwIPMError and throwIPMErrorAt, which interpolate a string.
 #   Iris.Std.DelabRule defines a parser, leading_parser matchAlts. It was read by hand: it takes
 #   Lean's own match arms and nothing else.
@@ -17,12 +18,13 @@
 # or of a raw-text parser that leanprover/lean4 at ba40183e5ad35439ab699f42b4c3842c95080985 lacks.
 #
 # Each line below is a module, the words that start an interpolating form it reaches, and raw where it
-# reaches a grammar that may read raw text. Run vendor/fetch-packages.sh in a checkout, then
+# reaches a grammar that may read raw text or code that can rewrite a placeholder. Run
+# vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
 # (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
 # either has changed.
-# audit 34c33d85fb0b128b14aa41d92c07aeb8f313a3910e81761d13b86538f4cdc1cd
+# audit 3b7c6d77dad44cfac5f8bef740645df31252f01bb0ac871bd484a4765e9c0aeb
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw

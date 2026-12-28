@@ -87,7 +87,7 @@ var auditedModules = sync.OnceValue(func() map[string]leanScope {
 		scope := leanScope{}
 		for _, found := range fields[1:] {
 			if found == rawGrammarMark {
-				scope.unknown = "module " + fields[0] + " reads raw text, by the audit of its package"
+				scope.unknown = "module " + fields[0] + " reads raw text or can rewrite the placeholder, by the audit of its package"
 				continue
 			}
 			if scope.interpolators == nil {

@@ -17,6 +17,7 @@ var leanToolchainRoots = []string{"Init", "Lean", "Std", "Lake"}
 type leanModule struct {
 	imports       []string
 	raw           bool
+	rewrites      bool
 	interpolators []string
 }
 
@@ -84,8 +85,11 @@ func (m *leanModules) scope(module string) *leanScope {
 	case source == nil:
 		scope.unknown = "module " + module + " is not in the tree, or git cannot read it"
 	default:
-		if source.raw {
+		switch {
+		case source.raw:
 			scope.unknown = "module " + module + " may declare a grammar that reads raw text"
+		case source.rewrites:
+			scope.unknown = "module " + module + " can rewrite the placeholder"
 		}
 		if len(source.interpolators) > 0 {
 			scope.interpolators = make(map[string]bool, len(source.interpolators))
@@ -159,7 +163,7 @@ func (m *leanModules) load() error {
 		}
 		for i, text := range texts {
 			source := readLean(text, nil)
-			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, interpolators: source.interpolators}
+			m.sources[blobs[from+i]] = &leanModule{imports: source.imports, raw: source.raw, rewrites: source.rewrites, interpolators: source.interpolators}
 		}
 	}
 	return nil

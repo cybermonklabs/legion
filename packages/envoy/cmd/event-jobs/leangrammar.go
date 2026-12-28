@@ -11,6 +11,7 @@ var (
 
 type leanGrammar struct {
 	raw           bool
+	rewrites      bool
 	interpolators []string
 
 	command     string
@@ -48,6 +49,7 @@ func (g *leanGrammar) read(token leanToken) {
 		g.maybeParser = g.startsType
 	}
 	g.startsType = leanTypeStarts[string(token.text)] || g.startsType && string(token.text) == "("
+	g.rewrites = g.rewrites || g.rewritesPlaceholder(token)
 	if token.kind == leanModifier || token.inAttribute || string(token.text) == "@[" {
 		g.modifies = g.modifies || token.beginsLine && g.last.kind != leanBar
 	} else {

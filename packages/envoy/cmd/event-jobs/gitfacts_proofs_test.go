@@ -248,7 +248,6 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"a minus that is no erased attribute's", "x - sorry (-sorry) [x - sorry]", 3},
 		{"a declaration after its modifiers", "@[simp, a [b]] private theorem c : p := d[0] sorry", 1},
 		{"an escaped or quoted name", "«sorry» Foo.«sorry» `sorry ``admit", 0},
-		{"inside a syntax quotation", "`(tactic| exact sorry)", 1},
 		{"names that open no raw text", "raw html % (html, raw) ⟦sorry⟧", 1},
 		{"another case", "Sorry ADMIT", 0},
 		{"a string inside an interpolation", `s!"{("sorry" : String)}" m!"{("admit" : String)}"`, 0},
@@ -382,6 +381,7 @@ func TestLeanPlaceholdersAreUncertainWhenTheMessageIsUnclear(t *testing.T) {
 		"a placeholder between bars":                         "|sorry|",
 		"an erased attribute":                                "attribute [-sorry] a",
 		"an erased attribute after another":                  "attribute [-simp, - /- a -/ sorry] b",
+		"a placeholder inside a syntax quotation":            "`(tactic| exact sorry)",
 		"the start of a syntax quotation":                    "`(tactic| sorry)",
 		"an erased attribute in a syntax quotation":          "`(eraseAttr| -sorry)",
 		"raw text":                                          "raw⟦ sorry ⟧",
@@ -969,6 +969,128 @@ func TestLeanGrammarReadsAParserWhereverItIsNamed(t *testing.T) {
 	}
 }
 
+func TestGitFactsRecordsNoFallingCountWhereAModuleCanRewriteThePlaceholder(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/lib/a/A/Proof.lean"
+	const byTactic, byTerm = "theorem a : True := by sorry\n", "theorem a : True := sorry\n"
+	const tacticMacro = "macro_rules | `(tactic| sorry) => `(tactic| rfl)\n"
+	for _, row := range []struct {
+		name, module, before, after string
+		certain                     bool
+	}{
+		{"a macro over the tactic", tacticMacro, byTactic, "theorem a : True := by rfl\n", false},
+		{"a macro over the term", "macro_rules | `(term| sorry) => `(term| True.intro)\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a macro over the other tactic", "macro_rules | `(tactic| admit) => `(tactic| rfl)\n", "theorem a : True := by admit\n", "theorem a : True := by rfl\n", false},
+		{"an elaborator over the tactic", "elab_rules : tactic | `(tactic| sorry) => return\n", byTactic, "theorem a : True := by rfl\n", false},
+		{"an elaborator over the term", "elab_rules : term | `(sorry) => return b\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a tactic of the kind", "@[tactic Lean.Parser.Tactic.tacticSorry] def b : Tactic := c\n", byTactic, "theorem a : True := by rfl\n", false},
+		{"a term elaborator of the kind", "@[term_elab Lean.Parser.Term.sorry] def b : TermElab := c\n", byTerm, "theorem a : True := True.intro\n", false},
+		{"a tactic of the kind, given later", "attribute [tactic Lean.Parser.Tactic.tacticSorry] b\n", byTactic, "theorem a : True := by rfl\n", false},
+		{"a macro over another tactic", "macro_rules | `(tactic| trivial) => `(tactic| rfl)\n@[tactic Lean.Parser.Tactic.exact] def b : Tactic := c\n", byTactic, "theorem a : True := by rfl\n", true},
+		{"the text in a comment and a string", "/- " + tacticMacro + " -/\ndef b := \"`(tactic| sorry) Lean.Parser.Tactic.tacticSorry\" -- ``Lean.Parser.Term.sorry\n", byTactic, "theorem a : True := by rfl\n", true},
+	} {
+		for _, where := range []string{"imported", "imported through another", "in the file", "not imported"} {
+			t.Run(row.name+", "+where, func(t *testing.T) {
+				t.Parallel()
+				header, before := "import Linux.Rules\n", map[string]string{"Linux/Rules.lean": "import Lean\n" + row.module}
+				certain := row.certain
+				switch where {
+				case "imported through another":
+					header, before["Linux/Top.lean"] = "import Linux.Top\n", "import Linux.Rules\n"
+				case "in the file":
+					header, before = "import Lean\n"+row.module, map[string]string{}
+				case "not imported":
+					header, certain = "import Lean\n", true
+				}
+				before[path] = header + row.before
+				h := newProofHistory(t, proofRepo, before)
+				sha := h.landed("Prove A (#5)", map[string]string{path: header + row.after})
+				evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+				if certain {
+					evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+				}
+				wantProofs(t, h.only(3, sha), evidence, want)
+			})
+		}
+	}
+}
+
+func TestGitFactsKeepsTheCountOfTheSideThatNoModuleCanRewrite(t *testing.T) {
+	t.Parallel()
+	const path, rules = "Linux/lib/a/A/Proof.lean", "Linux/Rules.lean"
+	const plain, rewriting = "import Lean\n", "import Lean\nmacro_rules | `(tactic| sorry) => `(tactic| rfl)\n"
+	const sorry, proved = "import Linux.Rules\ntheorem a : True := by sorry\n", "import Linux.Rules\ntheorem a : True := by trivial\n"
+	for _, row := range []struct {
+		name          string
+		before, after map[string]string
+		want          proofFile
+	}{
+		{"the merge adds the macro", map[string]string{path: sorry, rules: plain}, map[string]string{path: proved, rules: rewriting}, proofFile{Before: countOf(1)}},
+		{"the merge removes the macro", map[string]string{path: sorry, rules: rewriting}, map[string]string{path: proved, rules: plain}, proofFile{After: countOf(0)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newProofHistory(t, proofRepo, row.before)
+			sha := h.landed("Prove A (#5)", row.after)
+			row.want.OldPath, row.want.NewPath, row.want.Status = path, path, "modified"
+			wantProofs(t, h.only(3, sha), "incomplete", row.want)
+		})
+	}
+}
+
+func TestLeanFindsWhatCanRewriteAPlaceholder(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"macro_rules | `(sorry) => `(True.intro)":                                    true,
+		"macro_rules | `(conv| admit) => b":                                          true,
+		"macro_rules\n  | `(tactic| · sorry) => b":                                   true,
+		"def a := `(tactic| (first | exact b | sorry))":                              true,
+		"def a := `(tacticSeq| skip; sorry)":                                         true,
+		"def a := `(command| theorem b : c := by\n  sorry)":                          true,
+		"def a := `(f $(b) sorry)":                                                   true,
+		"def a | `(tactic| $b:tactic) => c":                                          false,
+		"def a := `(tactic| exact b)\ntheorem c : d := sorry":                        false,
+		"def a := `b (sorry)":                                                        false,
+		"def a := `(f b.sorry «sorry»)":                                              false,
+		"def a := b.isOfKind ``Lean.Parser.Tactic.tacticSorry":                       true,
+		"def a := b.isOfKind `Lean.Parser.Tactic.tacticAdmit":                        true,
+		"open Lean\ndef a := b.isOfKind ``Parser.Tactic.tacticSorry":                 true,
+		"open Lean.Parser.Tactic\ndef a := b.isOfKind ``tacticAdmit":                 true,
+		"def a := b.isOfKind ``Lean.Parser.Term.«sorry»":                             true,
+		"open Lean.Parser.Term\ndef a := b.isOfKind ``«sorry»":                       true,
+		"def a := b.isOfKind ``Lean.«Parser».Term.sorry":                             true,
+		"open Lean Parser.Tactic\ndef a := b.isOfKind ``Grind.sorry":                 true,
+		"def a := b.isOfKind ``Lean.Parser.Tactic.Grind.grindAdmit":                  true,
+		"@[term_elab «sorry»] def a := b":                                            true,
+		"@[simp, macro «sorry»] def a := b":                                          true,
+		"attribute [term_elab «sorry»] a":                                            true,
+		"attribute [local macro tacticAdmit] a":                                      true,
+		"theorem a : True := by sorry\ntheorem b : True := by admit":                 false,
+		"def «sorry» := a\ndef b := f «sorry» x.sorry":                               false,
+		"attribute [simp] a\ndef «sorry» := b":                                       false,
+		"def a := b.isOfKind ``Lean.Parser.Tactic.exact":                             false,
+		"def a := b.isOfKind ``My.Term.sorryLike":                                    false,
+		"/- `(tactic| sorry) ``Lean.Parser.Term.sorry -/ def a := \"`(sorry)\" -- b": false,
+	} {
+		if got := readLean([]byte("import Lean\n"+text+"\n"), nil); got.rewrites != want || want && got.certain {
+			t.Errorf("%q can rewrite a placeholder = %v, certain = %v; want %v", text, got.rewrites, got.certain, want)
+		}
+	}
+}
+
+func TestLeanModulesNameTheOneThatCanRewriteThePlaceholder(t *testing.T) {
+	t.Parallel()
+	m := &leanModules{
+		files:     map[string]string{"A.lean": "a", "A/B.lean": "b"},
+		libraries: []lakeLibrary{{dir: ".", module: "A"}},
+		sources:   map[string]*leanModule{"a": {imports: []string{"A.B"}}, "b": {rewrites: true}},
+		scopes:    map[string]*leanScope{},
+	}
+	if got, want := m.scopeOf([]string{"A"}).unknown, "module A.B can rewrite the placeholder"; got != want {
+		t.Errorf("the reason for no count = %q, want %q", got, want)
+	}
+}
+
 func TestLeanGrammarReadsAnEscapedNameAsThePlainOne(t *testing.T) {
 	t.Parallel()
 	const registering = "initialize NAME p"
@@ -1197,7 +1319,7 @@ func TestTheAuditOfTheLeanPackages(t *testing.T) {
 	t.Parallel()
 	modules := linuxExperimentAudit().modules()
 	for module, want := range map[string]leanScope{"Iris.Algebra.Agree": {}, "Iris.ProofMode": {interpolators: map[string]bool{"throwIPMError": true, "throwIPMErrorAt": true}},
-		"Batteries.Tactic.HelpCmd": {unknown: "module Batteries.Tactic.HelpCmd reads raw text, by the audit of its package"}, "Qq": {}} {
+		"Batteries.Tactic.HelpCmd": {unknown: "module Batteries.Tactic.HelpCmd reads raw text or can rewrite the placeholder, by the audit of its package"}, "Qq": {}} {
 		if got, ok := modules[module]; !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("the audit says %+v of %s, want %+v", got, module, want)
 		}
@@ -1236,7 +1358,7 @@ func TestTheAuditOfTheLeanPackagesIsOfThisScan(t *testing.T) {
 			"Run the audit again: vendor/fetch-packages.sh in a checkout of the audited repository, then event-jobs audit-lean-packages <checkout>, " +
 			"and put all it prints in place of the lines under the header of leanpackages.txt")
 	}
-	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leanparsers.go", "leanparsers.txt", "leantoolchain.txt"} {
+	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leanparsers.go", "leanparsers.txt", "leanplaceholders.go", "leantoolchain.txt"} {
 		if text, err := leanScanSources.ReadFile(file); err != nil || len(text) == 0 {
 			t.Errorf("the digest does not cover %s: %v", file, err)
 		}

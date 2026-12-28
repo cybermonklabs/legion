@@ -68,6 +68,7 @@ type leanSource struct {
 	count         uint32
 	certain       bool
 	raw           bool
+	rewrites      bool
 	interpolators []string
 }
 
@@ -96,8 +97,8 @@ func readLean(text []byte, interpolators map[string]bool) leanSource {
 		}
 		switch token.kind {
 		case leanEnd:
-			source.raw, source.interpolators = source.raw || grammar.raw, grammar.interpolators
-			source.certain = source.certain && !source.raw && len(source.interpolators) == 0
+			source.raw, source.rewrites, source.interpolators = source.raw || grammar.raw, grammar.rewrites, grammar.interpolators
+			source.certain = source.certain && !source.raw && !source.rewrites && len(source.interpolators) == 0
 			return source
 		case leanUncertain, leanRaw:
 			source.certain = false
