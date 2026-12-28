@@ -720,23 +720,18 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		return state.settling == 0
-	})
+	state.mu.Lock()
+	_, still := state.askAuthors["shared"]
+	state.mu.Unlock()
+	if still {
+		t.Errorf("the copy's room still owes the block's author after its ask opened")
+	}
 	if author := blockAskAuthor(t, service, copied, "shared"); author != session {
 		t.Errorf("the copy's own ask names %#v, want the session that wrote the block", author)
 	}
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		_, still := state.askAuthors["shared"]
-		return !still
-	})
 	if author := blockAskAuthor(t, service, original, "shared"); author != sourceAuthor {
 		t.Errorf("the source's ask names %#v, want its own author %#v", author, sourceAuthor)
 	}
