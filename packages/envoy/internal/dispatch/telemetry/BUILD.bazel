@@ -554,7 +554,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_timeline_refresh_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_timeline_reopen_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_timeline_unknown_test": _MIGRATED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": ("clickhouse_volume_timeline", 2500),
+    "telemetry_containers_timeline_volume_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_tree_facts_cache_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_tree_facts_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_unknown_interval_test": _MIGRATED_CLICKHOUSE,
