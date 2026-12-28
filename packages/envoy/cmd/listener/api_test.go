@@ -527,6 +527,64 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
+func TestMessageHandlersRefuseAFieldNoReaderTakes(t *testing.T) {
+	t.Parallel()
+	const caller = "ses_caller"
+	client := setupPublishTestClient(t)
+	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
+	stored := func() uint64 {
+		t.Helper()
+		info, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the stream's last sequence: %v", err)
+		}
+		return info.State.LastSeq
+	}
+	for _, route := range []struct {
+		path    string
+		target  string
+		handler func(*listenerDeps, *logging.Logger) http.HandlerFunc
+	}{
+		{"/v1/messages/send", `"target_session":"ses_target"`, sendHandler},
+		{"/v1/messages/publish", `"topic":"notifications.team.example-team"`, publishHandler},
+	} {
+		for _, tc := range []struct {
+			field, value string
+			taken        bool
+		}{
+			{"expires_at", "9007199254740991", true},
+			{"expires_at", "9007199254740992", false},
+			{"source_session", `""`, true},
+			{"source_session", `"` + caller + `"`, true},
+			{"source_session", `" \t"`, false},
+		} {
+			limit := newSenderLimit(60, 1, func() time.Time { return senderLimitStart })
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, senderLimit: limit}
+			body := fmt.Sprintf(`{%s,"message":"hello","source":"agent","%s":%s}`, route.target, tc.field, tc.value)
+			request := httptest.NewRequest(http.MethodPost, route.path, strings.NewReader(body))
+			request = request.WithContext(withBrokerCaller(request.Context(), ciphertoken.Caller{Session: caller}))
+			before, recorder := stored(), httptest.NewRecorder()
+			route.handler(state, logging.New("test")).ServeHTTP(recorder, request)
+			want := http.StatusBadRequest
+			if tc.taken {
+				want = http.StatusOK
+			}
+			if recorder.Code != want {
+				t.Errorf("%s with %s %s answers %d, want %d: %s", route.path, tc.field, tc.value, recorder.Code, want, recorder.Body.String())
+			}
+			if !tc.taken && !strings.Contains(recorder.Body.String(), tc.field) {
+				t.Errorf("%s refuses %s %s with %s, want the field named", route.path, tc.field, tc.value, recorder.Body.String())
+			}
+			if published := stored() > before; published != tc.taken {
+				t.Errorf("%s with %s %s published %v, want %v", route.path, tc.field, tc.value, published, tc.taken)
+			}
+			if charged := limit.counts.WaitAt(caller, senderLimitStart) > 0; charged != tc.taken {
+				t.Errorf("%s with %s %s charged %v, want %v", route.path, tc.field, tc.value, charged, tc.taken)
+			}
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestMessageHandlersRejectBlankMessage(t *testing.T) {
 	t.Parallel()
