@@ -49,6 +49,7 @@ type held struct {
 	previous   string
 	force      bool
 	seen       *uint64
+	kept       bool
 	epoch      uint64
 	told       rolemailruns.Told
 
@@ -295,6 +296,9 @@ func (h *held) named() native.HeldRole {
 }
 
 func (h *held) tell(t rolemailruns.Told) {
+	if !h.want && t != rolemailruns.ToldNotAllowed && !h.c.breaks("says held after the host gave the role up") && !h.c.breaks("says lost after the host gave the role up") {
+		return
+	}
 	if t == rolemailruns.ToldLost && (!h.asked || h.c.breaks("ends the host's claim with the word lost")) && !h.c.breaks("claims a role that it has just lost") {
 		h.asked, h.claim = false, false
 		h.dropWaitingClaim()
@@ -600,6 +604,7 @@ func (h *held) notAllowed() {
 	epoch := h.epoch
 	h.drop()
 	h.claim = false
+	h.kept = h.force && h.c.breaks("claims by force under new rights what the old ones refused")
 	if !h.c.breaks("keeps the wish by force after not_allowed") {
 		h.force, h.seen = false, nil
 	}
@@ -647,6 +652,9 @@ func (h *held) sendRelease() {
 			}
 			if tries++; tries > 1 && h.c.breaks("repeats a hand-back as a plain release") {
 				handBack = false
+			}
+			if h.barred && h.c.breaks("hands back a role that the rights refuse") {
+				handBack = true
 			}
 			mode := native.RoleReleaseModeRelease
 			if handBack {
@@ -1227,6 +1235,9 @@ func (c *sample) Rights(rights string) {
 	c.changed, c.down = time.Now(), false
 	for _, h := range c.order {
 		h.barred = false
+		if h.kept {
+			h.force, h.kept = true, false
+		}
 	}
 	c.heartbeat()
 	for _, h := range c.order {
