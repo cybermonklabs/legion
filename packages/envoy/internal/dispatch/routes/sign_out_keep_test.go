@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -94,7 +95,7 @@ func newSignOutRig(t *testing.T, rule identity.SignInRule, answers map[string]ht
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	rig.handler = handler
 	return rig
