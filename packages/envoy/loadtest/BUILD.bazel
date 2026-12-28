@@ -453,6 +453,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testpg/testdb",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

@@ -124,7 +124,7 @@ func runLoad(args []string) error {
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
 	liveResume := fs.Bool("live-resume", false, "each dashboard live socket reopens subscribing with since its last event id, after the dashboard's backoff, and its reconnects are recorded")
-	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since %d below the event log's max(id) (needs -live-resume and -restart-at)", staleBacklog))
+	liveStale := fs.Int("live-stale", 0, fmt.Sprintf("live sockets that reopen once, at the restart, with since the event %d rows below the event log's newest (needs -live-resume and -restart-at)", staleBacklog))
 	restartAt := fs.Duration("restart-at", 0, "restart Dispatch (stack.sh restart-dispatch) this long into the window; 0 restarts nothing")
 	mentionFrac := fs.Float64("mention-frac", 0, "share of comment writes that mention -mentions live sessions")
 	mentions := fs.Int("mentions", 3, "sessions each mentioning comment mentions")
@@ -1059,6 +1059,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
 		resume: st.cfg.liveResume, stale: st.cfg.liveStale,
 		head:         d.head.read,
+		staleHead:    d.head.readStale,
 		restartBegun: func() bool { return st.restart != nil && st.restart.begun.Load() },
 		frame:        onFrame,
 	}
