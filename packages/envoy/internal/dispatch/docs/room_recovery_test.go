@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,9 +115,8 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 	}
 	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -156,11 +156,13 @@ func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
 		room:           artifactID,
 		failed:         make(chan struct{}),
 	}
-	service := New(Deps{Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour})
+	service := New(Deps{
+		Store: database, Persistence: persist, Events: events.NewBroker(), Settle: time.Hour,
+		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+	})
 	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), recoveryBound)
-		defer cancel()
-		_ = service.Shutdown(stop)
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(testwait.Context(t))
 	})
 	persist.service.Store(service)
 	seedServiceText(t, service, artifactID, "before")
@@ -349,13 +351,19 @@ func refuseInTransaction(t *testing.T, service *Service, room string) error {
 
 func indexedAsks(t *testing.T, service *Service, artifactID string) int {
 	t.Helper()
-	var count int
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select count(*) from asks where block_artifact_id = $1
-	`, artifactID).Scan(&count); err != nil {
+	count, err := readIndexedAsks(context.Background(), service, artifactID)
+	if err != nil {
 		t.Fatalf("count indexed asks: %v", err)
 	}
 	return count
+}
+
+func readIndexedAsks(ctx context.Context, service *Service, artifactID string) (int, error) {
+	var count int
+	err := service.store.Pool.QueryRow(ctx, `
+		select count(*) from asks where block_artifact_id = $1
+	`, artifactID).Scan(&count)
+	return count, err
 }
 
 func TestATransactionHoldingTheRoomLockFailsFastOnItsFailedRoom(t *testing.T) {
@@ -761,7 +769,10 @@ func TestAWriteWhoseRoomFailsBeforeItsFirstAppendFailsFast(t *testing.T) {
 		release:        make(chan struct{}),
 	}
 	service := New(Deps{Store: database, Persistence: store, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, artifactID, "before")
 	liveTree(t, service, artifactID)
 
