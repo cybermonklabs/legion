@@ -689,11 +689,13 @@ type pendingPlace int
 const (
 	ancestorLive pendingPlace = iota
 	ancestorMember
-	ancestorUnrecorded
+	ancestorStarted
 	ancestorOnBacklog
 )
 
-func (p pendingPlace) recorded() bool { return p == ancestorLive || p == ancestorMember }
+func (p pendingPlace) recorded() bool {
+	return p == ancestorLive || p == ancestorMember || p == ancestorStarted
+}
 
 type pendingOptions struct {
 	place           pendingPlace
@@ -740,7 +742,7 @@ func (r *personHandoverRig) pendingWorld(names []string, opt pendingOptions) pen
 			recorded := readIssue(t, r.pool, run.parent.Key)
 			return recorded != nil && recorded.Tree == run.owner.Key
 		})
-	case ancestorUnrecorded:
+	case ancestorStarted:
 		r.setStatus(run.parent.Key, "in_progress")
 	case ancestorOnBacklog:
 		r.applied(r.newestEvent(run.parent.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
@@ -1153,7 +1155,7 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 		place pendingPlace
 	}{
 		{[]string{"Avalanche beacon tester", "Alpine rescue coordination", "Mountain safety federation"}, ancestorMember},
-		{[]string{"Sand dune fence", "Coastal erosion study"}, ancestorUnrecorded},
+		{[]string{"Sand dune fence", "Coastal erosion study"}, ancestorStarted},
 	} {
 		header := r.pendingWorld(tc.names, pendingOptions{place: tc.place})
 		r.registerOn(header.basisRun)
@@ -1203,13 +1205,13 @@ func testPendingBasisRecoveryAndRegistration(t *testing.T) {
 func testPendingBasisInvalidRequests(t *testing.T) {
 	r := newPendingBasisRig(t, nil)
 
-	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorUnrecorded})
+	reviewed := r.pendingWorld([]string{"Orchestra pit lift", "Opera house refurbishment"}, pendingOptions{place: ancestorStarted})
 	r.requestChanges(reviewed.parent.PrimaryArtifactID, "Not yet.")
 	r.quiet(reviewed.parent.Key)
 	basisCases{r: r, root: reviewed.root}.refused("a pending basis on a version that holds a changes request",
 		basisCall(reviewed.grant(), reviewed.root, reviewed.rootVersion, reviewed.parent.PrimaryArtifactID, reviewed.basisVersion, basisReason),
 		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("a changes request on version %d by user:smoke", reviewed.basisVersion))
-	unasked := r.pendingWorld([]string{"Ballroom chandelier hoist", "Civic hall restoration"}, pendingOptions{place: ancestorUnrecorded, noRequest: true})
+	unasked := r.pendingWorld([]string{"Ballroom chandelier hoist", "Civic hall restoration"}, pendingOptions{place: ancestorStarted, noRequest: true})
 	basisCases{r: r, root: unasked.root}.refused("a pending basis on a version with no open request",
 		basisCall(unasked.grant(), unasked.root, unasked.rootVersion, unasked.parent.PrimaryArtifactID, unasked.basisVersion, basisReason),
 		http.StatusConflict, "BASIS_NOT_APPROVED", fmt.Sprintf("an approval of version 3 by user:smoke, older than its latest version %d, and no open approval request",
