@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -16,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testpool"
 )
+
+// Migrations is store's embedded migrations (store.Migrations), which store_migrations_test.go, an
+// external test file, sets: a test of this package cannot import store once store takes its locks
+// through this package.
+var Migrations fs.FS
 
 func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 	t.Helper()
@@ -38,7 +44,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
 		} {
-			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
+			p, err := fs.ReadFile(Migrations, "migrations/"+name+".up.sql")
 			must(t, err)
 			if _, err := pool.Exec(t.Context(), string(p)); err != nil {
 				t.Fatalf("apply %s: %v", name, err)
@@ -48,7 +54,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
 		} {
-			p, err := os.ReadFile("../migrations/" + lock.migration + ".up.sql")
+			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
 			function := regexp.MustCompile(`(?s)create or replace function ` + lock.function + `\(\).*?end \$\$;`).Find(p)
 			if function == nil {
@@ -413,7 +419,7 @@ type fixtureRunner interface {
 
 func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	t.Helper()
-	migration, err := os.ReadFile("../migrations/20261212052520_meaning_vectors.up.sql")
+	migration, err := fs.ReadFile(Migrations, "migrations/20261212052520_meaning_vectors.up.sql")
 	must(t, err)
 	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
 	if mode == Tried {
