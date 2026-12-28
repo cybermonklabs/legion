@@ -403,10 +403,9 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	}
 }
 
-// The relay stamps first_tried_at on the try that first reaches the listener and never again: the
-// listener take-over window is counted from it (intentShouldRetry). A reader of delivery_intents
-// that leaves the column out reads every intent as never tried, which is what the rig's own reader
-// did (the simplify pass's reuse finding on the test helpers).
+// The relay stamps first_tried_at right before the send that first reaches the listener, after the
+// claims that try makes, and never again: the listener take-over window is counted from it
+// (intentShouldRetry).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
 	const session = "s-first-tried"
@@ -424,11 +423,11 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the mention's intent settled as %+v, want sent", settled)
 	}
 	if settled.FirstTriedAt == nil {
-		t.Fatalf("the settled intent %+v names no first try, want the moment the relay took its claim for the send: "+
+		t.Fatalf("the settled intent %+v names no first try, want the moment right before the relay's send: "+
 			"the listener take-over window is counted from it", settled)
 	}
-	if settled.ClaimedAt == nil || settled.FirstTriedAt.After(*settled.ClaimedAt) {
-		t.Fatalf("the settled intent's first try %v is after its claim %v, want the claim of the try that stamped it",
+	if settled.ClaimedAt == nil || !settled.FirstTriedAt.After(*settled.ClaimedAt) {
+		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
 }
