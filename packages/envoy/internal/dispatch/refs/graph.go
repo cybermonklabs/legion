@@ -1740,7 +1740,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) edit on k.edited_at is not null
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id = any(`+listedUUIDs+`) and `+seen+readable, args...)
+		where k.id = any(`+listedUUIDs+`) and (k.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1826,7 +1827,8 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id = any(`+listedUUIDs+`) and `+seen+readable, args...)
+		where c.id = any(`+listedUUIDs+`) and (c.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
@@ -1888,7 +1890,8 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id = any(`+listedUUIDs+`) and `+seen+readable, args...)
+		where m.id = any(`+listedUUIDs+`) and (m.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}
