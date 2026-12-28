@@ -141,6 +141,16 @@ web_test_shard(
     files = [_SIGN_OUT_TEST],
 )
 
+bun_test(
+    name = "preview_copy_test",
+    size = "small",
+    srcs = ["e2e/preview/preview-copy.test.ts"],
+    bun_args = ["e2e/preview/preview-copy.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
 tool_harness_test(
     name = "preview_wrapper_test",
     size = "small",
@@ -155,16 +165,6 @@ tool_harness_test(
         "jq",
         "pyyaml",
     ],
-)
-
-bun_test(
-    name = "preview_copy_test",
-    size = "small",
-    srcs = ["e2e/preview/preview-copy.test.ts"],
-    bun_args = ["e2e/preview/preview-copy.test.ts"],
-    data = _LANE_DATA,
-    overlay = API_GENERATED,
-    script = "test:harness",
 )
 
 bun_test(
