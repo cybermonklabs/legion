@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, jest, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
@@ -589,6 +589,7 @@ type ForegroundSources = NonNullable<NonNullable<Parameters<typeof tmuxPaneInput
 function foregroundPane(
   foreground: ForegroundSources,
   row = `${SERVER_PID}\t%3\t${PANE_PID}\t0\tbun\n`,
+  limit: { readonly tmuxTimeoutMs?: () => number } = { tmuxTimeoutMs: timeLeft },
 ) {
   const directory = foregroundScratch()
   const sent = join(directory, "sent")
@@ -608,7 +609,7 @@ esac
   process.env["FOREGROUND_SENT"] = sent
   const input: TmuxPaneInput | undefined = tmuxPaneInput(
     { TMUX, TMUX_PANE: "%3" },
-    { ownPane: ours, foreground, tmuxTimeoutMs: timeLeft },
+    { ownPane: ours, foreground, ...limit },
   )
   if (input === undefined) throw new Error("expected a pane input")
   return { input, sent, directory }
@@ -683,6 +684,33 @@ test("Linux reads the actual group leader, not the inspected native child", asyn
     ),
   ).toBe(true)
   expect(readiness).toBe(1)
+})
+
+test("a pane that names no limit for tmux asks and writes under the one that ships", async () => {
+  const { input } = foregroundPane(
+    {
+      platform: "linux",
+      parentPid: () => 900,
+      proc: (path) =>
+        path === "/proc/900/stat" ? "900 (claude) S 800 800 800 1 800\n" : "/opt/bun\0",
+    },
+    undefined,
+    {},
+  )
+  jest.useFakeTimers()
+  try {
+    expect(
+      await input.key(
+        "Escape",
+        writing(
+          async () => true,
+          () => true,
+        ),
+      ),
+    ).toBe(true)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test.each([

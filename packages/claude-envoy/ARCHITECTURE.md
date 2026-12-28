@@ -48,7 +48,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Receipt setup finishes before the queue attempt becomes durable.
   Envoy opens the journal on several connections from one thread, so a write transaction there never gives up the thread before it ends: a second one would block the thread that has to commit the first.
   A queue attempt gives up the thread once before each try for the journal's lock and then checks the queue, so a queue that closed while something held the thread is seen before the commit.
-  From that check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
+  From the last check to the add nothing gives up the thread: a close after the commit would leave an attempt that nothing sends again.
   The inbox sweep can retry the same ID after Codex refuses the input before insertion or reports that its 100-slot queue is full.
   If the worker dies between recording the attempt and recording its reply, submission stays uncertain until Codex supplies evidence.
   The queue reply settles admission, and only exact parent consumption or confirmed hook completion settles a managed take.
