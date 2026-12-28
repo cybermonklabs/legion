@@ -548,7 +548,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				where target.id = refreshed.id
 			`, update.table), update.ids, update.quotes, update.orphaned, update.blocks, update.cleared)
 		}
-		appends := s.events.OwnerAppends(b)
+		var refreshed []model.Event
 		for _, anchor := range written {
 			if anchor.writes != RefreshWritesRowAndEvent {
 				continue
@@ -557,9 +557,10 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 			if err != nil {
 				return err
 			}
-			if err := appends.Queue(event, sink); err != nil {
-				return fmt.Errorf("append anchor refresh event: %w", err)
-			}
+			refreshed = append(refreshed, event)
+		}
+		if err := s.events.OwnerAppends(b).QueueRun(refreshed, sink); err != nil {
+			return fmt.Errorf("append anchor refresh event: %w", err)
 		}
 		return nil
 	})

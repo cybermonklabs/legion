@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -255,6 +256,146 @@ func (a *OwnerAppender) Queue(event model.Event, appended func(model.Event)) err
 		return fmt.Errorf("event broker required")
 	}
 	return a.broker.queueAppend(a.batch, event, nil, appended, &a.locked)
+}
+
+// QueueRun appends events in their order, as Queue does one at a time, and writes each run of two
+// or more consecutive events of one owner with one statement. A run holds no ask.opened event and
+// no payload that takes a value from its owner's row, which Queue writes one event at a time. A
+// database error in a run's statement fails the run before any of its callbacks.
+func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event)) error {
+	if a == nil {
+		return fmt.Errorf("event broker required")
+	}
+	for start := 0; start < len(events); {
+		end := start + 1
+		owner, runs := runOwner(events[start])
+		for runs && end < len(events) {
+			if next, ok := runOwner(events[end]); !ok || next != owner {
+				break
+			}
+			end++
+		}
+		var err error
+		if end-start > 1 {
+			err = a.queueRun(events[start:end], appended)
+		} else {
+			err = a.Queue(events[start], appended)
+		}
+		if err != nil {
+			return err
+		}
+		start = end
+	}
+	return nil
+}
+
+func runOwner(e model.Event) (store.Owner, bool) {
+	if e.Type == "ask.opened" {
+		return store.Owner{}, false
+	}
+	switch e.Payload.(type) {
+	case ownerLastSeqPayload, ownerRankRevisionPayload, ownerClosedAtPayload:
+		return store.Owner{}, false
+	}
+	if _, err := eventOwnerKey(e); err != nil {
+		return store.Owner{}, false
+	}
+	return eventOwnerLock(e)
+}
+
+func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) error {
+	written := slices.Clone(run)
+	types := make([]string, len(run))
+	actors, payloads := make([]string, len(run)), make([]string, len(run))
+	notify := make([]bool, len(run))
+	for index := range written {
+		event := &written[index]
+		event.Notify = a.broker.Notify(*event)
+		actor, err := json.Marshal(event.Actor)
+		if err == nil {
+			var payload []byte
+			if payload, err = json.Marshal(event.Payload); err == nil {
+				types[index], actors[index], payloads[index], notify[index] = event.Type, string(actor), string(payload), event.Notify
+				continue
+			}
+			err = fmt.Errorf("encode event payload: %w", err)
+		} else {
+			err = fmt.Errorf("encode event actor: %w", err)
+		}
+		if index > 0 {
+			if prefix := a.QueueRun(run[:index], appended); prefix != nil {
+				return prefix
+			}
+		}
+		return err
+	}
+	first := written[0]
+	owner, _ := eventOwnerLock(first)
+	project, held := a.locked[owner]
+	if !held {
+		project = new(string)
+		lockEventOwner(a.batch, &first, project)
+		if a.locked == nil {
+			a.locked = make(map[store.Owner]*string, 1)
+		}
+		a.locked[owner] = project
+	}
+	var ownerMetadata string
+	switch {
+	case first.IssueKey != nil:
+		ownerMetadata = `, issue as (
+			update issues set last_seq = newest.seq, last_event_at = newest.created_at, last_event_at_seq = newest.seq,
+				updated_at = greatest(issues.updated_at, newest.created_at)
+			from newest where issues.key = $1
+			returning issues.key, issues.project_key, newest.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
+			from issue
+			` + store.IssueLastEventOnConflict("stored") + `
+		)`
+	case first.ArtifactID != nil:
+		ownerMetadata = `, artifact as (
+			update artifacts set last_seq = newest.seq from newest where artifacts.id = $2
+		)`
+	default:
+		ownerMetadata = `, project as (
+			update projects set last_seq = newest.seq from newest where projects.key = $3
+		)`
+	}
+	a.batch.Queue("", `
+		with appended as (
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			select $1::text, $2::uuid, $3::text, `+nextOwnerSeq+` - 1 + run.ord, run.type, run.actor, run.payload, run.notify,
+				case when run.type = 'message.withdrawn' then now() end
+			from unnest($4::text[], $5::jsonb[], $6::jsonb[], $7::boolean[]) with ordinality as run(type, actor, payload, notify, ord)
+			order by run.ord
+			returning id, seq, created_at
+		), newest as (
+			select id, seq, created_at from appended order by seq desc limit 1
+		)`+ownerMetadata+`
+		select id, seq, created_at from appended order by seq
+	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify).Query(func(rows pgx.Rows) error {
+		index := 0
+		for rows.Next() {
+			if index == len(written) {
+				return fmt.Errorf("insert event: more rows than the run's %d events", len(written))
+			}
+			event := written[index]
+			if err := rows.Scan(&event.ID, &event.Seq, &event.CreatedAt); err != nil {
+				return fmt.Errorf("insert event: %w", err)
+			}
+			event.Project = *project
+			appended(event)
+			index++
+		}
+		if rows.Err() == nil && index != len(written) {
+			return fmt.Errorf("insert event: %d rows for the run's %d events", index, len(written))
+		}
+		return nil
+	})
+	return nil
 }
 
 const SessionAccessChannel = "dispatch_session_access_changed"

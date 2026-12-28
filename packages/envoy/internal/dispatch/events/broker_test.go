@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1218,6 +1219,122 @@ func TestOwnerAppendsKeepMixedOwnerLockSafety(t *testing.T) {
 		if event.Seq != wantSeq[index] || (index > 0 && event.ID <= combined[index-1].ID) {
 			t.Fatalf("event %d = id %d seq %d, want seq %d in increasing id order", index, event.ID, event.Seq, wantSeq[index])
 		}
+	}
+}
+
+func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
+	t.Parallel()
+	type written struct {
+		events, owners, appended []string
+	}
+	write := func(t *testing.T, run bool) written {
+		t.Helper()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		artifactID := seedEventOwners(t, database)
+		named := func(event model.Event, kind string) model.Event {
+			event.Type, event.Payload = kind, map[string]any{"kind": kind}
+			return event
+		}
+		artifact := model.Event{ArtifactID: new(artifactID), Actor: model.Actor{Kind: "user", ID: "alice"}}
+		project := model.Event{ProjectKey: new("PP"), Actor: model.Actor{Kind: "agent", ID: "bot"}}
+		carrier := issueUpdated("PP-1")
+		carrier.Payload = model.IssueEventPayload{}
+		events := []model.Event{
+			named(issueUpdated("PP-1"), "test.first"), named(issueUpdated("PP-1"), "test.second"), named(issueUpdated("PP-1"), "test.third"),
+			named(artifact, "test.fourth"), named(artifact, "test.fifth"),
+			carrier, named(issueUpdated("PP-1"), "test.sixth"),
+			named(issueUpdated("PP-2"), "message.withdrawn"), named(issueUpdated("PP-2"), "message.withdrawn"),
+			named(project, "test.seventh"), named(project, "test.eighth"),
+		}
+		var before int64
+		if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
+			t.Fatalf("read the newest event: %v", err)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var appended []model.Event
+		sink := func(event model.Event) { appended = append(appended, event) }
+		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends := NewBroker().OwnerAppends(batch)
+			if run {
+				return appends.QueueRun(events, sink)
+			}
+			for _, event := range events {
+				if err := appends.Queue(event, sink); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		rows, err := database.Pool.Query(ctx, `
+			select id, created_at, concat_ws(' ', coalesce(issue_key, '-'), artifact_id is not null, coalesce(project_key, '-'),
+				seq, type, actor, payload, notify, published_at is not null)
+			from events where id > $1 order by id
+		`, before)
+		if err != nil {
+			t.Fatalf("read events: %v", err)
+		}
+		var got written
+		var ids []int64
+		var created []time.Time
+		for rows.Next() {
+			var id int64
+			var at time.Time
+			var row string
+			if err := rows.Scan(&id, &at, &row); err != nil {
+				t.Fatalf("scan event: %v", err)
+			}
+			ids, created, got.events = append(ids, id), append(created, at), append(got.events, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read events: %v", err)
+		}
+		if len(appended) != len(ids) {
+			t.Fatalf("%d callbacks for %d stored events", len(appended), len(ids))
+		}
+		for index, event := range appended {
+			if event.ID != ids[index] || !event.CreatedAt.Equal(created[index]) {
+				t.Fatalf("callback %d = id %d at %s, want the stored id %d at %s", index, event.ID, event.CreatedAt, ids[index], created[index])
+			}
+			got.appended = append(got.appended, fmt.Sprintf("%s %d %s %t", event.Type, event.Seq, event.Project, event.Notify))
+		}
+		owners, err := database.Pool.Query(ctx, `
+			select concat_ws(' ', i.key, i.last_seq, i.last_event_at_seq,
+				i.last_event_at = (select e.created_at from events e where e.issue_key = i.key order by e.seq desc limit 1),
+				i.updated_at >= i.last_event_at,
+				l.last_event_id = (select max(e.id) from events e where e.issue_key = i.key))
+			from issues i left join issue_last_event l on l.key = i.key
+			union all select 'artifact ' || last_seq from artifacts
+			union all select 'project ' || key || ' ' || last_seq from projects
+			order by 1
+		`)
+		if err != nil {
+			t.Fatalf("read owners: %v", err)
+		}
+		for owners.Next() {
+			var row string
+			if err := owners.Scan(&row); err != nil {
+				t.Fatalf("scan owner: %v", err)
+			}
+			got.owners = append(got.owners, row)
+		}
+		if err := owners.Err(); err != nil {
+			t.Fatalf("read owners: %v", err)
+		}
+		return got
+	}
+	one, runs := write(t, false), write(t, true)
+	if !reflect.DeepEqual(runs, one) {
+		t.Fatalf("runs wrote\n%s\nwant what one append at a time writes\n%s", strings.Join(slices.Concat(runs.events, runs.owners, runs.appended), "\n"), strings.Join(slices.Concat(one.events, one.owners, one.appended), "\n"))
 	}
 }
 
