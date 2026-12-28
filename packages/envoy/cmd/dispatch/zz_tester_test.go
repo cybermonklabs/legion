@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ func envInt(name string, or int) int {
 }
 
 var zzNastyLabels = []string{`a,b`, `"quoted"`, `{brace}`, `back\slash`, `NULL`, `null`, `ÄÖÜ`, `İstanbul`, `straße`, `ſharp`, `K`, `two words`, `tab	in`, `Ω mega`, `'single'`, `(paren)`, `e::text`, `%like_`, "nb\u00a0sp", `😀`}
+
+var zzPresent = regexp.MustCompile(`present time, [0-9T:.Z-]+`)
 
 type zzRig struct {
 	database *store.Store
@@ -104,7 +107,7 @@ func (rig *zzRig) query(r *rand.Rand) string {
 		add("label", of(l, strings.ToUpper(l), strings.ToLower(l), " "+l+" "))
 	}
 	for pick(.3) {
-		add("priority", of("0", "1", "2", "3", "none", "4", "-1", ""))
+		add("priority", of("0", "1", "2", "3", "none", "0", "1", "2", "3", "none", "0", "1", "2", "3", "none", "4", "-1", ""))
 		if pick(.7) {
 			break
 		}
@@ -128,13 +131,13 @@ func (rig *zzRig) query(r *rand.Rand) string {
 		add("pinned", of("true", "false"))
 	}
 	if pick(.15) {
-		add("route_status", of("live", "holder_unresponsive", "no_holder", "unknown", "nope"))
+		add("route_status", of("live", "holder_unresponsive", "no_holder", "unknown", "live", "holder_unresponsive", "no_holder", "unknown", "live", "holder_unresponsive", "no_holder", "unknown", "nope"))
 	}
 	moment := func() string {
 		return v1Moment(issuelistseed.Epoch.Add(time.Duration(r.Int63n(int64(360 * 24 * time.Hour)))))
 	}
 	if pick(.1) {
-		add("updated_since", of(moment(), moment(), "yesterday"))
+		add("updated_since", of(moment(), moment(), moment(), moment(), moment(), moment(), "yesterday"))
 	}
 	if pick(.12) {
 		add("closed_since", moment())
@@ -143,19 +146,19 @@ func (rig *zzRig) query(r *rand.Rand) string {
 		add("closed_before", moment())
 	}
 	if pick(.4) {
-		add("order", of("rank", "rank", "rank", "status", " rank ", "nope"))
+		add("order", of("rank", "rank", "rank", "rank", "rank", "rank", "status", "status", " rank ", "nope"))
 	}
 	if pick(.45) {
-		add("limit", of("1", "2", "7", "50", "99", "249", "250", "251", "0", "-1", "x", ""))
+		add("limit", of("1", "2", "7", "50", "99", "249", "250", "1", "2", "7", "50", "99", "249", "250", "7", "50", "250", "251", "0", "-1", "x", ""))
 	}
 	if pick(.35) {
-		add("offset", of("0", "1", "49", "50", "250", "700", "3999", "4000", "17000", "99999", "-1", "x"))
+		add("offset", of("0", "1", "49", "50", "250", "700", "3999", "4000", "17000", "99999", "0", "1", "49", "50", "250", "2", "3", "-1", "x"))
 	}
 	if pick(.02) {
 		add("unknown_key", "1")
 	}
 	if pick(.08) {
-		add("as_of", of(v1CompareCut, moment(), "never"))
+		add("as_of", of(v1CompareCut, v1CompareCut, v1CompareCut, v1CompareCut, moment(), "never"))
 	}
 	return strings.Join(q, "&")
 }
@@ -184,6 +187,7 @@ func (rig *zzRig) one(t *testing.T, r *rand.Rand, query string, tally map[string
 			tally["unpaged 200"]++
 		}
 	}
+	c.head.body, c.base.body = zzPresent.ReplaceAll(c.head.body, []byte("present time")), zzPresent.ReplaceAll(c.base.body, []byte("present time"))
 	if d := c.difference(); d != "" {
 		*bad = append(*bad, d+" as "+read.login)
 	}

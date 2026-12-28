@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # zz.sh: builds evidence servers of the head (HEAD~1) and of the base ($RT_SECOND_ROOT) and runs the tester's attack tests
 set -euo pipefail
-root=$(git rev-parse --show-toplevel); w=/work/zz; mkdir -p $w/bin
+root=$(git rev-parse --show-toplevel); w=${ZZ_WORK:?}; mkdir -p $w/bin
 export GOWORK=off
 head=ad779c08d5ea9339c433299577d7baaf8f4b3760 base=44c14d4ce7b11afe08ac991e9ef51bbd14b4caee
 mkdir -p $w/ev-head $w/ev-base
