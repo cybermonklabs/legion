@@ -765,7 +765,7 @@ func recipientsParityTo(stdout io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
-		conn, err := connectHarness(ctx, u)
+		conn, err := connectWithoutStatementTimeout(ctx, u)
 		if err != nil {
 			return fmt.Errorf("database %s: %w", side.db, err)
 		}
