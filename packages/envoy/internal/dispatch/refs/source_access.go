@@ -80,8 +80,11 @@ func heldAccessFor(viewer func() string, kind, idExpr string, byRefKey bool) str
 
 func everyReader(string, bool, func() string) string { return everyRowTrue }
 
+// Row security keeps a condition with a subselect in it, as an edge's computed end has (edgeFrom),
+// out of an index search of issues. So the end is a column of a subquery that stays apart.
 func issueSourceReadable(id string, _ bool, viewer func() string) string {
-	return access.IssueProjectClause(id, viewer())
+	return `exists (select 1 from (select ` + id + ` as key offset 0) source_issue
+			where ` + access.IssueProjectClause("source_issue.key", viewer()) + `)`
 }
 
 func artifactSourceReadable(id string, byRefKey bool, viewer func() string) string {
