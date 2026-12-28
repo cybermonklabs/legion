@@ -2329,7 +2329,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     );
     await expectNotStored("after the rollback and read-only pruning");
 
-    await pinContext(context, "a", "a");
+    await pinContext(context, "b", "a");
     const panel = await auditedLoad(older, "a", "a", () =>
       openKeptEditsFromInbox(older, document.id)
     );
