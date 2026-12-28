@@ -75,14 +75,15 @@ func (f *pullFeed) ranStep(task string, position int, role claim.Role, observed,
 		if err := startStepRun(ctx, f.t, tx, feedIssue, task, position, roleClaim(f.t, feedIssue, role), 0, at, true); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `update step_starts set observed_start_commit = $4 where issue = $1 and task = $2 and place = $3 and run = 'open'`,
+		if _, err := tx.Exec(ctx, `update step_starts set observed_start_commit = $4 where issue = $1 and task = $2 and (attempt).place = $3 and run = 'open'`,
 			feedIssue, task, position, observed); err != nil {
 			return err
 		}
 		return endSeededRuns(ctx, tx, feedIssue)
 	})
 	if _, err := f.h.store.Pool().Exec(f.t.Context(), `update step_starts set end_commit = $4
-		where issue = $1 and task = $2 and place = $3 and starts = (select max(starts) from step_starts where issue = $1 and task = $2 and place = $3)`,
+		where issue = $1 and task = $2 and (attempt).place = $3
+			and (attempt).starts = (select max((attempt).starts) from step_starts where issue = $1 and task = $2 and (attempt).place = $3)`,
 		feedIssue, task, position, end); err != nil {
 		f.t.Fatalf("end the run of %s at %d at %s: %v", task, position, end, err)
 	}
