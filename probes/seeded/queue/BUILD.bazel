@@ -1,0 +1,33 @@
+load(":queue.bzl", "gate", "queued_compiles")
+
+package(default_visibility = ["//visibility:public"])
+
+# Scratch, never merged (INFRA-9656).
+gate(
+    name = "gate_a",
+    salt = "salt_a.txt",
+)
+
+gate(
+    name = "gate_b",
+    salt = "salt_b.txt",
+)
+
+queued_compiles(
+    name = "small_a",
+    count = 72,
+    salt = "salt_a.txt",
+)
+
+queued_compiles(
+    name = "small_b",
+    count = 72,
+    salt = "salt_b.txt",
+)
+
+queued_compiles(
+    name = "middle_a",
+    count = 72,
+    middle = True,
+    salt = "salt_a.txt",
+)
