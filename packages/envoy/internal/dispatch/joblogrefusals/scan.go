@@ -119,7 +119,7 @@ var (
 	graphQLPrefix   = []byte("GraphQL: ")
 	annotations     = [][]byte{[]byte("##[error]"), []byte("##[warning]")}
 	secondaryWords  = [][]byte{[]byte("exceeded a secondary rate limit"), []byte("triggered an abuse detection mechanism"), []byte("SecondaryRateLimit")}
-	limitSentence   = regexp.MustCompile(`API rate limit (?:already )?exceeded`)
+	limitSentence   = regexp.MustCompile(`API rate limit`)
 	sentences       = regexp.MustCompile(`^(?:API rate limit (?:already )?exceeded for |You have exceeded a secondary rate limit|You have triggered an abuse detection mechanism)`)
 	tooManyRequests = []byte("Too Many Requests")
 	rateLimitedType = []byte("RATE_LIMITED")
