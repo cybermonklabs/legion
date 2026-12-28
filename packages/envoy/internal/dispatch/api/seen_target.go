@@ -173,7 +173,7 @@ func (s *server) markHiddenTargets(r *http.Request, documents, asks []string) (*
 		return r, errNoAdmittedCaller
 	}
 	r = requestWithViewer(r, caller)
-	hiddenDocuments, err := s.hiddenFromCaller(r.Context(), documentProjectsByID, documents)
+	hiddenDocuments, err := s.hiddenDocuments(r.Context(), documents)
 	if err != nil {
 		return r, err
 	}
