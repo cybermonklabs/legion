@@ -283,17 +283,21 @@ func TestOpenAPIWriterWritesWhatTheEncoderWrites(t *testing.T) {
 			},
 			MapOfAnything: map[string]any{"x-b": "b"},
 		},
-		MapOfAnything: map[string]any{"x-auth": "token", "x-list": []any{}, "x-int": 3, "x-é": 4, "x-\uffee": 5},
+		MapOfAnything: map[string]any{"x-auth": "token", "x-list": []any{}, "x-int": 3, "x-é": 4, "x-\uffee": 5, "x-\u2028\u2029": "a\u2028b\u2029c"},
 	}
+	no := false
 	spec := &openapi31.Spec{Openapi: "3.1.0"}
 	spec.Info.WithTitle("t").WithVersion("1").WithMapOfAnythingItem("x-info", "info")
 	spec.PathsEns().WithMapOfPathItemValuesItem("/things/{id}", openapi31.PathItem{Get: operation})
 	spec.PathsEns().WithMapOfPathItemValuesItem("/empty", openapi31.PathItem{})
+	spec.PathsEns().WithMapOfPathItemValuesItem("/zero", openapi31.PathItem{Summary: text(""), Post: &openapi31.Operation{
+		Deprecated: &no, ID: text(""), Description: text("\u2029"), MapOfAnything: map[string]any{"x-\u2029": map[string]any{"\u2028": "\u2029"}},
+	}})
 	spec.PathsEns().WithMapOfPathItemValuesItem("/é", openapi31.PathItem{})
 	spec.ComponentsEns().WithSchemasItem("Thing", map[string]any{"type": "object"})
 	spec.WithMapOfAnythingItem("x-components", map[string]any{"schemas": map[string]map[string]any{"A": {"$ref": "#/b"}}})
 	spec.WithMapOfAnythingItem("x-types", openAPIPairs64{})
-	for name, value := range map[string]*openapi31.Spec{"modelled": spec, "bare": {Openapi: "3.1.0"}} {
+	for name, value := range map[string]*openapi31.Spec{"modelled": spec, "bare": {Openapi: "3.1.0"}, "empty paths": {Openapi: "3.1.0", Paths: &openapi31.Paths{}}} {
 		encoded, err := encodeOpenAPISpecByEncoder(value)
 		if err != nil {
 			t.Fatal(err)
@@ -487,5 +491,166 @@ func TestOpenAPISimpleMapIsTheRoundTrip(t *testing.T) {
 	if wantErr == nil || !sameOpenAPIError(gotErr, wantErr) || *calls != *wantCalls {
 		t.Errorf("a marshaler refusing its first call: openAPISimpleMap answered %v after %d calls, "+
 			"the round trip %v after %d", gotErr, *calls, wantErr, *wantCalls)
+	}
+}
+
+type openAPIUnionFake struct {
+	Name          string         `json:"name,omitempty"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIUnionFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIPlainFake struct {
+	Name string `json:"name"`
+}
+
+type openAPIPointerMarshalFake struct {
+	Name          string         `json:"name"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (*openAPIPointerMarshalFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIPlainPointerMarshalFake struct {
+	Name string `json:"name"`
+}
+
+func (*openAPIPlainPointerMarshalFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIEmbeddedFake struct {
+	openAPIUnionFake
+	MapOfAnything map[string]any `json:"-"`
+}
+
+type openAPIExtraExcludedFake struct {
+	Name          string         `json:"name"`
+	Other         string         `json:"-"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIExtraExcludedFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIOmitZeroFake struct {
+	Name          string         `json:"name,omitzero"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIOmitZeroFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIStringOptionFake struct {
+	Count         int            `json:"count,string"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIStringOptionFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIBadTagFake struct {
+	Name          string         `json:"a\\b"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIBadTagFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+type openAPIIsZeroFake struct {
+	Name          string         `json:"name"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIIsZeroFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func (openAPIIsZeroFake) IsZero() bool { return false }
+
+type openAPIMarshalTextFake struct {
+	Name          string         `json:"name"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIMarshalTextFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func (openAPIMarshalTextFake) MarshalText() ([]byte, error) { return nil, nil }
+
+type openAPIAppendTextFake struct {
+	Name          string         `json:"name"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIAppendTextFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func (openAPIAppendTextFake) AppendText(text []byte) ([]byte, error) { return text, nil }
+
+type openAPIMarshalToFake struct {
+	Name          string         `json:"name"`
+	MapOfAnything map[string]any `json:"-"`
+}
+
+func (openAPIMarshalToFake) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func (openAPIMarshalToFake) MarshalJSONTo() error { return nil }
+
+// openAPIWriter follows an openapi-go type only when the type is the shape its table names: a
+// MarshalJSON on the value exactly when the type unites parts of its own (a MarshalJSON on the
+// pointer alone is not called for a map value, so json.Encoder writes the struct's own fields),
+// no other method encoding/json calls, no embedded field, no json:"-" field beyond its parts, and
+// tags with no option but omitempty. Each openapi-go type of the table is that shape.
+func TestOpenAPIUnionOfFollowsOnlyTheShapeItsTableNames(t *testing.T) {
+	t.Parallel()
+	for t2, parts := range openAPIParts {
+		if !openAPIUnionOf(t2, parts).modeled {
+			t.Errorf("%s: openAPIUnionOf refuses an openapi-go type of the table", t2)
+		}
+	}
+	union, plain := []string{"", "MapOfAnything"}, []string{""}
+	for _, test := range []struct {
+		name    string
+		of      reflect.Type
+		parts   []string
+		modeled bool
+	}{
+		{"union", reflect.TypeFor[openAPIUnionFake](), union, true},
+		{"plain", reflect.TypeFor[openAPIPlainFake](), plain, true},
+		{"union without its MarshalJSON", reflect.TypeFor[openAPIPlainFake](), union, false},
+		{"plain with a MarshalJSON", reflect.TypeFor[openAPIUnionFake](), plain, false},
+		{"MarshalJSON on the pointer", reflect.TypeFor[openAPIPointerMarshalFake](), union, false},
+		{"plain with MarshalJSON on the pointer", reflect.TypeFor[openAPIPlainPointerMarshalFake](), plain, false},
+		{"embedded field", reflect.TypeFor[openAPIEmbeddedFake](), union, false},
+		{"extra json:\"-\" field", reflect.TypeFor[openAPIExtraExcludedFake](), union, false},
+		{"omitzero", reflect.TypeFor[openAPIOmitZeroFake](), union, false},
+		{"string option", reflect.TypeFor[openAPIStringOptionFake](), union, false},
+		{"bad tag", reflect.TypeFor[openAPIBadTagFake](), union, false},
+		{"IsZero", reflect.TypeFor[openAPIIsZeroFake](), union, false},
+		{"MarshalText", reflect.TypeFor[openAPIMarshalTextFake](), union, false},
+		{"AppendText", reflect.TypeFor[openAPIAppendTextFake](), union, false},
+		{"MarshalJSONTo", reflect.TypeFor[openAPIMarshalToFake](), union, false},
+	} {
+		if got := openAPIUnionOf(test.of, test.parts).modeled; got != test.modeled {
+			t.Errorf("%s: openAPIUnionOf(%s, %q) modeled %v, want %v", test.name, test.of, test.parts, got, test.modeled)
+		}
+	}
+}
+
+func openAPINestedArray(levels int) any {
+	nested := reflect.TypeFor[int]()
+	for range levels {
+		nested = reflect.ArrayOf(1, nested)
+	}
+	return reflect.New(nested).Elem().Interface()
+}
+
+// Each render checks the types it hands to json.Marshal afresh: a render that found a type fit
+// leaves no answer behind, so a later render still hands a value nested deeper than
+// openAPIMaxDepth, though it holds that type, whole to json.Encoder.
+func TestOpenAPIWriterChecksTypesAgainInEachRender(t *testing.T) {
+	t.Parallel()
+	shallow := &openapi31.Spec{Openapi: "3.1.0"}
+	shallow.WithMapOfAnythingItem("x-shallow", openAPINestedArray(openAPIMaxDepth/2))
+	if _, wrote := writeOpenAPISpec(shallow); !wrote {
+		t.Fatalf("openAPIWriter handed a value nested %d deep to json.Encoder", openAPIMaxDepth/2)
+	}
+	deep := &openapi31.Spec{Openapi: "3.1.0"}
+	deep.WithMapOfAnythingItem("x-deep", openAPINestedArray(openAPIMaxDepth+openAPIMaxDepth/4))
+	if _, wrote := writeOpenAPISpec(deep); wrote {
+		t.Errorf("openAPIWriter wrote a value nested %d deep itself after a render that checked its inner types",
+			openAPIMaxDepth+openAPIMaxDepth/4)
 	}
 }

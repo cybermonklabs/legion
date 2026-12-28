@@ -217,7 +217,8 @@ func (w *openAPIWriter) unites(t reflect.Type, parts []string) bool {
 }
 
 func openAPIUnionOf(t reflect.Type, parts []string) openAPIStruct {
-	if reflect.PointerTo(t).Implements(openAPIMarshalerType) != !slices.Equal(parts, []string{""}) {
+	ownMarshaler := !slices.Equal(parts, []string{""})
+	if t.Implements(openAPIMarshalerType) != ownMarshaler || reflect.PointerTo(t).Implements(openAPIMarshalerType) != ownMarshaler {
 		return openAPIStruct{}
 	}
 	for _, method := range []string{"MarshalJSONTo", "MarshalText", "AppendText", "IsZero"} {
