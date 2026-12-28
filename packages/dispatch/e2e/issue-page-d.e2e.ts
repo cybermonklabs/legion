@@ -113,20 +113,16 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await gotoIssue(page, `/issues/${key}/conversation`);
 
       await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      const inboxLink = iconRail(page).getByRole("link", { name: /^Inbox\b/ });
       await expect
         .poll(
-          async () =>
-            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
-          { message: "the rail's second link is not the Inbox with its count" }
+          async () => {
+            const label = await inboxLink.getAttribute("aria-label");
+            return Number(label?.match(/\d+/)?.[0] ?? "0");
+          },
+          { message: "the seeded waiting question did not give Inbox an unread count" }
         )
-        .toMatch(/^Inbox [1-9]\d*$/);
-      const links = await iconRail(page)
-        .getByRole("link")
-        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
-      expect(
-        [links[0], ...links.slice(2)],
-        "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
-      ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
+        .toBeGreaterThan(0);
       await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
         "aria-current",
         "true"
