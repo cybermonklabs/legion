@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   createReadStream,
@@ -71,6 +72,19 @@ export function text(value: unknown): string {
 }
 const QUOTED_NOTE =
   /while your last request was already running, so you have not read (?:it|them) yet\./;
+const PLUGIN = "claude-envoy";
+/** Whether a conversation row is a note that the plugin appended: a marked row, or from Claude Code 2.1.326 on an attachment of its own kind. */
+export function isPluginNote(row: Json): boolean {
+  return row.type === "attachment"
+    ? row.attachment?.type === "plugin_note" && row.attachment.plugin === PLUGIN
+    : row.isMeta === true && row.origin?.kind === "plugin" && row.origin.name === PLUGIN;
+}
+/** The id of the input that a conversation row holds: a prompt that entered a running turn keeps its own beside the row's. */
+export function inputUuid(row: Json): string {
+  return row.type === "attachment" && row.attachment?.type === "queued_command"
+    ? row.attachment.source_uuid
+    : row.uuid;
+}
 export function eligible(row: Json, session: string): boolean {
   if (
     row.sessionId !== session ||
@@ -79,22 +93,34 @@ export function eligible(row: Json, session: string): boolean {
     row.isCompactSummary === true
   )
     return false;
-  if (row.type === "attachment") return row.attachment?.type === "queued_command";
+  if (row.type === "attachment")
+    return row.attachment?.type === "queued_command" || isPluginNote(row);
   if (row.type !== "user" || row.message?.role !== "user") return false;
-  const plugin = row.origin?.kind === "plugin" && row.origin.name === "claude-envoy";
-  if (row.isMeta === true ? !plugin : plugin && QUOTED_NOTE.test(rowText(row))) return false;
+  if (row.isMeta === true) {
+    if (!isPluginNote(row)) return false;
+  } else if (row.origin?.name === PLUGIN && QUOTED_NOTE.test(rowText(row))) return false;
   return !(
     Array.isArray(row.message.content) &&
     row.message.content.some((part: Json) => part.type === "tool_result")
   );
 }
 export function rowText(row: Json): string {
+  if (row.type === "attachment" && isPluginNote(row)) return row.attachment.content.join("\n");
   return row.type === "attachment"
     ? [
         text(row.attachment?.prompt),
         ...(row.rendered ?? []).map((part: Json) => text(part.content)),
       ].join("\n")
     : text(row.message?.content);
+}
+/** Waits for all of `works`, and fails with each failure among them. */
+export async function sideBySide(works: readonly Promise<void>[]): Promise<void> {
+  const failures = (await Promise.allSettled(works)).flatMap((end) =>
+    end.status === "rejected" ? [end.reason as unknown] : []
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(failures, failures.map((failure) => String(failure)).join(" ## "));
 }
 export function matching(raw: string, session: string, marker: string): Json[] {
   return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker));
@@ -110,6 +136,46 @@ export function withoutMarks(line: string): string {
     "A card's mark has a form that this driver does not hide"
   );
   return hidden;
+}
+/** The same line as if it had been written `ms` earlier, at the same length. */
+export function aged(line: string, ms: number): string {
+  return line
+    .replaceAll(
+      /(?<="(?:confirmedAt|seenAt|writtenAt|recordedAt|acceptedAt|queueAt)":)\d+/g,
+      (at) => `${Number(at) - ms}`
+    )
+    .replaceAll(/(?<="timestamp":")[^"]+/g, (at) => new Date(Date.parse(at) - ms).toISOString());
+}
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+/** A conversation as if each line that holds `words` were `ms` older, with the old and the new digest of those lines. */
+export function agedRows(
+  conversation: string,
+  words: string,
+  ms: number
+): { conversation: string; digests: ReadonlyMap<string, string> } {
+  const digests = new Map<string, string>();
+  const lines = conversation.split("\n").map((line) => {
+    if (!line.includes(words)) return line;
+    const older = aged(line, ms);
+    digests.set(sha256(`${line}\n`), sha256(`${older}\n`));
+    return older;
+  });
+  return { conversation: lines.join("\n"), digests };
+}
+/** Records as if each one that names the message `id`, or one of its rows, were `ms` older. */
+export function agedRecords(
+  records: string,
+  id: string,
+  digests: ReadonlyMap<string, string>,
+  ms: number
+): string {
+  return records
+    .split("\n")
+    .map((line) => {
+      const named = [...digests].reduce((all, [old, now]) => all.replaceAll(old, now), line);
+      return named !== line || line.includes(id) ? aged(named, ms) : line;
+    })
+    .join("\n");
 }
 const COMMAND_MS = 900_000;
 function tail(value: string, limit: number): string {

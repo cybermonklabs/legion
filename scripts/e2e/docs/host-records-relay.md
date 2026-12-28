@@ -1,7 +1,7 @@
 # host-records-relay
 
 `host-records-relay.sh` drives packed Oh My Pi, Claude Code and Codex relay delivery against isolated PostgreSQL, NATS, two listeners and scratch Dispatch.
-It runs the real pinned executables: Oh My Pi from `.omp-pin` (verified against `OMP_SHA256` in `packages/daemon/docker/worker.Dockerfile`), Claude Code 2.1.311 under production `legion claude-bridge`, and Codex 0.171.0.
+It runs the real pinned executables: Oh My Pi from `.omp-pin` (verified against `OMP_SHA256` in `packages/daemon/docker/worker.Dockerfile`), the worker's Claude Code from `packages/daemon/docker/claude-code` under production `legion claude-bridge`, and Codex 0.171.0.
 The model backends are scripted.
 No stand-in replaces a host or its packed plugin.
 
@@ -65,7 +65,7 @@ No model credential is needed.
 
 ## Selectors
 
-Options are `--case`, `--schedule`, `--host`, `--base` and `--evidence-dir`.
+Options are `--case`, `--schedule`, `--host`, `--base`, `--claude-version` and `--evidence-dir`.
 Cases are `startup`, `conformance`, `handled`, `outage`, `upgrade`, `lost-record`, `follows`, `origin`, `stop`, `expiry`, `receipt-time`, `event-restore` and `all`.
 Hosts are `pi`, `claude` and `codex`.
 Omitting `--host` runs every applicable host for the selected case and schedule; omitting `--case` defaults to `all`.
@@ -73,7 +73,10 @@ Omitting `--host` runs every applicable host for the selected case and schedule;
 Unknown or inapplicable host, case or schedule combinations exit 2 without starting the stack.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection and prints the resolved schedule list as JSON without requiring PostgreSQL or starting services.
 
-`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case lost-record` and `--case all`).
+`--base <40-hex commit>` is required whenever `upgrade/legacy-takeover`, `upgrade/return-and-back`, `upgrade/cut-command`, `upgrade/pasted-card`, `upgrade/waiting-message`, `upgrade/card-in-a-turn` or `lost-record/unseen-post` is selected (including `--case upgrade`, `--case lost-record` and `--case all`).
+
+`--claude-version <version>` runs a [locked Claude Code](lib/host-records-claude-version.md) other than the worker's, and requires `--host claude`.
+Schedules that need a newer version are selected only with it, and `report.json` names the version that ran under `hostPins.claude`.
 
 ### Claude Code schedules
 
@@ -81,15 +84,22 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`, `queue-operation-only` (pod also runs `replacement-fence`).
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer` (including a Retry-within-72h frame handed directly to the host), `before-effect`, `message-kinds`, `side-question`, `answer-not-taken`, `answer-waits`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `terminal-retained-handle`, `bridge-repeat-echo`, `outage-line`, `cut-off-turn` (pod also runs `answer-behind-a-proxy`).
   The first four run for a session message and for a person's message.
+  The [cut-off turns](lib/host-records-claude-cut-off.md) describe `cut-off-turn`.
+  The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`; `answer-waits` takes more than twelve minutes.
   The [Claude handled helper](lib/host-records-claude-handled.md) describes `message-kinds`, `side-question`, `over-20000-records`, `two-routes`, `later-attempts` and `nats-restore`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`, which runs in a terminal, because the notice of an outage starts a turn in a Legion pane.
 
-- `outage`: `before-admission`, `after-exposure`.
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`.
+  The [unanswered records](lib/host-records-unanswered-records.md) describe the last two, which run in a terminal for the same reason.
 
-- `upgrade`: `legacy-takeover`, `return-and-back`, `keeper-blank-line`.
+- `upgrade`: `legacy-takeover`, `return-and-back`, `cut-command`, `pasted-card`, `keeper-blank-line`, and with a newer Claude Code `waiting-message` and `card-in-a-turn`.
   The [return schedule](lib/host-records-return.md) goes from the base release to the head, back, and forward again.
+  The [cut command](lib/host-records-cut-command.md) goes the same way while a command runs.
+  The [pasted card](lib/host-records-pasted-cards.md) brings the message of a card that a person had posted before the upgrade.
+  The [waiting message](lib/host-records-claude-waiting.md) describes `waiting-message`, whose base release must keep a message that waits for the running turn.
+  The [card in a turn](lib/host-records-card-in-a-turn.md) describes `card-in-a-turn`, whose cards the base release handled during a turn.
 
 - `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`, `unseen-post` (pod also runs `old-pod-saves`).
   The [unseen post](lib/host-records-unseen-post.md) goes from the base release to the head without the base release's record.
@@ -116,12 +126,14 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `outage-line`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `message-kinds`, `side-question`, `shell-command`, `answer-not-taken`, `answer-waits`, `answer-behind-a-proxy`, `burst-admission`, `over-20000-records`, `source-collisions`, `two-routes`, `later-attempts`, `nats-restore`, `outage-line`.
+  The [answer schedules](lib/host-records-answers.md) describe the three that begin with `answer-`.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
 - `outage`: `before-admission`, `after-exposure`, `database-stall` (local SQL journal).
 
-- `upgrade`: `legacy-takeover`.
+- `upgrade`: `legacy-takeover`, `cut-command`.
+  The [cut command](lib/host-records-cut-command.md) returns to the base release while a command runs, and goes forward again.
 
 - `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-message`, `role-moved`, `role-released`, `role-without-holder`, `role-claim-refused`, `access-changed`, `access-changed-role-moved`.
 
@@ -142,10 +154,12 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `conformance`: `store-unavailable`, `read-failure`, `effect-before-record`.
 
-- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `burst-admission`, `nats-restore`, `outage-line`, `later-attempts`, `over-20000-records`, `source-collisions`, `side-question`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`.
+- `handled`: `effect-before-record`, `record-before-answer`, `after-answer`, `before-effect`, `topic-message`, `hook-context`, `spilled-message`, `shared-server`, `custom-endpoint`, `burst-admission`, `nats-restore`, `outage-line`, `later-attempts`, `over-20000-records`, `source-collisions`, `side-question`, `answer-not-taken`, `answer-waits`, `codex-delayed-person`, `codex-first-row-only`, `codex-queue-refused`, `codex-go-back`.
+  The [answer schedules](lib/host-records-answers.md) describe `answer-not-taken` and `answer-waits`, which put side questions only.
   The [outage step](lib/host-records-outage-line.md) describes `outage-line`.
 
-- `outage`: `before-admission`, `after-exposure`.
+- `outage`: `before-admission`, `after-exposure`, `records-silent`, `records-damaged`.
+  The [unanswered records](lib/host-records-unanswered-records.md) describe the last two.
 
 - `upgrade`: `legacy-takeover`, `return-and-back`.
 
