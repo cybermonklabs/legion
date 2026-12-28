@@ -133,6 +133,7 @@ var (
 	nativeNonStatic404      = control{"flag every non-static single-connection absence", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"single_store_reached OR bucket_store = store_account", "mode = 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
 	nativeRequirePlacement  = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
 	nativeSoleStore404      = control{"accept single-connection absence only from a sole store", []edit{{"single_store_reached OR bucket_store = store_account", "single_store_reached"}}}
+	nativePairByReaders     = control{"start paired mode when both readers exist, before Store is a store account", []edit{{" AND list_contains(store_accounts, 'Store') AS paired", " AS paired"}}}
 	nativeFirstReaderPair   = control{"start paired mode when the first reader exists", []edit{{"coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)\n            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store')", "coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL, false)"}}}
 	nativeLastOrdinary      = control{"use the last ordinary read instead of the terminal head", []edit{{"bool_or(accepted AND heads > 0) AS has_head", "bool_or(accepted AND heads > 0 AND kind = 'ordinary') AS has_head"}}}
 	nativeUncheckedNotFound = control{"read stream-not-found without the type check of each field", []edit{{"coalesce(well_formed AND try_cast(", "coalesce(result = 'response' AND try_cast("}}}
@@ -176,6 +177,8 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 	onlyReader := noPlacement
 	onlyReader.ReaderAccounts = nativeReaders("JETSTREAM")
 	onlyReader.Account = onlyReader.ReaderAccounts["JETSTREAM"]
+	oneStoreTwoReaders := onlyReader
+	oneStoreTwoReaders.ReaderAccounts = nativeReaders("JETSTREAM", "Store")
 	wrongStore := single
 	wrongStore.StoreAccounts, wrongStore.BucketStore = []string{"JETSTREAM", "Store"}, "Store"
 	twoStoresNoPlacement := wrongStore
@@ -208,6 +211,7 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 		{"CLIENTS correct declared store empty", []linequery.NativeRead{func() linequery.NativeRead { r := single; r.Response = nativeAnswer("fixture", false); return r }()}, false, false, nil},
 		{"single store without placement", []linequery.NativeRead{noPlacement}, false, false, []control{nativeRequirePlacement}},
 		{"JETSTREAM-only reader declaration", []linequery.NativeRead{onlyReader}, false, false, []control{nativeFirstReaderPair}},
+		{"both readers declared while JETSTREAM is the only store account", []linequery.NativeRead{oneStoreTwoReaders}, false, false, []control{nativePairByReaders}},
 		{"wrong reached store with head elsewhere", []linequery.NativeRead{wrongStore}, true, false, []control{nativeAnyStore404}},
 		{"two stores without placement", []linequery.NativeRead{twoStoresNoPlacement}, true, false, []control{nativeAnyStore404}},
 		{"two stores with the bucket declared in the reached store", []linequery.NativeRead{declaredReached}, false, false, []control{nativeSoleStore404}},
