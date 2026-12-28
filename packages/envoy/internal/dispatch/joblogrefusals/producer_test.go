@@ -349,9 +349,9 @@ func owedResult(t *testing.T, run producerRun, conclusion string) string {
 // flags it for the job (the loss file where it can be written, and GITHUB_RATE_REFUSAL_MARKS_LOST
 // in the job's environment), so the job's receipt says lost whatever the caller made of the exit:
 // a job that passed because its script swallowed the exit, as front-door's and main-cache's do, is
-// owed its log, and the reader reads it as marks_lost (unknown), never clean. Mutant m-RULEp (the
-// count step reads the loss file alone): with a RUNNER_TEMP that cannot be written the receipt is
-// "0 whole", the passing job is owed no row; fails.
+// owed its log, and the reader reads it as marks_lost (unknown), never clean. (The count step says
+// lost here also by its own failed write to the marks file; cievents' receipt test reads the flag
+// alone and kills m-RULEp.)
 func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 	for _, c := range []struct {
 		name string

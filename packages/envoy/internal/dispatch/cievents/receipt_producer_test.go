@@ -96,8 +96,13 @@ func countStep(t *testing.T) string {
 
 // Each producer job's count prints the marks gh-read.sh kept and any it could not, and its output
 // names the receipt step so that owesLog reads it: no refusal owes a passing job nothing, a mark or
-// a loss owes the log, and a failed job is owed its log whatever the receipt says. The step runs as
-// GitHub runs a step's `run:` (bash --noprofile --norc -eo pipefail).
+// a loss owes the log, and a failed job is owed its log whatever the receipt says. A marks file the
+// count step itself cannot add to may have lost marks that no loss file and no flag could say: its
+// receipt says lost, and the step prints the loss. The step runs as GitHub runs a step's `run:`
+// (bash --noprofile --norc -eo pipefail). Mutants: m-LOSTALL (no count step tries to add to the
+// marks file): that job's receipt is "0 whole"; fails. m-AWSLOST (aws-provider's count step alone
+// does not): its count differs from the other producer jobs'; fails. m-RULEp (the count step reads
+// no GITHUB_RATE_REFUSAL_MARKS_LOST): the flagged job's receipt is "0 whole"; fails.
 func TestEachProducerJobsReceiptCountsItsMarksForOwesLog(t *testing.T) {
 	count := countStep(t)
 	const (
@@ -110,29 +115,40 @@ func TestEachProducerJobsReceiptCountsItsMarksForOwesLog(t *testing.T) {
 		receipt          string
 		printed          []string
 		owed, download   bool
+		env              []string
 	}{
-		{"a job that met no refusal", "success", func(*testing.T, string) {}, "0 whole", nil, false, false},
+		{"a job that met no refusal", "success", func(*testing.T, string) {}, "0 whole", nil, false, false, nil},
 		{"a job whose scripts kept two marks", "success", func(t *testing.T, file string) {
 			write(t, file, mark+"\n"+strings.Replace(mark, "answer=1", "answer=2", 1)+"\n")
-		}, "2 whole", []string{mark, strings.Replace(mark, "answer=1", "answer=2", 1)}, true, true},
+		}, "2 whole", []string{mark, strings.Replace(mark, "answer=1", "answer=2", 1)}, true, true, nil},
 		{"a job with a mark it could not keep", "success", func(t *testing.T, file string) {
 			write(t, file, mark+"\n")
 			write(t, file+".lost", loss+"\n")
-		}, "1 lost", []string{mark, loss}, true, true},
+		}, "1 lost", []string{mark, loss}, true, true, nil},
 		{"a job whose marks cannot be read", "success", func(t *testing.T, file string) {
 			if err := os.Mkdir(file, 0o755); err != nil {
 				t.Fatal(err)
 			}
-		}, "0 lost", nil, true, true},
-		{"a failed job that met no refusal", "failure", func(*testing.T, string) {}, "0 whole", nil, true, true},
-		{"a cancelled job that met no refusal", "cancelled", func(*testing.T, string) {}, "0 whole", nil, false, false},
+		}, "0 lost", nil, true, true, nil},
+		{"a failed job that met no refusal", "failure", func(*testing.T, string) {}, "0 whole", nil, true, true, nil},
+		{"a cancelled job that met no refusal", "cancelled", func(*testing.T, string) {}, "0 whole", nil, false, false, nil},
+		// No marks func: a RUNNER_TEMP below a file, where the job's scripts could keep no mark, no
+		// loss file and, where GITHUB_ENV refused the write too, no GITHUB_RATE_REFUSAL_MARKS_LOST.
+		{"a job whose marks file the count step cannot add to", "success", nil, "0 lost", []string{"github-rate-refusal lost=marks"}, true, true, nil},
+		{"a job whose scripts flagged a mark they could not keep", "success", func(*testing.T, string) {}, "0 lost",
+			[]string{"github-rate-refusal lost=marks answer=1"}, true, true, []string{"GITHUB_RATE_REFUSAL_MARKS_LOST=1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			temp, output := t.TempDir(), filepath.Join(t.TempDir(), "output")
-			c.marks(t, filepath.Join(temp, "github-rate-refusals"))
+			if c.marks == nil {
+				write(t, filepath.Join(temp, "file"), "")
+				temp = filepath.Join(temp, "file", "temp")
+			} else {
+				c.marks(t, filepath.Join(temp, "github-rate-refusals"))
+			}
 			cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", count)
-			cmd.Env = append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output)
+			cmd.Env = append(append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output), c.env...)
 			printed, err := cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("the count step failed: %v\n%s", err, printed)
