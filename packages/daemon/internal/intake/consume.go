@@ -395,7 +395,7 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 
 func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.Stream, pool store.TxPool, spec ConsumerSpec, remade *remadeFailures, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
 	logger := spec.Logger
-	if spec.WakeTrustFile != "" && config.Durable == projectWakeConsumerName(spec.Project) {
+	if spec.WakeTrustFile != "" && config.Durable == consumernames.ProjectWakeDurable(spec.Project) {
 		current, err := js.Stream(ctx, notificationStream)
 		if err != nil {
 			return nil, err
@@ -963,7 +963,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	if ownProjectWake(message.Subject(), spec.Project) &&
 		(metadata == nil || !run.projectWake.accepts(message.Subject(), run.wakeStreamID, metadata.Sequence.Stream)) {
 		logProjectWake(ctx, spec.Logger, slog.LevelWarn, "intake: refused a project wake outside the committed boundary",
-			projectWakeConsumerName(spec.Project), message.Subject(), metadata, nil)
+			consumernames.ProjectWakeDurable(spec.Project), message.Subject(), metadata, nil)
 		return acknowledged(ctx, message, metadata, run, run.mayHaveFailed(metadata), false)
 	}
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, run.links, message.Data(), spec.RankWatch)

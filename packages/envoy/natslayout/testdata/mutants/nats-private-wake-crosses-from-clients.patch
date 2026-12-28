@@ -1,0 +1,21 @@
+# nats-private-wake-crosses-from-clients: the first hold and the containment cut cross every subject the notification stream carries from CLIENTS, the private wake family too, though no operation of a kind placed in CLIENTS publishes it today, so a CLIENTS client's publish on private.<project>.notifications.legion.<project>.wake is stored.
+# package: ./natslayout/
+# must fail: TestTheProtectedFamilyThatNoCLIENTSOperationPublishesCrossesFromNoCLIENTSAccount
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass/first-hold
+# package: ./infra/core/
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused/first-hold
+# must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused/containment
+# package: ./infra/gcp/
+# must fail: TestTheClusteredHubRendersTheLayoutStep
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -559,7 +559,7 @@
+ 				contracts.LegionWorkerSubject("*"),
+ 			)
+ 		default:
+-			if !protectedFamily(subject) || publishedFromClients(step, subject) {
++			if true {
+ 				families = append(families, subject)
+ 			}
+ 		}

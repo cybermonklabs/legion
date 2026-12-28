@@ -14,11 +14,11 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -516,7 +516,6 @@
+@@ -556,7 +556,6 @@
  				listenerwire.LegionHandoffSubject("*", ">"),
  				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
  				bus.LegionReportSubject("*"),
 -				contracts.LegionWorkerSubject("*"),
  			)
  		default:
- 			families = append(families, subject)
+ 			if !protectedFamily(subject) || publishedFromClients(step, subject) {
