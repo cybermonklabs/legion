@@ -78,7 +78,7 @@ It only measures: it refuses no request for the time its caller spent.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
-  A read, an approved command-bar write or a routed reversal that an agent makes for a person's command run is charged to that person.
+  A read or an approved command-bar write that an agent makes for a person's command run is charged to that person, and so is the run's reversal, which the person starts.
 
 - `session`: an agent session, by session id.
   It is the session that the token proves and, with a delegated token, the session that acts.
