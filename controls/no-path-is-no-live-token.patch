@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -30,6 +30,9 @@
+ 	if err != nil || !answer.Active {
+ 		return answer, err
+ 	}
++	if answer.Path.Path == "" && answer.Path.Problem == "" {
++		return oauthwire.Introspection{}, nil
++	}
+ 	if storedPath {
+ 		answer = p.withStoredPath(ctx, answer)
+ 	}
