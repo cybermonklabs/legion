@@ -18,12 +18,13 @@ const GATHER_MS = 1_000;
 
 const NOTICE = { rows: 100, chars: 6_000 };
 const LATER_LINE = { rows: 20, chars: 600 };
-const SENDER_CHARS = 80;
+const TITLE_CHARS = 40;
 
 export interface SubagentMessage {
   readonly key: string;
   readonly identity: DedupeIdentity;
   readonly from: string;
+  readonly title: string | undefined;
   readonly text: string;
 }
 
@@ -43,7 +44,8 @@ export function subagentMessage(
       source: envelope.source,
       source_event_id: envelope.source_event_id,
     },
-    from: senderLabel(envelope),
+    from: senderLabel({ ...envelope, sender: undefined }),
+    title: envelope.sender?.title,
     text: payload === "" ? summary : repeatsSummary ? payload : `${summary}\n${payload}`,
   };
 }
@@ -64,7 +66,7 @@ function longestText(messages: readonly SubagentMessage[], chars: number): numbe
   return Number.POSITIVE_INFINITY;
 }
 
-export interface EndedSubagentNotice {
+interface EndedSubagentNotice {
   readonly text: string;
   readonly cutMessages: readonly SubagentMessage[];
 }
@@ -97,16 +99,16 @@ export function endedSubagentNotice(mail: {
         : {
             whole: `${cutMessages.length} of ${messages.length} messages are cut or left out here. Their whole text is in this session's file${sessionFile === undefined ? "" : ` ${sessionFile}`}, in its "${ENDED_SUBAGENT_MAIL_ENTRY}" entries.`,
           }),
-      messages: rows.map((message) => ({
-        from: cut(message.from, SENDER_CHARS),
-        text: cut(message.text, most),
+      messages: rows.map(({ from, title, text }) => ({
+        from: title === undefined ? from : `${from} (${cut(title, TITLE_CHARS)})`,
+        text: cut(text, most),
       })),
     },
   });
   return { text, cutMessages };
 }
 
-export interface EndedSubagentMailHost {
+interface EndedSubagentMailHost {
   sessionFile(): string | undefined;
   tell(notice: EndedSubagentNotice, messages: readonly SubagentMessage[]): Promise<boolean>;
   delivered(identity: DedupeIdentity): boolean;
@@ -114,12 +116,16 @@ export interface EndedSubagentMailHost {
   release(topic: string): void;
 }
 
-export interface SubagentDelivery {
+interface SubagentDelivery {
   readonly topic: string;
   readonly name: string;
   readonly message: SubagentMessage;
   readonly subagent:
-    | { readonly wake: () => Promise<void>; readonly write: () => Promise<void> }
+    | {
+        readonly wake: () => Promise<void>;
+        readonly attached: () => boolean;
+        readonly write: () => Promise<void>;
+      }
     | undefined;
   readonly sessionOpen: () => boolean;
   readonly failed: (error: unknown) => void;
@@ -129,7 +135,7 @@ export interface SubagentDelivery {
 
 interface SubagentMail {
   readonly topic: string;
-  readonly name: string;
+  name: string;
   readonly waiting: Map<string, SubagentMessage>;
   readonly held: Map<string, SubagentDelivery[]>;
   card: ReadonlySet<string>;
@@ -191,9 +197,10 @@ export class EndedSubagentMail {
     return true;
   }
 
-  back(topic: string): void {
+  back(topic: string, name: string): void {
     const mail = this.#mail.get(topic);
     if (mail === undefined) return;
+    mail.name = name;
     if (!mail.ended) {
       mail.endsOnceWritten = false;
       this.#stop(mail);
@@ -293,7 +300,7 @@ export class EndedSubagentMail {
     if (this.#notForSubagent(delivery)) return;
     const mail = this.#record(delivery);
     if (mail.endsOnceWritten) this.#endOnceWritten(mail);
-    else if (mail.step === undefined) {
+    else if (mail.step === undefined && delivery.subagent?.attached() !== true) {
       this.#arm(mail, "limit", SUBAGENT_LIMIT_MS, () => this.#endOnceWritten(mail));
     }
     if (mail.ended) this.#hold(mail, delivery);

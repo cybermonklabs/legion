@@ -5,7 +5,11 @@ import { dirname, join } from "node:path";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { PiApi } from "@legion/pi-shared/pi-types";
-import { type TestAgentRef, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  hostAgentRegistryMock,
+  type TestAgentRef,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { LISTENER_LONGEST_WAIT_MS } from "../src/ended-subagent-mail";
@@ -38,6 +42,7 @@ const PARENT = "ses_parent";
 const ADDRESS = "subagent~c2VzX3BhcmVudA~ses_child";
 const TOPIC = `notifications.agent.${ADDRESS}`;
 const RELAY = `notifications.envoy.deliver.${PARENT}`;
+const WORKER_CHANNEL = "legion.pi-envoy.envoy-session";
 const LOST_HISTORY = "the stored state or loaded entries do not retain the required history";
 
 const LISTENER_WINDOW = 1024;
@@ -323,6 +328,28 @@ async function startParent(
     fixture.handlers.get("session_start")?.({}, context),
     5_000
   );
+  const enlistScout = (): TestAgentRef & { status: string } => {
+    const scout = {
+      id: "Scout",
+      kind: "sub" as const,
+      parentId: "Main",
+      session: { sessionManager: { getSessionId: () => "ses_child" } },
+      sessionFile: files.child,
+      status: "running",
+    };
+    testAgentRoster().splice(
+      0,
+      Number.POSITIVE_INFINITY,
+      {
+        id: "Main",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => PARENT } },
+        sessionFile: files.parent,
+      },
+      scout
+    );
+    return scout;
+  };
   return {
     context,
     fixture,
@@ -348,26 +375,56 @@ async function startParent(
       listener.connect();
       return left;
     },
-    startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
-      const scout: TestAgentRef & { status: string } = {
-        id: "Scout",
-        kind: "sub",
-        parentId: "Main",
-        session: { sessionManager: { getSessionId: () => "ses_child" } },
-        sessionFile: files.child,
-        status: "running",
-      };
-      testAgentRoster().splice(
-        0,
-        Number.POSITIVE_INFINITY,
-        {
-          id: "Main",
-          kind: "main",
-          session: { sessionManager: { getSessionId: () => PARENT } },
-          sessionFile: files.parent,
+    startWorker: async (writesAfterMs: number) => {
+      const scout = enlistScout();
+      const linkID = crypto.randomUUID();
+      const discovery = new BroadcastChannel(WORKER_CHANNEL);
+      const link = new BroadcastChannel(`${WORKER_CHANNEL}.direct.${linkID}`);
+      let address: string | undefined;
+      let state: "idle" | "writing" | "written" = "idle";
+      link.addEventListener("message", ({ data }: MessageEvent) => {
+        if (data.kind === "direct-result") address = data.value;
+        if (data.kind !== "direct-deliver") return;
+        const answer = (result: { readonly value: string } | { readonly error: string }) =>
+          link.postMessage({ kind: "direct-written", requestID: data.requestID, ...result });
+        if (state === "written") answer({ value: "" });
+        if (state === "writing") {
+          answer({ error: "the task subagent is still writing this direct Envoy message" });
+        }
+        if (state !== "idle") return;
+        state = "writing";
+        setTimeout(() => {
+          state = "written";
+          answer({ value: "" });
+        }, writesAfterMs);
+      });
+      for (const [index, kind] of ["direct-attach", "direct-address"].entries()) {
+        discovery.postMessage({
+          kind,
+          linkID,
+          childID: "ses_child",
+          sessionFile: files.child,
+          requestID: index + 1,
+        });
+      }
+      await clock.wait("the worker's address", () => address !== undefined);
+      return {
+        address,
+        written: () => state === "written",
+        close: () => {
+          discovery.close();
+          link.close();
         },
-        scout
-      );
+        vanish: () => {
+          const roster = testAgentRoster();
+          roster.splice(roster.indexOf(scout), 1, { ...scout, session: null, status: "parked" });
+          discovery.close();
+          link.close();
+        },
+      };
+    },
+    startChild: async (options: { readonly write?: () => Promise<void> } = {}) => {
+      const scout = enlistScout();
       const child = createPi();
       const got: string[] = [];
       await envoyExtension({
@@ -1050,6 +1107,126 @@ describe("mail for a task subagent that has ended", () => {
     })
   );
 
+  for (const seconds of [12, 24, 45]) {
+    test(
+      `a subagent on a worker thread that writes its message only after ${seconds} s keeps its address, and its parent is shown nothing`,
+      row(async (clock, files) => {
+        const listener = mailListener(LISTENER_WINDOW);
+        const parent = await startParent(clock, listener, files);
+        const worker = await parent.startWorker(seconds * 1_000);
+        try {
+          expect(worker.address).toBe(ADDRESS);
+          listener.send("ses_peer", "are you there?");
+          await clock.steps(180_000, 500);
+          expect(worker.written()).toBe(true);
+          expect(parent.cards).toEqual([]);
+          expect(settledSeqs(listener)).toEqual([1]);
+          expect(listener.registered()).toBe(true);
+        } finally {
+          worker.close();
+        }
+      })
+    );
+  }
+
+  test(
+    "mail for a worker that ended without a word is told to the parent after a session switch and back",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const worker = await parent.startWorker(0);
+      expect(worker.address).toBe(ADDRESS);
+      worker.vanish();
+
+      await parent.switchTo(otherSession(files), "new");
+      await parent.switchTo(parent.context, "resume");
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(180_000, 500);
+      expect(parent.texts()).toEqual(["are you there?"]);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(false);
+    })
+  );
+
+  test(
+    "a subagent that came back after a restart and is then removed from the roster loses its address",
+    row(async (clock, files) => {
+      const registry = hostAgentRegistryMock.AgentRegistry;
+      const { global } = registry;
+      const watchers = new Set<(event: { type: "removed"; ref: TestAgentRef }) => void>();
+      const onChange = (watcher: (event: { type: "removed"; ref: TestAgentRef }) => void) => {
+        watchers.add(watcher);
+        return () => watchers.delete(watcher);
+      };
+      registry.global = () => ({ ...global(), onChange });
+      try {
+        const listener = mailListener(LISTENER_WINDOW);
+        const first = await parkedSubagent(clock, listener, files);
+        const left = await first.end("killed");
+        testAgentRoster().splice(0);
+        watchers.clear();
+        const second = await startParent(clock, listener, files, left);
+        await second.startChild();
+        await clock.steps(1_000, 500);
+        expect(listener.registered()).toBe(true);
+
+        const [scout] = testAgentRoster().splice(1);
+        if (scout === undefined) throw new Error("the subagent is not on the roster");
+        for (const watcher of watchers) watcher({ type: "removed", ref: scout });
+        await clock.steps(1_000, 500);
+        expect(listener.registered()).toBe(false);
+      } finally {
+        registry.global = global;
+      }
+    })
+  );
+
+  test(
+    "a message that its subagent still writes when the parent switches session and back is not told to the parent",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const parent = await startParent(clock, listener, files);
+      const writing = Promise.withResolvers<void>();
+      const child = await parent.startChild({ write: () => writing.promise });
+      expect(await child.address()).toBe(ADDRESS);
+      listener.send("ses_peer", "take your time");
+      await clock.steps(1_000, 500);
+      expect(child.got).toHaveLength(1);
+
+      await parent.switchTo(otherSession(files), "new");
+      await parent.switchTo(parent.context, "resume");
+      await clock.steps(60_000, 1_000);
+      writing.resolve();
+      await clock.steps(180_000, 1_000);
+      expect(child.got).toHaveLength(1);
+      expect(parent.cards).toEqual([]);
+      expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
+    })
+  );
+
+  test(
+    "the notice names a subagent that came back after a restart and parked again before it had its mail",
+    row(async (clock, files) => {
+      const listener = mailListener(LISTENER_WINDOW);
+      const first = await parkedSubagent(clock, listener, files);
+      listener.send("ses_peer", "are you there?");
+      await clock.steps(10_000, 500);
+      const left = await first.end("killed");
+      testAgentRoster().splice(0);
+      const second = await startParent(clock, listener, files, left);
+      await clock.steps(20_000, 500);
+      expect(second.cards).toEqual([]);
+
+      const back = await second.startChild();
+      await back.end("parked");
+      await clock.steps(180_000, 1_000);
+      expect(back.got).toEqual([]);
+      expect(second.texts()).toEqual(["are you there?"]);
+      expect(second.notices()[0]?.subagent).toBe("Scout");
+    })
+  );
+
   test(
     "a message its subagent wrote during a session switch is not told to the parent later",
     row(async (clock, files) => {
@@ -1070,6 +1247,7 @@ describe("mail for a task subagent that has ended", () => {
       expect(child.got).toHaveLength(1);
       expect(parent.cards).toEqual([]);
       expect(settledSeqs(listener)).toEqual([1]);
+      expect(listener.registered()).toBe(true);
     })
   );
 

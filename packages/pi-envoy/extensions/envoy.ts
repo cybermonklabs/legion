@@ -4831,7 +4831,12 @@ function installDelivery(
       try {
         if (cutMessages.length > 0) {
           pi.appendEntry(ENDED_SUBAGENT_MAIL_ENTRY, {
-            messages: cutMessages.map(({ key, from, text }) => ({ event_id: key, from, text })),
+            messages: cutMessages.map(({ key, from, title, text }) => ({
+              event_id: key,
+              from,
+              title,
+              text,
+            })),
           });
         }
         unwritten.sendCard(
@@ -4886,6 +4891,7 @@ function installDelivery(
             reattachWorkerDirectReplyTarget(route.childID, recordOwner);
           }
         },
+        attached: () => route.target?.open() === true,
         write: async () => {
           if (route.target === undefined || !route.target.open()) {
             throw new Error("the task subagent could not take its direct Envoy message");
@@ -4904,15 +4910,7 @@ function installDelivery(
       },
       taken: () => {
         frame.done();
-        if (!relayOpen(owner)) return;
-        try {
-          owner.delivery.persist();
-        } catch (error) {
-          logger.warn(
-            "envoy: the place after a task subagent's message was not saved; the next message saves it",
-            { error: messageFor(error) }
-          );
-        }
+        if (relayOpen(owner)) owner.delivery.persist();
       },
       refuse: () => frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal()),
     });
@@ -5042,11 +5040,19 @@ function installDelivery(
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
         const follows = JSON.stringify(snapshot.follows);
-        pi.appendEntry(CONSUMER_STATE_ENTRY, {
-          session_id: id,
-          ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
-          ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
-        });
+        try {
+          pi.appendEntry(CONSUMER_STATE_ENTRY, {
+            session_id: id,
+            ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
+            ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
+          });
+        } catch (error) {
+          logger.warn(
+            "envoy: the place in this session's messages was not saved; the next message saves it",
+            { error: messageFor(error) }
+          );
+          return false;
+        }
         persistedFollows = follows;
         return true;
       },
@@ -5061,15 +5067,16 @@ function installDelivery(
       const parts = taskSubagentParts(address);
       if (parts?.parent !== id) continue;
       const route: DirectSubagent = {
-        target: attachedSubagents.get(parts.child),
+        target: undefined,
         childID: parts.child,
         agentID: undefined,
         sessionFile: undefined,
         opening: undefined,
       };
+      later.nameDirectSubagent(route);
+      if (route.agentID !== undefined) route.target = attachedSubagents.get(parts.child);
       directSubagents.set(topic, route);
-      if (route.target === undefined) subagentMail.end(topic, address);
-      else later.nameDirectSubagent(route);
+      if (route.target === undefined) subagentMail.end(topic, route.agentID ?? address);
     }
     return {
       sessionID: id,
@@ -8116,17 +8123,16 @@ function installSubagentRelays(
       if (existing !== undefined && !subagentMail.ended(topic)) {
         return existing.opening ?? address;
       }
-      subagentMail.back(topic);
-      const ref = subagentRef(childID);
       const child: DirectSubagent = {
         target,
         childID,
-        agentID: ref?.id,
-        sessionFile: ref?.sessionFile,
+        agentID: undefined,
+        sessionFile: undefined,
         opening: undefined,
       };
+      later.nameDirectSubagent(child);
+      subagentMail.back(topic, child.agentID ?? address);
       directSubagents.set(topic, child);
-      if (ref !== undefined) watchDirectSubagents(parentID);
       child.opening = inTopicTurns(
         [topic],
         async () => {
@@ -8166,7 +8172,7 @@ function installSubagentRelays(
       if (child === undefined) return;
       child.target = target;
       later.nameDirectSubagent(child);
-      subagentMail.back(topic);
+      subagentMail.back(topic, child.agentID ?? address);
     },
     detachDirect: async (target, childID) => {
       if (attachedSubagents.get(childID) === target) attachedSubagents.delete(childID);

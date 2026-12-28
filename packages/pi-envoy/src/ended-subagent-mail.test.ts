@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { taskSubagentAddress } from "@legion/envoy-client/transport";
 import { decode } from "@toon-format/toon";
 import {
   ENDED_SUBAGENT_MAIL_ENTRY,
+  EndedSubagentMail,
   endedSubagentNotice,
   type SubagentMessage,
   subagentMessage,
@@ -9,11 +11,12 @@ import {
 
 const FRAME = { streamID: "stream-1", streamSeq: 7 };
 
-function mail(texts: readonly string[], from = "ses_peer"): SubagentMessage[] {
+function mail(texts: readonly string[], from = "ses_peer", title?: string): SubagentMessage[] {
   return texts.map((text, index) => ({
     key: `evt-${index + 1}`,
     identity: { event_id: `evt-${index + 1}` },
     from,
+    title,
     text,
   }));
 }
@@ -52,7 +55,8 @@ describe("the notice of an ended subagent's mail", () => {
   test("stays readable with a full window of long messages, and hands back every one", () => {
     const messages = mail(
       Array.from({ length: 1024 }, () => "y".repeat(2_000)),
-      `ses_peer (${"a long title ".repeat(40)})`
+      "ses_peer",
+      "a long title ".repeat(40)
     );
     const { text, cutMessages } = notice(messages);
     expect(text.length).toBeLessThan(20_000);
@@ -69,6 +73,29 @@ describe("the notice of an ended subagent's mail", () => {
         messages: [{ from: "ses_peer", text: "one more" }],
       },
     });
+  });
+
+  test("gives the whole address of a sender that is a subagent, and cuts only its title", () => {
+    const session = "01a2ae79-a4c8-74b1-97ea-ed3c8ea70b01";
+    const address = taskSubagentAddress(session, session) ?? "";
+    expect(address).toHaveLength(94);
+    const from = (title?: string) => {
+      const message = subagentMessage(FRAME, {
+        source: "agent",
+        source_session: address,
+        payload_summary: "are you there?",
+        sender: { title },
+      });
+      return decode(notice([message]).text) as {
+        readonly envoy: { readonly messages: readonly { readonly from: string }[] };
+      };
+    };
+    expect(from().envoy.messages[0]?.from).toBe(address);
+    expect(from("Scout").envoy.messages[0]?.from).toBe(`${address} (Scout)`);
+    const long = from("a long title ".repeat(40)).envoy.messages[0]?.from ?? "";
+    expect(long).toStartWith(`${address} (a long title`);
+    expect(long).toEndWith("…)");
+    expect(long.length).toBeLessThan(150);
   });
 
   test("a sender's text stays inside its own field", () => {
@@ -92,6 +119,51 @@ describe("the notice of an ended subagent's mail", () => {
       expect(text).not.toMatch(UNPAIRED_SURROGATE);
     }
   });
+});
+
+test("a message whose card fails after its subagent came back goes to the subagent", async () => {
+  const card = Promise.withResolvers<boolean>();
+  const module = new EndedSubagentMail({
+    sessionFile: () => undefined,
+    tell: () => card.promise,
+    delivered: () => false,
+    connectedEpoch: () => undefined,
+    release: () => undefined,
+  });
+  const [message] = mail(["are you there?"]);
+  if (message === undefined) throw new Error("no message");
+  const answers: string[] = [];
+  const deliver = (wake: () => Promise<void>) =>
+    module.deliver({
+      topic: "scout",
+      name: "Scout",
+      message,
+      subagent: {
+        wake,
+        attached: () => false,
+        write: async () => void answers.push("written"),
+      },
+      sessionOpen: () => true,
+      failed: () => undefined,
+      taken: () => answers.push("taken"),
+      refuse: () => answers.push("refused"),
+    });
+  try {
+    await deliver(() => Promise.reject(new Error("it cannot be woken")));
+    expect(module.endsWithMail("scout")).toBe(true);
+    await deliver(() => Promise.resolve());
+    module.back("scout", "Scout");
+    expect(answers).toEqual(["refused"]);
+
+    card.resolve(false);
+    await card.promise;
+    await Promise.resolve();
+    expect(answers).toEqual(["refused", "refused"]);
+    await deliver(() => Promise.resolve());
+    expect(answers).toEqual(["refused", "refused", "written", "taken"]);
+  } finally {
+    module.clear();
+  }
 });
 
 describe("the message of an ended subagent's envelope", () => {
