@@ -109,6 +109,8 @@ const rowColumns = `gen, phase, hold_id, reason, updated_at, updated_by, signed_
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
+const rollbackLimit = time.Second
+
 func (s Store) in(ctx context.Context, access pgx.TxAccessMode, fn func(pgx.Tx) error) error {
 	return s.inTx(ctx, pgx.TxOptions{AccessMode: access}, fn)
 }
@@ -118,7 +120,11 @@ func (s Store) inTx(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) 
 	if err != nil {
 		return fmt.Errorf("natshold: begin: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	defer func() {
+		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
+		defer cancel()
+		_ = tx.Rollback(ending)
+	}()
 	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
 		return fmt.Errorf("natshold: set the search path: %w", err)
 	}

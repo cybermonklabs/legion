@@ -69,10 +69,6 @@ type storedSessions struct {
 	columns []storedSessionColumn
 }
 
-func everyStoredSession(broker *pgxpool.Pool, login *loginDatabase) []storedSessions {
-	return []storedSessions{{broker, storedSessionColumns}, {login.Pool, loginStoredSessionColumns}}
-}
-
 // refusedStoredSession is one distinct refused name in one column, kept only to describe it.
 type refusedStoredSession struct {
 	db *pgxpool.Pool
@@ -175,22 +171,17 @@ func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login 
 	var value atomic.Int64
 	value.Store(-1)
 	registry.NewOptionalGaugeFunc("broker_unusable_stored_session_names",
-		"Stored session names the session rule (exchange.ValidStoredSession) refuses, counted once at start; no sample until counted.",
+		"Stored session names the session rule (exchange.ValidStoredSession) refuses, counted once at start, and once more when the login's database is there where it was away then; no sample until counted.",
 		func() (int64, bool) {
 			n := value.Load()
 			return n, n >= 0
 		})
-	go func() {
-		select {
-		case <-login.ready:
-		case <-ctx.Done():
-			return
-		}
+	census := func(databases ...storedSessions) {
 		reading, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		n := 0
 		var refused []refusedStoredSession
-		for _, stored := range everyStoredSession(broker, login) {
+		for _, stored := range databases {
 			counted, names, err := countUnusableStoredSessions(reading, stored)
 			if err != nil {
 				log.Warn("broker: the stored session names the session rule refuses could not be counted", "error", err)
@@ -212,5 +203,19 @@ func logUnusableStoredSessions(ctx context.Context, broker *pgxpool.Pool, login 
 			log.Info(unusableStoredSessionMessage, "table", d.table, "column", d.column, "reason", d.reason,
 				"bytes", d.bytes, "runes", d.runes, "sha256", d.sha256, "rows", d.count, "examples", d.rows)
 		}
+	}
+	go func() {
+		own := storedSessions{broker, storedSessionColumns}
+		select {
+		case <-login.ready:
+		default:
+			census(own)
+			select {
+			case <-login.ready:
+			case <-ctx.Done():
+				return
+			}
+		}
+		census(own, storedSessions{login.Pool, loginStoredSessionColumns})
 	}()
 }
