@@ -122,17 +122,19 @@ async function typingKept(open: OpenDocument): Promise<void> {
   expect(rows.length, "the rows alice's page saved of what she typed").toBeGreaterThan(0);
   for (const target of dispatchProcesses) {
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: target }]);
-    const answered = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/artifacts/${id}/text`
-    );
+    const answered = page
+      .waitForResponse(
+        (response) =>
+          response.request().method() === "GET" &&
+          new URL(response.url()).pathname === `/api/v1/artifacts/${id}/text`
+      )
+      .then(async (response) => ({ code: (await answerOf(response)).code, response }));
     const panel = await openKeptEditsFromInbox(page, id);
-    const answer = await answered;
+    const { code, response } = await answered;
     expect(
       {
-        code: (await answerOf(answer)).code,
-        process: JSON.parse(answer.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
+        code,
+        process: JSON.parse(response.headers()[responseAttributionHeader.toLowerCase()] ?? "{}")
           .process,
       },
       `the kept-edits panel's read of the document on ${target.toUpperCase()}`
