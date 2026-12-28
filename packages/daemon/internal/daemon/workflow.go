@@ -508,9 +508,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
 			}
 		}
-		labelledTriageRoot := fact.LabelledTriageRoot()
-		switch {
-		case records[summary.Key] != nil || fact.Status == "todo":
+		if records[summary.Key] != nil || fact.Status == "todo" {
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
 				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
@@ -536,14 +534,6 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 						fact.ActorSession = change.Actor.ID
 					}
 				}
-			}
-		case labelledTriageRoot:
-			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
-			if w.leftOutOfListing(summary.Key, err) {
-				continue
-			}
-			if err != nil {
-				return nil, nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
 			}
 		}
 		listed = append(listed, fact)

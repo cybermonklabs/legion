@@ -1511,11 +1511,11 @@ func (personHandoverRule) firstAttempt(_ context.Context, r *outbox, row record.
 	if statusMoved(payload, issue) {
 		return true, nil
 	}
-	return r.personHandoverStands(row, issue), nil
+	return r.personHandoverStands(row, payload, issue), nil
 }
 
-func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, _ record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return r.personHandoverStands(row, read), nil
+func (personHandoverRule) stillWanted(_ context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	return r.personHandoverStands(row, payload, read), nil
 }
 
 func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
@@ -1571,12 +1571,46 @@ func closeStands(ctx context.Context, r *outbox, row record.OutboxRow, payload r
 	return true, nil
 }
 
-func (r *outbox) personHandoverStands(row record.OutboxRow, issue dispatch.Issue) bool {
-	if issue.HandedOver {
+func (r *outbox) personHandoverStands(row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) bool {
+	why, unknown := personHandoverRefusal(payload, issue)
+	if why == "" {
 		return true
 	}
-	r.log.Info("outbox: a person's handover is not written; the label is gone", "row", row.ID, "issue", row.Issue)
+	level := slog.LevelInfo
+	if unknown {
+		level = slog.LevelWarn
+	}
+	r.log.Log(context.Background(), level, "outbox: a person's handover is not written; "+why, "row", row.ID, "issue", row.Issue, "status", issue.Status,
+		"status_seq", issue.StatusSeq, "legion_label_seq", issue.LegionLabelSeq, "legion_label_by", issue.LegionLabelBy, "approval_seq", payload.ApprovalSeq)
 	return false
+}
+
+func personHandoverRefusal(payload record.StatusWrite, issue dispatch.Issue) (why string, unknown bool) {
+	switch {
+	case issue.Status == payload.Status:
+		return "", false
+	case !issue.HandedOver:
+		return "the label is gone", false
+	case payload.ApprovalSeq > 0:
+		switch {
+		case issue.StatusUnmovedSince(payload.ApprovalSeq):
+			return "", false
+		case issue.StatusSeq == 0:
+			return "Dispatch does not say when the status last moved", true
+		}
+		return "the status moved after the approval", false
+	case payload.ObservedStatus != "triage":
+		return "", false
+	}
+	switch issue.LabelHandover() {
+	case dispatch.LabelOwed:
+		return "", false
+	case dispatch.LabelAnswered:
+		return "a status move came after the person's label", false
+	case dispatch.LabelNotAPersons:
+		return "a session or Dispatch added the label, not a person", false
+	}
+	return "Dispatch does not know " + issue.HandoverFacts().Unknown(), true
 }
 
 func (r *outbox) statusStillWanted(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {

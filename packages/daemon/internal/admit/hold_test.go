@@ -293,7 +293,8 @@ func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind triage record, want it held")
 	}
 
-	apply(t, pool, admission, "triage-created", intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "triage root", Rank: "A", HandedOver: true}, engineStub{})
+	apply(t, pool, admission, "triage-created", intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "triage root", Rank: "A", HandedOver: true,
+		LabelHandover: dispatch.LabelNotAPersons}, engineStub{})
 	assertEffects(t, pool, []effect{
 		{kind: record.OutboxKindControllerNotice, issue: "LEGION-TRIAGE", payload: record.ControllerNotice{Kind: record.TriageNotice}},
 	})

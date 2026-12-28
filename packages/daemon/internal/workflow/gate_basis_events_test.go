@@ -585,7 +585,7 @@ func TestAPendingBasisOpensOnTheApprovalThatReadmitsAnAncestorOnTheBacklog(t *te
 	seedAncestorOnTheBacklog(t, pool)
 	apply("register-pending", onBasis(pendingBasis(), 6))
 	approved := ancestorReview(intake.DispatchArtifactApproved, 4, 60, "")
-	approved.Issue = &dispatch.Issue{Key: basisAncestor, Status: "backlog", HandedOver: true, PrimaryArtifactID: basisDoc}
+	approved.Issue = &dispatch.Issue{Key: basisAncestor, Status: "backlog", HandedOver: true, PrimaryArtifactID: basisDoc, StatusSeq: 2}
 
 	cueThenRead(t, pool, apply, "ancestor-approved", approved, seedRead(latestOf(approved), intake.AncestorRead{Status: "backlog", HandedOver: true}))
 

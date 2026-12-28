@@ -600,10 +600,10 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 
 		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
+			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot, StatusSeq: mnwSeq}
 		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
 			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
-		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
+		want := []record.StatusWrite{record.PersonApprovalHandoverStatusWrite("todo", "backlog", mnwSeq+1)}
 		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
 			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
 		}

@@ -74,30 +74,3 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 	}
 	return newest, nil
 }
-
-func (a DispatchArtifact) NeedsEventLog() bool {
-	return a.MayQueueHandover() && a.Mark.Seq > 0
-}
-
-func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchArtifact, error) {
-	changed, err := statusChangedAfter(events, a.Mark.Seq)
-	if err != nil {
-		return a, err
-	}
-	a.StatusChangedSeq = changed
-	return a, nil
-}
-
-func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
-	status, known := "", false
-	for event, err := range walkIssueEvents(events) {
-		if err != nil {
-			return 0, err
-		}
-		if event.Seq > seq && known && event.Status != status {
-			return event.Seq, nil
-		}
-		status, known = event.Status, true
-	}
-	return 0, nil
-}

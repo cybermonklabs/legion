@@ -121,6 +121,12 @@ func closedWriteChild() record.Issue {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
+type unreadableLog struct {
+	event int
+	seq   int64
+	cause string
+}
+
 func TestABootListingThatCannotReadAChildsEventLogLeavesItOutOrFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
