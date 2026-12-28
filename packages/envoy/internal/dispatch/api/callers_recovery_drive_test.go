@@ -93,19 +93,23 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	}
 	wantRetryDuring(t, marksHeld(t, rig.database, rig.issue), began, ended, schedule.retry)
 	wantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfK3(checkStateEventsAfter(t, rig.database, after)))
-	var state, reason string
-	var seq int64
-	var refs []string
-	err = rig.database.Pool.QueryRow(t.Context(), `
-		select s.state, s.reason, s.event_seq, e.payload->'results'
-		from check_states s
-		join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = 'check.state_changed'
-		where s.issue_key = $1 and s.repo = $2 and s.head_sha = $3 and s.check_block_id = 'k3'`,
-		rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &reason, &seq, &refs)
-	if err != nil || state != prior.state() || reason != prior.Payload.Reason || seq != prior.Seq || !slices.Equal(refs, prior.Payload.Results) {
-		t.Fatalf("after the lost read, k3 at H1 is %s/%s at event %d with results %v (%v), want %s/%s at event %d with results %v",
-			state, reason, seq, refs, err, prior.state(), prior.Payload.Reason, prior.Seq, prior.Payload.Results)
+	wantStoredEvent := func(when string, want checkStatesEvent) {
+		t.Helper()
+		var state, reason string
+		var seq int64
+		var refs []string
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select s.state, s.reason, s.event_seq, e.payload->'results'
+			from check_states s
+			join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = 'check.state_changed'
+			where s.issue_key = $1 and s.repo = $2 and s.head_sha = $3 and s.check_block_id = 'k3'`,
+			rig.issue, ciJobRepository, eachHeadH1).Scan(&state, &reason, &seq, &refs)
+		if err != nil || state != want.state() || reason != want.Payload.Reason || seq != want.Seq || !slices.Equal(refs, want.Payload.Results) {
+			t.Fatalf("%s, k3 at H1 is %s/%s at event %d with results %v (%v), want %s/%s at event %d with results %v",
+				when, state, reason, seq, refs, err, want.state(), want.Payload.Reason, want.Seq, want.Payload.Results)
+		}
 	}
+	wantStoredEvent("after the lost read", prior)
 	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
 		return conn.Status().String(), conn.IsConnected()
 	})
@@ -124,4 +128,5 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 			t.Fatalf("the settle of the retry mark left the mark %+v, which counts a failed read, want none", mark)
 		}
 	}
+	wantStoredEvent("after the retry", recovered[0])
 }
