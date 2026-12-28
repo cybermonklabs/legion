@@ -1,0 +1,14 @@
+# nats-native-session-hears-the-old-path: a native session hears the deliver subject of the old path.
+# package: ./natsgrant/
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+# must fail: TestTheNativeSessionGrantFixtureIsNatsgrantNativeSession
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -24,6 +24,6 @@
+ 		return Permissions{}, err
+ 	}
+ 	grant.Publish = append(grant.Publish, heartbeat, bus.SessionReplies(sessionID), contracts.AgentStreamFramesSubject(sessionID))
+-	grant.Subscribe = append(grant.Subscribe, answers+".>", contracts.AgentStreamControlSubject(sessionID))
++	grant.Subscribe = append(grant.Subscribe, answers+".>", contracts.AgentStreamControlSubject(sessionID), bus.DeliverSubject(sessionID))
+ 	return built(grant), nil
+ }

@@ -20,6 +20,10 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 	if err != nil {
 		return nil, err
 	}
+	nativeSession, err := NativeSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
 	list := strings.Join(projects, ", ")
 	grants := map[string]Permissions{
 		"SessionPattern()":    SessionPattern(),
@@ -58,6 +62,7 @@ func Grants(sessionID string, machineIDs, projects []string, daemonAccount, gene
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
+	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
