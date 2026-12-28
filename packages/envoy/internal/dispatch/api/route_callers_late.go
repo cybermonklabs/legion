@@ -112,7 +112,7 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		acting := caller
 		var err error
 		if !credentialProvesSession(caller) {
-			acting, _, err = resolveBearerSession(r, caller, supplied)
+			acting, err = bearerSessionActor(r, caller, supplied)
 		}
 		if err == nil && acting.ID != path {
 			if document && route.decoded() {
