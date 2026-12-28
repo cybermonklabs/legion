@@ -1,4 +1,4 @@
-import { Badge, Button, IconButton } from "@legion/design/ui/compact";
+import { Badge, Button, IconButton, LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -312,7 +312,11 @@ function IssueChildren({
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
   if (detail.isPending) {
-    return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>Loading children…</p>;
+    return (
+      <div className="px-3 pb-2 text-xs">
+        <LoadingText>Loading children…</LoadingText>
+      </div>
+    );
   }
   if (detail.isError) {
     return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;

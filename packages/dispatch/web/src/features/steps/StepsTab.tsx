@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 
@@ -328,7 +329,7 @@ export function StepReadNotice({
       />
     );
   }
-  return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
+  return query.data === undefined ? <LoadingText>Loading steps…</LoadingText> : null;
 }
 
 export function StepHistory({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {

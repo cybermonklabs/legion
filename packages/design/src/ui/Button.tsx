@@ -3,6 +3,7 @@ import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { Kbd } from "./Kbd";
+import { useTooltipsOn } from "./TooltipsOff";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
 export type ButtonVariant = StandardButtonVariant | "secondary-compact";
@@ -25,7 +26,10 @@ export type PressProps = Omit<
   "children" | "className" | "disabled" | "style" | "type"
 > & {
   readonly variant?: StandardButtonVariant;
-  readonly refused?: string;
+  readonly refused?: string | null | undefined;
+  readonly refusalShownBy?: string | undefined;
+  readonly onRefusedPress?: () => void;
+  readonly busy?: string | undefined;
   readonly pending?: boolean;
   readonly type?: "button" | "submit";
 };
@@ -33,10 +37,15 @@ export type PressProps = Omit<
 export function PressButton({
   variant = "secondary",
   refused,
+  refusalShownBy,
+  onRefusedPress,
+  busy,
   pending = false,
   square,
   type = "button",
   onClick,
+  title,
+  "aria-disabled": disabled,
   "aria-describedby": describedBy,
   children,
   ...props
@@ -47,15 +56,18 @@ export function PressButton({
   ) & { readonly children: ReactNode }) {
   const compact = variant === "secondary-compact";
   const reasonId = useId();
-  const held = pending || refused !== undefined;
-  const description = [describedBy, refused === undefined ? undefined : reasonId]
+  const tips = useTooltipsOn();
+  const waiting = pending || busy !== undefined;
+  const blocked = refused !== undefined && refused !== null;
+  const held = waiting || blocked || disabled === true || disabled === "true";
+  const description = [describedBy, blocked ? (refusalShownBy ?? reasonId) : undefined]
     .filter((id) => id !== undefined)
     .join(" ");
   return (
     <>
       <button
         {...props}
-        aria-busy={pending || undefined}
+        aria-busy={waiting || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
         className={compact ? COMPACT_SECONDARY : buttonLook(variant, square)}
@@ -63,15 +75,17 @@ export function PressButton({
         onClick={(event) => {
           if (held) {
             event.preventDefault();
+            if (blocked && !waiting) onRefusedPress?.();
             return;
           }
           onClick?.(event);
         }}
+        title={tips ? (refused ?? title) : undefined}
         type={type}
       >
-        {children}
+        {busy ?? children}
       </button>
-      {refused === undefined ? null : (
+      {!blocked || refusalShownBy !== undefined ? null : (
         <span className="sr-only" id={reasonId}>
           {refused}
         </span>

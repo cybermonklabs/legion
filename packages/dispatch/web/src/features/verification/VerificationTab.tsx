@@ -5,7 +5,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button } from "@legion/design/ui/compact";
+import { Button, LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -14,7 +14,7 @@ import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "..
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { pillClassName, pillShapeClassName } from "../../components/Pill";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
+import { successText } from "../../theme/classes";
 import {
   card,
   dangerText,
@@ -428,9 +428,7 @@ function Checks({ issueKey, markEmpty }: { issueKey: string; markEmpty: boolean 
 
   if (results.isPending) {
     return (
-      <p className={textMutedOnCanvas} data-testid="verification-loading">
-        Loading checks…
-      </p>
+      <LoadingText data-testid="verification-loading">Loading checks…</LoadingText>
     );
   }
   if (results.isError) {

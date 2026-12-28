@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -320,9 +321,7 @@ function Tasks({
   let cards: ReactNode = null;
   if (loadingCards) {
     cards = (
-      <p className={textMutedOnCanvas} data-testid="plan-loading">
-        Loading tasks…
-      </p>
+      <LoadingText data-testid="plan-loading">Loading tasks…</LoadingText>
     );
   } else if (artifact !== undefined && blocks.isError) {
     cards = (

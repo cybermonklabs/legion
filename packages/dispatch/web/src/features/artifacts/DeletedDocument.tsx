@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -6,7 +7,7 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
@@ -71,7 +72,7 @@ export function DeletedDocumentRoute({
         : api.listProjectArtifacts(owner.project, { include_deleted: true, unlinked: true }),
   });
   if (documents.isPending) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
+    return <LoadingText>Loading document…</LoadingText>;
   }
   if (documents.isError) {
     return (
@@ -88,7 +89,7 @@ export function DeletedDocumentRoute({
     return missing;
   }
   if (artifact.deleted_at === undefined) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
+    return <LoadingText>Loading document…</LoadingText>;
   }
   return <DeletedDocument artifact={artifact} />;
 }

@@ -1,3 +1,4 @@
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -151,7 +152,6 @@ import {
   linkText,
   primaryButtonBg,
   primaryButtonHoverBg,
-  railActiveBg,
   railBg,
   railBorder,
   railFocusOverlayBg,
@@ -376,20 +376,10 @@ function ShellSkeleton(): ReactNode {
       >
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
-        <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
-          {[0, 1, 2, 3].map((row) => (
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            <div className={`h-4 w-full animate-pulse rounded ${railActiveBg}`} key={row} />
-          ))}
-        </div>
+        <LoadingSkeleton label="Loading navigation" surface="navigation" />
       </aside>
       <main className="min-w-0 flex-1 p-6">
-        <div aria-label="Loading Dispatch" className="space-y-3" role="status">
-          {[0, 1, 2].map((row) => (
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-          ))}
-        </div>
+        <LoadingSkeleton label="Loading Dispatch" surface="content" />
       </main>
     </div>
   );

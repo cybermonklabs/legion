@@ -80,7 +80,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { LoadingSkeleton } from "./LoadingSkeleton";
+export { LoadingSkeleton, LoadingText } from "./LoadingSkeleton";
 export {
   Menu,
   MenuCheckboxItem,

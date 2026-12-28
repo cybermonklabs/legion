@@ -93,14 +93,16 @@ export function PeoplePicker({
           ref={search}
         />
         {people.isPending ? (
-          <ComboboxStatus className={tooltips ? undefined : pageQuietText}>Loading…</ComboboxStatus>
+          <ComboboxStatus aria-label="Loading people" className={tooltips ? undefined : pageQuietText}>
+            Loading…
+          </ComboboxStatus>
         ) : people.isError ? (
           <p className={tooltips ? "text-danger" : pageFailedText} role="alert">
             Could not load the people list.
           </p>
-        ) : (
-          <ComboboxEmpty>No matching people</ComboboxEmpty>
-        )}
+        ) : shown.length === 0 ? (
+          <ComboboxEmpty aria-label="No matching people">No matching people</ComboboxEmpty>
+        ) : null}
         <ComboboxList aria-label={`${label} options`} className="max-h-64">
           {(login: string) => (
             <ComboboxItem

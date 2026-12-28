@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -182,7 +183,7 @@ export function VersionView({
   usePageReadsPending(versionQuery.isPending);
 
   if (versionQuery.isPending) {
-    return <p>Loading version…</p>;
+    return <LoadingText tone="inherit">Loading version…</LoadingText>;
   }
   if (versionQuery.isError || markdown === undefined) {
     return <p>Could not load this document version.</p>;

@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -497,7 +498,7 @@ export function KeptEditsNotFound({
 function KeptDocumentsList(): ReactNode {
   const { documents, loaded } = useKeptDocuments();
   if (!loaded) {
-    return <p className={textMutedOnCanvas}>Loading unsent edits…</p>;
+    return <LoadingText>Loading unsent edits…</LoadingText>;
   }
   if (documents.length === 0) {
     return <p className={textMutedOnCanvas}>No unsent edits are kept in this browser.</p>;

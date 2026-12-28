@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import {
   type FormEvent,
   type ReactNode,
@@ -8,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { RefusableButton } from "../../components/RefusableButton";
+import { armHeldClick } from "../../components/held-press";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
 import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 
@@ -87,15 +88,16 @@ function TitleFields({
           value={title ?? draft}
         />
       </label>
-      <RefusableButton
+      <Button
         busy={pending ? busyLabel : undefined}
-        className="min-h-11 shrink-0"
-        refusal={refusal}
+        onClick={armHeldClick}
+        refused={refusal}
         refusalShownBy={refusalShownBy}
         type="submit"
+        variant="primary"
       >
         {submitLabel}
-      </RefusableButton>
+      </Button>
       <button
         className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
         disabled={pending}

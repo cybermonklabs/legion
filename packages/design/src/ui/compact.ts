@@ -6,4 +6,5 @@ export { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 export { Count } from "./Count";
 export { Icon } from "./Icon";
 export { IconButton } from "./IconButton";
-export { LoadingSkeleton } from "./LoadingSkeleton";
+export { LoadingSkeleton, LoadingText } from "./LoadingSkeleton";
+export { TooltipsOff } from "./TooltipsOff";

@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -516,7 +517,7 @@ export const ConversationTab = memo(function ConversationTab({
     <TabValuesContext.Provider value={tabValues}>
       <TabAgents deliveryTargets={deliveryTargets} store={tabValues} visible={visible} />
       {loading ? (
-        <p className={textMutedOnCanvas}>Loading conversation…</p>
+        <LoadingText>Loading conversation…</LoadingText>
       ) : (
         <ViewportAnchor
           as="section"
@@ -612,9 +613,9 @@ export const ConversationTab = memo(function ConversationTab({
               Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
             </p>
           ) : hasNextPage ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
-              Loading older comments…
-            </p>
+            <div className="text-sm">
+              <LoadingText>Loading older comments…</LoadingText>
+            </div>
           ) : null}
           {}
           {phoneThread === undefined && phone.replyTo === null ? null : (

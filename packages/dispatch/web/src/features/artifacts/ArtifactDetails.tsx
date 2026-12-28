@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -198,7 +199,9 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 compared === "failed" ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
                 ) : compared === "loading" ? (
-                  <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+                  <div className="text-sm">
+                    <LoadingText>Loading versions to compare…</LoadingText>
+                  </div>
                 ) : (
                   <ChangeView after={compared.after} before={compared.before} />
                 )

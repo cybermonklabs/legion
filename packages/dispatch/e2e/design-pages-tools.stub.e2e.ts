@@ -13,8 +13,9 @@ const test = stubbed(async () => {
     title: "Keyboard exit",
   });
   const issue = await api.createIssue({ project: "CORE", title: "Check the next focus stop" });
-  await api.patchIssue(issue.key, { advances: [priority.id], status: "in_progress" });
-  return { id: priority.id };
+  const parent = await api.createIssue({ project: "CORE", title: "Parent of the focus case" });
+  await api.patchIssue(issue.key, { advances: [priority.id], parent: parent.key, status: "in_progress" });
+  return { id: priority.id, issue: issue.key, parent: parent.key };
 });
 
 async function expectOutline(control: Locator, name: string) {
@@ -56,16 +57,38 @@ test("the priority Description and the next stop show focus without changing the
   const editor = page.getByRole("textbox", { name: "Description", exact: true });
   await expect(editor).toContainText("Target");
   await expect(page.getByRole("searchbox", { name: "Search issues" })).toBeVisible();
-  await expect(page.getByRole("row").filter({ hasText: "Check the next focus stop" })).toBeVisible();
+  const row = page.getByRole("row").filter({ hasText: "Check the next focus stop" });
+  await expect(row).toBeVisible();
+  const issue = row.getByRole("link", { name: scene.issue, exact: true });
+  const title = row.getByRole("link", { name: `${scene.issue} Check the next focus stop` });
+  const parent = row.getByRole("link", { name: scene.parent, exact: true });
+  await expect(issue).toHaveAttribute("href", `/issues/${scene.issue}`);
+  await expect(title).toHaveAttribute("href", `/issues/${scene.issue}`);
+  await expect(parent).toHaveAttribute("href", `/issues/${scene.parent}`);
   const before = await editor.innerText();
   const result = await walkFocus(page, {
     name: "Priority tools",
     path,
-    focusRoots: [".dispatch-description", 'input[aria-label="Search issues"]', "[data-issue-row]"],
+    focusRoots: [
+      ".dispatch-description",
+      'a[title="Open in CORE"]',
+      'input[aria-label="Search issues"]',
+      'input[aria-label="Select every row on this page"]',
+      "[data-issue-row]",
+    ],
   });
   expect(result.editor).toBeGreaterThan(0);
   expect(result.editorChecked, "Description was not audited").toBe(true);
-  expect(result.checkedAfterEditor, "No checked stop after Description").toBe(true);
+  expect(result.nextAfterEditor).toBe("Open in CORE");
+  for (const stop of [
+    page.getByRole("checkbox", { name: "Select every row on this page" }),
+    row.getByRole("checkbox", { name: `Select ${scene.issue}` }),
+    issue,
+    title,
+    parent,
+  ]) {
+    expect(await stop.evaluate(node => window.__walkSeen.has(node))).toBe(true);
+  }
   await expect(editor).not.toBeFocused();
   expect(await editor.innerText()).toBe(before);
 });

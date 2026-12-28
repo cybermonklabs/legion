@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -131,7 +132,7 @@ export function ArtifactDocument({
         };
 
   if (user.data === undefined) {
-    return <p>Loading document…</p>;
+    return <LoadingText tone="inherit">Loading document…</LoadingText>;
   }
 
   if (landing.candidates !== undefined && selected !== undefined && owner.kind === "issue") {

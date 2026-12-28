@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -6,7 +7,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { PLUS_GLYPH } from "../../components/bar-look";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -174,8 +175,8 @@ export function CreateDocument({
 }): ReactNode {
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
   return create.form(
-    <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
+    <Button variant="secondary-compact" {...heldPress(false, create.start)}>
       {NEW_DOCUMENT_LABEL}
-    </RefusableButton>
+    </Button>
   );
 }

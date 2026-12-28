@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
@@ -35,9 +36,9 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
   );
   if (handoff.isPending) {
     return (
-      <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
-        Loading handoff…
-      </p>
+      <div className="mt-2 text-sm">
+        <LoadingText id={id}>Loading handoff…</LoadingText>
+      </div>
     );
   }
   if (handoff.isError) {

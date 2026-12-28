@@ -24,7 +24,7 @@ import {
 import { listTrigger, pickFromList } from "./filters";
 import { distinctKeys } from "./keyed-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
-import { navigateInApp } from "./sends";
+import { holdPosts, navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -67,6 +67,72 @@ const observer: FakeSession = {
   session_id: sessionIds.observer,
   title: "Observer",
 };
+
+test("Agents Send explains a refusal, then closes when the queue accepts the broadcast", async ({
+  browser,
+}) => {
+  await setLiveSessions([planner, tester]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/agents");
+    await page.getByRole("checkbox", { name: "Select Planner for broadcast" }).check();
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    const send = composer.getByRole("button", { name: "Send to 1" });
+    await send.hover();
+    await expect(send, "the hover refusal is missing").toHaveAttribute("title", "Type a message first.");
+    await expect(send).toHaveAccessibleDescription("Type a message first.");
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    const body = "Compare the current project and send the changed files.";
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill(body);
+    await send.click();
+    await expect(composer.getByRole("textbox", { name: "Broadcast message" })).toHaveCount(0);
+    await expect.poll(async () => (await listBroadcasts()).map((sent) => sent.body)).toEqual([body]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("Inbox Send keeps focus and its busy label and delivers one broadcast", async ({ browser }) => {
+  await setLiveSessions([planner, tester]);
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const posts = await holdPosts(page, "**/api/v1/broadcasts");
+  try {
+    await page.goto("/");
+    await page.getByRole("button", { name: "New message", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await dialog.getByRole("button", { name: /^Recipients/ }).click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    for (const name of ["Planner", "Tester"]) {
+      await recipients.getByRole("option", { name, exact: true }).click();
+    }
+    await page.keyboard.press("Escape");
+    const body = "Read the latest review and reply separately.";
+    await dialog.getByRole("textbox", { name: "Broadcast message" }).fill(body);
+    await dialog.getByRole("button", { name: "Send to 2" }).click();
+    await expect.poll(posts.posts).toBe(1);
+    const held = dialog.getByRole("button", { name: "Sending…" });
+    await expect(held, "the busy label is missing").toBeFocused();
+    await expect(held).toHaveAttribute("aria-disabled", "true");
+    await page.keyboard.press("Enter");
+    posts.release();
+    await posts.settled();
+    await expect(dialog.getByRole("region", { name: "Where your message went" })).toBeVisible();
+    expect(posts.posts()).toBe(1);
+    const [broadcast] = await listBroadcasts();
+    if (!broadcast) throw new Error("Dispatch did not store the broadcast");
+    const stored = await getBroadcast(broadcast.id);
+    expect(stored.body).toBe(body);
+    expect(stored.recipients?.map((copy) => copy.session_id)).toEqual([
+      sessionIds.planner,
+      sessionIds.tester,
+    ]);
+  } finally {
+    posts.release();
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): the whole broadcast flow in a real browser - the fold, four ticks, the send, a live
 test("a broadcast lists recipient cards in the non-alphabetical order the sender ticked them", async ({

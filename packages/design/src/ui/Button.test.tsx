@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Button } from "./Button";
+import { TooltipsOff } from "./TooltipsOff";
 
 test("a button is a native button of type button that runs its press", () => {
   const press = mock(() => {});
@@ -11,14 +12,16 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
-  render(<Button variant="secondary-compact">Stop</Button>);
+test("a compact secondary press stays on its original focus target while stopping", () => {
+  const view = render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
-  expect(button.className).toBe(
-    "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled"
+  button.focus();
+  view.rerender(
+    <Button variant="secondary-compact" busy="Stopping…">Stop</Button>
   );
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(screen.getByRole("button", { name: "Stopping…" })).toBe(button);
+  expect(button.hasAttribute("disabled")).toBe(false);
 });
 
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
@@ -45,6 +48,59 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   expect(document.getElementById(reason ?? "")?.textContent).toBe("Checks have not passed");
   fireEvent.click(button);
   expect(press).not.toHaveBeenCalled();
+});
+
+test("a refusal uses the existing explanation, stays focusable and reports its blocked press", () => {
+  const refused = mock(() => {});
+  const sent = mock(() => {});
+  const view = render(
+    <form onSubmit={sent}>
+      <p id="blocked">Pick a recipient.</p>
+      <Button
+        onRefusedPress={refused}
+        refusalShownBy="blocked"
+        refused="Pick a recipient."
+        type="submit"
+      >
+        Send
+      </Button>
+    </form>
+  );
+  const button = screen.getByRole("button", { name: "Send" });
+  button.focus();
+  fireEvent.click(button);
+  expect(document.activeElement).toBe(button);
+  expect(button.title).toBe("Pick a recipient.");
+  expect(button.getAttribute("aria-describedby")).toBe("blocked");
+  expect(screen.getAllByText("Pick a recipient.")).toHaveLength(1);
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(sent).not.toHaveBeenCalled();
+  view.rerender(
+    <form onSubmit={sent}>
+      <p id="blocked">Pick a recipient.</p>
+      <Button busy="Sending…" onRefusedPress={refused} refused="Pick a recipient." type="submit">
+        Send
+      </Button>
+    </form>
+  );
+  expect(screen.getByRole("button", { name: "Sending…" })).toBe(button);
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  fireEvent.click(button);
+  expect(refused).toHaveBeenCalledTimes(1);
+  expect(sent).not.toHaveBeenCalled();
+});
+
+test("on-page refusal exposes a description without a hover title", () => {
+  render(
+    <TooltipsOff>
+      <Button refused="Waiting for access.">Review</Button>
+    </TooltipsOff>
+  );
+  const button = screen.getByRole("button", { name: "Review" });
+  expect(button.hasAttribute("title")).toBe(false);
+  const reason = button.getAttribute("aria-describedby");
+  expect(document.getElementById(reason ?? "")?.textContent).toBe("Waiting for access.");
 });
 
 test("a pending button keeps its label, is busy, and a press does nothing", () => {

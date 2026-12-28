@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
@@ -7,7 +8,6 @@ import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import {
@@ -270,16 +270,18 @@ export function BroadcastComposer({
         writing={dispatchWritingBox("broadcast", isBroadcast ? "broadcast" : "comment")}
       />
       {notice}
-      <RefusableButton
-        busy={held ? "Sending…" : undefined}
-        className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4"
-        describedBy={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
-        onPress={send}
-        refusal={refusal}
-        refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
-      >
-        {sendState.label}
-      </RefusableButton>
+      <div className="mt-2 narrow-or-short:order-2 narrow-or-short:col-start-3 narrow-or-short:mt-0 narrow-or-short:justify-self-end short:col-start-4">
+        <Button
+          aria-describedby={sendState.notice === null || sendState.refusalOnNotice ? undefined : noticeId}
+          busy={held ? "Sending…" : undefined}
+          refusalShownBy={sendState.refusalOnNotice ? noticeId : undefined}
+          refused={refusal}
+          variant="primary"
+          {...heldPress(false, send)}
+        >
+          {sendState.label}
+        </Button>
+      </div>
     </section>
   );
 }

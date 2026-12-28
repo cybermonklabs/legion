@@ -542,10 +542,21 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       await more.press("Enter");
       await page.getByRole("menuitem", { name: "Hand this question to…" }).press("Enter");
       const people = page.getByRole("dialog", { name: "Hand this question to" });
-      const search = people.getByRole("textbox", { name: "Hand this question to" });
+      await page.emulateMedia({ forcedColors: "active" });
+      expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
+      const search = people.getByRole("combobox", { name: "Hand this question to" });
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
-      await expect(people.getByRole("button", { name: /^bob(?: · assignee)?$/ })).toHaveCount(1);
+      const bob = people.getByRole("option", { name: /^bob(?: · assignee)?$/ });
+      await expect(bob).toHaveCount(1);
+      await search.press("ArrowDown");
+      await expect(search).toBeFocused();
+      await expect(bob).toHaveAttribute("data-highlighted", "");
+      await expect(search).toHaveAttribute("aria-activedescendant", (await bob.getAttribute("id")) ?? "missing");
+      await expect.poll(() => bob.evaluate(node => {
+        const style = getComputedStyle(node);
+        return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) >= 2;
+      })).toBe(true);
       const held = await holdRequests(page, "PUT", new RegExp(`/api/v1/asks/${ask.id}/asked-of$`));
       try {
         await page.keyboard.press("Enter");
@@ -555,6 +566,7 @@ for (const width of [READING_PANE_WIDTH, 1024]) {
       } finally {
         await held.release();
       }
+      expect(held.count()).toBe(1);
 
       await expectInboxLanding(page, ask.id, next?.ask.id, width);
     });

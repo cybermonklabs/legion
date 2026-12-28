@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { buttonLook } from "./Button";
-import { CONTROL_FACE } from "./control-size";
+import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -87,15 +87,17 @@ export type ComboboxInputProps = Omit<BaseCombobox.Input.Props, "className"> & {
 export function ComboboxInput({ className, onKeyDown, ...props }: ComboboxInputProps) {
   const { open, inline } = useContext(ComboboxContext);
   return (
-    <BaseCombobox.Input
-      {...props}
-      data-design-focus=""
-      className={`${CONTROL_FACE} ${PICKER_FIELD} w-full ${className ?? ""}`}
-      onKeyDown={(event) => {
-        onKeyDown?.(event);
-        if (open || inline) stopPopupKey(event);
-      }}
-    />
+    <label className="flex min-w-0 flex-1 items-center any-pointer-coarse:min-h-11">
+      <BaseCombobox.Input
+        {...props}
+        data-design-focus=""
+        className={`${CONTROL_FACE} ${PICKER_FIELD} w-full ${className ?? ""}`}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (open || inline) stopPopupKey(event);
+        }}
+      />
+    </label>
   );
 }
 
@@ -224,7 +226,12 @@ export type ComboboxListProps = Omit<BaseCombobox.List.Props, "className"> & {
   className?: string;
 };
 export function ComboboxList({ className, ...props }: ComboboxListProps) {
-  return <BaseCombobox.List {...props} className={`${SCROLL_LIST} min-w-0 ${className ?? ""}`} />;
+  return (
+    <BaseCombobox.List
+      {...props}
+      className={`${SCROLL_LIST} min-w-0 any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:py-1 md:any-pointer-coarse:gap-4 md:any-pointer-coarse:py-2 ${className ?? ""}`}
+    />
+  );
 }
 
 export type ComboboxItemProps = Omit<BaseCombobox.Item.Props, "className"> & {
@@ -236,7 +243,7 @@ export function ComboboxItem({ children, className, leading, ...props }: Combobo
     <BaseCombobox.Item
       {...props}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
+      className={`${CONTROL_TARGET} ${LIST_ROW} min-h-9 cursor-pointer select-none md:min-h-7 forced-colors:data-[highlighted]:outline-2 forced-colors:data-[highlighted]:-outline-offset-2 forced-colors:data-[highlighted]:outline-focus ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseCombobox.ItemIndicator>

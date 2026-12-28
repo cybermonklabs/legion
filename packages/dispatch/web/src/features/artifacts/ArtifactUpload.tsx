@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
@@ -30,7 +31,6 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
@@ -544,15 +544,14 @@ export function ArtifactUploadRow({ upload }: { readonly upload: ArtifactUpload 
   if (upload.pendingFile !== null) return <ArtifactUploadStaging upload={upload} />;
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2">
-      <RefusableButton
-        className="min-h-11 shrink-0"
-        look="secondary-compact"
-        onPress={upload.openPicker}
-        refusal={upload.refusal}
+      <Button
+        variant="secondary-compact"
+        {...heldPress(false, upload.openPicker)}
+        refused={upload.refusal}
         refusalShownBy={upload.refusal === null ? undefined : ownRefusalId}
       >
         Upload
-      </RefusableButton>
+      </Button>
       {upload.refusal === null ? null : (
         <span className={`text-xs ${textMutedOnSurface}`} id={ownRefusalId}>
           {upload.refusal}

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui/compact";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
@@ -12,7 +13,7 @@ import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
@@ -102,16 +103,16 @@ export function CorrectTitle({
       busyLabel="Saving…"
       formLabel="Correct title"
       idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
+        <Button
+          variant="secondary-compact"
+          {...heldPress(false, () => {
             setTitle(artifact.name);
             setCorrecting(true);
-          }}
-          refusal={refusal}
+          })}
+          refused={refusal}
         >
           Correct title
-        </RefusableButton>
+        </Button>
       }
       onCancel={() => {
         setCorrecting(false);
@@ -185,14 +186,14 @@ export function RemoveDocument({
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <RefusableButton
+      <Button
         busy={busy}
-        look="secondary-compact"
-        onPress={() => setConfirming(true)}
-        refusal={refusal}
+        variant="secondary-compact"
+        {...heldPress(false, () => setConfirming(true))}
+        refused={refusal}
       >
         Delete
-      </RefusableButton>
+      </Button>
       {problem === undefined || confirming ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}

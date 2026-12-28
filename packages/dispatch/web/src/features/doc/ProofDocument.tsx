@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
@@ -1534,7 +1535,7 @@ export function ProofDocument({
           </Link>
         </section>
       ) : versionQuery.isPending ? (
-        <p>Loading version…</p>
+        <LoadingText tone="inherit">Loading version…</LoadingText>
       ) : showDiff && versionMarkdown !== undefined ? (
         <ChangeView after={liveMarkdown} before={versionMarkdown} />
       ) : (

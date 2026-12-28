@@ -1,3 +1,5 @@
 {
-  "id": "keyboard-exit"
+  "id": "keyboard-exit",
+  "issue": "CORE-3",
+  "parent": "CORE-4"
 }

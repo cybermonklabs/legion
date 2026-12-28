@@ -1,3 +1,4 @@
+import { LoadingText } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -76,7 +77,7 @@ export function StagedDocument({
     <DocumentStage artifactId={artifact.id}>
       <EditorBox ref={box} takesTyping={takesTyping}>
         {user.data === undefined ? (
-          <p>Loading document…</p>
+          <LoadingText tone="inherit">Loading document…</LoadingText>
         ) : (
           <ProofDocument
             artifact={artifact}

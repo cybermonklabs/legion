@@ -31,7 +31,7 @@ export async function walkFocus(page: Page, route: DesignRoute) {
   let editor = -1;
   let lastChecked = -1;
   let editorChecked = false;
-  let checkedAfterEditor = false;
+  let nextAfterEditor: string | undefined;
   let step = 0;
   for (; step < 400; step++) {
     const editing = await page.evaluate(() => document.activeElement instanceof HTMLTextAreaElement || (document.activeElement as HTMLElement)?.isContentEditable);
@@ -59,7 +59,7 @@ export async function walkFocus(page: Page, route: DesignRoute) {
       if (old && !old.contains(node) && outlined(old)) throw new Error(`persistent outline: ${old.outerHTML.slice(0, 160)}`);
       delete state.__walkFrame;
       // The native editor exit can blur onto body before Tab reaches the next stop.
-      if (!node || node === document.body) return leavingEditor ? "outside" : "complete";
+      if (!node || node === document.body) return leavingEditor ? "blur" : "complete";
       const label=`${node.getAttribute("role") ?? node.tagName}: ${node.getAttribute("aria-label") ?? node.textContent?.trim().slice(0,60)} ${node.outerHTML.slice(0,130)}`;
       if (state.__walkLast === node) throw new Error(`Tab kept focus: ${label}`);
       if (state.__walkSeen.values().next().value===node) return "complete";
@@ -77,17 +77,23 @@ export async function walkFocus(page: Page, route: DesignRoute) {
       throw new Error(`no focus outline: ${label}`);
     }, { selector: root, leavingEditor: editing });
     if(outcome==="complete") break;
+    if (editor !== -1 && nextAfterEditor === undefined && outcome !== "blur") {
+      nextAfterEditor = await page.evaluate(() => {
+        const stop = document.activeElement;
+        return stop?.getAttribute("aria-label") ?? stop?.textContent?.trim() ?? "";
+      });
+      expect(outcome, `first stop after Description: ${nextAfterEditor}`).toBe("checked");
+    }
     if (outcome === "checked") {
       checked++;
       lastChecked = step;
-      if (editor !== -1) checkedAfterEditor = true;
     }
   }
   expect(step,`${route.name} did not finish`).toBeLessThan(400);
   expect(checked,`UNKNOWN: no focused stop in ${root}`).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.__walkText())).toEqual(initial);
   console.log("DESIGN_FOCUS",route.name,checked,step,editor);
-  return { checked, steps: step + 1, editor, editorChecked, checkedAfterEditor };
+  return { checked, steps: step + 1, editor, editorChecked, nextAfterEditor };
 }
 
 export function designPageRows(routes: readonly DesignRoute[]) {

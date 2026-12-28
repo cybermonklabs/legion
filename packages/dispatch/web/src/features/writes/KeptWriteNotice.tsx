@@ -1,7 +1,8 @@
+import { Button } from "@legion/design/ui/compact";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress } from "../../components/held-press";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
@@ -25,9 +26,9 @@ export function KeptWriteNotice({
       {...line}
     >
       <QueryError alert={alert} message={message} onRetry={onRetry} retrying={retrying} />
-      <RefusableButton look="secondary-compact" onPress={onDiscard} refusal={null}>
+      <Button variant="secondary-compact" {...heldPress(false, onDiscard)}>
         {DISCARD_LABEL}
-      </RefusableButton>
+      </Button>
     </div>
   );
 }

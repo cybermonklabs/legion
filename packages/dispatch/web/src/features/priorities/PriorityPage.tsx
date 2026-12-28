@@ -241,6 +241,7 @@ const PriorityShown = memo(function PriorityShown({
                 .map(([project, keys]) => (
                   <Link
                     className={`flex min-w-0 ${linkText} ${linkHoverText}`}
+                    data-design-focus=""
                     key={project}
                     title={`Open in ${project}`}
                     to={addressPath(
