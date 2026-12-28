@@ -2773,7 +2773,8 @@ The key is never the message's own stream message id (`bus.ForwardMsgID`): the w
 The event id of every report is made of its key (`keyedEventID`).
 
 Sessions cannot register to read either project wake subject or the shared wake subject (`bus.ReachesPrivateStreamSubject`).
-The listener's publish route refuses those subjects, while the stream can retain a report the listener writes internally.
+The listener's publish route refuses those subjects.
+The listener stores a wake on the shared subject and on the public project subject alone: no listener grant admits `private.*.notifications.legion.*.wake` yet, though the stream retains that subject.
 A daemon without a committed project wake record reads the shared subject alone.
 A daemon with the record also reads its project's subject, `private.<PROJECT>.notifications.legion.<project token>.wake` for a private project.
 It uses the retained stream identity and sequence from `/etc/legion-wake-trust/wake-trust.json`; it does not choose a boundary at boot.

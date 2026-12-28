@@ -372,7 +372,7 @@ GROUPS = [
         "TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent",
         "TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo",
         "TestEveryProjectsWakeSubjectIsRetainedByTheStream",
-        "TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish",
+        "TestTheListenerRouteRefusesAPrivateWakeThatTheStreamRetains",
         "TestTheListenerDurableDoesNotReceivePrivateProjectWakes",
         "TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment",
         "TestFullMux_StartingState",

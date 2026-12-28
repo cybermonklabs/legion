@@ -636,7 +636,7 @@ func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 	}
 }
 
-func TestTheListenerCanStoreAPrivateWakeWithoutExposingTheLaneToPublish(t *testing.T) {
+func TestTheListenerRouteRefusesAPrivateWakeThatTheStreamRetains(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	const subject = "private.ACME.notifications.legion.acme.wake"
