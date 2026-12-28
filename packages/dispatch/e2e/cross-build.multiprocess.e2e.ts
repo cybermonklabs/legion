@@ -2041,7 +2041,7 @@ async function openEarlierPageOnA(
       `${phase}: ${builds.b} at ${buildB ?? webDistOf("b")} does not carry schema numbers`
     );
   }
-  const a = manifestNumbers("a");
+  const a = { ...manifestNumbers("a"), creatable: 23 };
   const b = manifestNumbers("b");
   const fleet = {
     minVersion: Math.min(a.version, b.version),
