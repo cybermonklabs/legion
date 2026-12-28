@@ -94,8 +94,9 @@ const bm25CountsFillRetry = 5 * time.Minute
 //
 // The pass (store.FillBM25CountsWhen) runs under BM25CountsFillLease and calls pause before each
 // batch. The process keeps trying for that lease until the fill's record reads done, whichever
-// process finishes it (runLeasedFill). Each later look of the walk reads the record again, so a
-// process already in the walk finishes a fill that a later boot reopened and left when it died.
+// process finishes it (runLeasedFill). Each later look of the walk reads the record again and tries
+// the lease once, so a process already in the walk finishes a fill that a later boot reopened and
+// left when it died, and a fill that another process holds does not hold up the walk.
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
@@ -115,10 +116,16 @@ func RunSearchCounts(ctx context.Context, database *store.Store, leases duty.Lea
 }
 
 func runSearchCountsOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, interval time.Duration) {
-	runBM25CountsFillOn(ctx, c, database, leases, pause, interval)
+	gone := runBM25CountsFillOn(ctx, c, database, leases, pause, interval)
 	fill := bm25CountsFill(database, pause, interval)
 	runSearchWordCountsFillOn(ctx, c, database, leases, interval, func(ctx context.Context) {
-		finishLeasedFill(ctx, c, leases, BM25CountsFillLease, fill)
+		if gone {
+			return
+		}
+		var owed bool
+		if owed, gone = fill.owed(ctx); owed {
+			_, gone = tryLeasedFill(ctx, leases, BM25CountsFillLease, fill)
+		}
 	})
 }
 
@@ -135,15 +142,22 @@ func bm25CountsFill(database *store.Store, pause func(context.Context) error, re
 	}
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, retry time.Duration) {
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, retry time.Duration) (gone bool) {
 	fill := bm25CountsFill(database, pause, retry)
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
-		if ctx.Err() != nil || fill.progressRowGone(err) {
-			return
+		if ctx.Err() != nil {
+			return false
+		}
+		if fill.progressRowGone(err) {
+			return true
 		}
 		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
-	finishLeasedFill(ctx, c, leases, BM25CountsFillLease, fill)
+	owed, gone := fill.owed(ctx)
+	if !owed {
+		return gone
+	}
+	return runLeasedFill(ctx, c, leases, BM25CountsFillLease, fill)
 }
 
 // SearchWordCountsFillLease is the lease of the search word counts' walk.

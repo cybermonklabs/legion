@@ -20,65 +20,58 @@ type fillLoop struct {
 	failedLine, doneFailedLine, goneLine string
 }
 
-// finishLeasedFill runs the fill under its lease unless its record already reads done, which takes no
-// lease.
-func finishLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
-	done, err := fill.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || fill.progressRowGone(err) {
-			return
+// runLeasedFill tries the fill under its lease until a pass finishes it or its record reads done, and
+// answers whether the record is gone.
+func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) bool {
+	for {
+		finished, gone := tryLeasedFill(ctx, leases, lease, fill)
+		if finished || gone || ctx.Err() != nil {
+			return gone
 		}
-		slog.Error(fill.doneFailedLine, "error", err)
-	}
-	if !done {
-		runLeasedFill(ctx, c, leases, lease, fill)
+		if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
+			return false
+		}
+		if owed, gone := fill.owed(ctx); !owed {
+			return gone
+		}
 	}
 }
 
-func runLeasedFill(ctx context.Context, c clock.Clock, leases duty.Leases, lease string, fill fillLoop) {
-	for {
-		finished, gone := false, false
-		duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
-			rows, err := fill.fill(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if gone = fill.progressRowGone(err); gone {
-					return
-				}
-				if !errors.Is(err, fill.expectedRetry) {
-					slog.Error(fill.failedLine, "error", err, "rows", rows)
-				}
+// tryLeasedFill makes one pass of the fill if no other process holds its lease.
+func tryLeasedFill(ctx context.Context, leases duty.Leases, lease string, fill fillLoop) (finished, gone bool) {
+	duty.Exclusive(ctx, nil, leases, lease, time.Time{}, 0, func(ctx context.Context) {
+		rows, err := fill.fill(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			finished = true
-		})
-		if finished || gone || ctx.Err() != nil {
+			if gone = fill.progressRowGone(err); gone {
+				return
+			}
+			if !errors.Is(err, fill.expectedRetry) {
+				slog.Error(fill.failedLine, "error", err, "rows", rows)
+			}
 			return
 		}
-		if fill.waitThenDone(ctx, c) {
-			return
-		}
-	}
+		finished = true
+	})
+	return finished, gone
 }
 
-func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
-	if c.Sleep(ctx, duty.Jittered(fill.retry)) != nil {
-		return true
-	}
+// owed answers whether the fill's record still reads open, as it does for one that cannot be read, and
+// whether the record is gone.
+func (fill fillLoop) owed(ctx context.Context) (owed, gone bool) {
 	done, err := fill.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return true
-		}
-		if fill.progressRowGone(err) {
-			return true
-		}
-		slog.Error(fill.doneFailedLine, "error", err)
-		return false
+	switch {
+	case err == nil:
+		return !done, false
+	case ctx.Err() != nil:
+		return false, false
+	case fill.progressRowGone(err):
+		return false, true
 	}
-	return done
+	slog.Error(fill.doneFailedLine, "error", err)
+	return true, false
 }
 
 func (fill fillLoop) progressRowGone(err error) bool {

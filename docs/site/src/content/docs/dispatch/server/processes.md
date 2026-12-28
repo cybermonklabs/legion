@@ -242,7 +242,8 @@ What the two processes share, and what each keeps to itself:
 
 - The BM25 counts fill (lease `search-items-fill`, `api.RunSearchCounts`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `worker`, by the job `search counts`; it pauses while other clients of the database are in a transaction, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
   A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
-  Each later look of the search word counts' walk reads that record again, so a process already in the walk also takes over a fill that a later boot reopened.
+  Each later look of the search word counts' walk reads that record again and tries the lease once, so a process already in the walk also takes over a fill that a later boot reopened.
+  A fill that another process holds does not hold up the walk.
 
 - The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchCounts`) follows the BM25 counts fill in the same job, on the same lease caller, and does not return before the process ends: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
   The walk of one process and the BM25 counts fill of another can run at the same time, and each takes the search items lock for one bounded batch.

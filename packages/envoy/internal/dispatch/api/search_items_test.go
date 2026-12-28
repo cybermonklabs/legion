@@ -276,7 +276,7 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 }
 
 // A process that found the BM25 count fill done and went on to the walk finishes the fill that a later
-// boot reopened and left when it died.
+// boot reopened and left when it died. While that boot holds the fill, the walk goes on.
 func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -297,20 +297,35 @@ func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
 		runSearchCountsOn(runCtx, fake, database, leases, nil, 0)
 	}()
 	armed := fake.AwaitArmed(t, "the walk's wait after its first look", 1)
-	searchItemsCommit(t, database, "a later boot reopens the count fill and dies at a cursor", []searchItemsStatement{
+	searchItemsCommit(t, database, "a later boot reopens the count fill and stops at a cursor, and a project is listed", []searchItemsStatement{
 		searchItemsSQL(`delete from search_items_bm25_terms where kind = 'issue' and id = 'SRCH-2'`),
 		searchItemsSQL(`update search_items_bm25_terms_fill set kind = 'issue', id = 'SRCH-1', done = false, completed_at = null`),
+		searchItemsSQL(`insert into search_word_projects (project_key, listed) values ('LATER', true)`),
 	})
-	fake.Set(armed[0])
-	fake.AwaitArmed(t, "the walk's wait after its second look", 1)
-	var done, counted bool
-	if err := database.Pool.QueryRow(ctx, `
-		select done, exists (select from search_items_bm25_terms where kind = 'issue' and id = 'SRCH-2')
-		from search_items_bm25_terms_fill`).Scan(&done, &counted); err != nil {
-		t.Fatal(err)
+	type state struct{ done, counted, listed bool }
+	afterNextLook := func(what string) state {
+		t.Helper()
+		fake.Set(armed[0])
+		armed = fake.AwaitArmed(t, what, 1)
+		var after state
+		if err := database.Pool.QueryRow(ctx, `
+			select done, exists (select from search_items_bm25_terms where kind = 'issue' and id = 'SRCH-2'),
+			       (select listed from search_word_projects where project_key = 'LATER')
+			from search_items_bm25_terms_fill`).Scan(&after.done, &after.counted, &after.listed); err != nil {
+			t.Fatal(err)
+		}
+		return after
 	}
-	if !done || !counted {
-		t.Errorf("after the walk's next look the reopened fill reads done=%t and SRCH-2 has counts=%t, want both", done, counted)
+	holder, releaseHolder := holdSearchFillLease(t, database, BM25CountsFillLease, "the later boot")
+	if after := afterNextLook("a wait after the look that finds the fill held"); after != (state{}) {
+		t.Fatalf("after a look while the later boot holds the reopened fill: %+v, want the fill as it was and LATER walked and off the list", after)
+	}
+	releaseHolder()
+	if !testwait.Receive(t, "the later boot to end", holder) {
+		t.Fatal("the later boot never held the lease")
+	}
+	if after := afterNextLook("the walk's wait after the look that finds the fill free"); after != (state{done: true, counted: true}) {
+		t.Errorf("after the first look once the later boot ended: %+v, want the fill done and SRCH-2 counted", after)
 	}
 	cancel()
 	testwait.Receive(t, "the search counts job to stop with its context", returned)
@@ -383,6 +398,52 @@ func TestBM25CountFillStopsWhenItsRecordIsGone(t *testing.T) {
 			}
 			if len(failures) != 1 {
 				t.Errorf("the count fill logged %d errors, want the one line that says so: %v", len(failures), failures)
+			}
+		})
+	}
+}
+
+// The walk goes on without the count fill's record, and the process says once that it is gone.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which runSearchCountsOn writes its error lines to.
+func TestTheWalkSaysOnceThatTheBM25CountFillsRecordIsGone(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, later string
+	}{
+		{"before the start", "delete from search_items_bm25_terms_fill", "select 1"},
+		{"during the walk", "update search_items_bm25_terms_fill set kind = '', id = '', done = true, completed_at = now()", "delete from search_items_bm25_terms_fill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			searchItemsCommit(t, database, "the count fill's record before the start", []searchItemsStatement{searchItemsSQL(tc.before)})
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			leases := sweepLeases(t, database)
+			fake := clocktest.New(fillClockStart)
+			runCtx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				runSearchCountsOn(runCtx, fake, database, leases, nil, 0)
+			}()
+			armed := fake.AwaitArmed(t, "the walk's wait after its first look", 1)
+			searchItemsCommit(t, database, "the count fill's record during the walk", []searchItemsStatement{searchItemsSQL(tc.later)})
+			for range 3 {
+				fake.Set(armed[0])
+				armed = fake.AwaitArmed(t, "the walk's wait after a later look", 1)
+			}
+			cancel()
+			testwait.Receive(t, "the search counts job to stop with its context", returned)
+			var failures []string
+			for _, record := range records.Records() {
+				if record.Level >= slog.LevelError {
+					failures = append(failures, record.Message)
+				}
+			}
+			if len(failures) != 1 || !strings.Contains(failures[0], "cannot read its progress row") {
+				t.Errorf("a start and three later looks logged the errors %q, want the one line that says the record is gone", failures)
 			}
 		})
 	}
