@@ -119,6 +119,7 @@ func driveTemplate(t *testing.T) storetest.Filled {
 		defer stop()
 		seedPeople(t, database, drivePerson)
 		world.mintTokens(t)
+		world.rig.serve(drivenRequest(world.caller.presenting(t, http.MethodGet, "/api/v1/whoami", world.untiedReadOnly, nil))) // PLANT: the seed ties the untied session
 		world.seedRows(t, driveDaemon().URL)
 		world.as(t, "alice", http.MethodGet, "/api/v1/agents", nil, http.StatusOK)
 		world.seedReportReads(t)
