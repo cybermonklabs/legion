@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -40,8 +41,10 @@ type compatibilityWorld struct {
 	server    *rlsServer
 	callers   map[string]tourCaller
 	unrelated string
+	roles     storetest.RequestRoles
 }
 
+// newCompatibilityWorld makes a world in which nothing is hidden from anybody.
 func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	t.Helper()
 	tour := newRouteTour(t)
@@ -64,7 +67,6 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 	const named, person = "a-compatibility-token-naming-a-project", "a-compatibility-token-of-a-person"
 	tour.brokerSays(named, liveNamedToken(broker.jkt))
 	tour.brokerSays(person, personScopedTokenAnswer(broker.jkt))
-	seedMember(t, tour.database, tour.served.deps, compatibilityRestricted, string(model.MemberRestricted), "")
 	for _, key := range []string{compatibilityUnrelated, compatibilityAdmitted} {
 		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/projects",
 			map[string]string{"key": key, "name": key + " project"}, "alice")
@@ -82,9 +84,17 @@ func newCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
 		"broker-named":       {Token: named, Broker: broker},
 		"broker-person":      {Token: person, Broker: broker},
 		"service-account":    tourBearer(tour.serviceTokens.mint(t, serviceTokenAudience)),
-		"restricted-member":  tourPerson(compatibilityRestricted),
 	}}
 	world.unrelated = world.unrelatedState(t, model.ProjectPublic)
+	return world
+}
+
+func newRestrictedCompatibilityWorld(t *testing.T, requestPool bool) *compatibilityWorld {
+	t.Helper()
+	world := newCompatibilityWorld(t, requestPool)
+	storetest.TurnRowSecurityOn(t, world.tour.database)
+	seedMember(t, world.tour.database, world.tour.served.deps, compatibilityRestricted, string(model.MemberRestricted), "")
+	world.callers["restricted-member"] = tourPerson(compatibilityRestricted)
 	return world
 }
 
@@ -873,7 +883,33 @@ func (world *compatibilityWorld) serve(t *testing.T, route apiRoute, sent tourRe
 		restore := compatibilityCommandSignIn(world.tour)
 		defer restore()
 	}
-	return world.server.serve(t, world.tour.request(t, route, sent, ""))
+	request := world.tour.request(t, route, sent, "")
+	if !strings.HasSuffix(route.Pattern, preparedProjectRoute) {
+		request = request.WithContext(world.roles.Watch(request.Context(), route.Method+" "+route.Pattern))
+	}
+	return world.server.serve(t, request)
+}
+
+// preparedProjectRoute has a drive that seeds a project which is being made private and cancels that at its end. So its
+// requests work as store.RequestRole in every phase, and say nothing about the phase's role.
+const preparedProjectRoute = "/projects/{key}/privacy-state/acks/{store}"
+
+// compatibilityPhases are two states of a release with every project public, and one with an unrelated private project.
+// Before each request of an oldRows phase the stored rows lose their keys, as those have that the release before wrote.
+// A limited member has worlds of their own, whose rows keep their keys: nobody can be limited before the key fill has
+// ended, and beside a limited member no request works as store.OpenRole.
+var compatibilityPhases = []struct {
+	name             string
+	enter            func(*testing.T, *compatibilityWorld)
+	oldRows, private bool
+	role             string
+}{
+	{name: "as-released", oldRows: true, role: store.OpenRole,
+		enter: func(t *testing.T, world *compatibilityWorld) { storetest.AsReleased(t, world.tour.database) }},
+	{name: "as-the-key-fill-begins", oldRows: true, role: store.RequestRole,
+		enter: func(t *testing.T, world *compatibilityWorld) { storetest.AsTheKeyFillBegins(t, world.tour.database) }},
+	{name: "unrelated-project-private", private: true, role: store.RequestRole,
+		enter: func(t *testing.T, world *compatibilityWorld) { world.makeUnrelatedPrivate(t) }},
 }
 
 func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
@@ -903,29 +939,23 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 	if sessions {
 		callers = []string{"as-the-drive", "shared-agent", "personal-scopeless", "broker-named", "broker-person", "restricted-member"}
 	}
-	for _, private := range []bool{false, true} {
-		phase := "all-public"
-		if private {
-			phase = "unrelated-project-private"
-		}
-		t.Run(phase, func(t *testing.T) {
+	for _, phase := range compatibilityPhases {
+		private := phase.private
+		t.Run(phase.name, func(t *testing.T) {
 			t.Parallel()
-			baseline, request := newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)
-			worlds := []*compatibilityWorld{baseline, request}
+			worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
 			for _, world := range worlds {
-				if private {
-					world.makeUnrelatedPrivate(t)
-				}
-				world.requireFixtureBehavior(t, private, sessions)
+				phase.enter(t, world)
 			}
 			var restrictedWorlds []*compatibilityWorld
 			restricted := func() []*compatibilityWorld {
 				if restrictedWorlds == nil {
-					restrictedWorlds = []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+					restrictedWorlds = []*compatibilityWorld{newRestrictedCompatibilityWorld(t, false), newRestrictedCompatibilityWorld(t, true)}
 					for _, world := range restrictedWorlds {
 						if private {
 							world.makeUnrelatedPrivate(t)
 						}
+						world.requireFixtureBehavior(t, private, sessions)
 					}
 				}
 				return restrictedWorlds
@@ -934,6 +964,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 			for _, drive := range drives {
 				t.Run(drive.name, func(t *testing.T) {
 					for _, caller := range callers {
+						if caller == "restricted-member" && phase.role == store.OpenRole {
+							continue
+						}
 						t.Run(caller, func(t *testing.T) {
 							answers := [2]*httptest.ResponseRecorder{}
 							fixtureProjects := [2][]string{}
@@ -1006,6 +1039,9 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 									world.requireHiddenCompatibilityState(t, hiddenCase.relation, sent.Path["id"], beforeHidden)
 								}
 								compatibilityRequirePremortemInputs(t, world.tour, route)
+								if phase.oldRows && caller != "restricted-member" {
+									storetest.TakeKeysAway(t, world.tour.database)
+								}
 								answers[index] = world.serve(t, route, sent)
 								world.server.awaitWork(t)
 								compatibilityRequirePremortemInputs(t, world.tour, route)
@@ -1063,8 +1099,15 @@ func compatibilityRun(t *testing.T, sessions bool, family string, part int) {
 					}
 				})
 			}
+			login := storetest.Login(t, worlds[0].tour.database)
+			worlds[0].roles.Require(t, phase.name+", on the owner's server", login)
+			worlds[1].roles.Require(t, phase.name, phase.role)
+			if restrictedWorlds != nil {
+				restrictedWorlds[0].roles.Require(t, phase.name+", on the owner's server beside a limited member", login)
+				restrictedWorlds[1].roles.Require(t, phase.name+", beside a limited member", store.RequestRole)
+			}
 			t.Logf("%s part %d/%d, %s: %d driven route cases, %d successful pairs, %d refused pairs",
-				family, part, counts[mode], phase, len(drives), counted["successful pairs"], counted["refused pairs"])
+				family, part, counts[mode], phase.name, len(drives), counted["successful pairs"], counted["refused pairs"])
 		})
 	}
 }

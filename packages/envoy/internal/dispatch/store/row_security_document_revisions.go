@@ -18,23 +18,18 @@ func documentRevisionRemovalSource() string {
 	return "exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id)"
 }
 
-func documentRevisionSources(classes RowSecurityList, retained bool) {
+func documentRevisionSources(classes RowSecurityList) {
 	for _, name := range retainedDocumentRevisionTables {
 		table := classes[name]
 		table.Parents = append([]RowSecurityParent(nil), table.Parents...)
-		table.Owner = ""
 		for index, parent := range table.Parents {
 			if parent.Table == "artifacts" && parent.On == "p.id = t.artifact_id" {
-				parent.Required = "t.artifact_id is not null"
-				if retained {
-					parent.Required += " and not (" + documentRevisionRemovalSource() + ")"
-				}
+				parent.Required = "t.artifact_id is not null and not (" + documentRevisionRemovalSource() + ")"
 				table.Parents[index] = parent
 			}
 		}
-		if retained {
-			table.Owner = "case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and " + documentRevisionRemovalSource() + " then 'deployment' end"
-		}
+		table.Owner = "case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and " + documentRevisionRemovalSource() + " then 'deployment' end"
+		table.Unfound = "only the revisions of a removed document fall to the deployment, and they hold its id and no words"
 		classes[name] = table
 	}
 }
@@ -49,7 +44,7 @@ func documentRevisionSourceComplete(name string) string {
 
 const retainedDocumentRevisionsHeader = "-- Actual artifact deletion records the source of deployment-owned document revisions.\n"
 
-var retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
+const retainedDocumentRevisionsProofSQL = `set local lock_timeout = '500ms';
 
 create table public.question_document_removals (
   artifact_id uuid primary key,
@@ -64,7 +59,7 @@ end $$;
 revoke all on public.question_document_removals from public, dispatch_app;
 alter table public.question_document_removals enable row level security;
 create policy dispatch_row_security on public.question_document_removals to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.question_document_removals using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 
 create function public.question_document_removal_proof() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -87,13 +82,15 @@ create constraint trigger artifacts_question_document_removal_proof after delete
   deferrable initially immediate for each row execute function public.question_document_removal_proof();
 create trigger artifacts_question_document_removal_finish after delete on public.artifacts
   for each statement execute function public.question_document_removal_proof();
--- A document that was removed before this table existed has left its event alone.
+`
+
+// The backfill reads the events behind the locks of the triggers, so no removal falls between the two.
+var retainedDocumentRevisionsBackfillSQL = `-- A document that was removed before this table existed has left its event alone.
 insert into public.question_document_removals (artifact_id)
   select distinct removed.id
     from (select ` + uuidOf("payload -> 'artifact' ->> 'id'") + ` as id from public.events where type = 'artifact.removed') removed
    where removed.id is not null
   on conflict (artifact_id) do nothing;
-
 `
 
 const retainedArtifactQuestionRevisionsSQL = `create or replace function public.artifacts_question_revisions() returns trigger
@@ -191,7 +188,7 @@ func documentRevisionMaintenanceSQL(asOwner bool) string {
 // RowSecurityDocumentRevisionsSQL renders actual-removal provenance and the three retained revision stampers.
 func RowSecurityDocumentRevisionsSQL() (string, error) {
 	classes := maps.Clone(RowSecurityClasses)
-	documentRevisionSources(classes, true)
+	documentRevisionSources(classes)
 	var sql strings.Builder
 	sql.WriteString(retainedDocumentRevisionsHeader)
 	sql.WriteString(retainedDocumentRevisionsProofSQL)
@@ -211,13 +208,11 @@ func RowSecurityDocumentRevisionsSQL() (string, error) {
 	}
 	sql.WriteString(retainedArtifactQuestionRevisionsSQL)
 	sql.WriteString(documentRevisionMaintenanceSQL(true))
-	return sql.String(), nil
+	return triggersAtOnce(sql.String()) + retainedDocumentRevisionsBackfillSQL, nil
 }
 
-// RowSecurityDocumentRevisionsDownSQL renders the live-only stampers and removes actual-removal provenance.
+// RowSecurityDocumentRevisionsDownSQL drops the stampers and removes actual-removal provenance.
 func RowSecurityDocumentRevisionsDownSQL() (string, error) {
-	classes := cloneRowSecurityClasses(contentMigrationRegistry)
-	documentRevisionSources(classes, false)
 	var sql strings.Builder
 	sql.WriteString("drop trigger artifacts_question_document_removal_begin on public.artifacts;\ndrop trigger artifacts_question_document_removal_proof on public.artifacts;\ndrop trigger artifacts_question_document_removal_finish on public.artifacts;\ndrop function public.question_document_removal_proof();\n")
 	original, err := documentRevisionOriginalFunction("artifacts_question_revisions")
@@ -228,11 +223,7 @@ func RowSecurityDocumentRevisionsDownSQL() (string, error) {
 	sql.WriteString("alter function public.artifacts_question_revisions() security invoker;\nalter function public.artifacts_question_revisions() reset all;\ngrant execute on function public.artifacts_question_revisions() to public;\n")
 	sql.WriteString(documentRevisionMaintenanceSQL(false))
 	for _, name := range retainedDocumentRevisionTables {
-		stamp, err := classes.stampSQL(name)
-		if err != nil {
-			return "", fmt.Errorf("live document revisions: %w", err)
-		}
-		sql.WriteString(stamp)
+		sql.WriteString(dropStampSQL(name))
 	}
 	for _, name := range []string{"question_document_bump", "question_version_bump", "question_owner_bump"} {
 		bump, err := documentRevisionBumpSQL(name, false)

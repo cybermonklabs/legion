@@ -17,6 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	firstBoundedLockVersion     = 20261225163002
+	boundedLockControlMigration = "20261226000504_issue_sessions_parent.up.sql"
+	boundedLockStatement        = "set local lock_timeout = '500ms'"
+)
+
+var unboundedLockExceptions = map[string]string{
+	"20261225163002_graph_edges_security_invoker.up.sql":    "its bound comes with the change that this one stands on",
+	"20261225163003_delivery_views_security_invoker.up.sql": "its bound comes with the change that this one stands on",
+	issueRowSecurityMigration:                               "the runner takes its lock on issues with nowait before its text runs",
+}
+
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration and reads the locks it
+// holds at its end. From firstBoundedLockVersion on, one that holds up the writes of a standing relation must bound its
+// lock waits before any other statement: every later write of that relation queues behind the wait. An entry of
+// unboundedLockExceptions whose migration has the bound fails too, so that no exception outlives its reason.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -375,11 +391,29 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	var beforeMigration map[string]bool
+	boundControlSeen := false
 	checkLocks := func(m pgmigrate.Migration, locks, wantAbove map[string][]string, hasWant bool) {
 		t.Helper()
 		name := m.Name
 		for _, relation := range heldRelationLockErrors(locks, beforeMigration, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
+		}
+		if m.Version >= firstBoundedLockVersion {
+			unbounded := unboundedLockErrors(m.SQL, locks, beforeMigration)
+			if reason, excepted := unboundedLockExceptions[name]; !excepted {
+				for _, relation := range unbounded {
+					t.Errorf("%s holds up the writes of %s without %q as its first statement", name, relation, boundedLockStatement)
+				}
+			} else if len(unbounded) == 0 {
+				t.Errorf("%s keeps the lock rule now: take out its exception (%s)", name, reason)
+			}
+		}
+		if name == boundedLockControlMigration {
+			boundControlSeen = true
+			withoutBound := strings.Replace(m.SQL, boundedLockStatement+";", "", 1)
+			if got := unboundedLockErrors(withoutBound, locks, beforeMigration); !slices.Equal(got, []string{"issue_sessions"}) {
+				t.Errorf("%s without its bound violates the rule on %v, want [issue_sessions]; its locks: %v", name, got, locks)
+			}
 		}
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
@@ -545,6 +579,25 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
 	}
+	if !boundControlSeen {
+		t.Errorf("%s did not run, so nothing showed that the rule finds a missing bound", boundedLockControlMigration)
+	}
+}
+
+func unboundedLockErrors(sql string, locks map[string][]string, existing map[string]bool) []string {
+	if statements := pgmigrate.Statements(sql); len(statements) > 0 && statements[0] == boundedLockStatement {
+		return nil
+	}
+	var failures []string
+	for relation, modes := range locks {
+		if existing[relation] && slices.ContainsFunc(modes, func(mode string) bool {
+			return slices.Contains([]string{"ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}, mode)
+		}) {
+			failures = append(failures, relation)
+		}
+	}
+	slices.Sort(failures)
+	return failures
 }
 
 func heldRelationLockErrors(locks map[string][]string, existing, held map[string]bool) []string {

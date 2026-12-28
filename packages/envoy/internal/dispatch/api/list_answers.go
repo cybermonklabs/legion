@@ -121,12 +121,12 @@ func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	writeListAnswerBytes(w, false, encoded)
 }
 
-func encodeListAnswer(ctx context.Context, body any) (listAnswerBytes, error) {
+func (s *server) encodeListAnswer(ctx context.Context, body any) (listAnswerBytes, error) {
 	var encoded bytes.Buffer
 	if err := json.NewEncoder(&encoded).Encode(body); err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
-	redacted, _, err := redactHiddenActors(ctx, encoded.Bytes())
+	redacted, _, err := s.redactHiddenActors(ctx, encoded.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("encode the list answer: %w", err)
 	}
@@ -172,6 +172,15 @@ func listAnswerSight(ctx context.Context) string {
 	}
 	_, _ = fmt.Fprintf(digest, "restricted=%t\nheld_to=%q\n", viewer.Restricted, viewer.HeldTo)
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func sightedTag(ctx context.Context, etag string) string {
+	ctx = withAnswerViewer(ctx)
+	if !viewerHidesRows(ctx) {
+		return etag
+	}
+	sum := sha256.Sum256([]byte(etag + listAnswerSight(ctx)))
+	return quotedTag(sum[:])
 }
 
 func (s *server) listETag(hash hash.Hash, trees bool) string {

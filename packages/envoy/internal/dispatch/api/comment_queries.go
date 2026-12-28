@@ -74,11 +74,6 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		}
 		if page == nil {
 			answer, err := s.commentListAnswer(r.Context(), who, owner, artifactFilter, name, trees, basis)
-			var moved commentListMoved
-			if errors.As(err, &moved) {
-				s.answerCommentListAgain(w, r.WithContext(moved.ctx), who, owner, artifactFilter, name)
-				return
-			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -107,7 +102,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	encoded, err := encodeListAnswer(r.Context(), reads)
+	encoded, err := s.encodeListAnswer(r.Context(), reads)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -117,17 +112,6 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, who m
 		return
 	}
 	s.writeListAnswer(w, key, encoded, basis.keeps())
-}
-
-func (s *server) answerCommentListAgain(w http.ResponseWriter, r *http.Request, who model.Actor, owner owner, artifactFilter, name string) {
-	w.Header().Del("ETag")
-	again := func(w http.ResponseWriter, r *http.Request) {
-		s.answerCommentList(w, r, who, owner, artifactFilter, name)
-	}
-	if route, mounted := mountedRoute(r.Context()); mounted {
-		again = s.holdToSight(*route, again)
-	}
-	again(w, r)
 }
 
 type commentListBasis struct {
@@ -178,7 +162,11 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	}
 	basis.settle()
 	basis.createdAt = timeOrZero(createdAt)
-	basis.sight = listAnswerSight(ctx)
+	agents, err := s.hiddenCommentAgents(ctx, owner)
+	if err != nil {
+		return commentListBasis{}, err
+	}
+	basis.sight = listAnswerSight(ctx) + agents
 	return basis, nil
 }
 

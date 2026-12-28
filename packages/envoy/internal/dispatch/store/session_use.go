@@ -36,19 +36,16 @@ func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, 
 	return held, nil
 }
 
-// SessionUse is one use of an agent session: a credential proved the session, or named it as the
-// writer of a request.
+// SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
+// Person is the canonical login of the person whom the credential acts for, and empty for a credential of no person.
+// Project is the one project that the credential itself is held to, whoever it acts for. Projects are the projects that
+// its list names, and none where it has no list. Broker says that the secrets broker issued it, and not Dispatch.
 type SessionUse struct {
-	Session string
-	// Person is the canonical login of the person whom the credential acts for, and empty for a
-	// credential of no person.
-	Person string
-	// Project is the one project that the credential itself is held to, whoever it acts for.
-	Project string
-	// Projects are the projects that the credential's list names.
+	Session  string
+	Person   string
+	Project  string
 	Projects []string
-	// Broker says that the secrets broker issued the credential, and not Dispatch.
-	Broker bool
+	Broker   bool
 }
 
 // RecordSessionUse records use in the session's row of agent_sessions, and makes the row at the
@@ -127,7 +124,7 @@ const recordSessionUse = `
 			(select p.key from public.projects p where p.key = held.project) as project
 		from (select case when $3::text <> '' then $3::text
 			when cardinality($4::text[]) = 1 and exists (
-				select from public.people member where member.email = $2::text and member.member_kind = 'restricted')
+				select from public.people member where member.email = $2::text and member.member_kind is distinct from 'full')
 				then ($4::text[])[1] end as project) held
 	), first_use as (
 		select case when exists (select from public.agent_sessions s where s.id = $1::text) then false

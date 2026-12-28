@@ -61,7 +61,7 @@ func (s *server) lockedCommentForCorrection(
 		return model.Comment{}, false
 	}
 	if !comment.Author.SameAs(actor) {
-		refuseNotTheAuthor(w, r, "comment", verb, comment.Author, actor)
+		s.refuseNotTheAuthor(w, r, tx, "comment", verb, comment.Author, actor)
 		return model.Comment{}, false
 	}
 	if comment.DeletedAt != nil {
@@ -72,10 +72,15 @@ func (s *server) lockedCommentForCorrection(
 }
 
 // refuseNotTheAuthor answers 403 NOT_AUTHOR to a correction of a post - kind is "comment" or
-func refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, kind, verb string, author, writer model.Actor) {
+func (s *server) refuseNotTheAuthor(w http.ResponseWriter, r *http.Request, tx pgx.Tx, kind, verb string, author, writer model.Actor) {
+	author, err := namedActorOn(r.Context(), tx, author)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	writeError(w, r, apicode.NotAuthor, fmt.Sprintf(
 		"only the %s author may %s it: Dispatch records %s as its author, and this request writes as %s",
-		kind, verb, writerNamed(namedActor(r.Context(), author)), writerNamed(writer)))
+		kind, verb, writerNamed(author), writerNamed(writer)))
 }
 
 func writerNamed(actor model.Actor) string {
