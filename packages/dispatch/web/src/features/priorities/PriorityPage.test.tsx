@@ -9,7 +9,8 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { focusedName } from "../../__tests__/held-press";
 import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-picks";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keptWrites } from "../../__tests__/kept-sends-harness";
@@ -1509,5 +1510,41 @@ test.each([
     expect(box.getAttribute("contenteditable")).toBe("false");
     expect(screen.getByText(/^Dispatch cannot read this description as markdown/)).toBeDefined();
     expect(patch).toHaveBeenCalledTimes(1);
+  }
+);
+
+test.each([
+  ["the reader's marks", "getMyState"],
+  ["the priorities", "listPriorities"],
+] as const)(
+  "Start next in the priority's issues table, saved before, hands the focus to the error's Retry when Dispatch refuses %s after it",
+  async (_what, refused) => {
+    const user = userEvent.setup();
+    restores.push(emulateChromiumFocusFixup());
+    const queued = ["CORE-2", "CORE-4"].map(
+      (key): IssueSummary => ({ ...issue(key, ["rocq-lean"]), labels: ["legion"], status: "todo" })
+    );
+    page("rocq-lean", queued, true, "", undefined, appQueryClient, true);
+    const patch = answerIssuePatches().mockImplementation(async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      spyOn(api, refused).mockRejectedValue(refusal());
+      throw savedBefore;
+    });
+    restores.push(() => patch.mockRestore());
+    await user.click(await screen.findByRole("checkbox", { name: "Select CORE-4" }));
+    const bar = screen.getByRole("toolbar", { name: "Selected issues" });
+    act(() => within(bar).getByRole("button", { name: "Start next" }).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+    if (refused === "getMyState") {
+      const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+      await afterFrameAndTasks();
+      expect(focusedName(retry, "Retry loading issues")).toBe("Retry loading issues");
+      return;
+    }
+    await screen.findByText("Could not load the priority.");
+    await afterFrameAndTasks();
+    expectReplaced("Could not load the priority.");
   }
 );

@@ -15,8 +15,8 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
@@ -447,6 +447,40 @@ test("removing a person gives focus to the access list heading", async () => {
     page.restore();
   }
 });
+
+test.each([
+  ["Enter in Email to add", "Email to add"],
+  ["Remove", "Remove guest@example.com"],
+] as const)(
+  "on the project's Access tab, %s, saved before, hands the focus to the error's Retry when Dispatch refuses the projects read after it",
+  async (_press, name) => {
+    const user = userEvent.setup();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const committed = async () => {
+      await frameAndTasks();
+      await frameAndTasks();
+      spyOn(api, "listProjects").mockRejectedValue(refusal());
+      return Response.json({ code: "KEY_COMMITTED", error: "already made" }, { status: 409 });
+    };
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+      http.all("/api/v2/projects/CORE/access/persons/:email", committed)
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const control = await screen.findByLabelText(name);
+      act(() => control.focus());
+      if (name === "Email to add") await user.keyboard("carol@example.com");
+      await user.keyboard("{Enter}");
+      await screen.findByText("Could not load this project.");
+      await afterFrameAndTasks();
+      expectReplaced("Could not load this project.");
+    } finally {
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
 
 test("transferring ownership moves focus back to the Access heading", async () => {
   const user = userEvent.setup();
