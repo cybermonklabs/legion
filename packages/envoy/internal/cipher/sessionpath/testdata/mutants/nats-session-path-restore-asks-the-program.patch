@@ -5,12 +5,12 @@
 # must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/began-on-native
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -107,6 +107,8 @@
- func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
- 	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
- 	if err != nil {
+@@ -144,6 +144,8 @@
+ 	switch {
+ 	case transfer.elsewhere:
+ 		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil
 +	case !row.actor && !slices.Contains(row.programs, to):
-+		return Changed{}, &ChangeRefused{Code: RefusedProgramTooOld, Changed: stands}, false, nil
- 		return verdict{}, err
- 	}
- 	row, found, err := s.storedPath(ctx, tx, r.Session, "")
++		return verdict{refused: &ChangeRefused{Code: RefusedProgramTooOld, Changed: stands}}, nil
+ 	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
+ 		return verdict{refused: &ChangeRefused{Code: RefusedInvalid}}, nil
+ 	case r.Transfer == "" && path == to && found:

@@ -46,7 +46,7 @@ func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
 	t.Parallel()
 	const long, short = time.Hour, 3 * time.Minute
 	for name, moved := range map[string]time.Duration{"ahead": 2 * time.Minute, "behind": -2 * time.Minute} {
-		t.Run("the auth service's clock 2 minutes "+name, func(t *testing.T) {
+		t.Run("a clock of the auth service 2 minutes "+name, func(t *testing.T) {
 			t.Parallel()
 			keys := testnats.NewCalloutKeys(t)
 			wire := newAuthWire(t, keys)
@@ -84,7 +84,7 @@ func TestALoginEndsItsSpanAfterTheHubsRequest(t *testing.T) {
 				}},
 				{"a service", 15 * time.Minute, service("daemon")},
 				{"the operator", 10 * time.Minute, service("operator")},
-				{"ClickHouse's reader", 15 * time.Minute, func(t *testing.T, left time.Duration) *nats.Conn {
+				{"the reader of ClickHouse", 15 * time.Minute, func(t *testing.T, left time.Duration) *nats.Conn {
 					encoded, _ := clickHouseJWT(t, issuer, now, now.Add(left))
 					return connectWithPassword(t, url, natscred.ClickHouseUser, encoded)
 				}},
@@ -113,7 +113,7 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute)},
 		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second)},
 		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute)},
-		{"a request that names no time, and 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
+		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}},
 		{"nothing left", hub, 0, time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
