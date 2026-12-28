@@ -123,7 +123,7 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	return state, nil
 }
 
-func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+func (c *commentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
 	comment, err := c.s.loadComment(ctx, c.s.deps.Store.Pool, c.intent.PostID)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -139,13 +139,13 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	target, resolveError := c.s.commentMentionResolution(ctx,
 		ResolvedMention{Target: c.intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
-	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, claim, resolveError)
+	recorded, renewed, held, err := c.s.recordCommentIntentResolution(ctx, c.intent, comment, target, state.claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if !held {
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
+			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
@@ -178,7 +178,7 @@ func (c *commentRelay) undoStopped(ctx context.Context) error {
 
 func (c *commentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
-func (c *commentRelay) answer(_ context.Context, outcome sendOutcome) (relayAnswer, error) {
+func (c *commentRelay) answer(_ context.Context, outcome sendOutcome, _ relayAttemptState) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
 		answered.sessionID, answered.resolveError = answer.SessionID, &answer.ResolveError
