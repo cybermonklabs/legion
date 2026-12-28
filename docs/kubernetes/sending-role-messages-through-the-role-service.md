@@ -86,4 +86,4 @@ Go through the list above from its end.
 Take `role_service` out first, also before the role service or a listener goes back to a release without its part of the answer who holds a role.
 A daemon sends to the listener again only while the listener serves the Legion roles on the stack.
 Before `scoped_nats_intake` goes off, its consumers have to be empty, with nothing new coming in, or private events and wakes stay unread ([Configuration](configuration.md#configuration)).
-[Rolling back below the release that sends role messages through the role service](../rollbacks/20261227210444_role_epochs.md) has the rest, and says when to delete the epoch of a role.
+[Rolling back below the release that sends role messages through the role service](../rollbacks/20261228152818_role_epochs.md) has the rest, and says when to delete the epoch of a role.

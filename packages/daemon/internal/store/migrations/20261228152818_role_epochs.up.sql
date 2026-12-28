@@ -1,4 +1,4 @@
--- 20261227210444_role_epochs.up.sql — the highest epoch of a holder that the daemon has seen for each role.
+-- 20261228152818_role_epochs.up.sql — the highest epoch of a holder that the daemon has seen for each role.
 --
 -- A role's service gives each holder of a role a greater epoch than the holder before it, and names
 -- it in its answers. Two effects of an answer say who holds a role: the clear of a claim's session
@@ -9,7 +9,7 @@
 -- higher.
 --
 -- An epoch is a time. A clock that ran ahead once can leave a row above the epochs of the role's
--- true holders, and an operator can delete that row: docs/rollbacks/20261227210444_role_epochs.md.
+-- true holders, and an operator can delete that row: docs/rollbacks/20261228152818_role_epochs.md.
 --
 -- It carries no way back: a release before this one neither reads nor writes the table, and an
 -- epoch it leaves behind is at most too low, which refuses nothing that this release allows.
