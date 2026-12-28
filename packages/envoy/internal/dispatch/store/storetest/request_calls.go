@@ -418,6 +418,7 @@ const (
 	catalogueUnseenProject   = `insert into public.projects (key, name, default_assignee, visibility) values ('CATUNSEEN', 'catalogue unseen', 'a', 'private') on conflict do nothing`
 	catalogueUnseenAccess    = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
 
+	catalogueCount  = `public.dispatch_search_items('count', 'catalogueword', '', null, null, null, null, null, null, null, 100, null, null, null)`
 	catalogueSearch = `public.dispatch_search_items('condition_words', '', 'catalogueword'::tsquery, null, null, null, null, null, null, null, 100, null, null, null)`
 )
 
@@ -643,7 +644,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_search_items": {
 		Rows:   catalogueSearched,
-		Calls:  ownerCalls(`select * from ` + catalogueSearch),
+		Calls:  ownerCalls(`select * from `+catalogueSearch, `select * from `+catalogueCount),
 		Tables: catalogueSearchedTables,
 	},
 	"dispatch_search_items_terms": {
@@ -1144,6 +1145,10 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		return nil, err
 	}
 	reads := readsBetween(before, after)
+	excludes, err := asksForNoWord(ctx, tx, statement.args)
+	if err != nil {
+		return nil, err
+	}
 	for _, function := range functions {
 		tables, dynamic := catalog.reachedFrom(function)
 		name := catalog.bodies[function].Name
@@ -1185,6 +1190,8 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 			switch {
 			case whole && listed && wholeReaderBeside(functions, function, table, catalog):
 				deferred.add(statement, name, table, "a function beside it reads the whole table on purpose, so the counters do not show what this one reads")
+			case whole && listed && excludes:
+				deferred.add(statement, name, table, "a text query of the statement names no word that a row must hold, so an index gives it every row")
 			case whole:
 				found.add(statement, IndexFault{Table: table, Function: name, Whole: true})
 			case unproved != nil && refused == nil:
@@ -1197,6 +1204,23 @@ func judgeCalls(ctx context.Context, tx pgx.Tx, statement requestStatement, func
 		}
 	}
 	return reads, nil
+}
+
+// asksForNoWord says that one of args is a text query that a row can meet without any of its words, such as !'red'. The
+// check keeps the arguments that a test sends first, so without this rule the order of the tests decides its verdict.
+func asksForNoWord(ctx context.Context, tx pgx.Tx, args []any) (bool, error) {
+	texts := []string{}
+	for _, arg := range args {
+		if text, ok := arg.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	var found bool
+	if err := tx.QueryRow(ctx, `select exists (select from unnest($1::text[]) sent (query)
+		where case when pg_input_is_valid(query, 'tsquery') then numnode(query::tsquery) > 0 and querytree(query::tsquery) = 'T' end)`, texts).Scan(&found); err != nil {
+		return false, fmt.Errorf("read which text queries name no word: %w", err)
+	}
+	return found, nil
 }
 
 // wholeReaderBeside says that functions holds another function than function that indexExceptions lets read table whole.

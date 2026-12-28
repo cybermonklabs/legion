@@ -785,7 +785,11 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 			return query execute 'select i.key from public.issues i where i.key = $1' using wanted;
 		end
 		$$;
-		grant execute on function public.probe_arg_dependent(text), public.probe_listed_dynamic(text) to dispatch_app`)
+		create function public.probe_words(words text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select s.id from public.search_items s where s.search @@ words::tsquery
+		$$;
+		grant execute on function public.probe_arg_dependent(text), public.probe_listed_dynamic(text), public.probe_words(text) to dispatch_app`)
 
 	proofs := maps.Clone(ownerFunctionProofs)
 	proofs["probe_arg_dependent"] = OwnerFunctionProof{
@@ -808,11 +812,16 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 		Tables: []string{"issues"},
 	}
 
+	proofs["probe_words"] = OwnerFunctionProof{
+		Rows:  catalogueSearched,
+		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
+	}
+
 	catFaults, err := proveOwnerFunctions(ctx, conn, proofs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fn := range []string{"probe_arg_dependent", "probe_listed_dynamic"} {
+	for _, fn := range []string{"probe_arg_dependent", "probe_listed_dynamic", "probe_words"} {
 		if got := ownerFaultsOf(catFaults, fn); len(got) != 0 {
 			t.Fatalf("listed control function %s failed catalogue proof: %v", fn, got)
 		}
@@ -827,6 +836,29 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 		}
 		if got := faultsOf(report.faults, "probe_arg_dependent"); len(got) != 1 || got[0].Table != "issues" || !got[0].Whole {
 			t.Errorf("listed function with full-read argument answered %v, want whole-read fault on issues", got)
+		}
+	})
+
+	t.Run("words that only exclude defer to the catalogue, and an unlisted function still fails", func(t *testing.T) {
+		unlisted := maps.Clone(proofs)
+		delete(unlisted, "probe_words")
+		sent := []requestStatement{{sql: "select * from public.probe_words($1)", place: "prod.caller (caller.go:1)", args: []any{"!'neverheld'"}, kept: true}}
+		for _, row := range []struct {
+			name   string
+			proofs map[string]OwnerFunctionProof
+			fault  bool
+		}{{"listed", proofs, false}, {"unlisted", unlisted, true}} {
+			report, err := checkStatementsWithProofs(ctx, conn, sent, nil, row.proofs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			whole := slices.ContainsFunc(faultsOf(report.faults, "probe_words"), func(f IndexFault) bool { return f.Table == "search_items" && f.Whole })
+			deferred := slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
+				return d.function == "probe_words" && d.table == "search_items" && strings.Contains(d.reason, "names no word")
+			})
+			if whole != row.fault || deferred == row.fault {
+				t.Errorf("%s: whole read is a fault %t and deferred %t, want a fault %t: %v", row.name, whole, deferred, row.fault, report.faults)
+			}
 		}
 	})
 
