@@ -333,6 +333,26 @@ func TestAPaneSessionNameBoundToAMachineIsHeldByItsMachinesPerson(t *testing.T) 
 	}
 }
 
+// A write of a lower generation than the machine's live registration changes nothing, as the
+// route's comment says: it is answered the registration as it stands, and a name bound before
+// names were bound to a person still records no person after it.
+func TestALowerGenerationWriteLeavesTheRegistrationAndRecordsALegacyNamesPerson(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	const session = "implementer-pane-g1"
+	daemon := kubernetes.Principal(ciphertest.DaemonExchangeAccount)
+	token := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
+	k1, k2 := thumbprintOf(t, newSigningKey(t)), thumbprintOf(t, newSigningKey(t))
+	ts.registersPane(t, "the registration at generation 2", token, session, k2, 2, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if _, err := ts.Store.Pool.Exec(t.Context(), `update pane_session_registrars set person = null where session_name = $1`, session); err != nil {
+		t.Fatalf("take the person off %s, as a broker before migration 0073 left it: %v", session, err)
+	}
+	ts.registersPane(t, "the registration at generation 1", token, session, k1, 1, wirePaneSession{Machine: daemon, Session: session, Thumbprint: k2, Generation: 2})
+	if got := ts.column(t, `select coalesce(person, '') from pane_session_registrars where session_name = $1`, session); !slices.Equal(got, []string{""}) {
+		t.Fatalf("after the lower generation's write %s records the person %v, want none", session, got)
+	}
+}
+
 // A pane trades for the person its machine's entry names now, so a registration the machine wrote
 // while its entry named the person the session name is bound to admits no trade once the entry
 // names another.
