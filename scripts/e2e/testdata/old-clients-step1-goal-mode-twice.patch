@@ -1,0 +1,30 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/conversation.ts b/packages/dispatch/web/src/features/agent-view/conversation.ts
+--- a/packages/dispatch/web/src/features/agent-view/conversation.ts
++++ b/packages/dispatch/web/src/features/agent-view/conversation.ts
+@@ -699,7 +699,7 @@
+   const noTurnRuns = state.turn?.running === false;
+   const later = laterTurns(state.messages);
+   const slot = state.subagents?.subagents;
+-  return state.messages.flatMap<StreamMessage>((message, index) => {
++  const drawn = state.messages.flatMap<StreamMessage>((message, index) => {
+     const calls = message.parts.filter((part): part is ToolCallPart => part.type === "tool-call");
+     const results = calls.map((call) => state.results[call.toolCallId]);
+     const ended = calls.length > 0 && (noTurnRuns || later[index] === true);
+@@ -719,6 +719,17 @@
+     CONVERTED.set(message, { children, ended, message: converted, results, slot });
+     return converted ?? [];
+   });
++  const goalModes = new Set(
++    state.messages.flatMap((message) => {
++      const first = message.parts[0];
++      return first?.type === "text" && first.text === "Oh My Pi goal mode:" ? [message.id] : [];
++    })
++  );
++  return drawn.flatMap((row) => {
++    if (!goalModes.has(row.id)) return [row];
++    const copy = `${row.id}:copy`;
++    return [row, { ...row, id: copy, stream: { ...row.stream, id: copy } }];
++  });
+ }
+ 
+ export function currentModel(state: AgentConversation): string | undefined {

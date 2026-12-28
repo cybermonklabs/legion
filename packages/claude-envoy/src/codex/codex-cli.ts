@@ -1,10 +1,14 @@
 import { spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
-import { hasErrnoCode } from "@legion/envoy-client/errors"
+import {
+  CODEX_REFUSAL,
+  codexConfigArgs,
+  codexConfigurationAdmitted,
+} from "@legion/envoy-client/codex-dispatch"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
   codexPhaseNewsDirectory,
@@ -17,7 +21,16 @@ import {
   readPrivateRoleState,
 } from "../legion/codex-role-binding"
 import { withStagedStateFile, writeAtomicStateFile } from "../session-state"
+import {
+  type AppServerConnection,
+  appServerControlSocket,
+  connectAppServerDaemon,
+  daemonAnswers,
+  startAppServer,
+} from "./codex-app-server"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
+
+export { fitArgument } from "./codex-spill"
 
 const UNIX_REMOTE_PREFIX = "unix://"
 
@@ -62,49 +75,103 @@ export function isCodexQueueRemote(value: string | undefined): value is string {
   )
 }
 
-export function queueMessage(
+function queueFromCLI(
   command: CodexCommand,
   threadId: string,
   message: string,
+  remote: string | undefined,
+): Promise<void> {
+  const endpoint = remote === undefined ? [] : ["--remote", remote]
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  const child = spawn(
+    command.executable,
+    ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
+    { env: childEnv(command), stdio: ["ignore", "pipe", "pipe"] },
+  )
+  let output = ""
+  const collect = (chunk: Buffer): void => {
+    output += chunk.toString()
+  }
+  child.stdout.on("data", collect)
+  child.stderr.on("data", collect)
+  const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
+  child.on("error", (error) => {
+    clearTimeout(timer)
+    reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
+  })
+  child.on("close", (code, signal) => {
+    clearTimeout(timer)
+    if (code === 0) resolve()
+    else {
+      reject(
+        new Error(
+          `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
+        ),
+      )
+    }
+  })
+  return promise
+}
+
+const EMBEDDED_BESIDE_DAEMON =
+  "cannot queue through an embedded app server while a local app-server daemon is running"
+
+export async function queueMessage(
+  command: CodexCommand,
+  threadId: string,
+  message: string,
+  clientId?: string,
 ): Promise<void> {
   const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
-  if (remote && !isCodexQueueRemote(remote)) {
-    return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
+  if (remote !== undefined && !isCodexQueueRemote(remote)) {
+    throw new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket")
   }
-  const endpoint = remote ? ["--remote", remote] : []
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      command.executable,
-      ["queue", ...endpoint, "--thread", threadId, `--message=${message}`],
-      {
-        env: childEnv(command),
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    )
-    let output = ""
-    child.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+  if (clientId === undefined) return queueFromCLI(command, threadId, message, remote)
+  if (remote !== undefined) {
+    throw new Error("The private Codex queue requires the native relay")
+  }
+
+  const socket = appServerControlSocket(command.codexHome)
+  let connection: AppServerConnection | undefined
+  let abandoned = false
+  const queue = async (): Promise<void> => {
+    const daemon = await daemonAnswers(socket)
+    const opened = daemon
+      ? await connectAppServerDaemon(socket)
+      : startAppServer(command.executable, childEnv(command))
+    if (abandoned) {
+      opened.close()
+      return
+    }
+    connection = opened
+    await opened.request("initialize", {
+      capabilities: { experimentalApi: true },
+      clientInfo: { name: "codex-envoy-queue", version: "1" },
     })
-    child.stderr.on("data", (chunk: Buffer) => {
-      output += chunk.toString()
+    opened.notify("initialized")
+    if (!daemon && (await daemonAnswers(socket))) throw new Error(EMBEDDED_BESIDE_DAEMON)
+    await opened.request("thread/queue/add", {
+      clientUserMessageId: clientId,
+      input: [{ text: message, text_elements: [], type: "text" }],
+      threadId,
     })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
-    child.on("error", (error) => {
-      clearTimeout(timer)
-      reject(new Error(`could not run ${command.executable} queue: ${error.message}`))
-    })
-    child.on("close", (code, signal) => {
-      clearTimeout(timer)
-      if (code === 0) resolve()
-      else {
-        reject(
-          new Error(
-            `${command.executable} queue exited ${signal ?? code}: ${output.trim().slice(-500)}`,
-          ),
-        )
-      }
-    })
-  })
+  }
+  const queued = queue()
+  queued.catch(() => undefined)
+  const expired = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () => expired.reject(new Error(`Codex had not answered after ${QUEUE_RUN_MAX_MS} ms`)),
+    QUEUE_RUN_MAX_MS,
+  )
+  try {
+    await Promise.race([queued, expired.promise])
+  } catch (error) {
+    throw new Error(`could not queue the message: ${messageFor(error)}`)
+  } finally {
+    abandoned = true
+    clearTimeout(timer)
+    connection?.close()
+  }
 }
 
 interface NativeQueueSocket {
@@ -341,6 +408,7 @@ export async function queueCodexRelayDelivery(
   signal: AbortSignal,
   prepared?: CodexRelayBinding,
   admission?: CodexQueueAdmission,
+  clientId = admission?.clientId ?? Bun.randomUUIDv7(),
 ): Promise<void> {
   if (!isCodexQueueRemote(remote)) throw new Error("The Codex relay requires a private Unix queue")
   const socketPath = remote.slice(UNIX_REMOTE_PREFIX.length)
@@ -354,8 +422,10 @@ export async function queueCodexRelayDelivery(
   }
   const bound = AbortSignal.any([signal, AbortSignal.timeout(QUEUE_RUN_MAX_MS)])
   bound.throwIfAborted()
-  const clientId = admission?.clientId ?? Bun.randomUUIDv7()
   if (!relayClientID.safeParse(clientId).success) throw new Error("Invalid native Codex client ID")
+  if (admission !== undefined && clientId !== admission.clientId) {
+    throw new Error("The native Codex client ID does not match its admission")
+  }
   const directory = codexPhaseNewsDirectory(home, threadId)
   const receiptsRoot = await lstat(dirname(directory))
   if (
@@ -465,59 +535,6 @@ export async function queueCodexRelayDelivery(
   }
 }
 
-const QUEUE_ARGUMENT_MAX_BYTES = 96 * 1024
-const QUEUE_HEAD_CHARS = 8_000
-const SPILL_LINE = ["[This message is ", " bytes long; the whole of it is in ", ".]"] as const
-
-export function spilledEnding(bytes: number, file: string): string {
-  return `\n\n${SPILL_LINE[0]}${bytes}${SPILL_LINE[1]}${file}${SPILL_LINE[2]}`
-}
-
-export interface SpilledEndingAt {
-  readonly start: number
-  readonly bytes: number
-  readonly file: string
-}
-
-export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
-  const lineBreak = text.lastIndexOf("\n")
-  if (lineBreak < 1 || text[lineBreak - 1] !== "\n") return undefined
-  if (!text.startsWith(SPILL_LINE[0], lineBreak + 1)) return undefined
-  const digits = lineBreak + 1 + SPILL_LINE[0].length
-  let digitsEnd = digits
-  while (text.charCodeAt(digitsEnd) >= 0x30 && text.charCodeAt(digitsEnd) <= 0x39) digitsEnd += 1
-  if (digitsEnd === digits || !text.startsWith(SPILL_LINE[1], digitsEnd)) return undefined
-  const file = digitsEnd + SPILL_LINE[1].length
-  const fileEnd = text.length - SPILL_LINE[2].length
-  if (fileEnd <= file || !text.endsWith(SPILL_LINE[2])) return undefined
-  return {
-    bytes: Number(text.slice(digits, digitsEnd)),
-    file: text.slice(file, fileEnd),
-    start: lineBreak - 1,
-  }
-}
-
-export function readSpilledText(ending: SpilledEndingAt, head: string): string | undefined {
-  let text: string
-  try {
-    text = readFileSync(ending.file, "utf8")
-  } catch {
-    return undefined
-  }
-  return Buffer.byteLength(text) === ending.bytes && text.startsWith(head) ? text : undefined
-}
-
-export function fitArgument(text: string, spillDirectory: string | undefined): string {
-  if (Buffer.byteLength(text) <= QUEUE_ARGUMENT_MAX_BYTES) return text
-  if (spillDirectory === undefined) {
-    throw new Error(`the message is ${Buffer.byteLength(text)} bytes, over what codex queue takes`)
-  }
-  mkdirSync(spillDirectory, { mode: 0o700, recursive: true })
-  const file = join(spillDirectory, `${Date.now()}-${randomBytes(4).toString("hex")}.txt`)
-  writeFileSync(file, text, { mode: 0o600 })
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${spilledEnding(Buffer.byteLength(text), file)}`
-}
-
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
 
 interface JsonRpcMessage {
@@ -528,23 +545,25 @@ interface JsonRpcMessage {
   readonly error?: { readonly message?: string }
 }
 
-export function askSideQuestion(
+export async function askSideQuestion(
   command: CodexCommand,
   threadId: string,
   question: string,
+  preflight: () => Promise<string>,
   timeoutMs: number = SIDE_QUESTION_TIMEOUT_MS,
 ): Promise<string> {
   const managed = command.env["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
   if (managed && !isCodexQueueRemote(command.env["LEGION_CODEX_QUEUE_REMOTE"])) {
     return Promise.reject(new Error("LEGION_CODEX_QUEUE_REMOTE must name an absolute Unix socket"))
   }
+  const catalog = await preflight()
   const permissions = managed
     ? ["--strict-config", "--config", 'default_permissions="legion_side"']
     : []
   return new Promise((resolve, reject) => {
     const child = spawn(
       command.executable,
-      ["app-server", "--disable", "plugins", "--disable", "hooks", ...permissions],
+      [...codexConfigArgs(catalog), "app-server", "--disable", "plugins", "--disable", "hooks", ...permissions],
       { env: childEnv(command), stdio: ["pipe", "pipe", "pipe"] },
     )
     let settled = false
@@ -563,7 +582,7 @@ export function askSideQuestion(
     )
     let next = 1
     const pending = new Map<number, (message: JsonRpcMessage) => void>()
-    const call = (method: string, params: unknown): Promise<Record<string, unknown>> =>
+    const call = (method: string, params?: unknown): Promise<Record<string, unknown>> =>
       new Promise((done, fail) => {
         const id = next++
         pending.set(id, (message) => {
@@ -634,7 +653,10 @@ export function askSideQuestion(
     })
     void (async () => {
       try {
-        await call("initialize", { clientInfo: { name: "claude-envoy-btw", version: "1" } })
+        await call("initialize", {
+          clientInfo: { name: "claude-envoy-btw", version: "1" },
+          capabilities: { experimentalApi: true },
+        })
         child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized" })}\n`)
         const fork = await call("thread/fork", {
           approvalPolicy: "never",
@@ -646,6 +668,13 @@ export function askSideQuestion(
         const thread = fork["thread"] as Record<string, unknown> | undefined
         forkId = typeof thread?.["id"] === "string" ? thread["id"] : undefined
         if (forkId === undefined) throw new Error("thread/fork answered no thread")
+        const cwd = typeof fork["cwd"] === "string" ? fork["cwd"] : thread?.["cwd"]
+        if (
+          typeof cwd !== "string" ||
+          !(await codexConfigurationAdmitted(call, cwd, catalog, null))
+        ) {
+          throw new Error(CODEX_REFUSAL)
+        }
         const turn = await call("turn/start", {
           input: [{ text: question, text_elements: [], type: "text" }],
           threadId: forkId,

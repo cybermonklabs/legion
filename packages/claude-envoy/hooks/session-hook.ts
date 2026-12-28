@@ -2,6 +2,11 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
+import {
+  codexObject,
+  codexDispatchAdmission,
+  nearestCodexLaunch,
+} from "@legion/envoy-client/codex-dispatch"
 import type { ActiveDispatchConfig } from "@legion/envoy-client/dispatch-config"
 import { formatOpenAsksSummary, linkBaseOf } from "@legion/envoy-client/dispatch-execute"
 import {
@@ -48,6 +53,7 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, startContext } from "../src/codex/codex-inbox"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
@@ -86,9 +92,11 @@ const OpenAsksInput = z.object({
   session_title: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
+  session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   session_id: z.string().optional(),
   cwd: z.string().optional(),
+  transcript_path: z.string().nullable().optional(),
 })
 const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
 
@@ -266,13 +274,59 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   if (pluginRoot === undefined) {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
   }
+  const context = readDispatchFirstContext(dispatchFirstSkillFile(join(pluginRoot, "skills")))
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: input.hook_event_name,
-        additionalContext: readDispatchFirstContext(
-          dispatchFirstSkillFile(join(pluginRoot, "skills")),
+        additionalContext: await hostContext(
+          input.session_id,
+          input.transcript_path ?? undefined,
+          context,
         ),
+      },
+    }),
+  )
+}
+
+async function hostContext(
+  sessionId: string | undefined,
+  rollout: string | undefined,
+  text: string,
+): Promise<string> {
+  const pluginData = pluginDataDirectory(process.env, "codex")
+  if (HOST !== "codex" || pluginData === undefined || sessionId === undefined) return text
+  try {
+    return await startContext(codexInboxDirectory(pluginData, sessionId), text, rollout)
+  } catch (error) {
+    warnOnStderr(`this session's start context was not recorded — ${messageFor(error)}`)
+    return text
+  }
+}
+
+const NoNativeAskInput = z.object({
+  tool_name: z.string(),
+  cwd: z.string().optional().catch(undefined),
+})
+
+async function noNativeAsk(raw: unknown): Promise<void> {
+  const input = NoNativeAskInput.parse(raw)
+  if (HOST !== "claude" || input.tool_name !== "AskUserQuestion") return
+  const directory = claudeProjectDirectory(
+    { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
+    input.cwd ?? process.cwd(),
+  )
+  const chosen = sessionConfigFile(HOST, process.env)
+  if (!(await sessionDispatchSettings(chosen, process.env, { cwd: directory })).dispatch.enabled) {
+    return
+  }
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "Dispatch is on in this session, so Claude Code's AskUserQuestion is off: ask a person with `dispatch ask`.",
       },
     }),
   )
@@ -511,7 +565,11 @@ async function answers(text: string): Promise<never> {
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: input.hook_event_name,
-            additionalContext: message,
+            additionalContext: await hostContext(
+              input.session_id,
+              input.transcript_path ?? undefined,
+              message,
+            ),
           },
         }),
       )
@@ -599,17 +657,31 @@ if (mode === "answers-refresh") {
   if (
     mode !== "open-asks" &&
     mode !== "dispatch-first" &&
+    mode !== "no-native-ask" &&
     mode !== "answers" &&
     mode !== "stop-open-asks"
   ) {
     throw new Error(
-      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, and stop-open-asks at a turn's end`,
+      `session-hook: unknown mode ${JSON.stringify(mode)}; hooks.json names open-asks, dispatch-first or answers at a session's start, no-native-ask before a tool call, and stop-open-asks at a turn's end`,
     )
   }
   const text = await Bun.stdin.text()
+  if (HOST === "codex" && mode !== "no-native-ask") {
+    const thread = codexObject(JSON.parse(text))?.["session_id"]
+    if (
+      codexDispatchAdmission(
+        nearestCodexLaunch(process.env),
+        typeof thread === "string" ? thread : undefined,
+      ) !== "admitted"
+    ) {
+      process.exit(0)
+    }
+  }
   if (mode === "answers") await answers(text)
   if (mode === "dispatch-first") {
     await dispatchFirst(JSON.parse(text))
+  } else if (mode === "no-native-ask") {
+    await noNativeAsk(JSON.parse(text))
   } else {
     if (mode === "stop-open-asks") await stopOpenAsks(text)
     else await openAsks(JSON.parse(text))

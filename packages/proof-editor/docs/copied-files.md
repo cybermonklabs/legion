@@ -48,7 +48,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/dispatch-marks.ts`'s `MarkAction` carries the `quote-comment` kind.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double declares `editable: true`, its element double declares `hidden`, and it has a case for a touch view that turns read-only with comment access after losing focus.
 
-18. `src/block-schema.ts` exports `typedBlockRefusal`, the refusal `visit` throws, and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
+18. `src/block-schema.ts`'s `visit` throws the refusal `typedBlockRefusal` gives (`./typed-block-attributes`, 94), and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
 
 19. `src/lib-headless.ts` takes `renderBlock` and passes it through `createProofSchema` to `typedBlockSpecs`, as `src/lib.ts` passes it to `blockSchemaPlugins`, and re-exports `HostBlockRenderer`, with the case in `src/tests/block-schema.test.ts` that a host drawing keeps the block's copy attributes.
 
@@ -72,7 +72,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 26. The `block[]` attribute kind, which reads, writes and checks its values through `./block-pointers`.
     In `src/block-schema.ts`: `BlockAttributeKind` gains `block[]`, `BlockAttributeSchema` gains `targets`, `validateBlockSchema` refuses `targets` on any other kind and a `parent` (`PARENT_ATTRIBUTE`, imported from `@legion/contracts/dispatch-block-ref`) that is no `block[]` attribute, and `parseAttribute`'s `block[]` case calls `parseBlockPointers` and `attributeText`, with its one conditional expression written as statements, joining the pointers with one space.
-    In `src/typed-block-commands.ts`: `TypedBlockCommandContext.documentRef`; `validateValue`'s `block[]` case calling `@legion/contracts`' `blockPointersProblem`, then its `parentProblem`, which refuses a parent holding more than one reference; `findBlock` moved to `./block-pointers`, which returns the first holder of a repeated id; and `insert`, `retype` and `setAttributes` building their transaction first and handing it, with the block it replaces or changes, to `dispatchUnlessRefused`, which throws `blockPointerRefusal`'s refusal before it dispatches, so a refused command leaves the document unchanged.
+    In `src/typed-block-commands.ts`: `TypedBlockCommandContext.documentRef`; `validateValue`'s `block[]` case calling `@legion/contracts`' `blockPointersProblem`, then its `parentProblem`, which refuses a parent holding more than one reference; `findBlock` moved to `./block-pointer-targets` (94), which returns the first holder of a repeated id; and `insert`, `retype` and `setAttributes` building their transaction first and handing it, with the block it replaces or changes, to `dispatchUnlessRefused`, which throws `blockPointerRefusal`'s refusal before it dispatches, so a refused command leaves the document unchanged.
     `blockPointerRefusal` treats that block's pointers as already held only when its type is unchanged.
     In `src/lib.ts`: `CreateProofEditorOptions.documentRef`, passed to `createTypedBlockCommands`.
     In `src/tests/block-schema.test.ts`: the imports of `DISPATCH_BLOCK_POINTER_VALUES`, `EditorState`, `createTypedBlockCommands` and `validateBlockSchema`, `planTaskSchema`, and the suite's five cases for the kind, the shared table's and the plan task command's driven by `DISPATCH_BLOCK_POINTER_VALUES`.
@@ -347,7 +347,17 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 94. `src/lib.ts` imports `saveInputBeforeTeardown` from `./flush-input`, legion's own, and the construction's new member of that name, declared on `ProofEditorConstruction` with its doc comment, calls it with the construction's view, so a host has the editor take the input its page holds that the editor has not read before it tears the editor down.
 
-95. The headless engine without Milkdown's editor.
+95. `src/block-schema.ts` reads a typed block's attributes and refuses a container directive through `./typed-block-attributes`, which loads no editor stack, so the web app's held text decides which directives the read-only parse draws as typed blocks by the parse's own rule.
+    `creatable`, `knownNames`, `parseAttribute`, `TypedAttributeValue`, `absentAsNullSince`, `writtenDefault`, `directiveAttrs` and `typedBlockRefusal` moved there whole from the copy, with what the kinds above (18, 26, 27, 53, 77, 78) say of them in `src/block-schema.ts`.
+    `admittedAfterContent` and `typedBlockContent` moved whole from the copy to `./typed-block-content`, which loads no editor stack either and reads a typed block's content rule and placement as data, so the held text decides which typed blocks the read-only parse draws as text because their content breaks their rule or they stand where their type may not, with what kind 53 says of them in `src/block-schema.ts`.
+    The code moved from the copy keeps the fork's MIT license, whose notice heads each of the two files; the rest of `./typed-block-content` is legion's own.
+    `src/typed-block-commands.ts` imports `creatable` from `./typed-block-attributes`, and `findBlock` and `blockPointerRefusal` from `./block-pointer-targets`, legion's own, which reads the open document, so that `./block-pointers`, through which those values are read, loads no editor stack either.
+
+96. `src/dispatch-marks.ts` reads Dispatch's mark spans through `./dispatch-spans`, which loads no editor stack, so the web app's held text pairs a body's mark spans as the parse does, and reads a Proof mark span's tag with the same `parseAttributes` that the fork's `remark-proof-marks.ts` holds a copy of.
+    `DispatchMarkNode`, the span parse's `MdastNode`, `isDispatchHtml`, `parseAttributes`, `parseDispatchHtml`, `DispatchSpanToken` and `parseDispatchSpanToken` moved there whole from the copy, and all are exported.
+    That code keeps the fork's MIT license, whose notice heads `./dispatch-spans`.
+
+97. The headless engine without Milkdown's editor.
     `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
     `src/dispatch-marks.ts`'s `dispatchAskAttr`, `dispatchAskSchema` and `dispatchMarkPlugins` give way to the plain spec `dispatchAskSpec`, whose `toDOM` spreads no attribute context, which nothing set; `./milkdown-plugins` wraps it in a `$markSchema`.
     `src/editor/schema/block-ids.ts` drops `blockIdSchemas`, its imports of the presets and of the fork's code-block and frontmatter schemas, and the `Ctx` and `$NodeSchema` types they needed; `./block-ids-plugin.ts` builds the live editor's block-id plugins (4).

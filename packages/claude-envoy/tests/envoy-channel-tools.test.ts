@@ -15,8 +15,9 @@ import {
   mcpResult,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 const makeDirectory = temporaryDirectories("claude-envoy-slack")

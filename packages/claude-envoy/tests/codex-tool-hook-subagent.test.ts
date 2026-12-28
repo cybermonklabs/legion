@@ -5,6 +5,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { type CodexInboxItem, codexInboxDirectory, putInbox } from "../src/codex/codex-inbox"
+import { codexFixtureCommand } from "./codex-launch-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -45,15 +46,16 @@ function postToolUse(caller: Caller) {
 }
 
 async function runHook(directory: string, caller: Caller) {
+  const launch = codexFixtureCommand(
+    directory,
+    [process.execPath, "--no-env-file", "--config=/dev/null", join(import.meta.dir, "../hooks/codex-tool-hook.ts")],
+    { HOME: directory, PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
+    [caller.session_id ?? ROOT],
+  )
   const child = Bun.spawn(
-    [
-      process.execPath,
-      "--no-env-file",
-      "--config=/dev/null",
-      join(import.meta.dir, "../hooks/codex-tool-hook.ts"),
-    ],
+    [launch.command, ...launch.args],
     {
-      env: { PATH: process.env["PATH"] ?? "", PLUGIN_DATA: directory, ...NO_TRANSPILER_CACHE },
+      env: launch.env,
       stdin: new TextEncoder().encode(JSON.stringify(postToolUse(caller))),
       stdout: "pipe",
       stderr: "pipe",

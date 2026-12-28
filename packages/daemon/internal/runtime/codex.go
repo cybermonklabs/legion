@@ -46,6 +46,7 @@ var CodexRuntimeVariables = []string{
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
 	CodexRepositoryVariable,
+	"LEGION_CODEX_DISPATCH_PROOF",
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -329,7 +330,7 @@ const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
 const CodexWorkingCopyDirectory = ".legion-working-copy"
 
 // CodexShellPolicy stores the worker and side-question profiles before native startup.
-func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
+func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath, dispatchDir string) ([]string, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("Codex shell protection requires an absolute Codex home")
 	}
@@ -377,6 +378,13 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 				masks = append(masks, codexTOMLString(mask)+` = "deny"`)
 			}
 		}
+	}
+	if dispatchDir != "" {
+		if !filepath.IsAbs(dispatchDir) || paths[dispatchDir] || strings.ContainsAny(dispatchDir, "*?[]{}\\") ||
+			strings.ContainsFunc(dispatchDir, unicode.IsControl) {
+			return nil, errors.New("Codex shell protection requires a concrete, readable Dispatch proof directory")
+		}
+		masks = append(masks, codexTOMLString(dispatchDir)+` = "read"`)
 	}
 	managed := "filesystem = {" + strings.Join(append(slices.Clone(masks), codexTOMLString(copyState)+` = "read"`), ", ") + "}\n"
 	filesystem := "filesystem = {" + strings.Join(append(masks, codexTOMLString(copyState)+` = "deny"`), ", ") + "}\n"

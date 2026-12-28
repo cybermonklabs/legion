@@ -1,5 +1,12 @@
 import { brokerRouteConfigured } from "../broker-credential";
 import {
+  CODEX_PROCESS_MARKER,
+  CODEX_REFUSAL,
+  CODEX_WORKER_PROOF,
+  codexDispatchAdmission,
+  nearestCodexLaunch,
+} from "../codex-dispatch";
+import {
   type ActiveDispatchConfig,
   type DispatchEnvironment,
   dispatchSettings,
@@ -18,6 +25,22 @@ import {
 } from "../session-settings";
 
 const HOSTS = ["omp", "claude", "codex"] as const satisfies readonly DispatchHost[];
+
+export function codexCliRefusal(
+  host: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  findCodex = nearestCodexLaunch
+): string | undefined {
+  if (host !== undefined && host !== "codex") return undefined;
+  const nearest = findCodex(env);
+  if (
+    host === undefined && nearest === undefined &&
+    env[CODEX_PROCESS_MARKER] === undefined && env[CODEX_WORKER_PROOF] === undefined
+  ) {
+    return undefined;
+  }
+  return codexDispatchAdmission(nearest, env.CODEX_THREAD_ID) === "admitted" ? undefined : CODEX_REFUSAL;
+}
 
 const NO_DISPATCH =
   "no Dispatch is set; set DISPATCH_URL, and a credential (DISPATCH_TOKEN, DISPATCH_TOKEN_FILE, DISPATCH_BROKER_TOKEN_FILE and DISPATCH_BROKER_DPOP_KEY_FILE, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY)";

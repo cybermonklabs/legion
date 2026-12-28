@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Codex receives Dispatch messages only in threads admitted by `dispatch codex`. The relay holds
+  queued messages until their thread is idle and takes back untaken rows before a cold resume or fork.
+time: 2026-12-25T16:42:48Z
+custom:
+    Issue: LINUX-2501

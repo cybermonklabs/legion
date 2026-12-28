@@ -37,9 +37,11 @@ type Config struct {
 	ResumeThreadID   string
 	ResumeTranscript string
 	Marketplace      string
-	ShellArgs        func(privateDir string) ([]string, error)
+	ShellArgs        func(privateDir, dispatchDir string) ([]string, error)
 	Register         func(context.Context, []string) error
 	Warn             func(string)
+
+	RequireDispatchPolicy bool
 
 	// Lifecycle owns the role event input. Writes must be bounded or interrupted by Close.
 	// A subprocess input also exposes Done, which closes when the subprocess exits.
@@ -47,6 +49,7 @@ type Config struct {
 
 	nativeOrigin    string
 	recoveredThread threadMarker
+	dispatch        *workerDispatchPolicy
 }
 
 // Run owns the native app server and bridges its private Unix socket to worker-shim.
@@ -79,18 +82,39 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 	socket := filepath.Join(dir, "queue.sock")
 	remote := "unix://" + socket
 	args := append(slices.Clone(cfg.Argv[1:]), "--listen", remote)
+	cfg.Env = append(shimwire.WithoutEnv(cfg.Env, queueRemoteEnv, claimFileEnv, launchLockFDEnv, workerProofEnv, "AGENT_SESSION_OMP_ID"),
+		queueRemoteEnv+"="+remote, claimFileEnv+"="+filepath.Join(dir, "claim.json"))
+	var dispatchDir string
+	if cfg.RequireDispatchPolicy {
+		if cfg.ShellArgs == nil {
+			return errors.New("a managed Codex app server needs a protected worker shell")
+		}
+		cfg.dispatch, err = prepareWorkerDispatch(cfg)
+		if err != nil {
+			return err
+		}
+		dispatchDir = filepath.Dir(cfg.dispatch.proof)
+	}
 	if cfg.ShellArgs != nil {
-		shellArgs, err := cfg.ShellArgs(dir)
+		shellArgs, err := cfg.ShellArgs(dir, dispatchDir)
 		if err != nil {
 			return fmt.Errorf("protect the Codex worker shell: %w", err)
 		}
 		args = append(args, shellArgs...)
 	}
+	if cfg.dispatch != nil {
+		startup, endStartup := context.WithTimeout(ctx, startupTimeout)
+		err := cfg.dispatch.loadCatalog(startup, cfg)
+		endStartup()
+		if err != nil {
+			return err
+		}
+		cfg.Env = append(cfg.Env, workerProofEnv+"="+cfg.dispatch.proof)
+		args = append(args, cfg.dispatch.configArgs()...)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
-	cfg.Env = append(shimwire.WithoutEnv(cfg.Env, queueRemoteEnv, claimFileEnv, launchLockFDEnv, "AGENT_SESSION_OMP_ID"),
-		queueRemoteEnv+"="+remote, claimFileEnv+"="+filepath.Join(dir, "claim.json"))
 	cmd.Env = cfg.Env
 	cmd.Dir = cfg.Dir
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -115,6 +139,12 @@ func Run(ctx context.Context, cfg Config, in io.Reader, out io.Writer) error {
 		return err
 	}
 	defer stream.conn.Close()
+	if cfg.dispatch != nil {
+		cfg.dispatch.peer, err = authenticateWorkerPeer(stream.conn.UnderlyingConn(), cmd.Process.Pid, cfg.Argv[0])
+		if err != nil {
+			return fmt.Errorf("prove the private Codex socket peer: %w", err)
+		}
+	}
 	unwatch := context.AfterFunc(ctx, func() { _ = stream.conn.Close() })
 	defer unwatch()
 	return serve(ctx, cfg, in, out, stream, stream)

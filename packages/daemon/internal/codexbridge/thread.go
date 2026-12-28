@@ -368,6 +368,11 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 			return err
 		}
 	}
+	if cfg.dispatch != nil {
+		if err := b.checkWorkerDispatch(ctx, cfg.dispatch, cfg.Dir); err != nil {
+			return fmt.Errorf("verify Dispatch policy before opening the Codex thread: %w", err)
+		}
+	}
 	method := "thread/start"
 	params := map[string]any{"cwd": cfg.Dir}
 	if kept.ThreadID != "" {
@@ -398,6 +403,14 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 	if kept.TranscriptPath != "" && filepath.Clean(marker.TranscriptPath) != filepath.Clean(kept.TranscriptPath) {
 		return errors.New("Codex resumed a different transcript than the launch marker")
 	}
+	if cfg.dispatch != nil {
+		if !filepath.IsAbs(opened.Cwd) {
+			return errors.New("the managed Codex thread did not return an absolute working directory")
+		}
+		if err := b.checkWorkerDispatch(ctx, cfg.dispatch, opened.Cwd); err != nil {
+			return fmt.Errorf("verify Dispatch policy for the opened Codex thread: %w", err)
+		}
+	}
 	if kept.ThreadID == "" {
 		if cfg.nativeOrigin != "" {
 			if err := writeNativeState(root, openingMarker, marker); err != nil {
@@ -427,6 +440,11 @@ func (b *bridge) openThread(ctx context.Context, cfg Config) error {
 			}
 		case origin != marker:
 			return errors.New("the original Codex thread marker names a different native binding")
+		}
+	}
+	if cfg.dispatch != nil {
+		if err := cfg.dispatch.publish(marker.ThreadID); err != nil {
+			return fmt.Errorf("publish the Codex worker Dispatch proof: %w", err)
 		}
 	}
 	if err := writeNativeState(root, markerPath, marker); err != nil {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { codexFilteredCatalog } from "@legion/envoy-client/codex-dispatch"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -11,7 +12,7 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { Server } from "bun"
 import { askSideQuestion } from "../src/codex/codex-cli"
-import { codexInboxDirectory, putInbox, takenBy } from "../src/codex/codex-inbox"
+import { codexInboxDirectory, inboxDeliveries, putInbox, takenBy } from "../src/codex/codex-inbox"
 import {
   type CodexSessionRecord,
   codexSessionRecordFile,
@@ -335,6 +336,13 @@ function codexTests(group: "exec" | "terminal"): void {
         { codexHome, env: environment(), executable: binary() },
         record.session_id,
         "BTW what is this?",
+        async () => {
+          const path = join(codexHome, "side-question-models.json")
+          const models = Bun.spawnSync([binary(), "debug", "models"], { env: environment() })
+          if (models.exitCode !== 0) throw new Error("could not read the Codex model catalogue")
+          writeFileSync(path, codexFilteredCatalog(models.stdout.toString()), { mode: 0o600 })
+          return path
+        },
         WAIT_MS,
       )
       expect(answerText).toMatch(/^ECHO \d+$/)
@@ -583,6 +591,16 @@ function codexTests(group: "exec" | "terminal"): void {
           if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
         }
         return undefined
+      })
+    }
+
+    async function rolloutRows(transcript: string, session: string) {
+      const read = transcriptReader(inboxDeliveries(pluginData, session))
+      let start = 0
+      return (await readFile(transcript, "utf8")).split("\n").flatMap((line) => {
+        const events = read(line, start)
+        start += Buffer.byteLength(line) + 1
+        return events
       })
     }
 
@@ -975,10 +993,12 @@ function codexTests(group: "exec" | "terminal"): void {
             .find((request) => providerTexts(request).some((text) => text.includes(idle.body))),
         )
         await until("the idle queue's actual UserMessage take in the transcript", async () =>
-          (await readFile(transcript, "utf8"))
-            .split("\n")
-            .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+          (await rolloutRows(transcript, setup.session)).find(
+            (event) =>
+              event.kind === "user" &&
+              event.dispatchMessageId === idle.id &&
+              event.text.includes(idle.body),
+          ),
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
@@ -989,10 +1009,12 @@ function codexTests(group: "exec" | "terminal"): void {
             .find((request) => providerTexts(request).some((text) => text.includes(swept.body))),
         )
         await until("the end-turn queue's actual UserMessage take in the transcript", async () =>
-          (await readFile(transcript, "utf8"))
-            .split("\n")
-            .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+          (await rolloutRows(transcript, setup.session)).find(
+            (event) =>
+              event.kind === "user" &&
+              event.dispatchMessageId === swept.id &&
+              event.text.includes(swept.body),
+          ),
         )
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
@@ -1166,9 +1188,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const relay = await heldRelay(setup.session, cleanup, natsUrl())
         await relay.hold(send).release()
         const name = await waitingItem(setup.session, send.id)
-        const events = (await readFile(record.transcript_path as string, "utf8"))
-          .split("\n")
-          .flatMap((line) => readLine(line))
+        const events = await rolloutRows(record.transcript_path as string, setup.session)
         expect(
           events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
         ).toEqual([])

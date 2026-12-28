@@ -12,7 +12,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const makeScratch = temporaryDirectories("codex-hook-launch", { root: bunModuleRoot() })
 
 // If this test fails because it is brittle, delete it.
-test("each hook runs its own bundle, with the timeout its work needs: 20 s for the SessionStart, SubagentStart and Stop hooks, 5 s for session-title", () => {
+test("each hook runs its own bundle, with the timeout its work needs: 20 s for the SessionStart, SubagentStart, PreToolUse and Stop hooks, 5 s for session-title", () => {
   const commands = Object.values(hooks.hooks).flatMap((matchers) =>
     matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.args, hook.timeout])),
   )
@@ -23,6 +23,7 @@ test("each hook runs its own bundle, with the timeout its work needs: 20 s for t
     [[bundle("session-hook"), "answers"], 20],
     [[bundle("session-hook"), "dispatch-first"], 20],
     [[bundle("session-hook"), "answers"], 20],
+    [[bundle("session-hook"), "no-native-ask"], 20],
     [[bundle("session-title-hook")], 5],
     [[bundle("session-hook"), "stop-open-asks"], 20],
   ])
@@ -108,8 +109,26 @@ test("Codex hooks run in the checkout with their own bundles and deadlines, with
     ],
     SessionEnd: [{ timeout: 3, bundle: "codex-hook", args: ["session-end"], ...isolated }],
     PostToolUse: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
+    UserPromptSubmit: [{ timeout: 10, bundle: "codex-tool-hook", args: [], ...isolated }],
     Stop: [
       { timeout: 20, bundle: "session-hook", args: ["stop-open-asks", "--host", "codex"], ...isolated },
     ],
   })
+})
+
+test("each Codex hook runs its own bundle, with the timeout its work needs", () => {
+  const commands = Object.values(codexHooks.hooks).flatMap((matchers) =>
+    matchers.flatMap((matcher) => matcher.hooks.map((hook) => [hook.command, hook.timeout])),
+  )
+  const bundle = (name: string) =>
+    `bun --no-env-file --config=/dev/null "\${PLUGIN_ROOT}/dist/${name}.js"`
+  expect(commands).toEqual([
+    [`${bundle("codex-hook")} session-start`, 20],
+    [`${bundle("session-hook")} dispatch-first --host codex`, 20],
+    [`${bundle("session-hook")} answers --host codex`, 20],
+    [`${bundle("codex-hook")} session-end`, 3],
+    [bundle("codex-tool-hook"), 10],
+    [bundle("codex-tool-hook"), 10],
+    [`${bundle("session-hook")} stop-open-asks --host codex`, 20],
+  ])
 })

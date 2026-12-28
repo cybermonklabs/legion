@@ -1,7 +1,6 @@
 import { type FileHandle, mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import type { Subprocess } from "bun";
 import type { ConversationPage } from "./live-conversation-browser";
 import {
@@ -30,6 +29,7 @@ import {
   event,
   includes,
   nonempty,
+  padWithCards,
   promptWhenIdle,
   roleOf,
   words,
@@ -480,29 +480,7 @@ export async function copiedRowsScenario(
       )
     );
 
-    const cards = AGENT_STREAM_LIMITS.historyMessages + 1;
-    await promptWhenIdle(session, `/conversation-history-cards ${cards} ${padMarker}`, signal);
-    const pad = (row: TranscriptRow) =>
-      custom("envoy-message")(row) &&
-      row.display === true &&
-      text(row.content).startsWith(`${padMarker}-`);
-    const padded = await waitFor(
-      "the session's padding cards",
-      async () => {
-        const all = await journal.read();
-        return all.filter(pad).length >= cards ? all : undefined;
-      },
-      60000,
-      signal
-    );
-    const written = padded.filter(pad);
-    const firstCard = written[0]?.line ?? 0;
-    const padding = {
-      rows: written.length,
-      characters: written.reduce((sum, row) => sum + text(row.content).length, 0),
-      modelCalls: padded.filter((row) => row.line > firstCard && roleOf(row) === "assistant")
-        .length,
-    };
+    const padding = await padWithCards(session, journal, (all) => all, padMarker, signal);
     if (padding.modelCalls > 0 || requests.length !== 3) {
       failures.push("a padding card started a turn");
     }

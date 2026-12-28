@@ -11,6 +11,11 @@ import {
   agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamToolStatus,
+  readAgentStreamImagePiece,
+} from "@legion/contracts/agent-stream-tools";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
@@ -21,6 +26,9 @@ import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
   agentStreamCard,
+  agentStreamKey,
+  failedReplyEvent,
+  fitSubagents,
 } from "./agent-stream";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 import { messageTag } from "./injected-user-turns";
@@ -78,6 +86,24 @@ function assistant(timestamp: number, content: unknown[]) {
 }
 
 describe("AgentStreamPublisher", () => {
+  test("a replay says the host streams the card of a delivery that names a Dispatch message only where the publisher's deps say so, before a viewer too", () => {
+    const replayed = (watched: boolean, dispatchCards?: true) => {
+      const publisher = new AgentStreamPublisher({
+        ...(dispatchCards && { dispatchCards }),
+        now: () => 1_000,
+        publish: () => undefined,
+      });
+      if (watched) publisher.noteViewer();
+      return publisher.replay("s1").dispatchCards;
+    };
+    expect([replayed(true, true), replayed(false, true), replayed(true), replayed(false)]).toEqual([
+      true,
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
   test("a streamed assistant reply is one message the viewer can key by id", () => {
     const startAt = 1_000;
     const interval = AGENT_STREAM_LIMITS.snapshotIntervalMs;
@@ -148,6 +174,45 @@ describe("AgentStreamPublisher", () => {
         .replay("s1")
         .frames.map((frame) => frame.kind === "message" && frame.message.id)
     ).toEqual(["e:z", "a50"]);
+  });
+
+  test("a compaction keeps its kind once the host settles it, live and in a replay", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const compaction = {
+      content: "The summary the runtime kept.",
+      eventKind: "compaction",
+      id: "c1",
+      origin: "Oh My Pi compaction",
+      role: "event",
+      timestamp: 70,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, compaction, false);
+    const settled = published.at(-1);
+    expect(settled?.kind === "message" && settled.message.eventKind).toBe("compaction");
+    const replayed = publisher.replay("s1").frames.find((frame) => frame.kind === "message");
+    expect(replayed?.kind === "message" && replayed.message.eventKind).toBe("compaction");
+  });
+
+  test("a notice keeps the children it names, live and in a replay, and drops a malformed list of them", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    const notice = {
+      content: 'Agent "Count the files" finished',
+      id: "n1",
+      origin: "Claude Code task notification",
+      role: "event",
+      subagentIds: ["a1"],
+      timestamp: 70,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, notice, false);
+    const live = published.at(-1);
+    expect(live?.kind === "message" && live.message.subagentIds).toEqual(["a1"]);
+    const replayed = publisher.replay("s1").frames.find((frame) => frame.kind === "message");
+    expect(replayed?.kind === "message" && replayed.message.subagentIds).toEqual(["a1"]);
+    publisher.record(SUBJECT, { ...notice, id: "n2", subagentIds: [], timestamp: 80 }, false);
+    expect(published.at(-1)).toMatchObject({ kind: "message", message: { id: "e:n2" } });
+    expect(published.at(-1)).not.toHaveProperty(["message", "subagentIds"]);
   });
 
   test("the journal commits a settled snapshot without republishing an unchanged position", () => {
@@ -821,6 +886,850 @@ describe("the session's settings", () => {
   });
 });
 
+describe("a call the runtime adapter describes", () => {
+  const commandOf = (args: unknown): string =>
+    typeof args === "object" &&
+    args !== null &&
+    "command" in args &&
+    typeof args.command === "string"
+      ? args.command
+      : "";
+  const describeTools = {
+    call: (call: { id: string; name: string; arguments: unknown }) =>
+      call.name === "bash"
+        ? {
+            kind: "execute" as const,
+            status: "in_progress" as const,
+            title: `$ ${commandOf(call.arguments)}`,
+            view: { command: commandOf(call.arguments), kind: "execute" as const },
+          }
+        : { kind: "teleport" as never, view: { kind: "read" as const, path: 7 as never } },
+    result: () => ({
+      endedAt: 70,
+      status: "completed" as const,
+      view: { exitCode: 0, kind: "execute" as const },
+    }),
+  };
+
+  test("its kind, title, status and views reach the frames, and a field that does not check out does not", () => {
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools,
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      assistant(60, [
+        { arguments: { command: "ls" }, id: "t1", name: "bash", type: "toolCall" },
+        { arguments: { path: "a.txt" }, id: "t2", name: "read", type: "toolCall" },
+      ]),
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      {
+        content: [{ text: "a.txt", type: "text" }],
+        role: "toolResult",
+        timestamp: 70,
+        toolCallId: "t1",
+        toolName: "bash",
+      },
+      false
+    );
+    const [message, result] = unstamped(published);
+    if (message?.kind !== "message" || result?.kind !== "tool-result") throw new Error("no frames");
+    expect(message.message.parts).toEqual([
+      {
+        argsText: '{\n  "command": "ls"\n}',
+        kind: "execute",
+        status: "in_progress",
+        title: "$ ls",
+        toolCallId: "t1",
+        toolName: "bash",
+        type: "tool-call",
+        view: { command: "ls", kind: "execute" },
+      },
+      {
+        argsText: '{\n  "path": "a.txt"\n}',
+        title: "read",
+        toolCallId: "t2",
+        toolName: "read",
+        type: "tool-call",
+      },
+    ]);
+    expect(result.result).toMatchObject({
+      endedAt: 70,
+      status: "completed",
+      view: { exitCode: 0, kind: "execute" },
+    });
+  });
+
+  test("a cursor the adapter minted is answered by the adapter, and one it did not mint is not", async () => {
+    const asked: string[] = [];
+    const publisher = new AgentStreamPublisher({
+      answerCursor: (sessionID, body) => {
+        asked.push(body);
+        return Promise.resolve({
+          frames: [],
+          kind: "history",
+          session_id: sessionID,
+          v: AGENT_STREAM_PROTOCOL,
+        });
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    const cursor = publisher.mintCursor("child:ChronicPerch");
+    if (cursor === undefined) throw new Error("no cursor");
+    expect(await publisher.answerHistory("s1", cursor)).toEqual({
+      frames: [],
+      kind: "history",
+      session_id: "s1",
+      v: 1,
+    });
+    const forged = cursor.replace("ChronicPerch", "DefiniteSparrow");
+    expect(await publisher.answerHistory("s1", forged)).toBeUndefined();
+    expect(asked).toEqual(["child:ChronicPerch"]);
+    expect(publisher.mintCursor("x".repeat(300))).toBeUndefined();
+  });
+
+  test("an adapter's page holds its newest rows that fit, and asks for a cursor only for the rest", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    const count = AGENT_STREAM_LIMITS.historyMessages + 2;
+    const rows = Array.from({ length: count }, (_, index) => ({
+      content: [{ text: `row ${index}`, type: "text" }],
+      role: "assistant",
+      timestamp: 5_000,
+    }));
+    const starts: number[] = [];
+    const { page, start } = publisher.adapterPage(
+      "s1",
+      rows,
+      (start) => {
+        starts.push(start);
+        return `before:${start}`;
+      },
+      false
+    );
+    expect(start).toBe(2);
+    expect(starts).toEqual([2]);
+    expect(page.earlier).toBe("before:2");
+    const texts = page.frames.map((frame) =>
+      frame.kind === "message" && frame.message.parts[0]?.type === "text"
+        ? frame.message.parts[0].text
+        : ""
+    );
+    expect(texts).toEqual(rows.slice(2).map((_, index) => `row ${index + 2}`));
+    const ats = page.frames.map((frame) => (frame.kind === "message" ? frame.message.at : 0));
+    expect(new Set(ats).size).toBe(ats.length);
+    expect(ats).toEqual([...ats].sort((left, right) => left - right));
+    const ids = page.frames.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
+    expect(new Set(ids).size).toBe(ids.length);
+    const { page: whole, start: wholeStart } = publisher.adapterPage(
+      "s1",
+      rows.slice(0, 3),
+      () => "never",
+      false
+    );
+    expect(wholeStart).toBe(0);
+    expect(whole.frames).toHaveLength(3);
+    expect(whole.earlier).toBeUndefined();
+  });
+
+  test("an adapter's row larger than a page is clipped to one, so the page before never names it again", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    const part = { text: "\u0001".repeat(AGENT_STREAM_LIMITS.partChars), type: "text" };
+    const rows = [
+      { content: [{ text: "before", type: "text" }], role: "user", timestamp: 1 },
+      { content: Array.from({ length: 6 }, () => part), role: "assistant", timestamp: 2 },
+    ];
+    const { page } = publisher.adapterPage("s1", rows, (start) => `before:${start}`, false);
+    expect(page.earlier).toBeUndefined();
+    const [first, large, ...rest] = page.frames;
+    expect(rest).toEqual([]);
+    if (first?.kind !== "message" || large?.kind !== "message") {
+      throw new Error("the page does not hold both rows");
+    }
+    expect(first.message.parts).toEqual([{ text: "before", type: "text" }]);
+    expect(large.message.parts.slice(0, -1).length).toBeLessThan(rows[1]?.content.length ?? 0);
+    expect(large.message.parts.at(-1)).toEqual({
+      text: AGENT_STREAM_TRUNCATION_SUFFIX,
+      type: "text",
+    });
+    expect(new TextEncoder().encode(JSON.stringify(page.frames)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_LIMITS.historyBytes
+    );
+  });
+
+  test("an adapter's page returns the exact first handed message it holds, not a count of frames or a capped slice of the messages", () => {
+    const publisher = new AgentStreamPublisher({ now: () => 1_000, publish: () => undefined });
+    const rows: unknown[] = [
+      null,
+      ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 1 }, (_, index) => ({
+        content: [{ text: `row ${index}`, type: "text" }],
+        role: "assistant",
+        timestamp: index,
+      })).flatMap((row) => [row, null]),
+    ];
+    const { page, start } = publisher.adapterPage("s1", rows, () => undefined, false);
+    expect(page.frames).toHaveLength(AGENT_STREAM_LIMITS.historyMessages);
+    expect(start).toBe(3);
+    const first = page.frames[0];
+    expect(first?.kind === "message" ? first.message.parts : undefined).toEqual([
+      { text: "row 1", type: "text" },
+    ]);
+    expect(publisher.adapterPage("s1", [null, rows[1], null], () => undefined, false).start).toBe(
+      1
+    );
+    expect(publisher.adapterPage("s1", [null, null], () => undefined, false).start).toBe(2);
+  });
+
+  test("the publisher lists a message's first images with cursors it signs, counts the rest, and answers each piece", async () => {
+    const data = "QUJD".repeat(200_000);
+    const asked: string[] = [];
+    const listed = AGENT_STREAM_TOOL_LIMITS.images + 2;
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: () => undefined,
+        images: () =>
+          Array.from({ length: listed }, (_, index) => ({
+            bytes: (data.length / 4) * 3,
+            locator: `image:${index}`,
+            mimeType: "image/png",
+          })),
+        result: () => undefined,
+      },
+      imageData: (_sessionID, locator) => {
+        asked.push(locator);
+        return Promise.resolve(locator === "image:0" ? data : undefined);
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      { content: [{ text: "see these", type: "text" }], role: "user", timestamp: 50 },
+      false
+    );
+    const [frame] = publisher.replay("s1").frames;
+    if (frame?.kind !== "message") throw new Error("the replay holds no message");
+    const images = frame.message.images ?? [];
+    expect(images).toHaveLength(AGENT_STREAM_TOOL_LIMITS.images);
+    expect(images[0]).toMatchObject({ bytes: (data.length / 4) * 3, mimeType: "image/png" });
+    expect(frame.message.imagesOmitted).toBe(2);
+
+    let cursor: string | undefined = images[0]?.cursor;
+    let joined = "";
+    let pieces = 0;
+    while (cursor !== undefined) {
+      const piece = readAgentStreamImagePiece(await publisher.answerHistory("s1", cursor), "s1");
+      if (piece === undefined) throw new Error("an image cursor answered no piece");
+      expect(new TextEncoder().encode(JSON.stringify(piece)).length).toBeLessThanOrEqual(
+        AGENT_STREAM_LIMITS.historyBytes
+      );
+      joined += piece.image.data;
+      pieces += 1;
+      cursor = piece.image.next;
+    }
+    expect(pieces).toBe(2);
+    expect(joined).toBe(data);
+
+    const gone = images[1]?.cursor;
+    if (gone === undefined) throw new Error("no second image");
+    expect(await publisher.answerHistory("s1", gone)).toBeUndefined();
+    expect(await publisher.answerHistory("s1", gone.replace("image:1", "image:0"))).toBeUndefined();
+    expect(asked).toEqual(["image:0", "image:0", "image:1"]);
+  });
+
+  test("a result shown again carries what the adapter's records say of it now, under a new seq", () => {
+    let status: "in_progress" | "completed" = "in_progress";
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools: { call: () => undefined, result: () => ({ status }) },
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [{ text: "Backgrounded as job bg_1", type: "text" }],
+        role: "toolResult",
+        timestamp: 70,
+        toolCallId: "b1",
+        toolName: "bash",
+      },
+      false
+    );
+    status = "completed";
+    publisher.redrawResult(SUBJECT, "b1");
+    publisher.redrawResult(SUBJECT, "b2");
+    const results = published.flatMap((frame) => (frame.kind === "tool-result" ? [frame] : []));
+    expect(results.map((frame) => frame.result.status)).toEqual(["in_progress", "completed"]);
+    expect(results[1]?.seq ?? 0).toBeGreaterThan(results[0]?.seq ?? Number.POSITIVE_INFINITY);
+    expect(
+      publisher
+        .replay("s1")
+        .frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result.status] : []))
+    ).toEqual(["completed"]);
+  });
+
+  test("a call shown again carries what the adapter's records say of it now, under a new seq", () => {
+    let fields: { status?: "in_progress"; startedAt?: number } = {};
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools: { call: () => fields, result: () => undefined },
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      assistant(60, [{ arguments: { command: "make" }, id: "b1", name: "bash", type: "toolCall" }]),
+      false
+    );
+    fields = { startedAt: 61, status: "in_progress" };
+    publisher.redrawCall(SUBJECT, "b1");
+    publisher.redrawCall(SUBJECT, "b2");
+    const calls = published.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call"
+              ? [{ seq: frame.seq, startedAt: part.startedAt, status: part.status }]
+              : []
+          )
+        : []
+    );
+    expect(calls.map(({ startedAt, status }) => ({ startedAt, status }))).toEqual([
+      { startedAt: undefined, status: undefined },
+      { startedAt: 61, status: "in_progress" },
+    ]);
+    expect(calls[1]?.seq ?? 0).toBeGreaterThan(calls[0]?.seq ?? Number.POSITIVE_INFINITY);
+  });
+});
+
+describe("a call whose turn ended with no result", () => {
+  type Step =
+    | { readonly call: string; readonly at: number; readonly status?: AgentStreamToolStatus }
+    | { readonly result: string; readonly at: number }
+    | { readonly user: number }
+    | { readonly turn: "running" | "idle" }
+    | { readonly through: number };
+
+  const describing = (statuses: ReadonlyMap<string, AgentStreamToolStatus> = new Map()) => {
+    const published: LiveFrame[] = [];
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: (call) => ({ status: statuses.get(call.id) ?? "in_progress" }),
+        result: () => undefined,
+      },
+      now: () => 1_000,
+      publish: (_subject, payload) => published.push(JSON.parse(payload) as LiveFrame),
+    });
+    return { published, publisher };
+  };
+  const running = { running: true, stoppable: true, turnId: "turn-1" } as const;
+  const idle = { running: false, stoppable: true } as const;
+  const called = (at: number, id: string) =>
+    assistant(at, [{ arguments: {}, id, name: "bash", type: "toolCall" }]);
+  const answered = (at: number, id: string) => ({
+    content: [{ text: "ok", type: "text" }],
+    role: "toolResult",
+    timestamp: at,
+    toolCallId: id,
+    toolName: "bash",
+  });
+  const statusesOf = (frames: readonly LiveFrame[], id: string) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" && part.toolCallId === id ? [part.status] : []
+          )
+        : []
+    );
+
+  const rows: readonly (readonly [
+    string,
+    {
+      readonly steps: readonly Step[];
+      readonly live: readonly (AgentStreamToolStatus | undefined)[];
+      readonly replay: AgentStreamToolStatus | undefined;
+    },
+  ])[] = [
+    [
+      "a turn frame's idle edge settles no call",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { turn: "idle" }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a call whose result came before its turn ended keeps its own status, as one that put work in the background does",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { at: 11, result: "c1" },
+          { through: 11 },
+        ],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a message that reaches the session while its turn runs ends no call",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { user: 20 }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a call stays incomplete while the next turn runs and when it ends, and is sent again once",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { through: 10 },
+          { turn: "running" },
+          { user: 20 },
+          { through: 20 },
+        ],
+        live: ["in_progress", "incomplete"],
+        replay: "incomplete",
+      },
+    ],
+    [
+      "a result after its turn ended answers the call",
+      {
+        steps: [
+          { turn: "running" },
+          { at: 10, call: "c1" },
+          { through: 10 },
+          { at: 30, result: "c1" },
+        ],
+        live: ["in_progress", "incomplete"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a call the adapter ended keeps the end it gave, also in the frame its turn's end sends again",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1", status: "failed" }, { through: 10 }],
+        live: ["failed", "failed"],
+        replay: "failed",
+      },
+    ],
+    [
+      "a call recorded while the session reports no turn running ended no turn",
+      {
+        steps: [{ turn: "idle" }, { at: 10, call: "c1" }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "a recorded turn boundary ends a call at or before its place, live and in the replay, and sends it again once",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { through: 10 }, { through: 10 }],
+        live: ["in_progress", "incomplete"],
+        replay: "incomplete",
+      },
+    ],
+    [
+      "a call after the newest boundary stays open, live and in the replay",
+      {
+        steps: [{ turn: "running" }, { at: 5, call: "c0" }, { through: 5 }, { at: 20, call: "c1" }],
+        live: ["in_progress"],
+        replay: "in_progress",
+      },
+    ],
+    [
+      "an older boundary after a newer one ends what the newer one ended",
+      {
+        steps: [{ turn: "running" }, { at: 10, call: "c1" }, { through: 15 }, { through: 5 }],
+        live: ["in_progress", "incomplete"],
+        replay: "incomplete",
+      },
+    ],
+    [
+      "a call read after a boundary its place stands before goes out incomplete at once",
+      {
+        steps: [{ through: 10 }, { at: 5, call: "c1" }],
+        live: ["incomplete"],
+        replay: "incomplete",
+      },
+    ],
+  ];
+
+  test.each(rows)("%s", (_name, row) => {
+    const statuses = new Map<string, AgentStreamToolStatus>();
+    const { published, publisher } = describing(statuses);
+    publisher.noteViewer();
+    for (const step of row.steps) {
+      if ("call" in step) {
+        if (step.status !== undefined) statuses.set(step.call, step.status);
+        publisher.record(SUBJECT, called(step.at, step.call), false);
+      } else if ("result" in step) {
+        publisher.record(SUBJECT, answered(step.at, step.result), false);
+      } else if ("user" in step) {
+        publisher.record(SUBJECT, user(step.user, "next"), false);
+      } else if ("turn" in step) {
+        publisher.setTurn(SUBJECT, step.turn === "running" ? running : idle);
+      } else {
+        publisher.turnEnded(SUBJECT, step.through);
+      }
+    }
+    expect<unknown>({
+      live: statusesOf(published, "c1"),
+      replay: statusesOf(publisher.replay("s1").frames, "c1"),
+    }).toEqual({ live: row.live, replay: [row.replay] });
+  });
+
+  test("a page of the transcript keeps a call whose turn ended incomplete, but for one a result outside the page answers", async () => {
+    const { publisher } = describing();
+    const early = [user(1, "first"), called(2, "c1"), called(3, "c2")];
+    const later = [
+      answered(4, "c2"),
+      ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 5 }, (_, index) =>
+        assistant(100 + index, [{ text: `row ${index}`, type: "text" }])
+      ),
+    ];
+    const messages = [...early, ...later];
+    publisher.attachHistory("s1", {
+      read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
+    });
+    publisher.restore(early);
+    publisher.turnEnded(SUBJECT, 3);
+    for (const message of later) publisher.record(SUBJECT, message, false);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+    const earlier = await publisher.history("s1", replay.earlier);
+    expect(statusesOf(replay.frames, "c1")).toEqual([]);
+    expect(["c1", "c2"].map((id) => statusesOf(earlier?.frames ?? [], id))).toEqual([
+      ["incomplete"],
+      ["in_progress"],
+    ]);
+  });
+
+  test("a boundary recorded before a restore ends the restored calls at or before it while no turn runs", () => {
+    const { publisher } = describing();
+    publisher.setTurn(SUBJECT, idle);
+    publisher.turnEnded(SUBJECT, 3);
+    publisher.restore([user(1, "first"), called(2, "c1"), called(4, "c2")]);
+    publisher.setTurn(SUBJECT, idle);
+    publisher.noteViewer();
+    const { frames } = publisher.replay("s1");
+    expect(["c1", "c2"].map((id) => statusesOf(frames, id))).toEqual([
+      ["incomplete"],
+      ["in_progress"],
+    ]);
+  });
+
+  test("a page past the ring reads a call the boundary reached incomplete, though the ring never held it", async () => {
+    const { publisher } = describing();
+    const messages = [
+      user(1, "first"),
+      called(2, "c1"),
+      ...Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 5 }, (_, index) =>
+        assistant(100 + index, [{ text: `row ${index}`, type: "text" }])
+      ),
+    ];
+    publisher.attachHistory("s1", {
+      read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
+    });
+    publisher.restore(messages);
+    publisher.turnEnded(SUBJECT, publisher.newestPlace() ?? 0);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+    const earlier = await publisher.history("s1", replay.earlier);
+    expect(statusesOf(replay.frames, "c1")).toEqual([]);
+    expect(statusesOf(earlier?.frames ?? [], "c1")).toEqual(["incomplete"]);
+  });
+
+  test("a replacement keeps the boundary before it, in the frames it sends and in the replay", () => {
+    const { published, publisher } = describing();
+    publisher.noteViewer();
+    publisher.setTurn(SUBJECT, running);
+    publisher.record(SUBJECT, called(10, "c1"), false);
+    publisher.turnEnded(SUBJECT, 10);
+    published.length = 0;
+    publisher.replaceConversation(SUBJECT, [user(5, "first"), called(10, "c1")]);
+    expect({
+      sent: statusesOf(published, "c1"),
+      replay: statusesOf(publisher.replay("s1").frames, "c1"),
+    }).toEqual({ sent: ["incomplete"], replay: ["incomplete"] });
+  });
+
+  test("a clear keeps the boundary before it for the rows its next restore brings", () => {
+    const { publisher } = describing();
+    publisher.setTurn(SUBJECT, running);
+    publisher.record(SUBJECT, called(10, "c1"), false);
+    publisher.turnEnded(SUBJECT, 10);
+    publisher.resetConversation();
+    publisher.restore([user(5, "first"), called(10, "c1")]);
+    publisher.noteViewer();
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["incomplete"]);
+  });
+
+  test("a page the ring answers reads a call the boundary reached incomplete", async () => {
+    const { publisher } = describing();
+    const large = Array.from({ length: 4 }, () => ({
+      text: "x".repeat(AGENT_STREAM_LIMITS.partChars),
+      type: "text",
+    }));
+    const rows = [
+      called(1, "c1"),
+      ...Array.from({ length: 10 }, (_, index) => assistant(10 + index, large)),
+    ];
+    publisher.attachHistory("s1", {
+      read: () => ({ messages: rows, withMessageBodies: (use) => use(async (message) => message) }),
+    });
+    for (const row of rows) publisher.record(SUBJECT, row, false);
+    publisher.turnEnded(SUBJECT, 1);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+    const earlier = await publisher.history("s1", replay.earlier);
+    expect([statusesOf(replay.frames, "c1"), statusesOf(earlier?.frames ?? [], "c1")]).toEqual([
+      [],
+      ["incomplete"],
+    ]);
+  });
+
+  test("the adapter's table is told a call's turn ended only for a call with no result at or before the boundary", () => {
+    const told = new Map<string, boolean>();
+    const publisher = new AgentStreamPublisher({
+      describeTools: {
+        call: (call, _message, _streaming, turnEnded) => {
+          told.set(call.id, turnEnded);
+          return { status: "in_progress" };
+        },
+        result: () => undefined,
+      },
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    publisher.record(SUBJECT, called(10, "c1"), false);
+    publisher.record(SUBJECT, called(11, "c2"), false);
+    publisher.record(SUBJECT, answered(12, "c2"), false);
+    publisher.turnEnded(SUBJECT, 20);
+    publisher.record(SUBJECT, called(30, "c3"), false);
+    publisher.replay("s1");
+    expect(["c1", "c2", "c3"].map((id) => told.get(id))).toEqual([true, false, false]);
+  });
+
+  test("a host that places no rows names a boundary by the place the ring holds its row at, or the newest place it holds", () => {
+    const { publisher } = describing();
+    publisher.noteViewer();
+    expect(publisher.newestPlace()).toBeUndefined();
+    publisher.setTurn(SUBJECT, running);
+    publisher.record(SUBJECT, user(5, "go"), false);
+    const call = called(5, "c1");
+    publisher.record(SUBJECT, call, false);
+    const key = agentStreamKey(call);
+    const place = key === null ? undefined : publisher.placeOf(key);
+    expect([place, publisher.placeOf("m:a99"), publisher.newestPlace()]).toEqual([6, undefined, 6]);
+    publisher.turnEnded(SUBJECT, 5);
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["in_progress"]);
+    publisher.turnEnded(SUBJECT, place ?? 0);
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["incomplete"]);
+  });
+
+  test("a page an adapter reads of an ended child reads each call with no result incomplete", () => {
+    const { publisher } = describing();
+    publisher.noteViewer();
+    const messages = [user(1, "brief"), called(2, "c1"), called(3, "c2"), answered(4, "c2")];
+    const endedPage = publisher.adapterPage("s1", messages, () => undefined, true).page.frames;
+    const runningPage = publisher.adapterPage("s1", messages, () => undefined, false).page.frames;
+    expect(["c1", "c2"].map((id) => statusesOf(endedPage, id))).toEqual([
+      ["incomplete"],
+      ["in_progress"],
+    ]);
+    expect(statusesOf(runningPage, "c1")).toEqual(["in_progress"]);
+  });
+});
+
+describe("the session's plan and subagents", () => {
+  const plan = {
+    entries: [
+      { content: "read a.txt", status: "completed" as const },
+      { content: "count its letters", status: "in_progress" as const },
+    ],
+  };
+  const child = {
+    id: "ChronicPerch",
+    state: "running" as const,
+    title: "Print the current date using bash",
+    toolCallId: "toolu_task",
+  };
+
+  test("a replay carries each state frame only when its request names it", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    expect(published.map((frame) => frame.kind)).toEqual(["plan", "subagents"]);
+
+    const kinds = (frames: readonly AgentStreamFrame[]) => frames.map((frame) => frame.kind);
+    expect(kinds(publisher.replay("s1").frames)).toEqual([]);
+    expect(kinds(publisher.replay("s1", ["subagents"]).frames)).toEqual(["subagents"]);
+    expect(publisher.replay("s1", ["plan", "subagents"]).frames).toEqual([
+      { kind: "plan", plan, seq: SEQ_START + 1, toolCallId: "toolu_todo", v: 1 },
+      { kind: "subagents", seq: SEQ_START + 2, subagents: [child], v: 1 },
+    ]);
+  });
+
+  test("a full replay sets the plan and the subagents between the context and the commands", () => {
+    const { publisher } = harness();
+    publisher.record(SUBJECT, assistant(50, [{ text: "Working on it.", type: "text" }]), false);
+    publisher.setCommands(SUBJECT, [{ name: "compact", source: "builtin" }]);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setContext(SUBJECT, { contextWindow: 32_768, percent: 25, tokens: 8_192 });
+    publisher.setSettings(SUBJECT, { reported: false });
+    publisher.setTurn(SUBJECT, { running: true, stoppable: true, turnId: "turn-1" });
+    publisher.noteViewer();
+
+    const { frames } = publisher.replay("s1", ["plan", "subagents"]);
+    expect(frames.map((frame) => frame.kind)).toEqual([
+      "message",
+      "turn",
+      "settings",
+      "context",
+      "plan",
+      "subagents",
+      "commands",
+    ]);
+  });
+
+  test("the same list again is no news, and an arming viewer gets both live", () => {
+    const { published, publisher } = harness();
+    publisher.setPlan(SUBJECT, plan);
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    expect(published).toEqual([]);
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan);
+    expect(published).toEqual([]);
+    publisher.publishState(SUBJECT);
+    expect(published.map((frame) => frame.kind)).toEqual(["plan", "subagents"]);
+  });
+
+  test("a plan past one state frame's bound keeps its first entries and counts the rest", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const long = "x".repeat(AGENT_STREAM_TOOL_LIMITS.planEntryChars);
+    const entries = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.planEntries + 20 }, () => ({
+      content: long,
+      status: "pending" as const,
+    }));
+    publisher.setPlan(SUBJECT, { entries });
+    const [frame] = publisher.replay("s1", ["plan"]).frames;
+    if (frame?.kind !== "plan") throw new Error("the replay carries no plan");
+    expect(new TextEncoder().encode(JSON.stringify(frame)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+    );
+    expect(frame.plan.entries.length + (frame.plan.omitted ?? 0)).toBe(entries.length);
+    expect(frame.plan.entries.length).toBeGreaterThan(0);
+  });
+
+  test("a list past the cap or the frame's bound keeps every running child before a finished one and counts every child left out", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const running = Array.from({ length: 10 }, (_, index) => ({ ...child, id: `run${index}` }));
+    const finished = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents }, (_, index) => ({
+      ...child,
+      id: `done${index}`,
+      state: "completed" as const,
+      title: "y".repeat(AGENT_STREAM_TOOL_LIMITS.entryChars),
+    }));
+    publisher.setSubagents(SUBJECT, [...running, ...finished], 3, 0);
+    const [frame] = publisher.replay("s1", ["subagents"]).frames;
+    if (frame?.kind !== "subagents") throw new Error("the replay carries no subagents");
+    expect(new TextEncoder().encode(JSON.stringify(frame)).length).toBeLessThanOrEqual(
+      AGENT_STREAM_TOOL_LIMITS.stateFrameBytes
+    );
+    expect(frame.subagents.slice(0, running.length).map(({ id }) => id)).toEqual(
+      running.map(({ id }) => id)
+    );
+    const kept = frame.subagents.slice(running.length).map(({ id }) => id);
+    expect(kept).toEqual(finished.slice(finished.length - kept.length).map(({ id }) => id));
+    expect(frame.subagents.length + (frame.omitted ?? 0)).toBe(
+      running.length + finished.length + 3
+    );
+  });
+
+  test("a frame counts, of the children it leaves out, those with no end", () => {
+    const { publisher } = harness();
+    publisher.noteViewer();
+    const subagentsFrame = () => {
+      const [frame] = publisher.replay("s1", ["subagents"]).frames;
+      if (frame?.kind !== "subagents") throw new Error("the replay carries no subagents");
+      return frame;
+    };
+    const running = Array.from({ length: AGENT_STREAM_TOOL_LIMITS.subagents + 2 }, (_, index) => ({
+      ...child,
+      id: `run${index}`,
+    }));
+    publisher.setSubagents(SUBJECT, running, 3, 1);
+    expect(subagentsFrame()).toMatchObject({ omitted: 5, runningOmitted: 3 });
+    publisher.setSubagents(SUBJECT, [child], 2, 0);
+    expect(subagentsFrame()).toMatchObject({ omitted: 2, runningOmitted: 0 });
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    expect(subagentsFrame()).not.toHaveProperty("omitted");
+    expect(subagentsFrame()).not.toHaveProperty("runningOmitted");
+  });
+
+  test("a child the frame's bound drops while it runs counts among the running left out", () => {
+    const subagents = ["c1", "c2", "c3"].map((id) => ({
+      ...child,
+      id,
+      outcome: "x".repeat(20_000),
+    }));
+    const fitted = fitSubagents(subagents, 0, 0, (listed, left, running) => ({
+      kind: "subagents",
+      seq: 1,
+      subagents: listed,
+      v: AGENT_STREAM_PROTOCOL,
+      ...(left === 0 ? {} : { omitted: left, runningOmitted: running }),
+    }));
+    expect(fitted).toEqual({
+      omitted: 1,
+      runningOmitted: 1,
+      subagents: subagents.slice(1),
+    });
+  });
+
+  test("a cleared conversation's plan and subagents leave every replay, and the next list goes out even when empty", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setPlan(SUBJECT, plan, "toolu_todo");
+    publisher.setSubagents(SUBJECT, [child], 0, 0);
+    publisher.resetConversation();
+    publisher.replaceConversation(SUBJECT);
+    expect(
+      publisher
+        .replay("s1", ["plan", "subagents"])
+        .frames.filter(({ kind }) => kind === "plan" || kind === "subagents")
+    ).toEqual([]);
+    published.length = 0;
+    publisher.setPlan(SUBJECT, { entries: [] });
+    publisher.setSubagents(SUBJECT, [], 0, 0);
+    expect(published).toMatchObject([
+      { kind: "plan", plan: { entries: [] } },
+      { kind: "subagents", subagents: [] },
+    ]);
+  });
+});
+
 describe("the session's context usage", () => {
   const settings: AgentStreamSettingsState = {
     model: "anthropic/claude-opus-5",
@@ -1181,6 +2090,64 @@ describe("a message the host has settled", () => {
       { text: "Hello there", type: "text" },
     ]);
   });
+
+  const wordless = {
+    role: "event",
+    id: "row-1",
+    origin: "Claude Code",
+    timestamp: 50,
+  } satisfies AgentStreamEvent;
+  const worded = {
+    ...wordless,
+    origin: "Claude Code mcp_resource",
+    content: "The public words.",
+  } satisfies AgentStreamEvent;
+  const shown = (frames: readonly LiveFrame[]): unknown[] =>
+    frames.map((frame) =>
+      frame.kind === "message" ? [frame.message.at, frame.message.parts] : []
+    );
+
+  test("takes the words an event of its row that went out without any lacked, at its place, once", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, wordless, false, undefined, { at: 70 });
+    expect(publisher.record(SUBJECT, worded, false)).toBe(true);
+    expect(publisher.record(SUBJECT, { ...worded, content: "Other words." }, false)).toBe(false);
+
+    const words = [
+      70,
+      [
+        { text: "Claude Code mcp_resource:", type: "text" },
+        { text: "The public words.", type: "text" },
+      ],
+    ];
+    expect(shown(published)).toEqual([[70, [{ text: "Claude Code:", type: "text" }]], words]);
+    expect(shown(publisher.replay("s1").frames)).toEqual([words]);
+  });
+
+  test("takes the words a backfill brings for an event of its row that went out without any", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, wordless, false, undefined, { at: 70 });
+    publisher.backfill(SUBJECT, [{ event: worded, position: { at: 70 } }]);
+
+    expect(shown(published).at(-1)).toEqual([
+      70,
+      [
+        { text: "Claude Code mcp_resource:", type: "text" },
+        { text: "The public words.", type: "text" },
+      ],
+    ]);
+  });
+
+  test("is sent again by no backfill of a row a live frame already carried", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, worded, false, undefined, { at: 70 });
+    publisher.backfill(SUBJECT, [{ event: worded, position: { at: 70 } }]);
+
+    expect(published).toHaveLength(1);
+  });
 });
 
 describe("the session this publisher serves", () => {
@@ -1488,6 +2455,346 @@ describe("the model that produced an assistant turn", () => {
         AGENT_STREAM_TRUNCATION_SUFFIX
     );
   });
+});
+
+function failedReply(timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) {
+  return {
+    content,
+    model: "claude-opus-5",
+    provider: "anthropic",
+    role: "assistant",
+    stopReason: "error",
+    timestamp,
+    ...ending,
+  };
+}
+
+function failureHarness() {
+  const published: LiveFrame[] = [];
+  const publisher = new AgentStreamPublisher({
+    failedReply: failedReplyEvent,
+    now: () => 1_000,
+    publish: (_subject, payload) => {
+      published.push(JSON.parse(payload) as LiveFrame);
+    },
+  });
+  publisher.noteViewer();
+  return { published, publisher };
+}
+
+function heldRows(frames: readonly LiveFrame[]): LiveFrame[] {
+  const rows = new Map<string, LiveFrame>();
+  for (const frame of frames) {
+    if (frame.kind === "conversation-cleared") rows.clear();
+    else if (frame.kind === "message") rows.set(frame.message.id, frame);
+    else if (frame.kind === "tool-result") rows.set(`t:${frame.result.toolCallId}`, frame);
+  }
+  return unstamped([...rows.values()]).sort(
+    (left, right) =>
+      (left.kind === "message" ? left.message.at : 0) -
+      (right.kind === "message" ? right.message.at : 0)
+  );
+}
+
+function replayedRows(publisher: AgentStreamPublisher): LiveFrame[] {
+  return publisher
+    .replay("s1")
+    .frames.filter((frame) => frame.kind === "message" || frame.kind === "tool-result");
+}
+
+function rowsOf(frames: readonly LiveFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "message"
+      ? [
+          {
+            at: frame.message.at,
+            id: frame.message.id,
+            model: frame.message.model,
+            parts: frame.message.parts,
+            role: frame.message.role,
+          },
+        ]
+      : []
+  );
+}
+
+const HELD_CALL =
+  "The route is cooling; no request goes to anthropic/claude-opus-5 until 2026-12-20T15:04:00.000Z (rate limited).";
+const REFUSAL =
+  "cyber_policy: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.";
+
+describe("a reply Oh My Pi ended in an error", () => {
+  for (const [name, ending, words] of [
+    ["held call", { errorMessage: HELD_CALL, heldByModelCallGuard: true }, `Error: ${HELD_CALL}`],
+    ["provider refusal", { errorMessage: REFUSAL, errorStatus: 400 }, `Error: ${REFUSAL}`],
+    [
+      "rate limit",
+      {
+        errorDisplayMessage: "429 Too Many Requests (retry after 30s)",
+        errorMessage: "429 Too Many Requests",
+        errorStatus: 429,
+      },
+      "Error: 429 Too Many Requests (retry after 30s)",
+    ],
+  ] as const) {
+    test(`a ${name} shows its words as an Oh My Pi notice in the reply's place, live and in a replay`, () => {
+      const { published, publisher } = failureHarness();
+      publisher.record(SUBJECT, failedReply(50, { ...ending }), true);
+      publisher.record(SUBJECT, failedReply(50, { ...ending }), false);
+
+      const held = heldRows(published);
+      expect(rowsOf(held)).toEqual([
+        { at: 50, id: "a50", model: undefined, parts: [], role: "assistant" },
+        {
+          at: 51,
+          id: "e:omp:failed:a50",
+          model: undefined,
+          parts: [
+            { text: "Oh My Pi:", type: "text" },
+            { text: words, type: "text" },
+          ],
+          role: "user",
+        },
+      ]);
+      expect(replayedRows(publisher)).toEqual(held);
+    });
+  }
+
+  test("a reply that failed after words and a call keeps them, and its error follows them", () => {
+    const { published, publisher } = failureHarness();
+    const reply = failedReply(50, { errorMessage: "Provider stream ended: socket hang up" }, [
+      { text: "Reading the file.", type: "text" },
+      { arguments: { path: "a.ts" }, id: "call-1", name: "read", type: "toolCall" },
+    ]);
+    publisher.record(SUBJECT, reply, false);
+
+    const held = heldRows(published);
+    expect(rowsOf(held)).toEqual([
+      {
+        at: 50,
+        id: "a50",
+        model: "anthropic/claude-opus-5",
+        parts: [
+          { text: "Reading the file.", type: "text" },
+          {
+            argsText: '{\n  "path": "a.ts"\n}',
+            toolCallId: "call-1",
+            toolName: "read",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+      },
+      {
+        at: 51,
+        id: "e:omp:failed:a50",
+        model: undefined,
+        parts: [
+          { text: "Oh My Pi:", type: "text" },
+          { text: "Error: Provider stream ended: socket hang up", type: "text" },
+        ],
+        role: "user",
+      },
+    ]);
+    expect(replayedRows(publisher)).toEqual(held);
+  });
+
+  test("an interrupt shows no notice, and another abort shows its reason", () => {
+    const { published, publisher } = failureHarness();
+    const aborted = (timestamp: number, ending: Record<string, unknown>, content: unknown[] = []) =>
+      failedReply(timestamp, { stopReason: "aborted", ...ending }, content);
+    publisher.record(
+      SUBJECT,
+      aborted(10, { errorMessage: "Interrupted by user" }, [{ text: "Hel", type: "text" }]),
+      false
+    );
+    publisher.record(
+      SUBJECT,
+      aborted(20, { errorId: 0x0400_0000, errorMessage: "The operation was aborted" }),
+      false
+    );
+    publisher.record(SUBJECT, aborted(30, { errorMessage: "__omp.silent_abort__" }), false);
+    publisher.record(SUBJECT, aborted(40, { errorMessage: "Request was aborted" }), false);
+    publisher.record(
+      SUBJECT,
+      aborted(50, { errorMessage: "Previous OMP process exited before completing the turn" }),
+      false
+    );
+
+    const held = heldRows(published);
+    expect(
+      rowsOf(held).map(({ id, model, parts }) => [
+        id,
+        model,
+        parts.map((part) => (part.type === "text" ? part.text : part.type)),
+      ])
+    ).toEqual([
+      ["a10", "anthropic/claude-opus-5", ["Hel"]],
+      ["a20", undefined, []],
+      ["a30", undefined, []],
+      ["a40", undefined, []],
+      ["e:omp:failed:a40", undefined, ["Oh My Pi:", "Operation aborted"]],
+      ["a50", undefined, []],
+      [
+        "e:omp:failed:a50",
+        undefined,
+        ["Oh My Pi:", "Previous OMP process exited before completing the turn"],
+      ],
+    ]);
+    expect(replayedRows(publisher)).toEqual(held);
+  });
+
+  test("an attempt a retry recovered shows the retry's note under the same id, live and in a replay", () => {
+    const { published, publisher } = failureHarness();
+    const attempt = failedReply(50, { errorMessage: "429 Too Many Requests", errorStatus: 429 });
+    publisher.record(SUBJECT, attempt, false);
+    const recovered = {
+      ...attempt,
+      retryRecovery: {
+        attempt: 1,
+        kind: "auto-retry",
+        note: "rate-limited;  retried",
+        recoveredAt: "2026-12-20T15:04:00.000Z",
+        recovery: "plain",
+        status: "recovered",
+      },
+    };
+    publisher.reviseEvent(SUBJECT, "omp:failed:a50", failedReplyEvent(recovered));
+
+    const notices = published.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id === "e:omp:failed:a50" ? [frame] : []
+    );
+    expect(notices.map((frame) => frame.message.parts.at(-1))).toEqual([
+      { text: "Error: 429 Too Many Requests", type: "text" },
+      { text: "rate-limited; retried", type: "text" },
+    ]);
+    expect((notices[1]?.seq ?? 0) > (notices[0]?.seq ?? Infinity)).toBe(true);
+    expect(rowsOf(heldRows(published)).at(-1)).toEqual({
+      at: 51,
+      id: "e:omp:failed:a50",
+      model: undefined,
+      parts: [
+        { text: "Oh My Pi:", type: "text" },
+        { text: "rate-limited; retried", type: "text" },
+      ],
+      role: "user",
+    });
+    expect(replayedRows(publisher)).toEqual(heldRows(published));
+
+    const resumed = failureHarness();
+    resumed.publisher.restore([recovered, failedReplyEvent(recovered)]);
+    expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(heldRows(published)));
+  });
+
+  test("an attempt a later one superseded leaves the conversation, live and in a replay", () => {
+    const { published, publisher } = failureHarness();
+    const attempt = failedReply(50, { errorMessage: "529 Overloaded", errorStatus: 529 });
+    publisher.record(SUBJECT, user(40, "Go on."), false);
+    publisher.record(SUBJECT, attempt, false);
+    publisher.record(SUBJECT, assistant(60, [{ text: "Done.", type: "text" }]), false);
+    const superseded = {
+      ...attempt,
+      retryRecovery: {
+        attempt: 1,
+        kind: "auto-retry",
+        note: "error; retried",
+        recovery: "plain",
+        status: "superseded",
+      },
+    };
+    expect(failedReplyEvent(superseded)).toBeUndefined();
+    publisher.reviseEvent(SUBJECT, "omp:failed:a50", undefined);
+
+    const held = heldRows(published);
+    expect(rowsOf(held).map(({ id }) => id)).toEqual(["u40", "a50", "a60"]);
+    expect(replayedRows(publisher)).toEqual(held);
+    const fence = published.findLast((frame) => frame.kind === "conversation-cleared");
+    expect(held.every((frame) => frame.seq > (fence?.seq ?? Infinity))).toBe(true);
+    const last = published.at(-1);
+    expect(last?.kind).toBe("replay-needed");
+    expect(published.every((frame) => frame.seq <= (last?.seq ?? 0))).toBe(true);
+
+    const resumed = failureHarness();
+    resumed.publisher.restore([
+      user(40, "Go on."),
+      superseded,
+      assistant(60, [{ text: "Done.", type: "text" }]),
+    ]);
+    expect(rowsOf(replayedRows(resumed.publisher))).toEqual(rowsOf(held));
+  });
+
+  test("a reply the ring heard end reads its stop as that copy held it, in a walk that reaches it before the journal commits it", () => {
+    const { publisher } = failureHarness();
+    const appended = {
+      content: [],
+      errorMessage: "The operation was aborted",
+      role: "assistant",
+      stopReason: "aborted",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, structuredClone(appended), false);
+    const entry = { ...structuredClone(appended), errorId: 0x0800_0000 };
+    publisher.keepHeardStop(entry);
+    expect(failedReplyEvent(entry)?.content).toBe("The operation was aborted");
+  });
+
+  test("a notice the ring heard with its reply is committed with the reply's record and stays right after it as later rows are counted, and a later record of it changes nothing", () => {
+    const publisher = new AgentStreamPublisher({
+      failedReply: failedReplyEvent,
+      journalOrder: true,
+      now: () => 1_000,
+      publish: () => undefined,
+    });
+    publisher.noteViewer();
+    const reply = failedReply(50, { errorMessage: "429 Too Many Requests" });
+    publisher.record(SUBJECT, structuredClone(reply), false);
+    publisher.record(SUBJECT, reply, false, undefined, "journal");
+    publisher.record(SUBJECT, user(51, "Go on."), false, undefined, "journal");
+    publisher.record(SUBJECT, user(52, "And then."), false, undefined, "journal");
+    const repeat = {
+      content: "Error: other words",
+      id: "omp:failed:a50",
+      origin: "Oh My Pi",
+      role: "event",
+      timestamp: 50,
+    };
+    publisher.record(SUBJECT, repeat, false);
+    publisher.record(SUBJECT, repeat, false, undefined, "journal");
+
+    const rows = rowsOf(replayedRows(publisher));
+    expect(rows.map(({ id }) => id)).toEqual(["a50", "e:omp:failed:a50", "u51", "u52"]);
+    expect(rows[1]?.parts).toEqual([
+      { text: "Oh My Pi:", type: "text" },
+      { text: "Error: 429 Too Many Requests", type: "text" },
+    ]);
+  });
+});
+
+test("a notice revised only to name its subagents goes out again under its id and place, live and in a replay", () => {
+  const { published, publisher } = failureHarness();
+  const notice = {
+    content: 'Agent "grandchild-g" finished',
+    id: "n1",
+    origin: "Claude Code task notification",
+    role: "event",
+    timestamp: 70,
+  } satisfies AgentStreamEvent;
+  publisher.record(SUBJECT, user(60, "Go on."), false);
+  publisher.record(SUBJECT, notice, false);
+  publisher.record(SUBJECT, user(80, "And now?"), false);
+  publisher.reviseEvent(SUBJECT, "n1", { ...notice, subagentIds: ["a1"] });
+
+  const notices = published.flatMap((frame) =>
+    frame.kind === "message" && frame.message.id === "e:n1" ? [frame] : []
+  );
+  expect(notices.map(({ message }) => message.subagentIds)).toEqual([undefined, ["a1"]]);
+  expect(notices[1]?.message.at).toBe(notices[0]?.message.at);
+  expect((notices[1]?.seq ?? 0) > (notices[0]?.seq ?? Infinity)).toBe(true);
+  expect(replayedRows(publisher)).toEqual(heldRows(published));
+
+  const sent = published.length;
+  publisher.reviseEvent(SUBJECT, "n1", { ...notice, subagentIds: ["a1"] });
+  expect(published).toHaveLength(sent);
 });
 
 const BRIEF = [
@@ -1999,6 +3306,27 @@ describe("a runtime's user message that carries a delivered message", () => {
       sender: "alice",
       streaming: false,
     });
+  });
+
+  test("whose delivery it cannot read carries no tag, so a viewer never draws it as a person's own turn", () => {
+    const { published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(
+      SUBJECT,
+      {
+        content: [],
+        delivered: { body: "Ship the", notes: [], sender: "" },
+        role: "user",
+        streamId: "u:row-2",
+        tag: "row-2",
+        timestamp: 30,
+      },
+      false,
+      DELIVERED_ID
+    );
+    const frame = published[0];
+    expect(frame?.kind === "message" && frame.message.dispatchMessageId).toBeUndefined();
+    expect(frame?.kind === "message" && frame.message.sender).toBeUndefined();
   });
 
   test("keeps an empty body the second part, and reads none of the content", () => {

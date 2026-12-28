@@ -13,6 +13,7 @@ import {
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { type Held, heldLines, XS_LINE_PX } from "./turn-frames";
 
 const JOB_STATUS = {
   cancelled: { label: "Cancelled", tone: textSecondaryOnCanvas },
@@ -21,6 +22,9 @@ const JOB_STATUS = {
   result: { label: "Result", tone: textSecondaryOnCanvas },
 };
 const PRODUCER = "Oh My Pi";
+const FALLBACK_JOBS: readonly AgentStreamBackgroundJob[] = [{}];
+const RESULT_ROW =
+  "flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-md py-1 text-left text-xs md:min-h-6 md:items-start";
 
 function jobDuration(durationMs: number | undefined): string | undefined {
   return durationMs === undefined ? undefined : `${(durationMs / 1_000).toFixed(1)}s`;
@@ -91,6 +95,33 @@ function JobSummary({
   );
 }
 
+function JobSummaries({ jobs }: { jobs: readonly AgentStreamBackgroundJob[] }): ReactNode {
+  return jobs.map((job, index) => (
+    <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
+  ));
+}
+
+export function heldBackgroundResult(
+  jobs: readonly AgentStreamBackgroundJob[],
+  width: number | null
+): Held {
+  const summaries = jobs.length === 0 ? FALLBACK_JOBS : jobs;
+  const lines = summaries.reduce((count, job, index) => {
+    const summary = jobSummary(job);
+    return count + heldLines(index === 0 ? `${summary} ${PRODUCER}` : summary, width);
+  }, 0);
+  return {
+    height: lines * XS_LINE_PX + 8,
+    children: (
+      <div className={RESULT_ROW}>
+        <span className="min-w-0 flex-1">
+          <JobSummaries jobs={summaries} />
+        </span>
+      </div>
+    ),
+  };
+}
+
 /** The jobs and provenance label, then the disclosure chevron. */
 export function BackgroundResult({
   body,
@@ -107,7 +138,7 @@ export function BackgroundResult({
   const bodyId = useId();
   const nameId = useId();
   const sourceId = useId();
-  const summaries: readonly AgentStreamBackgroundJob[] = jobs.length === 0 ? [{}] : jobs;
+  const summaries = jobs.length === 0 ? FALLBACK_JOBS : jobs;
   const [first, ...rest] = summaries.map((job) => jobSummary(job));
   const desktopName =
     rest.length === 0 && source.startsWith(PRODUCER) ? first : [first, PRODUCER, ...rest].join(" ");
@@ -123,15 +154,13 @@ export function BackgroundResult({
         aria-controls={bodyId}
         aria-expanded={expanded}
         aria-labelledby={`${nameId} ${sourceId}`}
-        className={`flex min-h-11 w-full min-w-0 items-center justify-between gap-2 rounded-md py-1 text-left text-xs focus-visible:outline-none focus-visible:ring-2 md:min-h-6 md:items-start ${focusVisibleRing}`}
+        className={`${RESULT_ROW} focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing}`}
         data-testid="agent-event-toggle"
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
         <span aria-hidden="true" className="min-w-0 flex-1">
-          {summaries.map((job, index) => (
-            <JobSummary job={job} key={job.jobId ?? index} showSource={index === 0} />
-          ))}
+          <JobSummaries jobs={summaries} />
         </span>
         <span className="sr-only" id={nameId}>
           <span className="md:hidden">{phoneName}</span>

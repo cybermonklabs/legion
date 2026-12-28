@@ -162,6 +162,7 @@ function LivePane({
       <ErrorBoundary region="this live view" resetKey={sessionId}>
         <Suspense fallback={null}>
           <AgentConversationPage
+            besideAnother={visible && workspace.left !== null && workspace.right !== null}
             front={visible}
             paneControls={
               pane !== undefined &&

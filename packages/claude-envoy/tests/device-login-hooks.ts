@@ -11,6 +11,7 @@ import { TRADE_ATTEMPT_VARIABLE } from "@legion/cipher-client/token-client"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { READER_LOCK, READER_OUTCOME } from "../hooks/detached-reader"
+import { codexFixtureCommand } from "./codex-launch-fixture"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 export async function loginRefreshedOnSecondSend(
@@ -142,6 +143,7 @@ export async function hostKillsWaitingHook(options: {
   readonly dispatchUrl: string
   readonly session: string
   readonly kill: "tree" | "group"
+  readonly codex?: boolean
 }): Promise<void> {
   const state = join(options.scratch, "state")
   const login = join(options.scratch, "legion", "device-login.json")
@@ -151,16 +153,23 @@ export async function hostKillsWaitingHook(options: {
   let stopHook: (() => void) | undefined
   try {
     const args = ["--preload", waitForReader, "--preload", recorder.preload, ...options.args]
-    const run = Bun.spawn([process.execPath, ...args], {
-      env: {
-        PATH: process.env["PATH"] ?? "",
-        ...NO_TRANSPILER_CACHE,
-        HOME: options.scratch,
-        DISPATCH_STATE_DIR: state,
-        DISPATCH_URL: options.dispatchUrl,
-        ...env,
-        ...recorder.env,
-      },
+    const hookEnv = {
+      PATH: process.env["PATH"] ?? "",
+      ...NO_TRANSPILER_CACHE,
+      HOME: options.scratch,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: options.dispatchUrl,
+      ...env,
+      ...recorder.env,
+    }
+    const launch =
+      options.codex === true
+        ? codexFixtureCommand(options.scratch, [process.execPath, ...args], hookEnv, [
+            options.session,
+          ])
+        : { command: process.execPath, args, env: hookEnv }
+    const run = Bun.spawn([launch.command, ...launch.args], {
+      env: launch.env,
       stdin: new TextEncoder().encode(JSON.stringify(options.input)),
       stdout: "ignore",
       stderr: "ignore",

@@ -1,5 +1,6 @@
 import type { Schema } from "@milkdown/prose/model";
-import { type BlockSchema, typedBlockRefusal, validateBlockSchema } from "./block-schema.js";
+import { type BlockSchema, validateBlockSchema } from "./block-schema.js";
+import { typedBlockRefusal } from "./typed-block-attributes.js";
 import { type MdastNode, remarkDecideTypedBlocks } from "./typed-block-drawing.js";
 
 function clientAttributes(
@@ -30,7 +31,9 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = fals
 
 export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
-  const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema));
+  const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema), {
+    placement: blockSchema,
+  });
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);
     if (blockSchema !== undefined && tree.children !== undefined) {

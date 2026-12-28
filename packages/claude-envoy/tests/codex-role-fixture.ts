@@ -43,6 +43,7 @@ import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
 import { FakeNats, sessionOptions } from "./channel-session-harness"
+import { writeWorkerPolicyFixture } from "./codex-launch-fixture"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -254,10 +255,11 @@ async function runCodexPostToolUse(
   preload?: string,
   killSignal?: AbortSignal,
 ): Promise<string> {
-  const args = preload === undefined ? [] : ["--preload", preload]
   const markerFile = env["LEGION_CODEX_THREAD_FILE"]
   if (markerFile === undefined) throw new Error("the role fixture names no Codex thread marker")
   const { transcriptPath } = await readCodexThreadMarker(markerFile)
+  const proof = writeWorkerPolicyFixture(`${markerFile}.test-policy.ts`, threadId)
+  const args = preload === undefined ? ["--preload", proof] : ["--preload", proof, "--preload", preload]
   const child = Bun.spawn([process.execPath, ...args, join(import.meta.dir, "../hooks/codex-tool-hook.ts")], {
     env,
     stdin: new TextEncoder().encode(

@@ -1291,8 +1291,7 @@ RUN --network=none set -eu; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
-    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
+    HOME=/tmp /opt/legion/codex-envoy/bin/dispatch --help >/dev/null
 USER root
 RUN python3 - <<'PY'
 import os

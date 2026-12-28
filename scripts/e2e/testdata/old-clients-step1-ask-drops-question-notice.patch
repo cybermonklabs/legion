@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx b/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
+--- a/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
++++ b/packages/dispatch/web/src/features/agent-view/parts/question-form.tsx
+@@ -44,6 +44,7 @@
+   form: QuestionForm;
+   titled: boolean;
+ }): ReactNode {
++  if (form !== undefined) return null;
+   return (
+     <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
+       {titled ? <p className="text-xs font-semibold">Question from the agent</p> : null}

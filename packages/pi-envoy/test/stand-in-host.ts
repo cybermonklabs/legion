@@ -36,13 +36,19 @@ export type RegisteredCommand = {
 export type SessionContext = {
   readonly cwd: string;
   readonly hasUI: boolean;
-  readonly agent?: { readonly kind: "main" | "sub" };
+  readonly agent?: {
+    readonly kind: "main" | "sub";
+    readonly id?: string;
+    readonly parentId?: string;
+  };
+  readonly getAsyncJobSnapshot?: HostSessionContext["getAsyncJobSnapshot"];
   readonly sessionManager: {
     readonly getSessionId: () => string;
     readonly getSessionName?: () => string | undefined;
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
+    readonly getHeader?: () => Record<string, unknown> | undefined;
     readonly ensureOnDisk: () => Promise<void>;
   };
   readonly setInterval: (callback: () => void, intervalMs: number) => void;
@@ -94,6 +100,12 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
+  readonly events: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+    readonly emit: (channel: string, data: unknown) => void;
+  };
+  readonly getActiveTools: PiApi["getActiveTools"];
+  readonly setActiveTools: PiApi["setActiveTools"];
 };
 
 export type Delivery = {
@@ -121,6 +133,8 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   const deliveries: Delivery[] = [];
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
+  const listeners = new Map<string, Set<(data: unknown) => void>>();
+  const activeTools = { names: ["read", "bash", "edit", "write", "ask"] };
   const pi: TestPi = {
     zod: options.zod ?? z,
     registerTool: (tool) => tools.push(tool),
@@ -143,8 +157,24 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
     },
+    events: {
+      on: (channel, handler) => {
+        const handlers = listeners.get(channel) ?? new Set();
+        handlers.add(handler);
+        listeners.set(channel, handlers);
+        return () => handlers.delete(handler);
+      },
+      emit: (channel, data) => {
+        for (const handler of listeners.get(channel) ?? []) handler(data);
+      },
+    },
+    getActiveTools: () => activeTools.names,
+    setActiveTools: async (names) => {
+      activeTools.names = [...names];
+    },
   };
   return {
+    activeTools,
     commands,
     deliveries,
     entries,

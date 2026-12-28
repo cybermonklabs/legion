@@ -1,9 +1,11 @@
 package claudebridge
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -89,6 +91,65 @@ func (r *rig) idleWatch() *inboxClient {
 	w := r.watch("watch")
 	w.turnState("watch", false)
 	return w
+}
+
+func (r *rig) inputsWatch(id string) *inboxClient {
+	r.t.Helper()
+	c := r.dialInbox()
+	c.writeLine(map[string]string{"id": id, "kind": "inputs"})
+	c.deliveryAnswer(id, "", "")
+	return c
+}
+
+func (c *inboxClient) inputReport(id, uuid, source, line string) {
+	c.t.Helper()
+	var got map[string]any
+	c.readLine(&got)
+	want := map[string]any{"id": id, "uuid": uuid, "source": source}
+	if line != "" {
+		want["line"] = line
+	}
+	if !reflect.DeepEqual(got, want) {
+		c.t.Fatalf("input report %v, want %v", got, want)
+	}
+}
+
+func (c *inboxClient) rawLine() string {
+	c.t.Helper()
+	if err := c.conn.SetReadDeadline(time.Now().Add(waitBound(c.t))); err != nil {
+		c.t.Fatal(err)
+	}
+	line, err := c.answers.ReadString('\n')
+	if err != nil {
+		c.t.Fatalf("inbox read %q: %v", line, err)
+	}
+	return line
+}
+
+func (r *rig) inputUUID(text string) string {
+	r.t.Helper()
+	r.sawInput(`"text":"` + text + `"`)
+	for _, line := range strings.Split(r.recorded(), "\n") {
+		body, ok := strings.CutPrefix(line, "in ")
+		var input fakeClaudeInput
+		if !ok || json.Unmarshal([]byte(body), &input) != nil || input.Type != "user" {
+			continue
+		}
+		var message struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(input.Message, &message) != nil || len(message.Content) != 1 || message.Content[0].Text != text {
+			continue
+		}
+		if input.UUID == "" {
+			r.t.Fatalf("Claude Code read %q with no uuid", text)
+		}
+		return input.UUID
+	}
+	r.t.Fatalf("Claude Code read no user message %q:\n%s", text, r.recorded())
+	return ""
 }
 
 func (r *rig) interruptCount() int {
@@ -815,6 +876,115 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	})
 }
 
+func TestTheInputsWatchNamesEachInboxLineWithTheUUIDOfItsInput(t *testing.T) {
+	r := newRig(t, "--resume", sessionID)
+	w := r.inputsWatch("inputs")
+	inbox := r.dialInbox()
+	inbox.deliver("line-1", "wait first")
+	w.inputReport("inputs", r.inputUUID("wait first"), "inbox", "line-1")
+	r.expect("agent_start", nil)
+	inbox.deliveryAnswer("line-1", "", "")
+	inbox.deliver("line-2", "say second")
+	r.logged("Envoy delivery line-2 waits for the next step")
+	w.noAnswer()
+	r.release("first")
+	w.inputReport("inputs", r.inputUUID("say second"), "inbox", "line-2")
+	inbox.deliveryAnswer("line-2", "", "")
+	r.expect("agent_end", nil)
+}
+
+func TestTheInputsWatchNamesTheDaemonsPromptAsTheBridges(t *testing.T) {
+	r := newRig(t, "--resume", sessionID)
+	w := r.inputsWatch("inputs")
+	r.prompt("task", "say task")
+	task := r.inputUUID("say task")
+	w.inputReport("inputs", task, "bridge", "")
+	r.expect("agent_start", nil)
+	r.endPrompt("task", false)
+	inbox := r.dialInbox()
+	inbox.deliver("line", "say line")
+	line := r.inputUUID("say line")
+	w.inputReport("inputs", line, "inbox", "line")
+	r.expect("agent_start", nil)
+	inbox.deliveryAnswer("line", "", "")
+	r.expect("agent_end", nil)
+	late := r.inputsWatch("late")
+	late.inputReport("late", task, "bridge", "")
+	late.inputReport("late", line, "inbox", "line")
+	late.noAnswer()
+}
+
+func TestAClientThatDoesNotAskForInputsGetsTheAnswersItGotBefore(t *testing.T) {
+	r := newRig(t, "--resume", sessionID)
+	reported := r.inputsWatch("inputs")
+	turns := r.watch("watch")
+	idle := "{\"id\":\"watch\",\"running\":false}\n"
+	running := regexp.MustCompile(`^\{"id":"watch","running":true,"turn":"[0-9a-f]{32}"\}\n$`)
+	if got := turns.rawLine(); got != idle {
+		t.Fatalf("turn state %q, want %q", got, idle)
+	}
+	inbox := r.dialInbox()
+	inbox.deliver("line", "say from an older plugin")
+	reported.inputReport("inputs", r.inputUUID("say from an older plugin"), "inbox", "line")
+	if got := turns.rawLine(); !running.MatchString(got) {
+		t.Fatalf("turn state %q, want %s", got, running)
+	}
+	if got, want := inbox.rawLine(), "{\"id\":\"line\",\"ok\":true}\n"; got != want {
+		t.Fatalf("delivery answer %q, want %q", got, want)
+	}
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+	if got := turns.rawLine(); got != idle {
+		t.Fatalf("turn state %q, want %q", got, idle)
+	}
+	r.prompt("task", "say task")
+	reported.inputReport("inputs", r.inputUUID("say task"), "bridge", "")
+	r.expect("agent_start", nil)
+	r.endPrompt("task", false)
+	if got := turns.rawLine(); !running.MatchString(got) {
+		t.Fatalf("turn state %q, want %s", got, running)
+	}
+	if got := turns.rawLine(); got != idle {
+		t.Fatalf("turn state %q, want %q", got, idle)
+	}
+	inbox.noAnswer()
+	turns.noAnswer()
+}
+
+func TestALaggingInputsWatchIsClosedAndAReopenedOneGetsTheBacklog(t *testing.T) {
+	r := newRig(t, "--resume", sessionID)
+	lagging := r.dialInbox()
+	lagging.writeLine(map[string]string{"id": strings.Repeat("w", 1<<20), "kind": "inputs"})
+	r.logged("input watch subscribed")
+	if err := lagging.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(lagging.conn, make([]byte, 1)); err != nil {
+		t.Fatalf("the inputs watch's acceptance did not start: %v", err)
+	}
+	inputs := 1 + inputBacklog + inboxPending + 1
+	for i := range inputs {
+		if i == inputs-1 && strings.Contains(r.log.String(), "closing an input watch that stopped reading") {
+			t.Fatalf("the inputs watch was closed with %d reports waiting, which its queue holds", i)
+		}
+		r.prompt("next", fmt.Sprintf("say next %d", i))
+		r.expect("agent_start", nil)
+		r.endPrompt("next", false)
+	}
+	r.logged("closing an input watch that stopped reading")
+	if err := lagging.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, lagging.conn); err != nil {
+		t.Fatalf("lagging watch did not close: %v", err)
+	}
+	reopened := r.inputsWatch("reopened")
+	for i := inputs - inputBacklog; i < inputs; i++ {
+		reopened.inputReport("reopened", r.inputUUID(fmt.Sprintf("say next %d", i)), "bridge", "")
+	}
+	reopened.noAnswer()
+}
+
 func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
@@ -826,7 +996,7 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 	}
 }
 
-func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
+func TestAStopTurnsOrInputsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt("wait finish")
@@ -838,6 +1008,7 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 		{map[string]string{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
 		{map[string]string{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
 		{map[string]string{"kind": "turns"}, "an inbox turns line has no id"},
+		{map[string]string{"kind": "inputs"}, "an inbox inputs line has no id"},
 	} {
 		c.writeLine(tc.line)
 		c.deliveryAnswer(tc.line["id"], tc.refusal, "")

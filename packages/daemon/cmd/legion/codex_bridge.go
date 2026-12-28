@@ -67,11 +67,12 @@ func codexBridgeConfig(argv, env []string, stderr io.Writer) (codexbridge.Config
 		ResumeTranscript: shimwire.EnvValue(env, "LEGION_CODEX_RESUME_TRANSCRIPT"),
 		Marketplace:      shimwire.EnvValue(env, "LEGION_CODEX_MARKETPLACE"),
 	}
-	if gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable); gatewayPath != "" {
+	gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)
+	if gatewayPath != "" {
 		home := shimwire.EnvValue(env, runtime.CodexHomeVariable)
 		bootToken := shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
-		cfg.ShellArgs = func(privateDir string) ([]string, error) {
-			return runtime.CodexShellPolicy(home, privateDir, bootToken, gatewayPath)
+		cfg.ShellArgs = func(privateDir, dispatchDir string) ([]string, error) {
+			return runtime.CodexShellPolicy(home, privateDir, bootToken, gatewayPath, dispatchDir)
 		}
 	}
 	entry := shimwire.EnvValue(env, "LEGION_CODEX_ROLE_ENTRY")
@@ -82,6 +83,10 @@ func codexBridgeConfig(argv, env []string, stderr io.Writer) (codexbridge.Config
 		if entry == "" || cfg.Marketplace == "" {
 			return codexbridge.Config{}, errors.New("a Codex implementer requires LEGION_CODEX_ROLE_ENTRY and LEGION_CODEX_MARKETPLACE")
 		}
+		if gatewayPath == "" || shimwire.EnvValue(env, runtime.CodexBinaryVariable) != argv[0] {
+			return codexbridge.Config{}, errors.New("a Codex implementer requires the managed app-server executable and shell protection")
+		}
+		cfg.RequireDispatchPolicy = true
 	}
 	if entry != "" {
 		bun := shimwire.EnvValue(env, "LEGION_CODEX_BUN")

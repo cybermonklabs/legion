@@ -25,6 +25,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Claude Code holds a message that waits for the running turn in memory alone, so its frame stays open and `turns/<session>.json` keeps the text that `acceptUserTurn` returned, until the message has its row or a Stop withdraws it.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
 
+- Dispatch admits a native Legion worker only after the bridge verifies the effective Codex question settings and filtered catalog over the worker's private app-server connection.
+  The bridge checks before opening the thread and before registration, then writes the thread's proof with the socket peer's process identity and launch generation.
+  The Envoy plugin and its CLI child match that proof to the native process, generation and calling thread.
+  The side-question server uses the same filtered catalog and rechecks its effective settings before starting a turn.
+
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
@@ -79,6 +84,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The session advertises the delivery modes `sessionCapabilities` computes from what it can take now, never a constant, so Dispatch refuses a message nothing can show rather than report it delivered.
 
 - Every message into a terminal session goes through the mod's `session.message`.
+
+- A live view's row names a sender only from a record of who put the row in, never from its words, its shape or by elimination.
+  The records are the plugin's own record of each inbox line it writes, under an id only it holds; the bridge's report of the uuid Claude Code keeps for each input it puts in; the mod's stamp on a person's Send; and, in Codex, the version-7 client id the plugin gives each line it queues with `thread/queue/add`, and its record of each hook context it writes, bound to the byte the rollout ended at when the hook wrote it.
+  Each record names only the first row it fits, so a later row that copies a recorded line's id or words is not named by it.
+  A row no record names shows a stated unknown that lists every possible sender.
+
+- The live view's state of work, the status and end of a result whose call started work, and when a call with no result reads incomplete are derived in pi-shared alone (`AgentWork`, the publisher's `turnEnded`, `packages/pi-shared/ARCHITECTURE.md`): each runtime's adapter here only maps its records to the start, run, end or link of a subagent or a background job, to the end of the session's process and to the places where a turn ended, and keeps no rule of its own for any of them, an earlier process's work included.
+  Which record means which event is each adapter's choice, made where it reads its runtime's records.
+  A turn ends only at a record the runtime writes where it ends, never at a prompt or another row a person or a program puts in, since such a row can come while a call runs.
+
+- A Claude Code call starts at the time of the row that holds its own `tool_use` block, and its result ends at the time of its own row, on every surface, live, after a reload, on a page, in a session taken up later and on a subagent's page and card (`ClaudeSessionRecords.resultEndedAt`).
+  Claude Code writes each block of a response as a row of its own and runs a call once its block is written, so the response's first row and its step's first snapshot stand earlier, by the thinking and by the calls written before it.
+  A call read from a transcript carries that start on its part (`ClaudeStreamPart.startedAt`), since the table of kinds reads a call from its part, not its row; a call whose step's snapshot is drawn live, before Claude Code writes that row, takes its start from the session's records once the row is read.
+
+- The bridge's report crosses its inbox socket (`packages/daemon/internal/claudebridge/inbox.go`), a wire between the daemon and the plugin, which deploy apart.
+  An older plugin never asks for the report and works as before, and a plugin beside a bridge that sends none names no pane row from it.
+
+- A Codex thread gets Dispatch only through a recognized `dispatch codex` launch or a native Legion worker whose app server and thread the bridge verified.
+  Its MCP server, CLI and hooks check the native launch and thread, and a detached standby checks the recorded app server and thread.
+  The terminal relay hands messages to its private queue only while the thread is loaded, idle and admitted.
 
 - Every registry write goes through the session's one `serialized` chain: the listener merges topics and never removes one, so a write out of order restores what was removed.
   Nothing in the chain waits without a bound, since shutdown's deregistration queues behind it.

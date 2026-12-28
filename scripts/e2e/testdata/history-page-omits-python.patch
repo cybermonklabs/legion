@@ -1,0 +1,16 @@
+diff --git a/packages/pi-shared/src/agent-stream-history.ts b/packages/pi-shared/src/agent-stream-history.ts
+--- a/packages/pi-shared/src/agent-stream-history.ts
++++ b/packages/pi-shared/src/agent-stream-history.ts
+@@ -462,6 +462,12 @@
+     const projected = project(entry);
+     const body = projected instanceof Promise ? await projected : projected;
+     if (body === undefined) return undefined;
++    // Negative control of c-shown-local step 4: the page leaves out one kind and keeps the rest.
++    const heading = body.kind === "message" ? body.message.parts[0] : undefined;
++    if (heading?.type === "text" && heading.text.startsWith("Oh My Pi Python execution")) {
++      kept.first = entry;
++      continue;
++    }
+     const { frame, bytes } = fitHistoryFrame(body);
+     if (bytes > MAX_HISTORY_FRAME_BYTES) {
+       kept.first = entry;

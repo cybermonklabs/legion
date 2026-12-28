@@ -1,16 +1,25 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import {
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import { dispatchNow } from "../../api/dispatch-clock";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
-import { pressOfWrite } from "../../components/focus-place";
+import { pressOfWrite, useFocusPlace } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -24,7 +33,6 @@ import {
 import {
   canvasText,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
@@ -40,11 +48,19 @@ import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { useUserPreference } from "../shell/userPreference";
 import { endedWithoutVerdict, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
+import {
+  ACTIVITY_PANE_FITS_PX,
+  ActivityPane,
+  ActivityPaneToggle,
+  useDrawnAtLeast,
+} from "./ActivityPane";
+import { PillSheetContainer } from "./ActivityPills";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
-import { sessionCommands, sessionSettingsView } from "./conversation";
+import { type CallChild, sessionCommands, sessionSettingsView } from "./conversation";
 import { interruptWrite } from "./interrupt-write";
 import { SessionSettings, SessionSwitchLines } from "./SessionSettings";
 import {
@@ -161,10 +177,12 @@ function sentAgainTurn(mutationKey: readonly string[]): string | undefined {
 }
 
 export function AgentConversationPage({
+  besideAnother = false,
   front,
   paneControls,
   sessionId,
 }: {
+  besideAnother?: boolean;
   front: boolean;
   paneControls?: ReactNode;
   sessionId: string;
@@ -177,8 +195,16 @@ export function AgentConversationPage({
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
 
-  const { conversation, hasReplayOrCommands, history, replayedIds, replays, responding, status } =
-    useAgentStream(sessionId);
+  const {
+    conversation,
+    dispatchCards,
+    hasReplayOrCommands,
+    history,
+    replayedIds,
+    replays,
+    responding,
+    status,
+  } = useAgentStream(sessionId);
   const { turn } = conversation;
   let stopUnavailable: string | undefined;
   if (status === "live") {
@@ -209,6 +235,16 @@ export function AgentConversationPage({
 
   const stored = useQuery(agentMessagesQuery(sessionId));
   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
+  const [windowRead, setWindowRead] = useState<number>();
+  const { refetch: readStored } = stored;
+  const onWindowEnd = useCallback(async () => {
+    const at = dispatchNow();
+    let read = await readStored();
+    while (read.isFetching) read = await readStored({ cancelRefetch: false });
+    if (read.isError) return false;
+    setWindowRead(at);
+    return true;
+  }, [readStored]);
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -358,10 +394,24 @@ export function AgentConversationPage({
   useFootInset(footerRef, front, "page");
   const viewRef = useRef<HTMLDivElement>(null);
   useKeyboardOverlay(viewRef, front);
+  const [paneOpen, setPaneOpen] = useUserPreference(
+    "agents.activity-pane",
+    (stored) => stored !== "closed",
+    (open) => (open ? "open" : "closed")
+  );
+  const wide = useDrawnAtLeast(viewRef, ACTIVITY_PANE_FITS_PX);
+  const paneShown = wide && paneOpen;
+  const handOffToggle = useFocusPlace(
+    (element) => element,
+    () =>
+      viewRef.current?.querySelector<HTMLElement>('[data-testid="agent-activity-toggle"]') ?? null
+  );
+  const [openedSubagents, setOpenedSubagents] = useState<readonly CallChild[]>([]);
+  const openSubagent = useCallback((child: CallChild) => setOpenedSubagents([child]), []);
 
   return (
     <div
-      className={`flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
+      className={`@container relative flex min-h-0 flex-1 flex-col ${canvasText} ${KEYBOARD_VIEW_CLASSES}`}
       data-testid="agent-conversation"
       ref={viewRef}
     >
@@ -413,145 +463,195 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
+        {wide && !paneOpen ? (
+          <ActivityPaneToggle
+            handOff={handOffToggle}
+            onPress={() => setPaneOpen(true)}
+            open={false}
+          />
+        ) : null}
         {paneControls}
       </header>
-      {stored.isError ? (
-        <p className={`mt-2 text-sm ${dangerText}`}>
-          Could not load your messages with this session.
-        </p>
-      ) : null}
-      {status === "unavailable" ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
-          This Dispatch cannot reach the session's conversation.
-        </p>
-      ) : null}
-      {}
-      {current && agent !== undefined && noDelivery !== undefined ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
-          {noDelivery}
-        </p>
-      ) : null}
-      {switchRefusal === null ? null : (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
+      <div className="flex min-h-0 flex-1 gap-4">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {stored.isError ? (
+            <p className={`mt-2 text-sm ${dangerText}`}>
+              Could not load your messages with this session.
+            </p>
+          ) : null}
+          {status === "unavailable" ? (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
+              This Dispatch cannot reach the session's conversation.
+            </p>
+          ) : null}
           {}
-          {switchRefusal instanceof SendStoppedError
-            ? stoppedWriteNote("the switch", "sent", {
-                anew: "Picking a model or thinking level again sends a new switch.",
-              })
-            : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
-        </p>
-      )}
-      {}
-      <ErrorBoundary region="this conversation" resetKey={sessionId}>
-        <AgentRuntimeThread
-          commands={commands}
-          conversation={conversation}
-          empty={texts?.empty ?? NOTHING_YET_TEXT}
-          firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
-          front={front}
-          history={history}
-          modes={modes}
-          notice={texts?.notice}
-          onPickMode={setPicked}
-          onSend={onSend}
-          ownSendCount={ownSendCount}
-          sends={sends}
-          placeholder={
-            switchPending
-              ? "Waiting for the session to answer the switch…"
-              : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
-          }
-          replayCount={replays}
-          replayedIds={replayedIds}
-          resetKey={sessionId}
-          sendAgain={{ pending: sendingAgain, press: onSend }}
-          sendDisabled={switchPending}
-          sessionId={sessionId}
-          stop={{
-            control:
-              stopTurn === null
-                ? undefined
-                : {
-                    busy: (stopPress !== null && stopPress.result === undefined) || stopEnding,
-                    press: () => void onStop(stopTurn),
-                  },
-            outcome: stopOutcome,
-            unavailable: stopUnavailable,
-          }}
-          stored={stored.data}
-          storedPending={stored.isPending}
-          streamStatus={status}
-          viewer={viewer?.kind === "user" ? viewer.login : undefined}
-        />
-      </ErrorBoundary>
-      <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
-        {}
-        <div
-          className="mt-2 flex items-center gap-2 text-xs"
-          data-testid="agent-composer-footer"
-          tabIndex={-1}
-          {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
-        >
+          {current && agent !== undefined && noDelivery !== undefined ? (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
+              {noDelivery}
+            </p>
+          ) : null}
+          {switchRefusal === null ? null : (
+            <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
+              {}
+              {switchRefusal instanceof SendStoppedError
+                ? stoppedWriteNote("the switch", "sent", {
+                    anew: "Picking a model or thinking level again sends a new switch.",
+                  })
+                : `Could not send: ${apiErrorMessage(switchRefusal, "could not reach the session")}`}
+            </p>
+          )}
+          {}
+          <PillSheetContainer.Provider value={viewRef}>
+            <ErrorBoundary region="this conversation" resetKey={sessionId}>
+              <AgentRuntimeThread
+                activity={{
+                  onOpenSubagents: setOpenedSubagents,
+                  openedSubagents,
+                  pills: !paneShown,
+                  sessionName: label,
+                  wide,
+                }}
+                announceAs={besideAnother ? label : undefined}
+                commands={commands}
+                conversation={conversation}
+                dispatchCards={dispatchCards}
+                empty={texts?.empty ?? NOTHING_YET_TEXT}
+                firstScreenReady={
+                  replays > 0 || status === "not-answering" || status === "unavailable"
+                }
+                front={front}
+                history={history}
+                modes={modes}
+                notice={texts?.notice}
+                onPickMode={setPicked}
+                onSend={onSend}
+                onWindowEnd={onWindowEnd}
+                ownSendCount={ownSendCount}
+                sends={sends}
+                placeholder={
+                  switchPending
+                    ? "Waiting for the session to answer the switch…"
+                    : `Delivered as ${MODE_LABELS[mode]} — Message ${label}…`
+                }
+                replayCount={replays}
+                replayedIds={replayedIds}
+                resetKey={sessionId}
+                sendAgain={{ pending: sendingAgain, press: onSend }}
+                sendDisabled={switchPending}
+                sessionId={sessionId}
+                stop={{
+                  control:
+                    stopTurn === null
+                      ? undefined
+                      : {
+                          busy:
+                            (stopPress !== null && stopPress.result === undefined) || stopEnding,
+                          press: () => void onStop(stopTurn),
+                        },
+                  outcome: stopOutcome,
+                  unavailable: stopUnavailable,
+                }}
+                stored={stored.data}
+                storedPending={stored.isPending}
+                streamStatus={status}
+                viewer={viewer?.kind === "user" ? viewer.login : undefined}
+                windowRead={windowRead}
+              />
+            </ErrorBoundary>
+          </PillSheetContainer.Provider>
           <div
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
-            data-testid="agent-composer-facts"
+            className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`}
+            hidden={openedSubagents.length > 0}
+            ref={footerRef}
           >
-            <select
-              aria-label="Delivery mode"
-              className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-              data-testid="agent-delivery-picker"
-              onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
-              value={mode}
-            >
-              {modes.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {MODE_LABELS[candidate]}
-                </option>
-              ))}
-            </select>
             {}
-            {agent === undefined && current ? (
-              <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
-                Not in the live session list — it may have ended.
-              </span>
-            ) : null}
-            {agent === undefined ? null : (
-              <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
-                <span
-                  className={`min-w-0 truncate ${textMutedOnCanvas}`}
-                  data-testid="agent-footer-machine"
-                  title={`The machine this session runs on: ${sessionMachineAndHost(agent)}`}
-                >
-                  {sessionMachineAndHost(agent)}
-                </span>
-                {}
-                <span
-                  className={`flex min-w-24 flex-1 items-center truncate ${textMutedOnCanvas}`}
-                  data-testid="agent-footer-dir"
-                >
-                  <TruncatedText className="min-w-0 flex-1" title={agent.dir}>
-                    {agent.dir}
-                  </TruncatedText>
-                </span>
-              </span>
-            )}
-            <span
-              className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
-              data-testid="agent-session-group"
+            <div
+              className="mt-2 flex items-center gap-2 text-xs"
+              data-testid="agent-composer-footer"
+              tabIndex={-1}
+              {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
             >
-              <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
-            </span>
+              <div
+                className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
+                data-testid="agent-composer-facts"
+              >
+                <Select<MessageDeliveryMode>
+                  items={MODE_LABELS}
+                  onValueChange={setPicked}
+                  value={mode}
+                >
+                  <SelectTrigger
+                    aria-label="Delivery mode"
+                    className="shrink-0"
+                    data-testid="agent-delivery-picker"
+                    sizing="content"
+                  >
+                    <SelectValue />
+                    <Icon name="chevron-down" />
+                  </SelectTrigger>
+                  <SelectPopup align="start" aria-label="Delivery modes">
+                    {modes.map((candidate) => (
+                      <SelectItem key={candidate} value={candidate}>
+                        {MODE_LABELS[candidate]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                {}
+                {agent === undefined && current ? (
+                  <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
+                    Not in the live session list — it may have ended.
+                  </span>
+                ) : null}
+                {agent === undefined ? null : (
+                  <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
+                    <span
+                      className={`min-w-0 truncate ${textMutedOnCanvas}`}
+                      data-testid="agent-footer-machine"
+                      title={`The machine this session runs on: ${sessionMachineAndHost(agent)}`}
+                    >
+                      {sessionMachineAndHost(agent)}
+                    </span>
+                    <span
+                      className={`flex min-w-[8em] flex-1 items-center truncate ${textMutedOnCanvas}`}
+                      data-testid="agent-footer-dir"
+                    >
+                      <TruncatedText className="min-w-0 flex-1" title={agent.dir}>
+                        {agent.dir}
+                      </TruncatedText>
+                    </span>
+                  </span>
+                )}
+                <span
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 empty:hidden"
+                  data-testid="agent-session-group"
+                >
+                  <SessionSettings onPick={onPick} pending={switchPending} view={settings} />
+                </span>
+              </div>
+              <span className="flex shrink-0 items-center">
+                <ContextRing
+                  onOpenChange={setContextOpen}
+                  open={contextOpen}
+                  usage={conversation.context}
+                />
+              </span>
+            </div>
+            {}
+            <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
           </div>
-          <span className="flex shrink-0 items-center">
-            <ContextRing
-              onOpenChange={setContextOpen}
-              open={contextOpen}
-              usage={conversation.context}
-            />
-          </span>
         </div>
-        {}
-        <SessionSwitchLines notice={settings.notice} status={sessionSwitch.status} />
+        {paneShown ? (
+          <ErrorBoundary region="the activity pane" resetKey={sessionId}>
+            <ActivityPane
+              handOff={handOffToggle}
+              onClose={() => setPaneOpen(false)}
+              onOpenSubagent={openSubagent}
+              plan={conversation.plan?.plan}
+              subagents={conversation.subagents}
+            />
+          </ErrorBoundary>
+        ) : null}
       </div>
     </div>
   );

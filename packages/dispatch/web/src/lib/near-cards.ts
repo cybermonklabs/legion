@@ -199,5 +199,9 @@ export function useCardNear(
     if (before !== nearAtDraw) changed();
     return cards.subscribe(id, changed);
   }, [cards, id, kept, nearAtDraw]);
-  return nearAtDraw || (kept && !cards.released(id)) || !cards.watches;
+  return nearAtDraw || isKeptNear(cards, id, kept);
+}
+
+export function isKeptNear(cards: NearCards, id: string, kept: boolean): boolean {
+  return (kept && !cards.released(id)) || !cards.watches;
 }

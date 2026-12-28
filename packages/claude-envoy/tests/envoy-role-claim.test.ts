@@ -33,8 +33,9 @@ import {
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
+import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
+standInPodBroker()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()

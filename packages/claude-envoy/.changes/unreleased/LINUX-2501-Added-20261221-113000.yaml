@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A Claude Code or Codex session's live view replay says the session streams the card delivering
+  a person's Dispatch message as a frame naming that message (`dispatchCards`), so Dispatch's live
+  view waits for that card to place the person's Send.
+time: 2026-12-21T11:30:00Z
+custom:
+    Issue: LINUX-2501

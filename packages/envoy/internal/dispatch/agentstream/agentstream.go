@@ -24,7 +24,7 @@ const (
 
 type Source interface {
 	Subscribe(sessionID string, deliver func(Frame)) (stop func(), err error)
-	Replay(ctx context.Context, sessionID string) (Frame, error)
+	Replay(ctx context.Context, sessionID string, frames []string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error)
 	Watch(sessionID string) error
@@ -127,8 +127,20 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
-	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
+func (n *NATS) Replay(ctx context.Context, sessionID string, frames []string) (Frame, error) {
+	body := []byte(controlReplay)
+	if len(frames) > 0 {
+		var err error
+		body, err = json.Marshal(struct {
+			Version int      `json:"v"`
+			Type    string   `json:"type"`
+			Frames  []string `json:"frames"`
+		}{contracts.AgentStreamProtocol, "replay", frames})
+		if err != nil {
+			return nil, fmt.Errorf("encode agent stream replay: %w", err)
+		}
+	}
+	frame, err := n.controlReply(ctx, sessionID, body, false)
 	if err != nil {
 		return nil, fmt.Errorf("request agent stream replay: %w", err)
 	}
