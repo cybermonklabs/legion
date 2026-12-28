@@ -1,9 +1,10 @@
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { DispatchDelivery, RenderInboundResult } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
-import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
+import { acceptUserTurn, type UserTurnAcceptance, type UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
+import type { PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 import {
   acceptLanded,
   answerBtw,
@@ -39,6 +40,26 @@ export interface CodexUserTurnOptions {
           })
         | undefined)
     | undefined
+  /**
+   * When present, the router sends person-turn events through this gate
+   * instead of calling acceptUserTurn locally.  The gate forwards the
+   * event to the dispatch subscriber via host-abi; the subscriber runs
+   * acceptUserTurn and returns a disposition.
+   *
+   * Returns a PersonTurnDisposition, or throws on delivery failure
+   * (NO_SUBSCRIBER, SUBSCRIBER_DISCONNECTED).
+   *
+   * "standalone" means STANDALONE was returned (session explicitly
+   * registered as standalone with no subscriber expected) and the
+   * caller should fall through to the in-process acceptUserTurn path.
+   */
+  readonly personTurnGate?:
+    | ((
+        rendered: RenderInboundResult,
+        frame: UserTurnAcceptFrame | undefined,
+        conversation: string | undefined,
+      ) => Promise<PersonTurnDisposition | "standalone">)
+    | undefined
 }
 
 export const CODEX_COMMAND_REFUSAL =
@@ -73,6 +94,39 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           },
         }
       }
+
+      // When a person-turn gate is configured, the subscriber runs
+      // acceptUserTurn.  "standalone" means no subscriber was present;
+      // fall through to the in-process path.
+      if (options.personTurnGate !== undefined) {
+        const disposition = await options.personTurnGate(rendered, frame, undefined)
+        if (disposition !== "standalone") {
+          if (disposition.kind === "withdrawn") return withdrawnTurn(startHandoff)
+          if (disposition.kind === "refused") {
+            warn(`dispatch refused person-turn ${disposition.messageId}: ${disposition.reason}`)
+            return undefined
+          }
+          // Accepted by the subscriber.  Construct the item from the
+          // disposition and deliver without calling acceptUserTurn again.
+          const item = {
+            content: disposition.body,
+            dispatchMessageId: disposition.messageId,
+            take: { sessionId: acceptingSessionId, messageId: disposition.messageId },
+            ...(rendered.envelope?.event_id === undefined
+              ? {}
+              : { eventId: rendered.envelope.event_id }),
+          }
+          return {
+            acceptedKind: "plain" as const,
+            handoff: async (): Promise<void> => {
+              startHandoff()
+              await options.deliver(item)
+            },
+          }
+        }
+        // "standalone": no subscriber.  Fall through to in-process acceptance.
+      }
+
       const retained = options.managedAcceptance?.(acceptingSessionId)
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,

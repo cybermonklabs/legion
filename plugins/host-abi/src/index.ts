@@ -1,31 +1,30 @@
-export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";
-export type {
-  HostAbiCapability,
-  HostAbiDeliveryFailure,
-  HostAbiDisposition,
-  HostAbiErrorCode,
-  HostAbiEvent,
-  HostAbiEventData,
-  HostAbiEventHandler,
-  HostAbiMethodHandler,
-  HostAbiRegistration,
-  HostAbiRequest,
-  HostAbiResponse,
-} from "./types";
-
-export { startHostAbiServer } from "./server";
-export type { HostAbiServer, HostAbiServerOptions } from "./server";
-
-export { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
 export type { HostAbiClientOptions } from "./client";
-
+export { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
 export { discoverSocketPath } from "./discover";
-
 export { isDescendantOf, processExists, readPpid } from "./peer-check";
-
+export type { PeerCredentials } from "./peercred";
 export {
   getPeerCredentials,
   parseDarwinXucred,
   parseLinuxUcred,
 } from "./peercred";
-export type { PeerCredentials } from "./peercred";
+export type { HostAbiServer, HostAbiServerOptions } from "./server";
+export { startHostAbiServer } from "./server";
+export type {
+  HostAbiCapability,
+  HostAbiDeliveryFailure,
+  HostAbiDeliveryMode,
+  HostAbiDisposition,
+  HostAbiErrorCode,
+  HostAbiEvent,
+  HostAbiEventData,
+  HostAbiEventHandler,
+  HostAbiLifecycleEvent,
+  HostAbiLifecycleHandler,
+  HostAbiLifecycleType,
+  HostAbiMethodHandler,
+  HostAbiRegistration,
+  HostAbiRequest,
+  HostAbiResponse,
+} from "./types";
+export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";

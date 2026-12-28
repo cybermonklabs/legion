@@ -5,6 +5,7 @@ import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { DELIVERY_CAPABILITIES } from "@legion/contracts"
+import type { RenderInboundResult } from "@legion/envoy-client/delivery"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
 import {
   type ActiveDispatchConfig,
@@ -164,8 +165,9 @@ import {
   startHostAbiServer,
   HostAbiDeliveryError,
   type HostAbiServer,
-  type HostAbiEventData,
 } from "@legion/host-abi"
+import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
+import type { PersonTurnEvent, PersonTurnDisposition } from "@legion/pi-shared/person-turn-event"
 
 const CODEX_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -1486,6 +1488,20 @@ function startCodexThreadRuntime(
 
   const run = async (): Promise<void> => {
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
+    // Read the marker early so the thread identity is known before
+    // constructing SessionIdentity.  Helpers must never register as
+    // the pod root (podSession).  Only the root thread -- whose
+    // bound.session_id matches the marker's threadId -- uses podSession.
+    let managedSession: string | undefined
+    if (marker !== undefined) {
+      try {
+        managedSession = (await readCodexThreadMarker(marker)).threadId
+      } catch {
+        // Marker not yet written.  managedSession stays undefined.
+        // This thread will NOT use podSession for its identity.
+      }
+    }
+    const isRoot = managedSession !== undefined && managedSession === bound.session_id
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
     if (marker === undefined) await discardWaiting(inbox)
     let recordEnded = false
@@ -1512,7 +1528,10 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    const id = new SessionIdentity(podSession ?? bound.session_id, bound.cwd)
+    // Only the root thread uses podSession for its Envoy identity.
+    // Helpers always register with their own bound.session_id.
+    const sessionId = isRoot ? (podSession ?? bound.session_id) : bound.session_id
+    const id = new SessionIdentity(sessionId, bound.cwd)
     const receiptWaitMs =
       process.env["LEGION_CODEX_THREAD_FILE"] !== undefined &&
       process.env["LEGION_CODEX_PANE_RECEIPT"] === undefined
@@ -1566,11 +1585,10 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    const managedSession =
-      marker === undefined ? undefined : (await readCodexThreadMarker(marker)).threadId
+    // managedSession was computed early (line 1488-1501).
+    // isRoot = managedSession === bound.session_id.
     const phaseRole =
-      marker !== undefined &&
-      managedSession === bound.session_id &&
+      marker !== undefined && isRoot &&
       bound.codex_home === process.env["CODEX_HOME"]
         ? () =>
             codexRelayPhaseSource(
@@ -1875,70 +1893,94 @@ function startCodexThreadRuntime(
     }
 
     // When the host-abi server is running, register this thread and
-    // deliver person-turn events to the dispatch plugin.  Dispatch owns
-    // the person-turn policy; a refusal from Dispatch means the envoy
-    // side does NOT proceed to base delivery -- the message is unsettled
-    // (the delivery promise rejects so the consumer can retry).
+    // provide a person-turn gate to the user-turn router.  The gate
+    // sends PersonTurnEvent data to the dispatch subscriber; the
+    // subscriber calls acceptUserTurn and returns a disposition.
     //
-    // Three failure cases, treated distinctly:
-    //   NO_SUBSCRIBER      -- dispatch was never connected (standalone
-    //                         absence).  Proceed to base delivery.
+    // Three host-abi failure cases:
+    //   NO_SUBSCRIBER      -- dispatch was never connected (standalone).
+    //                         Return "standalone" so the router falls
+    //                         through to in-process acceptance.
     //   SUBSCRIBER_DISCONNECTED -- dispatch was once connected but the
     //                         connection was lost.  Throw so the consumer
     //                         retries when the subscriber reconnects.
-    //   accepted=false      -- dispatch refused the turn (busy, etc.).
-    //                         Throw so the consumer retries.
+    //   Unknown error       -- propagate so the consumer retries.
+    let personTurnGate: ((
+      rendered: RenderInboundResult,
+      frame: UserTurnAcceptFrame | undefined,
+      conversation: string | undefined,
+    ) => Promise<PersonTurnDisposition | "standalone">) | undefined
     if (hostAbiServer !== undefined) {
       hostAbiServer.register({
         session: runningSession(),
         major: 1,
         capabilities: ["person-turn"],
       })
-      const baseDeliver = deliver
-      deliver = async (item, deliveryKey?) => {
-        if (item.dispatchMessageId !== undefined) {
-          const eventData: HostAbiEventData = {
-            type: "person-turn",
-            messageId: item.dispatchMessageId,
-            content: item.content,
-            session: runningSession(),
-            conversation: following,
+      personTurnGate = async (rendered, frame, conversation) => {
+        const delivery = rendered.delivery
+        if (delivery === undefined) return "standalone"
+        const eventData: PersonTurnEvent = {
+          type: "person-turn",
+          content: rendered.content,
+          session: runningSession(),
+          conversation: conversation ?? following ?? runningSession(),
+          delivery,
+          envelopeSource: rendered.envelope?.source ?? "dispatch",
+          actor: rendered.dispatchActor ?? { kind: "user" },
+          frame: frame !== undefined
+            ? {
+                storedAt: frame.storedAt,
+                receivedAtMonotonicMs: frame.receivedAtMonotonicMs,
+              }
+            : undefined,
+        }
+        try {
+          const disposition = await hostAbiServer.deliver(
+            runningSession(),
+            delivery.id,
+            eventData,
+          )
+          if (!disposition.accepted) {
+            // Parse the disposition result from the subscriber.
+            const result = disposition.result as PersonTurnDisposition | undefined
+            if (result !== undefined && typeof result === "object" && "kind" in result) {
+              return result
+            }
+            return { kind: "refused", messageId: delivery.id, reason: String(disposition.result) }
           }
-          try {
-            const disposition = await hostAbiServer.deliver(
-              runningSession(),
-              item.dispatchMessageId,
-              eventData,
-            )
-            if (!disposition.accepted) {
-              // Dispatch refused: do not settle; let the consumer retry.
+          // Parse the accepted disposition from the subscriber.
+          const result = disposition.result as PersonTurnDisposition | undefined
+          if (result !== undefined && typeof result === "object" && "kind" in result) {
+            return result
+          }
+          // Fallback: subscriber accepted but didn't return a typed disposition.
+          return {
+            kind: "accepted",
+            messageId: delivery.id,
+            body: rendered.content,
+            mode: delivery.mode === "steer" ? "steer" : "aside",
+            conversation: following ?? runningSession(),
+          }
+        } catch (err: unknown) {
+          if (err instanceof HostAbiDeliveryError) {
+            if (err.code === "STANDALONE") {
+              // Session explicitly registered as standalone: no subscriber
+              // expected.  Fall through to in-process acceptUserTurn.
+              return "standalone"
+            }
+            if (
+              err.code === "NO_SUBSCRIBER" ||
+              err.code === "SUBSCRIBER_DISCONNECTED"
+            ) {
+              // Subscriber unavailable or lost.  Throw so the consumer
+              // retries when the subscriber reconnects.
               throw new Error(
-                `dispatch refused person-turn ${item.dispatchMessageId}: ${String(disposition.result)}`,
+                `dispatch subscriber unavailable for person-turn ${delivery.id}: ${err.code}`,
               )
             }
-            // Dispatch accepted: proceed to base delivery.
-            await baseDeliver(item, deliveryKey)
-            return
-          } catch (err: unknown) {
-            if (err instanceof HostAbiDeliveryError) {
-              if (err.code === "NO_SUBSCRIBER") {
-                // Standalone absence: dispatch not running.  Proceed.
-                await baseDeliver(item, deliveryKey)
-                return
-              }
-              if (err.code === "SUBSCRIBER_DISCONNECTED") {
-                // Lost subscriber: throw so the consumer retries when
-                // the dispatch plugin reconnects.
-                throw new Error(
-                  `dispatch subscriber lost for person-turn ${item.dispatchMessageId}`,
-                )
-              }
-            }
-            // Unknown error: propagate so the consumer retries.
-            throw err
           }
+          throw err
         }
-        await baseDeliver(item, deliveryKey)
       }
     }
     if (recordEnded) codexDelivery.sessionEnded()
@@ -2119,6 +2161,7 @@ function startCodexThreadRuntime(
             state,
             tell,
             warn,
+            personTurnGate,
           }),
         reopen,
         startSignal: stopping.signal,

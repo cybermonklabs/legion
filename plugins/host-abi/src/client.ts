@@ -1,6 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
-import type { HostAbiDisposition, HostAbiEvent, HostAbiEventHandler } from "./types";
+import type {
+  HostAbiDisposition,
+  HostAbiEvent,
+  HostAbiEventHandler,
+  HostAbiLifecycleEvent,
+  HostAbiLifecycleHandler,
+} from "./types";
 import { HOST_ABI_MAJOR, type HostAbiResponse } from "./types";
 
 export interface HostAbiClientOptions {
@@ -18,6 +24,8 @@ export class HostAbiConnection {
   private buffer = "";
   private closed = false;
   private eventHandler: HostAbiEventHandler | undefined;
+  private closeHandler: (() => void) | undefined;
+  private lifecycleHandler: HostAbiLifecycleHandler | undefined;
 
   constructor(socket: Socket) {
     this.socket = socket;
@@ -44,6 +52,12 @@ export class HostAbiConnection {
           continue;
         }
 
+        if (isLifecycleFrame(parsed)) {
+          this.lifecycleHandler?.(parsed.lifecycle);
+          newline = this.buffer.indexOf("\n");
+          continue;
+        }
+
         const entry = this.pending.shift();
         if (entry === undefined) continue;
         entry.resolve(parsed as HostAbiResponse);
@@ -64,6 +78,7 @@ export class HostAbiConnection {
       for (const entry of this.pending.splice(0)) {
         entry.reject(closeErr);
       }
+      this.closeHandler?.();
     });
   }
 
@@ -89,6 +104,24 @@ export class HostAbiConnection {
 
   onEvent(handler: HostAbiEventHandler): void {
     this.eventHandler = handler;
+  }
+
+  onClose(handler: () => void): void {
+    if (this.closed) {
+      queueMicrotask(handler);
+      return;
+    }
+    this.closeHandler = handler;
+  }
+
+  onLifecycle(handler: HostAbiLifecycleHandler): void {
+    this.lifecycleHandler = handler;
+  }
+
+  async watch(session: string, major: number): Promise<{ generation: number | null }> {
+    const resp = await this.send({ watch: { session, major } });
+    if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
+    return resp.result as { generation: number | null };
   }
 
   private send(msg: unknown): Promise<HostAbiResponse> {
@@ -140,6 +173,22 @@ function isEventFrame(msg: unknown): msg is EventFrame {
     typeof (msg as EventFrame).event === "object" &&
     (msg as EventFrame).event !== null &&
     typeof (msg as EventFrame).event.id === "string"
+  );
+}
+
+interface LifecycleFrame {
+  readonly lifecycle: HostAbiLifecycleEvent;
+}
+
+function isLifecycleFrame(msg: unknown): msg is LifecycleFrame {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "lifecycle" in msg &&
+    typeof (msg as LifecycleFrame).lifecycle === "object" &&
+    (msg as LifecycleFrame).lifecycle !== null &&
+    typeof (msg as LifecycleFrame).lifecycle.type === "string" &&
+    typeof (msg as LifecycleFrame).lifecycle.generation === "number"
   );
 }
 
@@ -207,6 +256,43 @@ export class HostAbiClient {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  async watchSession(
+    session: string,
+    handler: HostAbiLifecycleHandler,
+    signal?: AbortSignal,
+  ): Promise<{ generation: number | null; connection: HostAbiConnection }> {
+    if (signal?.aborted) {
+      throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+    }
+    const socketPath = await this.resolve();
+    const { promise, resolve, reject } = Promise.withResolvers<Socket>();
+    const socket = createConnection(socketPath, () => resolve(socket));
+    socket.once("error", reject);
+    const connected = await promise;
+    connected.removeListener("error", reject);
+    const conn = new HostAbiConnection(connected);
+
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      conn.close();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    conn.onLifecycle((event) => {
+      if (!aborted) handler(event);
+    });
+
+    try {
+      const result = await conn.watch(session, this.major);
+      return { generation: result.generation, connection: conn };
+    } catch (err) {
+      signal?.removeEventListener("abort", onAbort);
+      conn.close();
+      throw err;
     }
   }
 }

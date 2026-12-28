@@ -11,18 +11,38 @@ import { readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path"
 import { commandAt, MULTI_WORD_COMMANDS } from "@legion/envoy-client/dispatch-command"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import {
   DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
+  DispatchClient,
 } from "@legion/envoy-client/dispatch-http"
 import {
   SESSION_VARIABLES,
 } from "@legion/envoy-client/dispatch-session-directory"
 import {
+  activeDispatchSettings,
+} from "@legion/envoy-client/dispatch-config"
+import {
   type SessionConfigFile,
   sessionConfigFile,
+  sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
+import {
+  acceptUserTurn,
+  type UserTurnRefusal,
+} from "@legion/pi-shared/accept-user-turn"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  type PersonTurnEvent,
+  type PersonTurnDisposition,
+  type PersonTurnAccepted,
+  type SubscriberPhase,
+  type DispatchLiveView,
+  HOST_ABI_METHODS,
+  renderFromEvent,
+} from "@legion/pi-shared/person-turn-event"
 import { HOST_ABI_POINTER_FILENAME, HostAbiClient, HostAbiConnection, HostAbiError } from "@legion/host-abi"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
@@ -73,6 +93,46 @@ function discoverPointerFile(): string | undefined {
 /** Check whether codex-envoy is reachable via host-abi. */
 async function envoyReachable(client: HostAbiClient, session: string): Promise<boolean> {
   return client.ping(session)
+}
+
+const DISPATCH_USER_AGENT = `codex-dispatch/${DISPATCH_SERVER_VERSION}`
+
+/**
+ * Create a DispatchClient from the session's dispatch settings.
+ * Returns undefined when Dispatch is off or unconfigured.
+ */
+async function createDispatchClient(
+  session: string,
+  timeoutMs: number,
+): Promise<DispatchClient | undefined> {
+  const configFile = sessionConfigFile("codex", process.env)
+  const { dispatch } = await sessionDispatchSettings(configFile, process.env, {
+    cwd: process.cwd(),
+    session,
+  })
+  const active = activeDispatchSettings(dispatch)
+  if (active === null) return undefined
+  return new DispatchClient(active.url, active.credential, fetch, {
+    deadlineMs: timeoutMs,
+    userAgent: DISPATCH_USER_AGENT,
+  })
+}
+
+/**
+ * Validate that event data is a well-formed PersonTurnEvent.
+ * Returns a reason string on failure, undefined on success.
+ */
+function validateEvent(
+  data: Readonly<Record<string, unknown>>,
+  session: string,
+): string | undefined {
+  if (data.type !== "person-turn") return "not a person-turn"
+  if (data.session !== session) return "wrong session"
+  if (data.delivery === undefined) return "missing delivery"
+  const delivery = data.delivery as DispatchDelivery
+  if (delivery.id === undefined || delivery.id === "") return "missing delivery.id"
+  if (delivery.mode !== "aside" && delivery.mode !== "steer") return "invalid delivery mode"
+  return undefined
 }
 
 // --- Dispatch tool command allowlist ---
@@ -637,42 +697,123 @@ async function serve(): Promise<void> {
   await server.connect(new StdioServerTransport())
 
   // Subscribe to host-abi person-turn events.  Dispatch owns the person-
-  // turn policy: it decides whether to accept each turn, not just whether
-  // it is alive.
+  // turn policy: it runs acceptUserTurn from pi-shared/accept-user-turn
+  // against each PersonTurnEvent from the Envoy plugin.
+  //
+  // The subscriber receives PersonTurnEvent data, reconstructs a
+  // RenderInboundResult via renderFromEvent, calls acceptUserTurn (which
+  // calls Dispatch's HTTP API), and returns a PersonTurnDisposition.
   //
   // The thread identity comes from the marker file (LEGION_CODEX_THREAD_FILE)
   // for managed agents, or from CODEX_THREAD_ID for ordinary sessions.
-  // The Go daemon writes the marker AFTER thread/start, so the dispatch
-  // plugin watches the file instead of polling with a bounded timeout.
   //
   // On session teardown, the connection closes and the host-abi server
   // sees SUBSCRIBER_DISCONNECTED.
   let _eventConn: HostAbiConnection | undefined
-  const activeConversations = new Set<string>()
+  let subscriberPhase: SubscriberPhase = "not-started"
+  const handled = new Set<string>()
+  let acceptedCount = 0
+  let lastAccepted: { messageId: string; mode: "aside" | "steer"; at: number } | undefined
+  let lastRefused: { messageId: string; reason: string; at: number } | undefined
 
   const connectAndSubscribe = async (threadId: string): Promise<void> => {
+    subscriberPhase = "connecting"
     try {
       const conn = await abiClient.connect(threadId)
       conn.onEvent(async (event) => {
-        const data = event.data
-        // Validate the event addresses this thread.
-        if (data.session !== undefined && data.session !== threadId) {
-          return { id: event.id, accepted: false, result: "wrong session" }
-        }
-        if (data.type === "person-turn") {
-          // Track the conversation for this turn.
-          if (typeof data.conversation === "string") {
-            activeConversations.add(data.conversation)
+        const data = event.data as Record<string, unknown>
+
+        // Validate the event structure.
+        const validationError = validateEvent(data, threadId)
+        if (validationError !== undefined) {
+          lastRefused = {
+            messageId: (data.messageId as string) ?? event.id,
+            reason: validationError,
+            at: Date.now(),
           }
-          // Accept: Dispatch is running and willing to handle this turn.
-          return { id: event.id, accepted: true }
+          return { id: event.id, accepted: false, result: validationError }
         }
-        // Unknown event type: refuse.
-        return { id: event.id, accepted: false, result: `unknown event type: ${data.type}` }
+
+        // Reconstruct a RenderInboundResult from the PersonTurnEvent
+        // and run the full acceptance policy.
+        const personEvent = data as unknown as PersonTurnEvent
+        const rendered = renderFromEvent(personEvent)
+
+        const result = await acceptUserTurn({
+          rendered,
+          frame: personEvent.frame !== undefined
+            ? {
+                storedAt: personEvent.frame.storedAt,
+                receivedAtMonotonicMs: personEvent.frame.receivedAtMonotonicMs,
+                // claimFirstHandling cannot cross process boundaries.
+                // The subscriber creates its own proof key inside
+                // acceptUserTurn when no claim function is provided.
+                claimFirstHandling: undefined,
+              }
+            : undefined,
+          handled: (key) => handled.has(key),
+          handle: (key, _delivery) => { handled.add(key) },
+          dispatch: (ms) => createDispatchClient(threadId, ms),
+          actorId: threadId,
+          checkRecipient: () => {
+            // Session identity does not change inside the MCP server
+            // process.  In the envoy channel-server, this checks that
+            // the channel recipient has not moved to another conversation.
+          },
+          warn: (refusal: UserTurnRefusal) => {
+            const { delivery, reason } = refusal
+            process.stderr.write(
+              `codex-dispatch: person-turn refused for ${delivery.id}#${delivery.attempt}: ${reason}\n`,
+            )
+            lastRefused = {
+              messageId: delivery.id,
+              reason,
+              at: Date.now(),
+            }
+          },
+        })
+
+        if (result === undefined) {
+          // isUserTurnCandidate returned false, or the HTTP accept was
+          // refused.  The warn callback already recorded the refusal.
+          return { id: event.id, accepted: false, result: { kind: "refused", messageId: personEvent.delivery.id, reason: "not a candidate" } satisfies PersonTurnDisposition }
+        }
+
+        if (result === "withdrawn") {
+          // Dispatch refused the take because a Stop withdrew the
+          // attempt first (409 ACCEPT_WITHDRAWN).
+          lastRefused = {
+            messageId: personEvent.delivery.id,
+            reason: "withdrawn",
+            at: Date.now(),
+          }
+          return { id: event.id, accepted: false, result: { kind: "withdrawn", messageId: personEvent.delivery.id } satisfies PersonTurnDisposition }
+        }
+
+        // Accepted: Dispatch's HTTP API confirmed the take.
+        acceptedCount++
+        lastAccepted = {
+          messageId: result.turn.messageId,
+          mode: result.turn.mode,
+          at: Date.now(),
+        }
+        const disposition: PersonTurnAccepted = {
+          kind: "accepted",
+          messageId: result.turn.messageId,
+          body: result.turn.body,
+          mode: result.turn.mode,
+          conversation: personEvent.conversation,
+        }
+        return { id: event.id, accepted: true, result: disposition }
       })
       await conn.subscribe()
+      subscriberPhase = "connected"
       _eventConn = conn
+      conn.onClose(() => {
+        subscriberPhase = "disconnected"
+      })
     } catch (err: unknown) {
+      subscriberPhase = "failed"
       const msg = err instanceof Error ? err.message : String(err)
       process.stderr.write(`codex-dispatch: host-abi event subscription failed: ${msg}\n`)
     }
