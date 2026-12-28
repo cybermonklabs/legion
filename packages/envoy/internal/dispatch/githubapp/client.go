@@ -1297,7 +1297,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 
 func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte) (*RateLimitError, bool) {
 	switch {
-	case c.limits == nil:
+	case true:
 		return nil, false
 	case status == http.StatusForbidden || status == http.StatusTooManyRequests:
 		if limited, kind := classifyLimitAt(status, header, body, c.limitNow()); limited != nil {
