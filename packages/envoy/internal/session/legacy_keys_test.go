@@ -17,7 +17,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
-	client := givenUpStartClient(t)
+	client := setupNATS(t)
 	raw := agelessSessionBucket(t, client)
 	readable, unreadable := testnats.LegacyKeys(bus.SessionBucket, "s")
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
@@ -30,13 +30,14 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 		}
 	}
 
-	reg := givenUpRegistry(t, client)
-	waitFollowing(t, reg)
+	reg := givenUpRegistry(t, client, WithSessionScanIdleTimeout(untilGiveUp(t)))
+	cacheReady(t, "the session cache's first read to end", reg)
 	for _, sessionID := range []string{"ses_ordinary", readable, unreadable} {
 		if _, err := reg.Get(sessionID); err != nil {
 			t.Fatalf("get the %d-byte session: %v", len(sessionID), err)
 		}
 	}
+	waitFollowing(t, reg)
 	for _, sessionID := range []string{unreadable, readable} {
 		if err := reg.Delete(context.Background(), sessionID); err != nil {
 			t.Fatalf("delete the %d-byte session: %v", len(sessionID), err)

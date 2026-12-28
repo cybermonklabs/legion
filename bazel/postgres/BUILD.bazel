@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 load(":snapshot.bzl", "postgres_snapshot")
@@ -48,6 +49,42 @@ alias(
 )
 
 alias(
+    name = "postgres17",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql17_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres17",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql17_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "postgres17_textsearch",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_textsearch_aarch64//:tree",
+        "@platforms//cpu:x86_64": "@postgresql17_textsearch_x86_64//:tree",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "bin_postgres17_textsearch",
+    actual = select({
+        "@platforms//cpu:aarch64": "@postgresql17_textsearch_aarch64//:bin/postgres",
+        "@platforms//cpu:x86_64": "@postgresql17_textsearch_x86_64//:bin/postgres",
+    }),
+    visibility = ["//visibility:public"],
+)
+
+alias(
     name = "postgres16",
     actual = select({
         "@platforms//cpu:aarch64": "@postgresql16_aarch64//:tree",
@@ -87,8 +124,25 @@ sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
     data = [
+        "bin/locale",
         ":locale",
-        ":postgres",
+    ],
+)
+
+sh_binary(
+    name = "pg_server_in_memory",
+    srcs = ["pg_server_in_memory.sh"],
+    data = [":pg_server"],
+    env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
+)
+
+sh_test(
+    name = "pg_server_in_memory_test",
+    size = "small",
+    srcs = ["pg_server_in_memory.test.sh"],
+    data = [
+        "pg_server_in_memory.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
@@ -127,12 +181,30 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server17",
+    args = [
+        "-c",
+        "shared_preload_libraries=",
+    ],
+    init_sql = "server17.sql",
+    postgres = "//bazel/postgres:bin_postgres17",
+    tree = "//bazel/postgres:postgres17",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_autovacuum",
     args = [
         "-c",
         "autovacuum_naptime=1s",
     ],
     snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_large",
+    shm_mib = 2048,
     visibility = ["//visibility:public"],
 )
 
@@ -150,7 +222,6 @@ postgres_server(
 
 postgres_server(
     name = "server_bun",
-    scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 
@@ -161,6 +232,44 @@ postgres_server(
         "track_commit_timestamp=on",
     ],
     visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "pg_schema",
+    srcs = ["pg_schema.sh"],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@postgresql//:pg_dump",
+    ],
+)
+
+_MIGRATEDB = "//packages/daemon/internal/testpg/cmd/migratedb"
+
+genrule(
+    name = "legion_schema",
+    srcs = [_MIGRATEDB],
+    outs = ["legion_schema.sql"],
+    cmd = " ".join([
+        "PG_SERVER=$(rlocationpath pg_server.sh)",
+        "POSTGRES=$(rlocationpath :bin_postgres)",
+        "LOCALE_CTYPE=$(rlocationpath :locale_ctype)",
+        "PG_DUMP=$(rlocationpath @postgresql//:pg_dump)",
+        "$(execpath :pg_schema) $(execpath %s) legion_migrated $@" % _MIGRATEDB,
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        ":pg_schema",
+        "@postgresql//:pg_dump",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 all_files()

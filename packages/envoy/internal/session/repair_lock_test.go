@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -22,9 +23,10 @@ import (
 // one whose bucket never opened, which only wakes the retry and arms it (armRepairWithin) and
 // answers nil. The test holds repairMu as the retry's attempt would, until its cleanup, after
 // Rewatch has answered: a Rewatch that waits for the lock never answers, and the wait for its
-// answer fails naming it at the test binary's deadline.
+// answer fails naming it at the test binary's deadline. Nothing moves the store's clock, so a
+// Rewatch that sleeps on it, in a sleep that its run's end does not stop, never answers either.
 //
-// Each case runs twice. In the first the run is over before Rewatch is called: its context is
+// Each case runs three times. In the first the run is over before Rewatch is called: its context is
 // cancelled, so for a store whose watcher is open the move's answer is context.Canceled, which
 // nothing but that run's end gives (a store whose bucket never opened still answers nil). For the
 // open-watcher case, a wait for the lock bounded some other way, by a request's own timeout
@@ -32,7 +34,11 @@ import (
 // run ends while Rewatch waits for the lock: the row cancels the run once Rewatch has asked its
 // context for Done, which it does only when it finds the lock held and waits for it
 // (ctxlock.Mutex.LockContext), so a Rewatch that checked the run once and then waited on the lock
-// alone (Lock) never asks, and the row ends at the test binary's deadline by name.
+// alone (Lock) never asks, and the row ends at the test binary's deadline by name. In the third the
+// run ends at a deadline of its own, and the open watcher's answer is compared with the run's own
+// error once Rewatch has returned: a move that gives up before its run has ended, or that names
+// another end, fails. A slow machine fails nothing here: a move that waits for its run's end
+// answers with that error, however late.
 // If this test fails because it is brittle, delete it.
 func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 	t.Parallel()
@@ -44,13 +50,13 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		{
 			name: "a store whose watcher is open",
 			open: func(t *testing.T) (*KnownSessions, *nats.Conn) {
-				client := givenUpStartClient(t)
-				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), withKnownSessionRetry(time.Hour, time.Hour))...)
+				client := setupNATS(t)
+				known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1), WithKnownSessionTimers(clocktest.New(time.Now())))...)
 				if err != nil {
 					t.Fatalf("open the known-session store: %v", err)
 				}
 				t.Cleanup(known.StopWatch)
-				cacheReady(t, known)
+				cacheReady(t, "the known-session store's first servable read", known)
 				if known.watch() == nil {
 					t.Fatal("the store has no watcher; the case needs one open")
 				}
@@ -72,7 +78,7 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					WithKnownSessionReplicas(1),
 					WithKnownSessionOpenWait(50*time.Millisecond),
 					WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-					withKnownSessionRetry(time.Hour, time.Hour))
+					WithKnownSessionTimers(clocktest.New(time.Now())))
 				if err != nil {
 					t.Fatalf("open the store over a bucket its user may not open: %v", err)
 				}
@@ -88,9 +94,11 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 		for _, ending := range []struct {
 			name         string
 			whileWaiting bool
+			atDeadline   bool
 		}{
 			{name: "the run over before the call"},
 			{name: "the run ending while Rewatch waits for the lock", whileWaiting: true},
+			{name: "the run ending at its own deadline", atDeadline: true},
 		} {
 			t.Run(tc.name+"/"+ending.name, func(t *testing.T) {
 				t.Parallel()
@@ -107,6 +115,13 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 
 				base, end := context.WithCancel(context.Background())
 				defer end()
+				tc := tc
+				if ending.atDeadline {
+					var stop context.CancelFunc
+					base, stop = context.WithTimeout(base, 100*time.Millisecond)
+					defer stop()
+					end = func() {}
+				}
 				run := &askedContext{Context: base, asked: make(chan struct{})}
 				if !ending.whileWaiting {
 					end()
@@ -119,6 +134,9 @@ func TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt(t *testing.T) {
 					end()
 				}
 				err := testwait.Receive(t, "Rewatch to return once its run ended, with the retry's lock held", rewatched)
+				if ending.atDeadline && tc.returns != nil {
+					tc.returns = base.Err()
+				}
 				if !errors.Is(err, tc.returns) {
 					t.Fatalf("Rewatch returned %v after %s, want %v", err, time.Since(started), tc.returns)
 				}

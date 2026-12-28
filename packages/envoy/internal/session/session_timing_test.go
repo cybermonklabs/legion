@@ -14,11 +14,7 @@ import (
 func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
-	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn,
-		WithSessionReplicas(1), WithSessionTTL(time.Hour), withSessionFakeClock(fake))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
+	registry := givenUpRegistry(t, setupNATS(t), WithSessionTTL(time.Hour), withSessionFakeClock(fake))
 	const id = "ses_default_window"
 	if err := registry.Put(id, SessionEntry{Port: 1, MachineID: "box"}); err != nil {
 		t.Fatalf("register session: %v", err)
@@ -35,6 +31,20 @@ func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T)
 	fake.Advance(time.Millisecond)
 	if _, got := registry.Lookup(id); got != Unresponsive {
 		t.Fatalf("past the default window: got %s, want %s", got, Unresponsive)
+	}
+}
+
+// The listener that ships passes a request wait of 0, which leaves the store its default. An open on
+// a machine that holds an answer back for longer than that sends its request again.
+func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
+	t.Parallel()
+	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn, WithSessionReplicas(1), WithSessionRequestWait(0))
+	if err != nil {
+		t.Fatalf("open the session registry with no request wait of its own: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	if got := registry.watch().RequestWait(); got != 10*time.Second {
+		t.Fatalf("a registry given no request wait of its own waits %s, want 10s", got)
 	}
 }
 

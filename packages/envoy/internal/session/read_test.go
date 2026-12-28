@@ -38,11 +38,6 @@ func (g *gate) pass(through func()) {
 	close(g.done)
 }
 
-func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	testwait.Receive(t, what, ch)
-}
-
 type holdingCache struct {
 	kvwatch.Cache
 	mu         sync.Mutex
@@ -176,7 +171,7 @@ func deliverFiller(t *testing.T, r *SessionRegistry) {
 
 func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	putRaw(t, r.watcher.KV().Legacy(), "ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "scanned", UpdatedAt: time.Now().UnixMilli()})
 	waitFor(t, "the first watcher to apply ses_beat", func() bool {
@@ -189,17 +184,17 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, apply.reached, "the read to deliver ses_beat")
+	testwait.Receive(t, "the read to deliver ses_beat", apply.reached)
 	if err := r.Put("ses_beat", SessionEntry{Port: 1, MachineID: "m1", Title: "heartbeat"}); err != nil {
 		t.Fatalf("heartbeat during the read: %v", err)
 	}
 	apply.open()
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	if got := titleOf(t, r, "ses_beat"); got != "heartbeat" {
 		t.Fatalf("during the read ses_beat = %q, want the heartbeat's value over the older one the read delivered", got)
 	}
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
+	testwait.Receive(t, "the read's sweep", completion.done)
 	if got := titleOf(t, r, "ses_beat"); got != "heartbeat" {
 		t.Fatalf("after the read ses_beat = %q, want the heartbeat's value", got)
 	}
@@ -210,7 +205,7 @@ func TestAHeartbeatNewerThanTheReadsValueWinsAndIsKept(t *testing.T) {
 
 func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	if err := r.Put("ses_before", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -220,12 +215,12 @@ func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	if err := r.Put("ses_during", SessionEntry{Port: 2, MachineID: "m1"}); err != nil {
 		t.Fatalf("register during the read: %v", err)
 	}
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
+	testwait.Receive(t, "the read's sweep", completion.done)
 	if want := []string{"ses_before", "ses_during"}; !slices.Equal(swept, want) {
 		t.Fatalf("listed right after the sweep = %v, want %v", swept, want)
 	}
@@ -237,7 +232,7 @@ func TestASessionRegisteredDuringTheReadIsKeptThroughTheSweep(t *testing.T) {
 
 func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r, held := holdingRegistry(t, client, time.Now)
 	for _, sessionID := range []string{"ses_gone", "ses_kept"} {
 		if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
@@ -249,12 +244,12 @@ func TestASessionDeletedDuringTheReadStaysGone(t *testing.T) {
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, completion.reached, "the read to deliver every record")
+	testwait.Receive(t, "the read to deliver every record", completion.reached)
 	if err := r.Delete(context.Background(), "ses_gone"); err != nil {
 		t.Fatalf("Delete during the read: %v", err)
 	}
 	completion.open()
-	waitClosed(t, completion.done, "the read's sweep")
+	testwait.Receive(t, "the read's sweep", completion.done)
 	if want := []string{"ses_kept"}; !slices.Equal(swept, want) {
 		t.Fatalf("listed right after the sweep = %v, want %v", swept, want)
 	}
@@ -347,7 +342,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			client := givenUpClient(t)
+			client := setupNATS(t)
 			r := givenUpRegistry(t, client)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
 			r.callThrough(t, delayed)
@@ -362,7 +357,7 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 			done := make(chan error, 1)
 			ctx := testwait.Context(t)
 			go func() { done <- test.call(ctx, r) }()
-			waitClosed(t, held.reached, "the old bucket to answer the delayed call")
+			testwait.Receive(t, "the old bucket to answer the delayed call", held.reached)
 
 			js, err := jetStreamUntilGiveUp(t, client.Conn)
 			if err != nil {
@@ -405,7 +400,7 @@ type refreshed struct {
 
 func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	r := givenUpRegistry(t, client)
 	waitFollowing(t, r)
 	base := r.watcher.KV()
@@ -431,12 +426,12 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 		entry, err := r.Refresh(ctx, "ses_a")
 		done <- refreshed{entry: entry, err: err}
 	}()
-	waitClosed(t, get.reached, "the bucket to answer the refresh's read")
+	testwait.Receive(t, "the bucket to answer the refresh's read", get.reached)
 	apply := held.holdApply(t, "ses_a")
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
-	waitClosed(t, apply.reached, "the new bucket's read to deliver ses_a")
+	testwait.Receive(t, "the new bucket's read to deliver ses_a", apply.reached)
 	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 {
 		t.Fatalf("before the refresh answers: Get(ses_a) = %v in epoch %d, want not found yet in epoch 1", err, r.watcher.Epoch())
 	}
@@ -447,7 +442,7 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 		t.Fatalf("Refresh(ses_a) overtaken by the watch = %+v, %v; want the live entry the bucket returned", got.entry, got.err)
 	}
 	apply.open()
-	waitClosed(t, apply.done, "the new bucket's read to apply ses_a")
+	testwait.Receive(t, "the new bucket's read to apply ses_a", apply.done)
 	if got := titleOf(t, r, "ses_a"); got != "live" {
 		t.Fatalf("ses_a = %q once the new bucket's read applied it, want its value", got)
 	}
@@ -467,9 +462,9 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 // within that TTL until the test moves the clock one TTL past the Created the server stamped on it.
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
 	rebuildWatcher(t, r, r.watcher.KV(), sessionCache{r}, kvwatch.WithStreamProbeInterval(0))
@@ -506,7 +501,7 @@ func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	if err != nil || entry.Title != "new" {
 		t.Fatalf("Refresh(ses_a) below the fence = %+v, %v; want the live entry the bucket returned", entry, err)
 	}
-	clock.moveTo(recordCreated(t, recreated, "ses_a").Add(time.Minute + time.Millisecond))
+	clock.Set(recordCreated(t, recreated, "ses_a").Add(time.Minute + time.Millisecond))
 	if _, err := r.Refresh(ctx, "ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Refresh(ses_a) below the fence past its TTL = %v, want not found", err)
 	}
@@ -522,7 +517,7 @@ type heldRead struct {
 
 func holdAReadPastTheLiveWindow(t *testing.T) heldRead {
 	t.Helper()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	start := time.Now()
 	h := heldRead{registryNow: clocktest.New(start), watcherNow: clocktest.New(start), rows: [...]string{"ses_old", "ses_stalled"}}
 	r, holding := holdingRegistry(t, client, h.watcherNow.Now, WithSessionTTL(time.Minute), WithSessionClock(h.registryNow.Now), WithSessionLiveWindow(time.Minute))
@@ -760,7 +755,7 @@ func TestAKeptRowReadsLiveAfterADisconnectDuringTheReadsCompletion(t *testing.T)
 
 func TestAKeptRowIsJudgedByItsAgePastTheStaleBound(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	start := time.Now()
 	now := clocktest.New(start)
 	r := registryWatchingOn(t, client, now.Now, WithSessionClock(now.Now), WithSessionLiveWindow(time.Minute), WithSessionTTL(10*time.Hour))
@@ -805,11 +800,14 @@ func registryWatchingOn(t *testing.T, client *bus.Client, watcherNow func() time
 // age past the record's Created, so the row is live a millisecond before that deadline, past the
 // first bucket's TTL, and gone a millisecond after it. That the server itself drops the record at
 // that age is the server's own behaviour, which this row never measured.
+//
+// The test asks the server for Created before the move. Asked after the wait for the new bucket, it
+// would give the read time to end, and a watcher that reports the old bucket's Following would pass.
 func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	t.Parallel()
 	const firstTTL, maxAge = time.Minute, 24 * time.Hour
-	client := givenUpClient(t)
-	clock := &heldClock{now: time.Now()}
+	client := setupNATS(t)
+	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(firstTTL), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
 
@@ -822,6 +820,7 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 	}
 	recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, TTL: maxAge})
 	putRaw(t, recreated, "ses_long", SessionEntry{Port: 1, MachineID: "m1", UpdatedAt: time.Now().UnixMilli()})
+	expires := recordCreated(t, recreated, "ses_long").Add(maxAge)
 	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
 		t.Fatalf("Rewatch: %v", err)
 	}
@@ -830,12 +829,11 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 		t.Fatalf("TTL after the recreate = %s, want the new bucket's %s", got, maxAge)
 	}
 
-	expires := recordCreated(t, recreated, "ses_long").Add(maxAge)
-	clock.moveTo(expires.Add(-time.Millisecond))
+	clock.Set(expires.Add(-time.Millisecond))
 	if _, err := r.Get("ses_long"); err != nil {
 		t.Fatalf("Get(ses_long) a millisecond before the new bucket's %s from its write = %v, want it live", maxAge, err)
 	}
-	clock.moveTo(expires.Add(time.Millisecond))
+	clock.Set(expires.Add(time.Millisecond))
 	if _, err := r.Get("ses_long"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("Get(ses_long) a millisecond past the new bucket's %s from its write = %v, want it expired", maxAge, err)
 	}
@@ -855,9 +853,9 @@ func TestABucketRecreatedWithAnotherTTLMovesTheExpiry(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	t.Parallel()
-	client := givenUpClient(t)
+	client := setupNATS(t)
 	agelessSessionBucket(t, client)
-	clock := &heldClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
 	if err := r.Put("ses_live", SessionEntry{Port: 1, MachineID: "m1", Title: "live"}); err != nil {
@@ -881,7 +879,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 		t.Errorf("Refresh(ses_missing) = %v, want %v: the two answer a session the bucket does not hold alike", err, natsgo.ErrKeyNotFound)
 	}
 
-	clock.moveTo(recordCreated(t, r.watcher.KV().Legacy(), "ses_live").Add(time.Minute + time.Millisecond))
+	clock.Set(recordCreated(t, r.watcher.KV().Legacy(), "ses_live").Add(time.Minute + time.Millisecond))
 	if _, err := r.RefreshFromLeader(ctx, "ses_live"); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Errorf("RefreshFromLeader(ses_live) past its deadline = %v, want %v", err, natsgo.ErrKeyNotFound)
 	}

@@ -22,7 +22,7 @@ LEGION_E2E_REVIEW_APP_KEY_COMMAND='<command that prints the review App PEM priva
   bash scripts/e2e/claude-backend-tmux.sh     # the same through an Anthropic-compatible model gateway: no Anthropic key
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same on the proxy route: no review App key command, both roles the implement App
-LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT \
+LEGION_E2E_PROOF_HUMAN_SECRET="${LEGION_E2E_PROOF_HUMAN_SECRET:?set the deployment proof App profile}" \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
 ```
@@ -50,7 +50,10 @@ This script keeps its key file and gateway.
 **CI does not run this script.**
 It runs in two places.
 On a devbox it runs from the operator's own Oh My Pi session, on either route to GitHub below, and that session's `gh` is the proof human.
-In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=key-file`, the model gateway's key file as `LEGION_E2E_ANTHROPIC_KEY_FILE`, `LEGION_E2E_MODEL_BASE_URL` the in-cluster model gateway, `LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT` and no `LEGION_E2E_REVIEW_APP_KEY_COMMAND`.
+In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=key-file` and the model gateway's key file as `LEGION_E2E_ANTHROPIC_KEY_FILE`.
+Set `LEGION_E2E_MODEL_BASE_URL` to the in-cluster model gateway and `LEGION_E2E_PROOF_HUMAN_SECRET` to the deployment's broker profile for the proof App.
+That App's bot login must be the one `lib/workflow.sh` holds fixed in `proof_human_login`, which [`require_proof_human`](./lib/workflow.md#libworkflowsh) compares with: a proof App of another login, or one GitHub renamed, fails the run before its first write until that line names its login.
+Leave `LEGION_E2E_REVIEW_APP_KEY_COMMAND` unset.
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
 {implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
 That tester's verdict `fail` sends the issue back from testing once, for a second step of the same Claude Code implementer, live in its relaunched pane, which is the step the run's reading of its own step records judges.
@@ -69,7 +72,6 @@ The checks:
   — and an assistant turn follows that feedback, so the block carried the turn on in the same session rather than ending it.
   The run moves no `LEGION_STALL_*` number:
   this first reminder of a run is the hook's own answer as the turn settles, not a timer's, and the instruction before it resets the run of reminders, so no wait here rides on those four delays.
-  The step sends its instruction only once the implementer's claim is `idle` after its start turn: that turn may itself end with the phase open and earn the reminder, which offers `declare_wait`, and an instruction queued before such a wait is declared leaves it standing, which quiets the reminder; one sent after it is news that ends the wait (`news` in `packages/pi-shared/src/phase-reminder.ts`).
 
 - `claude-implementer-handoff`: told through Dispatch to make the spec's one-file change, push it, open a pull request from the issue branch and call the `legion` tool's `handoff_complete` with its implementation handoff as the report, it does:
   the daemon writes the completion's report as the Dispatch handoff record, which Dispatch holds as the issue's `implement` handoff written by the daemon's session `legion-daemon:<project>` with the implementer's claim session (its Claude Code session) as its `step_session` (`assert_handoff_record`), and records its commit, which the implement App authored and committed, which is on `sjawhar/legion-smoke` and which changes nothing under `.legion/`, and the transcript holds the `mcp__legion__legion` call with a result that is not an error.
@@ -181,11 +183,11 @@ The listener and Dispatch run outside any proxy run.
 The daemon is on `dispatch_token_broker`, as a daemon that configures `dispatch_url` must be: it trades a placeholder machine identity at this checkout's `packages/dispatch/e2e/fake-broker.ts` ([`lib/dispatch-broker.sh`](./lib/dispatch-broker.md#libdispatch-brokersh)) for a token of `legion-daemon:<project>`, which the run's Dispatch reads back there, and `dispatch_token_file` is the panes' bearer alone.
 That trade environment is set with `env` right before `legion start`, inside the proxy run, and each role's `token_command` first gives its `agent-secrets` this shell's own broker and identity back (`github_apps_client_preamble`).
 On either route `prerequisites` proves each App from a token of its own ([`read_app_logins`](./lib/workflow.md#libworkflowsh)) before the run's first write, and the run's notes name in one line each role's App, by its login and id, and its broker profile, and the proof human's App and profile (`note_github_route`).
-The proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
+The proof human is the devbox's ordinary `gh` acting as the proof App’s bot account ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.
 A Legion issue pod has no such session, and its `gh` acts as the pod's own role App, so there `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, in the form `agent-secrets <NAME> --target <owner>/<repo> -- <command>` takes:
 `agent-secrets` puts a placeholder, never a token, in the variable `<NAME>` and points its command's `HTTPS_PROXY` and CA variables at the broker's proxy, which puts the App's token in place of the placeholder on the smoke repository's calls alone.
 The run writes a `gh` of its own into a 0700 directory of its work directory, which runs the real `gh` (the first on `PATH` that is the program itself, past the pod's `/opt/legion/bin/gh`, a wrapper that refuses `GH_TOKEN`) under `agent-secrets <NAME> --target sjawhar/legion-smoke --ttl 2h`, with `GH_TOKEN` the placeholder and a 0700 `GH_CONFIG_DIR` of its own, and puts that directory first on the driver's `PATH`:
-every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` holds to `sjawhar-agent[bot]` as on a devbox.
+every `gh` call of the driver and its libraries, under `timeout` too, then acts as the proof human, which `require_proof_human` checks against the proof App’s bot account as on a devbox.
 The run's notes name the profile and the real `gh`.
 The daemon, the listener and Dispatch are given the `PATH` from before, so none of them, and no pane, finds that `gh`: each keeps its own credentials.
 A value that is not letters, digits and underscores, at most 64 and not beginning with a digit, is refused without being printed.
