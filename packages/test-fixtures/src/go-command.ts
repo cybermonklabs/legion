@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,27 +13,30 @@ export async function goOutput(
     readonly signal?: AbortSignal;
   }
 ): Promise<string> {
-  const child = spawn("go", args, {
+  // Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
+  // number, such as a real-time signal, as exit 0.
+  const child = Bun.spawn(["go", ...args], {
     cwd: command.cwd,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
     ...(command.env === undefined ? {} : { env: { ...command.env } }),
     ...(command.signal === undefined ? {} : { signal: command.signal, killSignal: "SIGINT" }),
   });
-  const stdout: Buffer[] = [];
-  const errors: Buffer[] = [];
-  child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-  child.stderr.on("data", (chunk: Buffer) => {
-    process.stderr.write(chunk);
-    errors.push(chunk);
-  });
-  const ended = Promise.withResolvers<number | NodeJS.Signals | null>();
-  child.once("error", (error) => {
-    if (child.pid === undefined || command.signal?.aborted !== true) ended.reject(error);
-  });
-  child.once("close", (status, signal) => ended.resolve(status ?? signal));
-  const code = await ended.promise;
-  const out = Buffer.concat(stdout).toString();
-  if (code !== 0) throw failure(args, command, code, out, Buffer.concat(errors).toString());
+  const errors: Uint8Array[] = [];
+  const [out] = await Promise.all([
+    new Response(child.stdout).text(),
+    (async () => {
+      for await (const chunk of child.stderr) {
+        process.stderr.write(chunk);
+        errors.push(chunk);
+      }
+    })(),
+    child.exited,
+  ]);
+  if (child.exitCode !== 0) {
+    throw failure(args, command, child, out, Buffer.concat(errors).toString());
+  }
   return out;
 }
 
@@ -46,9 +48,7 @@ export type GoCommandSync = GoCommand & {
 
 export function goOutputSync(args: readonly string[], command: GoCommandSync): string {
   const run = goSpawnSync(args, command);
-  if (run.exitCode !== 0) {
-    throw failure(args, command, run.exitCode ?? run.signalCode, run.stdout, run.stderr);
-  }
+  if (run.exitCode !== 0) throw failure(args, command, run, run.stdout, run.stderr);
   return run.stdout;
 }
 
@@ -102,15 +102,20 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
 function failure(
   args: readonly string[],
   command: GoCommand,
-  code: number | string | null,
+  ended: {
+    readonly exitCode: number | null;
+    readonly signalCode: NodeJS.Signals | number | string | null;
+  },
   stdout: string,
   stderr: string
 ) {
+  const how =
+    ended.signalCode === null
+      ? `exited ${ended.exitCode}`
+      : `was killed by signal ${ended.signalCode}`;
   const out = stdout === "" || stdout.endsWith("\n") ? stdout : `${stdout}\n`;
   return Object.assign(
-    new Error(
-      `go ${args.join(" ")} in ${command.cwd} exited ${code}:\n${out}--- standard error ---\n${stderr}`
-    ),
+    new Error(`go ${args.join(" ")} in ${command.cwd} ${how}:\n${out}--- standard error ---\n${stderr}`),
     { stderr }
   );
 }
