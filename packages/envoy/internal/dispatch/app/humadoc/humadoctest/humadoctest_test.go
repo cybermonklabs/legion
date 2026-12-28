@@ -37,6 +37,11 @@ type hiddenHead struct {
 	ID string `json:"id"`
 }
 
+type hiddenPointedHead struct {
+	*head
+	ID string `json:"id"`
+}
+
 type shownHead struct {
 	Head
 	ID string `json:"id"`
@@ -218,6 +223,39 @@ type besideItsNamesake struct {
 	guest string
 }
 
+// text writes a string where Huma states the object that its fields make.
+type text struct {
+	Words string `json:"words"`
+}
+
+func (value text) MarshalJSON() ([]byte, error) { return json.Marshal(value.Words) }
+
+type besideAText struct {
+	Text text `json:"text"`
+}
+
+// textOrObject writes one arm of the union that it states.
+type textOrObject struct{ text }
+
+func (textOrObject) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{OneOf: []*huma.Schema{
+		{Type: huma.TypeString}, {Type: huma.TypeObject, Properties: map[string]*huma.Schema{"words": {Type: huma.TypeString}}},
+	}}
+}
+
+// asItIs writes one of its strings as the JSON that it holds.
+type asItIs struct {
+	Minutes string `json:"minutes"`
+	Kind    string `json:"kind"`
+}
+
+func (value asItIs) MarshalJSON() ([]byte, error) {
+	if value.Minutes == "" {
+		value.Minutes = "0"
+	}
+	return json.Marshal(map[string]any{"minutes": json.RawMessage(value.Minutes), "kind": value.Kind, "extra": true})
+}
+
 type recipients struct {
 	Known bool `json:"known"`
 }
@@ -243,6 +281,10 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",
 			"GET /notes: humadoctest.hiddenHead writes title, and the schema HiddenHead does not state it",
 		}, nil},
+		{"an embedded pointer to an unexported struct", read(hiddenPointedHead{}), []string{
+			"GET /notes: humadoctest.hiddenPointedHead writes owner, and the schema HiddenPointedHead does not state it",
+			"GET /notes: humadoctest.hiddenPointedHead writes title, and the schema HiddenPointedHead does not state it",
+		}, nil},
 		{"an embedded exported struct", read(shownHead{}), nil, nil},
 		{"an embedded pointer to an exported struct", read(pointedHead{}), nil, nil},
 		{"members below a list and a map", read(shelf{}), []string{
@@ -263,7 +305,7 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 			"GET /notes: humadoctest.besideARefusal writes owner, and the schema BesideARefusal does not state it",
 			"GET /notes: humadoctest.besideARefusal writes title, and the schema BesideARefusal does not state it",
 		}, []string{
-			"GET /notes: humadoctest.besideARefusal at kind: humadoctest.refusesAKind writes its own JSON, and refuses a filled value: the kind x is none",
+			"GET /notes: humadoctest.besideARefusal at kind: humadoctest.refusesAKind writes its own JSON, and refuses a filled value: the kind 1 is none",
 		}},
 		{"a member that refuses every value", read(aroundARefusal{}), nil, []string{
 			"GET /notes: humadoctest.aroundARefusal at held: humadoctest.refusesAll writes its own JSON, and refuses a filled value: it has no JSON",
@@ -296,9 +338,18 @@ func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {
 		{"a struct below a type that refuses the filled value, and beside it", read(besideAPickyNote{}), []string{
 			"GET /notes: humadoctest.besideAPickyNote at plain writes aside, and the schema HiddenAside does not state it",
 		}, []string{
-			"GET /notes: humadoctest.besideAPickyNote at picky: humadoctest.pickyNote writes its own JSON, and refuses a filled value: the kind x is none",
+			"GET /notes: humadoctest.besideAPickyNote at picky: humadoctest.pickyNote writes its own JSON, and refuses a filled value: the kind 1 is none",
 		}},
 		{"a member beside an unexported field of its name", read(besideItsNamesake{guest: ""}), nil, nil},
+		{"a type that writes a string for its object", read(besideAText{}), []string{
+			"GET /notes: humadoctest.besideAText at text writes no object, and the schema Text states one",
+		}, nil},
+		{"a type that writes the string of its union", read(textOrObject{}), nil, []string{
+			"GET /notes: humadoctest.textOrObject: a filled value writes no object, so the members that its schema states are not compared",
+		}},
+		{"a type that writes a string as the JSON it holds", read(asItIs{}), []string{
+			"GET /notes: humadoctest.asItIs writes extra, and the schema AsItIs does not state it",
+		}, nil},
 		{"a request body", operationOf(http.MethodPost, routing.RequestBody{Kind: routing.BodyJSON, Type: hiddenHead{}},
 			routing.AnswerSet{Status: http.StatusOK, Response: shownHead{}}), []string{
 			"POST /notes: humadoctest.hiddenHead writes owner, and the schema HiddenHead does not state it",

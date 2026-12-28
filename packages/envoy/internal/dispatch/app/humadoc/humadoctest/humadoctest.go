@@ -205,15 +205,8 @@ func AllowsNull(schema map[string]any, schemas map[string]json.RawMessage) bool 
 			return false
 		}
 	}
-	switch kind := schema["type"].(type) {
-	case string:
-		if kind != "null" {
-			return false
-		}
-	case []any:
-		if !slices.Contains(kind, any("null")) {
-			return false
-		}
+	if kinds := kindsOf(schema); kinds != nil && !slices.Contains(kinds, any("null")) {
+		return false
 	}
 	if values, ok := schema["enum"].([]any); ok && !slices.Contains(values, nil) {
 		return false
@@ -227,6 +220,16 @@ func AllowsNull(schema map[string]any, schemas map[string]json.RawMessage) bool 
 		return false
 	}
 	return schema["const"] == nil
+}
+
+func kindsOf(schema map[string]any) []any {
+	switch kind := schema["type"].(type) {
+	case string:
+		return []any{kind}
+	case []any:
+		return kind
+	}
+	return nil
 }
 
 func (c *comparison) at(place string) string {
@@ -259,7 +262,8 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 	case reflect.Float32, reflect.Float64:
 		value.SetFloat(1.5)
 	case reflect.String:
-		value.SetString("x")
+		// A type can write one of its strings as the JSON that it holds, so the text is JSON too.
+		value.SetString("1")
 	case reflect.Pointer:
 		if open[t.Elem()] == 2 {
 			return
@@ -301,13 +305,13 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 		open[t]++
 		for index := range t.NumField() {
 			field := t.Field(index)
-			switch {
-			case !field.Anonymous && !field.IsExported():
-			case !field.IsExported() && field.Type.Kind() != reflect.Struct:
-				c.leave(place, routing.GoTypeName(t)+" embeds "+routing.GoTypeName(field.Type)+", which no other package can fill")
-			default:
+			if field.IsExported() || field.Anonymous && isStruct(field.Type) {
 				// An embedded struct's members are its holder's, and an unnamed one is compared in it.
 				member, at := value.Field(index), placeOf(field)
+				if !field.IsExported() && member.Kind() == reflect.Pointer {
+					// encoding/json writes its members, though only its own package can set it.
+					member = reflect.NewAt(field.Type, member.Addr().UnsafePointer()).Elem()
+				}
 				switch {
 				case at != "" && field.Type.Name() != "":
 					c.reach(field.Type, place+at)
@@ -327,6 +331,10 @@ func (c *comparison) fill(value reflect.Value, place string, open map[reflect.Ty
 			value.SetZero()
 		}
 	}
+}
+
+func isStruct(t reflect.Type) bool {
+	return t.Kind() == reflect.Struct || t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct
 }
 
 // held reports whether t is, or points to, a struct that is filled twice already.
@@ -379,6 +387,14 @@ type form struct {
 	items      map[string]any
 	values     map[string]any
 	open       bool
+	scalar     bool
+}
+
+func (stated form) name() string {
+	if len(stated.names) == 0 {
+		return "its schema"
+	}
+	return "the schema " + strings.Join(stated.names, " and ")
 }
 
 func (c *comparison) read(schema map[string]any, into *form) {
@@ -398,6 +414,9 @@ func (c *comparison) read(schema map[string]any, into *form) {
 			c.read(arm.(map[string]any), into)
 		}
 	}
+	into.scalar = into.scalar || slices.ContainsFunc(kindsOf(schema), func(kind any) bool {
+		return kind != "object" && kind != "array" && kind != "null"
+	})
 	properties, _ := schema["properties"].(map[string]any)
 	for name, property := range properties {
 		into.properties[name] = property.(map[string]any)
@@ -427,8 +446,12 @@ func (c *comparison) compare(written any, schema map[string]any, place string) {
 		c.compareObject(written, stated, place)
 	case nil:
 	default:
-		if len(stated.properties) > 0 {
-			c.leave(place, "it writes a value that is no object, and its schema states members")
+		switch {
+		case len(stated.properties) == 0:
+		case stated.scalar:
+			c.leave(place, "a filled value writes no object, so the members that its schema states are not compared")
+		default:
+			c.faults = append(c.faults, fmt.Sprintf("%s writes no object, and %s states one", c.at(place), stated.name()))
 		}
 	}
 }
@@ -444,12 +467,9 @@ func (c *comparison) compareObject(written map[string]any, stated form, place st
 	// An empty value shows what it writes and nothing of what it leaves out, so another place has to
 	// show the rest of its schema.
 	filled := !c.isEmptied(place)
-	names, schema := strings.Join(stated.names, " and "), "its schema"
-	if names != "" {
-		if c.compared[names] {
-			return
-		}
-		schema = "the schema " + names
+	names, schema := strings.Join(stated.names, " and "), stated.name()
+	if c.compared[names] {
+		return
 	}
 	if len(written) == 0 && len(stated.properties) > 0 {
 		if filled {
