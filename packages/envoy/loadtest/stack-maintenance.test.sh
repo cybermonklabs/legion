@@ -331,12 +331,24 @@ case "$*" in
     shift 6
     setsid env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "$PGBIN/psql" "$@"
     ;;
+  'exec postgres-0 -c postgres -- env PGOPTIONS='*' psql '*)
+    shift 5
+    options=$2
+    shift 3
+    setsid env PGHOST=127.0.0.1 "PGPORT=$MAINTENANCE_PGPORT" "PGPASSFILE=$MAINTENANCE_PGPASS" "$options" "$PGBIN/psql" "$@"
+    ;;
   *) echo "kubectl: unexpected call: $*" >&2; exit 2 ;;
 esac
 BASH
   chmod +x -- "$case_dir/bin/kubectl"
   (cluster_checks)
   printf 'PASS: cluster\n'
+}
+
+server_psql() {
+  local db=$1
+  shift
+  PGPASSFILE=$case_dir/dispatch.pgpass "$PGBIN/psql" -X -qAt -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$postgres_port" -U dispatch -d "$db" "$@"
 }
 
 cluster_checks() {
@@ -351,21 +363,24 @@ cluster_checks() {
   psql_write "$test_db" "create table public.maintenance_probe (value integer) with (autovacuum_enabled = false);
     insert into public.maintenance_probe select generate_series(1, 16)" >/dev/null
   psql_write "$test_db" "$(<"$migration")" >/dev/null
-  setting=$(psql_at "$test_db" "$setting_query")
+  setting=$(server_psql "$test_db" -c "$setting_query")
   [ "$setting" = '30s|database user|statement_timeout=30s' ] || fail "the migration's role setting for dispatch reads $setting"
   printf 'migrated role setting of dispatch in %s: %s\n' "$test_db" "$setting"
   psql_write "$test_db" "alter role current_user in database $test_db set statement_timeout = '200ms'" >/dev/null
-  setting=$(psql_at "$test_db" "$setting_query")
+  setting=$(server_psql "$test_db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the shortened role setting for dispatch reads $setting"
   printf 'shortened role setting of dispatch in %s: %s\n' "$test_db" "$setting"
+  session=$(psql_at "$test_db" "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
+  [ "$session" = '0|client' ] || fail "the Postgres pod's psql of cluster.sh (psql_at, psql_write) reads statement_timeout|source '$session', not PGOPTIONS' 0"
+  printf "cluster.sh's pod psql session: statement_timeout|source = %s\n" "$session"
 
   start_blocker
   status=0
-  psql_write "$test_db" 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
-  ((status != 0)) || fail 'psql_write VACUUM outlived the role timeout'
+  server_psql "$test_db" -c 'vacuum analyze' >"$case_dir/control.log" 2>&1 || status=$?
+  ((status != 0)) || fail "VACUUM in a session of the server's role outlived the role timeout"
   grep -q 'ERROR:  canceling statement due to statement timeout' "$case_dir/control.log" ||
-    fail 'psql_write VACUUM did not end at the role timeout'
-  printf 'cluster psql_write VACUUM behind the lock: exit %s, statement timeout\n' "$status"
+    fail "VACUUM in a session of the server's role did not end at the role timeout"
+  printf "VACUUM behind the lock in a session of the server's role: exit %s, statement timeout\n" "$status"
   release_blocker
 
   session=$(psql_maintenance "$test_db" "select current_setting('statement_timeout'), source from pg_settings where name = 'statement_timeout'")
@@ -397,14 +412,14 @@ cluster_checks() {
 
   await "select not exists (select from pg_stat_activity
     where datname = '$test_db' and backend_type = 'client backend')" "every session of $test_db to end"
-  setting=$(psql_at "$test_db" "$setting_query")
+  setting=$(server_psql "$test_db" -c "$setting_query")
   [ "$setting" = '200ms|database user|statement_timeout=200ms' ] || fail "the ordinary role setting for dispatch changed to $setting"
   status=0
-  psql_write "$test_db" 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
-  ((status != 0)) || fail 'an ordinary cluster query outlived the role timeout'
+  server_psql "$test_db" -c 'select pg_sleep(1)' >"$case_dir/ordinary.log" 2>&1 || status=$?
+  ((status != 0)) || fail "a query in a session of the server's role outlived the role timeout"
   grep -q 'ERROR:  canceling statement due to statement timeout' "$case_dir/ordinary.log" ||
-    fail 'the ordinary cluster query did not end at the role timeout'
-  printf 'ordinary cluster session of %s: %s; pg_sleep(1) exit %s\n' "$test_db" "$setting" "$status"
+    fail "the query in a session of the server's role did not end at the role timeout"
+  printf "session of the server's role in %s: %s; pg_sleep(1) exit %s\n" "$test_db" "$setting" "$status"
 }
 
 case ${1:-all} in

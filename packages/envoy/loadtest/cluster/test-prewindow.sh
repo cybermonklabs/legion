@@ -94,7 +94,7 @@ run_cluster_at() {
 
 part_background() {
 
-local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags counts before_at after_at
+local key start end_ stub run_at pgstop stub_at roll_at bg_at dep want bad flags
 replay_mix_setup "$tmp/root-background"
 run_cluster replay-mix --namespace "$ns" b1 --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
@@ -162,6 +162,11 @@ done
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the background runs exited $RC: $(cat "$tmp/out")"
+pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, rolls Dispatch to it, counts, and stops the stub at the end; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+}
+
+part_background_vectors() {
+local dep want counts before_at after_at roll_at run_at
 replay_mix_setup "$tmp/root-background-dump"
 FAKE_COPY_VECTORS="models.example.test embed-v-9" run_cluster replay-mix --namespace "$ns" bd --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day \
   --duration 1m "${embed_args[@]}"
@@ -193,7 +198,7 @@ replay_mix_setup "$tmp/root-background-elsewhere"
 FAKE_EMBED_RESOLVES=203.0.113.9 run_cluster replay-mix --namespace "$ns" be --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "resolves its embedder's host to '203.0.113.9'" "$tmp/out" && ! grep -qE '^(stub-legion|replay-mix)-be ' "$fake/runner-starts"; } ||
   fail "a server that resolves its embedder's host elsewhere took load (exit $RC): $(cat "$tmp/out")"
-pass "replay-mix counts each loop's owed work at the window's start and end (loadgen background -multiple 1, on the copy's DSN by file and its NATS); it first starts the stub embedder at its stated answer time with the run's key by file, under the host and deployment that made the copy's vectors, rolls Dispatch to it, counts, and stops the stub at the end; every replay-mix of a copy counts the copy's vectors before its roll and after its window, keeping the host the copy's first run read, and sends no load unless each server resolves the embedder's host to the stub; a count that fails does not stop the run; malformed background flags are refused by name before anything is applied"
+pass "every replay-mix of a copy starts the stub embedder under the host and deployment that made the copy's vectors, counts the copy's vectors before its roll and after its window, keeping the host the copy's first run read, and sends no load unless each server resolves the embedder's host to the stub"
 }
 
 prewindow_setup() {

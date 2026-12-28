@@ -1017,7 +1017,7 @@ func copyShifted(table string, c copyColumn, expr, shift string) (out, origin st
 	case copyOriginTexts[table][c.Name] != "":
 		return copyOriginTexts[table][c.Name] + "(" + expr + ")", expr + " is not null", false
 	case table == "delivery_session_groups" && c.Name == "name":
-		return "(select w.word from " + copyGroupWordsTable + " w where w.id = delivery_session_groups.id)", expr + " is not null", false
+		return "(select w.word from loadtest_group_words w where w.id = delivery_session_groups.id)", expr + " is not null", false
 	case c.Name == "to_id" && copyRules[table].ValueTuplesOf != "":
 		out, origin = copyValueOriginRewrite(expr)
 		return out, origin, false
