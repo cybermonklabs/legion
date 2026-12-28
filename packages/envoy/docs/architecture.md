@@ -2437,7 +2437,7 @@ an expiry notice on `notifications.envoy.kept.expired.<role>` instead (`bus.Kept
 event id, the role, the attempt the copy was kept for, its dedupe key, its stream sequence, when it
 was kept and dropped, and `forward_unconfirmed`, set when a walk claimed the copy to forward it and
 no walk confirmed that forward, so the copy may have reached the session that held the role), one
-per copy under the message id `envoy.kept-expired.<role>.<sequence>`, counted on
+per copy under the message id `envoy.kept-expired.<role>.<sequence>.<event id>`, counted on
 `envoy_role_kept_expiry_notices_total`. Dispatch's outbox reads either end alike, since the notice
 names no reason: it keeps the event again, or records it undelivered at its third keep. The walk
 stores the same notice for a copy of a role publish that names a Dispatch post (`dispatch_post`,

@@ -204,8 +204,12 @@ func ValidDispatchPost(post listenerwire.DispatchPost) bool {
 	return err == nil && parsed.String() == post.ID
 }
 
-func KeptExpiryMsgID(role string, seq uint64) string {
-	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10)
+// KeptExpiryMsgID is the message id of the expiry notice of role's kept copy at seq, which carries
+// the event eventID. The event names the copy beside its sequence: a notification stream restored
+// or made again can store another event at the same sequence within the kept-notices stream's
+// duplicate window, and that event's notice must be stored as a notice of its own.
+func KeptExpiryMsgID(role string, seq uint64, eventID string) string {
+	return "envoy.kept-expired." + role + "." + strconv.FormatUint(seq, 10) + "." + eventID
 }
 
 const keptAttemptSeparator = ":attempt:"
@@ -264,7 +268,7 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
+	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence, notice.EventID)
 	if _, err := c.publishStoredRaw(ctx, KeptExpiredSubject(notice.Role), data, msgIDHeader(msgID)); err != nil {
 		return err
 	}

@@ -179,7 +179,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if tc.post {
 						wantKind = bus.KeptCopyDispatchDelivery
 					}
-					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
+					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence, n.EventID) {
 						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.Keep.Key, copy.Sequence, wantKind)
 					}
 				})
