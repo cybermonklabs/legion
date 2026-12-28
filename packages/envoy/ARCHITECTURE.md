@@ -178,6 +178,11 @@ The three share one module, which pins their dependency versions, and one image;
   The last pass over an answer (`hideSessionActors`) finds each place that names an agent (`contracts.FindDispatchAgents`) and asks once for all of them.
   A handler asks itself only about an id that this pass cannot read, such as one in the text of a refusal.
   The act of an agent for a person stays in the answer, with Dispatch as its agent, so that nobody takes it for an act of the person alone.
+
+- A read by an agent's id takes only the entries that show the reader that agent as their writer, so that no filter, count or time tells who wrote an entry that shows Dispatch.
+  A function that finds keys by an agent's id holds the condition inside (`ownerNamesAgentSQL`), a request's own statement holds it beside its filter (`NamesAgentSQL`), and a read that has the rows at hand asks `hiddenActorsOf`.
+  A field that holds an agent's id alone asks `shownSessionsTo`, in an answer and in an event.
+  The answers for an agent leave out an item that only a hidden entry of that agent explains (`answerTies`).
   An agent can get a hidden project without a write to what names it, so the hidden agents of a comment list are part of its entity tag and of the kept list's key.
 
 - Dispatch records each use of a session, and ties the session to its person, before the request writes content.

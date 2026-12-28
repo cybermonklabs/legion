@@ -11,7 +11,17 @@ declare
   predicate text := public.dispatch_search_items_policy() || $predicate$
     and (cardinality($3) = 0 or s.project_key = any($3))
     and ($5 = '' or exists (select from public.issues i where i.key = s.issue_key and i.status = $5))
-    and ($6 = '' or s.author->>'id' = $6)
+    and ($6 = '' or s.author->>'id' = $6 and (not (select public.dispatch_request_role()) or (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))
+       or s.author->>'kind' is distinct from 'session'
+       or $6 = (select public.dispatch_viewer_session())
+       or (array_remove(array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')], null) <@ ((select public.dispatch_viewer_projects()))::text[] or not exists (select from public.projects named where named.key = any(array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')])
+           and named.key <> all(((select public.dispatch_viewer_projects()))::text[]) offset 0))
+      and (exists (select from public.agent_sessions named where named.id = any(array[$6, (s.author->'act'->>'session')])
+           and named.project_key <> all(((select public.dispatch_viewer_projects()))::text[]) offset 0)) is not true
+      and ((select public.dispatch_viewer_open()) or array[s.author->>'project', substring($6 from '^legion-daemon:(.*)$'), substring((s.author->'act'->>'session') from '^legion-daemon:(.*)$')] && ((select public.dispatch_viewer_projects()))::text[]
+           or exists (select from public.agent_sessions placed where placed.id = any(array[$6, (s.author->'act'->>'session')])
+             and placed.project_key = any(((select public.dispatch_viewer_projects()))::text[]) offset 0)
+           or lower(btrim(s.author->>'owner', E' \t\n\x0b\f\r')) = (select public.dispatch_viewer_person()))))
     and ($7 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end >= $7)
     and ($8 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end < $8)
     and case s.kind

@@ -41,8 +41,8 @@ func TestAKeyedRoleHolderRepeatFollowsWhatItsCallerSeesNow(t *testing.T) {
 
 			queries.take()
 			repeat := send(t, path)
-			if _, sessions := queries.take(); sessions != 1 {
-				t.Errorf("the repeat asked %d times which sessions its caller sees, want once", sessions)
+			if _, sessions := queries.take(); sessions != listReadsOf("") {
+				t.Errorf("the repeat asked %d times which sessions its caller lists, want %d", sessions, listReadsOf(""))
 			}
 			requireNoHiddenHolder(t, "the repeat", repeat.Body.String())
 			answer := decodeBody[issueRoleHolderSet](t, repeat)
