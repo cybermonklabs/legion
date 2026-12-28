@@ -102,6 +102,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		if err := json.Unmarshal(msg.Data, &read); err != nil {
 			w.t.Fatalf("decode a stored-message read %q: %v", msg.Data, err)
 		}
+		if read.Next != "" {
+			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
+		}
 		named := read.Next + read.Last + read.Subjects
 		if slices.ContainsFunc(formLanes[:], func(lane string) bool { return named == lane+">" }) {
 			reads.formLists++
@@ -113,9 +116,6 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		}
 		if info {
 			continue
-		}
-		if read.Next != "" {
-			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
@@ -296,6 +296,10 @@ func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 		}
 		if third.records != 0 {
 			t.Fatalf("the third pass read %d takeover records, want none: each finished record was read once, by the second", third.records)
+		}
+		if first.formReads > records*len(formLanes) || second.formReads != 0 || third.formReads != 0 {
+			t.Errorf("the passes read the former holders' forms %d, %d and %d times, want each of the %d forms of the %d records at most once in the first, which ends the records, and none after it",
+				first.formReads, second.formReads, third.formReads, len(formLanes), records)
 		}
 		listed, err := cfg.client.TakeoverRecords(testwait.Context(t), "")
 		if err != nil || len(listed) != records {

@@ -463,10 +463,16 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 
 		forward := formsEnvelope(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "Kept for the role.")),
 			contracts.RoleSubject(formsProject, "forms-role"), "dispatch-forward"))
+		mergeState := ownFormCopies(t, formsA)[2]
+		misnamed := formsEnvelope(t, mergeState.data)
+		misnamed.Topic = contracts.LegacyAgentSubject(formsB)
+		misnamed.DedupeKey += ".misnamed"
 		copies := []formsCopy{
 			agentSubjectCopy(t, formsA),
 			dispatchFormCopy(t, formsProject, formsA),
 			newFormsCopy(t, formSubject(t, formsProject, formsA), byDispatch, fixedIDs(forward, "forms-dispatch-forward"), nil),
+			mergeState,
+			newFormsCopy(t, mergeState.subject, byWebhook, fixedIDs(misnamed, "forms-merge-state-that-names-b"), nil),
 		}
 		seqs := server.storeAll(t, copies)
 		last := slices.Max(seqs)

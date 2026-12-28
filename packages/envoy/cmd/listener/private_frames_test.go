@@ -591,10 +591,14 @@ func TestARoleMessageOnAWildcardOrMalformedSubjectLeavesNoKeptCopyForARoleNobody
 		coreNATSDeliveryHandler(rig.harness.config)(&natsgo.Msg{Subject: contracts.RoleTopicPrefix + subject, Data: marshalListenerEnvelope(t, item)})
 		return item.EventID
 	}
-	for _, refused := range []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "PRIV. " + role} {
+	refusals := []string{"PRIV.*", "PRIV.>", "PRIV.." + role, "." + role, role + ".", "PRIV. " + role, "PRIV.\t" + role}
+	for i, refused := range refusals {
 		eventID, subject := deliver(refused), contracts.RoleTopicPrefix+refused
 		if lines := linesIn(rig.harness.logs.String(), roleSubjectRefusedLine, map[string]any{"level": "WARN", "event_id": eventID, "subject": subject}); len(lines) != 1 {
 			t.Errorf("the lane logged %v for the message on %q, want one line", lines, subject)
+		}
+		if skipped := counterValue(t, metricsBody(t, rig.harness), deliveredSeries("skipped")); skipped != int64(i+1) {
+			t.Errorf("the lane counts %d messages skipped after the one on %q, want %d", skipped, subject, i+1)
 		}
 	}
 	want := []string{deliver("PRIV." + role), deliver(role)}
