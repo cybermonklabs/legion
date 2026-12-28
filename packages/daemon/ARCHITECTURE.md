@@ -26,6 +26,7 @@ A fact passes through one pipeline:
   A Codex implementation turn ends independently of the phase, which advances only through the daemon's existing handoff route.
   The bridge waits for the phase lifecycle's acknowledgment of each event.
   A failed write, a missing acknowledgment or a lifecycle exit ends the bridge after bounded settlement of any current prompt, so the worker can resume the same native thread.
+  The bridge's error output carries the lifecycle's, whose last line names the cause of an exit.
   Queued turns report numbered provider outcomes through the claim API.
   The supervisor orders them with direct prompt results from the shim and defers wait-expiry or design news while the exact retired assignment can still be restored.
   Wait news names an exact wait.
@@ -189,7 +190,7 @@ A fact passes through one pipeline:
 ### The pure cores and their runner
 
 - `internal/core` holds the pure cores, the workflow core (`core/workflow`) and the composed step (`core/daemon`): a step reads no clock, database, network or random source and starts no goroutine, and the packages under `internal/core` import no other package of this repository, so tests can exercise each step as a function of its state and event.
-  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, whose `leancopy` build imports `internal/testwait`.
+  Test files are outside that rule, and so is the test helper `core/agentsession/leancopy/leanlink`, which imports `internal/testwait`.
 
 - `internal/corerun` is the one runner of the cores and holds no core's rules: it applies each event under its subject's lock, commits the next state with the effects in one transaction and delivers the obligation points, through the one `corerun.Core` interface a core's adapter implements.
 
