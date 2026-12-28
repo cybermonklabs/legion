@@ -1,4 +1,5 @@
--- Session identity uses its immutable initial project; transcript access additionally covers cumulative credential projects.
+-- Session identity uses its immutable initial project; a transcript also counts each project that a credential used with
+-- the session was held to.
 -- agent_sessions.person is no proof that nobody else used the session, so a session of no project is a limited member's
 -- own only where dispatch_session_reader_person says so. The person is compared first, so that a list of many sessions
 -- reads the history only for those of the caller. A session that the caller's credential proves sees its own identity
@@ -6,7 +7,7 @@
 -- A transcript counts a project's name only while the project exists, so deleting a project would open what it had closed.
 -- A metadata change announces access before commit, while an unchanged heartbeat sends no notification.
 set local lock_timeout = '3s';
-create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
+create function public.dispatch_session_visible(session_id text, viewer jsonb) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
@@ -17,10 +18,10 @@ select coalesce((
         from public.agent_sessions held where held.id = $1
     ), coalesce(($2->>'open')::boolean, false));
 end;
-revoke all on function public.session_clause_visible(text, jsonb, boolean) from public;
-grant execute on function public.session_clause_visible(text, jsonb, boolean) to dispatch_app;
+revoke all on function public.dispatch_session_visible(text, jsonb) from public;
+grant execute on function public.dispatch_session_visible(text, jsonb) to dispatch_app;
 
-create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
+create function public.dispatch_session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable security definer cost 0.0001 set search_path = pg_catalog, public, pg_temp
 begin atomic
 select coalesce((
@@ -34,8 +35,39 @@ select coalesce((
         from public.agent_sessions held where held.id = $1
     ), false);
 end;
+revoke all on function public.dispatch_session_content_visible(text, jsonb) from public;
+grant execute on function public.dispatch_session_content_visible(text, jsonb) to dispatch_app;
+
+-- The servers of earlier builds record a session's projects in session_projects and session_reached_projects, and ask
+-- these two functions, so both keep the bodies that read those tables: agent_sessions holds no project for such a
+-- session, and the functions above would show it to everybody. They run as the tables' owner, since dispatch_app may
+-- not read those tables, and a request of the release before runs as dispatch_app once something is hidden.
+alter function public.session_clause_visible(text, jsonb, boolean) security definer set search_path = pg_catalog, public, pg_temp;
+revoke all on function public.session_clause_visible(text, jsonb, boolean) from public;
+grant execute on function public.session_clause_visible(text, jsonb, boolean) to dispatch_app;
+alter function public.session_content_visible(text, jsonb) security definer set search_path = pg_catalog, public, pg_temp;
 revoke all on function public.session_content_visible(text, jsonb) from public;
 grant execute on function public.session_content_visible(text, jsonb) to dispatch_app;
+
+-- The search coverage counts how many listed sessions the caller sees, a fact that row security hides. The number names no
+-- session.
+-- "offset 0" keeps the viewer a row of its own: PostgreSQL would otherwise ask for it again for each listed session.
+create function public.dispatch_search_coverage_facts()
+returns table (sessions bigint)
+language sql stable security definer
+set search_path = pg_catalog, public, pg_temp
+as $$
+  select (select count(*)
+       from public.route_roster r cross join lateral jsonb_array_elements(r.sessions) listed
+      where (viewer.open and not viewer.private)
+         or public.dispatch_session_visible(listed.value ->> 'session_id', viewer.argument))
+    from (select public.dispatch_viewer_open() as open,
+                 public.dispatch_privacy_active() as private,
+                 jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
+                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument offset 0) viewer
+$$;
+revoke all on function public.dispatch_search_coverage_facts() from public;
+grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;
 
 create function public.session_title_readable(session_id text, viewer jsonb) returns table(present boolean, title text)
 language sql stable security definer set search_path = pg_catalog, public, pg_temp

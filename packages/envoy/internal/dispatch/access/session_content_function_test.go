@@ -24,8 +24,8 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 	for _, function := range []struct {
 		name, parameters, signature, body string
 	}{
-		{"session_clause_visible", "session_id text, viewer jsonb, filled boolean", "text,jsonb,boolean", sessionClauseFunctionBody()},
-		{"session_content_visible", "session_id text, viewer jsonb", "text,jsonb", sessionContentFunctionBody()},
+		{"dispatch_session_visible", "session_id text, viewer jsonb", "text,jsonb", sessionClauseFunctionBody()},
+		{"dispatch_session_content_visible", "session_id text, viewer jsonb", "text,jsonb", sessionContentFunctionBody()},
 	} {
 		var held string
 		var settings []string
@@ -173,6 +173,92 @@ func TestAConversationCountsAProjectsNameOnceAProjectHasIt(t *testing.T) {
 	require(taken, "names-missing", seeing(alice, "PUB"), false)
 	require(taken, "names-missing", seeing(carol, "PRIV", "PUB"), false)
 	require(taken, "names-missing", seeing(carol, "NOPE", "PUB"), true)
+}
+
+// TestTheFunctionsOfEarlierBuildsJudgeTheSessionsThatTheyRecord: a server of an earlier build writes a session's projects
+// where this build doesn't read them, so agent_sessions names no project for such a session and this build's rule passes
+// it. The two functions that such a server asks have to read what it writes, for the server of a build that knows no
+// request role, which is the tables' owner, and for one of the release before, whose requests run as dispatch_app.
+func TestTheFunctionsOfEarlierBuildsJudgeTheSessionsThatTheyRecord(t *testing.T) {
+	database := seedAccess(t)
+	execute := func(sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execute(`insert into people (email, member_kind) values ('erin@example.com', 'full');
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key) values
+			('wrote in PRIV', 'PRIV'), ('wrote in PUB and PRIV', 'PUB'), ('wrote in PUB and PRIV', 'PRIV'),
+			('wrote in PUB, reached PRIV', 'PUB'), ('wrote in PUB, its person sees PRIV', 'PUB'), ('wrote in PUB alone', 'PUB');
+		insert into session_reached_projects (session_id, project_key) values ('wrote in PUB, reached PRIV', 'PRIV');
+		insert into session_owners (session_id, login)
+			select distinct session_id, case session_id when 'wrote in PUB, its person sees PRIV' then 'carol@example.com' else 'erin@example.com' end
+			from session_projects;
+		insert into agent_sessions (id, person) select session_id, login from session_owners`)
+	sessions := []struct {
+		id                 string
+		listed, transcript bool
+	}{
+		{"wrote in PRIV", false, false},
+		{"wrote in PUB and PRIV", false, false},
+		{"wrote in PUB, reached PRIV", true, false},
+		{"wrote in PUB, its person sees PRIV", true, false},
+		{"wrote in PUB alone", true, true},
+	}
+	viewer := VisibilityArgument(model.Viewer{Person: alice, Open: true, AnyPrivate: true, Sees: []string{"PUB"}})
+	misjudged := func(ctx context.Context, server *store.Store, asRequest bool) ([]string, error) {
+		var wrong []string
+		for _, session := range sessions {
+			var role string
+			var listed, transcript bool
+			if err := server.Pool.QueryRow(ctx, `select current_user::text, public.session_clause_visible($1, $2::jsonb, true), public.session_content_visible($1, $2::jsonb)`,
+				session.id, viewer).Scan(&role, &listed, &transcript); err != nil {
+				return nil, err
+			}
+			if (role == store.RequestRole) != asRequest {
+				t.Fatalf("the session was judged as %s, want %s: %t", role, store.RequestRole, asRequest)
+			}
+			if listed != session.listed || transcript != session.transcript {
+				wrong = append(wrong, session.id)
+			}
+		}
+		return wrong, nil
+	}
+	request := storetest.Request(t, database)
+	asAlice := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"PUB"}, Open: true})
+	requireOwner := func(when string, want []string) {
+		t.Helper()
+		if wrong, err := misjudged(t.Context(), database, false); err != nil || !slices.Equal(wrong, want) {
+			t.Errorf("%s, the tables' owner misjudges %q, %v; want %q", when, wrong, err, want)
+		}
+	}
+	requireRequest := func(when string, want []string) {
+		t.Helper()
+		if wrong, err := misjudged(asAlice, request, true); err != nil || !slices.Equal(wrong, want) {
+			t.Errorf("%s, %s misjudges %q, %v; want %q", when, store.RequestRole, wrong, err, want)
+		}
+	}
+	requireOwner("as migrated", nil)
+	requireRequest("as migrated", nil)
+
+	execute(`alter function public.session_clause_visible(text, jsonb, boolean) security invoker;
+		alter function public.session_content_visible(text, jsonb) security invoker`)
+	const callers = "control: with the caller's rights"
+	requireOwner(callers, nil)
+	if _, err := misjudged(asAlice, request, true); err == nil || !strings.Contains(err.Error(), "permission denied for table session_projects") {
+		t.Errorf("%s, %s gets %v, want permission denied for table session_projects", callers, store.RequestRole, err)
+	}
+
+	execute(`create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp begin atomic ` + sessionClauseFunctionBody() + `; end;
+		create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp begin atomic ` + sessionContentFunctionBody() + `; end`)
+	const rules = "control: with the bodies of this build's rule"
+	opened := []string{"wrote in PRIV", "wrote in PUB and PRIV", "wrote in PUB, reached PRIV", "wrote in PUB, its person sees PRIV"}
+	requireOwner(rules, opened)
+	requireRequest(rules, opened)
 }
 
 func TestSessionNamesNeverGrantRowContent(t *testing.T) {
