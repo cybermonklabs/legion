@@ -6,9 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"maps"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -255,13 +253,16 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 			}
 			return len(jobs), total, err
 		})
-		var refused *githubapp.ActionsPageStatusError
-		if errors.As(err, &refused) && refused.Status == http.StatusForbidden {
-			err = fmt.Errorf("%w: %w", githubapp.ErrRepositoryUnreadable, err)
+		if err == nil {
+			continue
 		}
-		if err != nil {
+		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil {
 			return err
 		}
+		c.restRequests++
+		r.Logger.Warn("ci reconcile did not read the jobs of a head's re-run",
+			"repository", head.repository(), "pr", head.number, "sha", head.sha, "suite", suite, "run", run, "error", err)
+		githubreads.NoteFailuref(ctx, "ci reconcile did not read the jobs of run %d of %s#%s at %s: %w", run, head.repository(), head.number, head.sha, err)
 	}
 	return nil
 }

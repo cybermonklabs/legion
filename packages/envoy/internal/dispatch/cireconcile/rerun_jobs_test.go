@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -282,6 +283,11 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 			eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 				h.rerunListed(row.rerun)
 				h.rerunDelivered(row.rerun)
+				for early := h.ciClock.Now().Add(listenerDebounce - listenerTick); h.driveLoop(early); {
+				}
+				if asked := h.readRequests(); len(asked) != 0 {
+					t.Fatalf("a re-run quiet for less than %s asked %d reads, want none", listenerDebounce, len(asked))
+				}
 				h.wantRerunSettled(settlements, rerunSettlesIn, row.passed, row.failed, row.skipped)
 				if listed := h.github.countPath(rerunJobsPath); listed != row.listed {
 					t.Fatalf("GitHub was asked for the run's jobs %d times, want %d", listed, row.listed)
@@ -336,7 +342,11 @@ func TestARerunIsHeldWhileItsJobsAreNotAllKnown(t *testing.T) {
 		short := rerunFailedJobs("success").but("build", func(j *rerunJob) { j.unlisted = true })
 		h.rerunListed(short)
 		h.rerunDelivered(short)
-		h.wantRerunHeld(settlements, 19*time.Minute)
+		h.wantRerunHeld(settlements, 11*time.Minute)
+		if !strings.Contains(h.loopLogs.String(), "checks held a head") {
+			t.Fatal("a re-run held for 11 minutes has no held line")
+		}
+		h.wantRerunHeld(settlements, 8*time.Minute)
 		if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
 			t.Fatalf("a list that stays short was read %d times in 19 minutes, want 1, or 2 where the first changed the record", listed)
 		}
@@ -383,20 +393,68 @@ func TestAReadThatFindsAJobRunningAsksAgainAtItsEnd(t *testing.T) {
 
 func TestARerunIsHeldWhileGitHubDoesNotListItsJobs(t *testing.T) {
 	t.Parallel()
-	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
-		h.github.answerStatus(rerunJobsPath, http.StatusBadGateway)
-		h.rerunListed(rerunFailedJobs("success"))
-		h.rerunDelivered(rerunFailedJobs("success"))
-		h.wantRerunHeld(settlements, 30*time.Minute)
-		if listed := h.github.countPath(rerunJobsPath); listed == 0 {
-			t.Fatal("GitHub was not asked for the run's jobs")
-		}
-		if asked := h.readRequests(); len(asked) != 1 {
-			t.Fatalf("%d read requests wait for GitHub's answer, want 1", len(asked))
-		}
-		h.github.answerStatus(rerunJobsPath, 0)
-		h.wantRerunSettled(settlements, 10*time.Minute, 2, 0, 2)
+	for _, status := range []int{http.StatusBadGateway, http.StatusNotFound, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+				h.github.answerStatus(rerunJobsPath, status)
+				h.rerunListed(rerunFailedJobs("success"))
+				h.rerunDelivered(rerunFailedJobs("success"))
+				h.wantRerunHeld(settlements, 19*time.Minute)
+				if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
+					t.Fatalf("a list GitHub does not give was asked for %d times in 19 minutes, want 1, or 2 where the first changed the record", listed)
+				}
+				if asked := h.readRequests(); len(asked) != 0 {
+					t.Errorf("%d read requests are left, want none: the listener asks again on its own waits", len(asked))
+				}
+				h.github.answerStatus(rerunJobsPath, 0)
+				h.wantRerunSettled(settlements, 4*time.Minute, 2, 0, 2)
+				if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+					t.Fatal("the list GitHub did not give is not logged")
+				}
+			})
+		})
+	}
+	t.Run("a rate limit", func(t *testing.T) {
+		t.Parallel()
+		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+			h.github.rateLimitNext(rerunJobsPath)
+			h.rerunListed(rerunFailedJobs("success"))
+			h.rerunDelivered(rerunFailedJobs("success"))
+			h.wantRerunHeld(settlements, rerunSettlesIn)
+			if asked := h.readRequests(); len(asked) != 1 {
+				t.Fatalf("%d read requests wait for the limit's end, want 1", len(asked))
+			}
+		})
 	})
+}
+
+func TestARerunOfEveryJobSettlesAtOnceAfterARefusedJobList(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
+				h.github.answerStatus(rerunJobsPath, status)
+				h.rerunListed(rerunFailedJobs("failure"))
+				h.rerunDelivered(rerunFailedJobs("failure"))
+				h.wantRerunHeld(settlements, rerunSettlesIn)
+				if listed := h.github.countPath(rerunJobsPath); listed != 1 {
+					t.Fatalf("GitHub was asked for the run's jobs %d times, want once", listed)
+				}
+
+				third := rerunAllJobs("success")
+				third.number, third.started, third.ended = 3, "2026-11-05T03:10:00Z", "2026-11-05T03:16:00Z"
+				for i := range third.jobs {
+					third.jobs[i].id += 100
+					third.jobs[i].started, third.jobs[i].ended = "2026-11-05T03:11:00Z", "2026-11-05T03:15:00Z"
+				}
+				h.rerunListed(third)
+				h.rerunDelivered(third)
+				h.wantRerunSettled(settlements, 20*time.Second, 2, 0, 2)
+			})
+		})
+	}
 }
 
 func TestAThirdAttemptThatStartsDuringTheReadIsNotTakenForTheSecond(t *testing.T) {
