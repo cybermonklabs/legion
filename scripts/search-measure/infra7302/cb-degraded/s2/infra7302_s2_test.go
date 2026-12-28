@@ -39,6 +39,8 @@ func init() {
 	filteredBaseUsers = append(filteredBaseUsers, infra7302S2Test)
 }
 
+const infra7302PassIndexRule = "pass index read binding project_key"
+
 // infra7302S2Shape is one project's synthetic rows: its issues, documents and comments, and the
 // window counts of each (1 + hash % max, one more for extra percent of them), as fixture.sql draws
 // them.
@@ -217,6 +219,9 @@ func infra7302S2Cells(statements []infra7302S2Summary) string {
 		slices.Sort(failed)
 		if len(failed) == 0 {
 			cell += fmt.Sprintf(" (%d rules pass; %s)", len(s.Rules), s.File)
+			if s.Pass != nil {
+				cell += " " + s.Rules[infra7302PassIndexRule]
+			}
 		} else {
 			cell += fmt.Sprintf(" (rules failing: %s; %s)", strings.Join(failed, ", "), s.File)
 		}
@@ -416,12 +421,13 @@ func infra7302S2Read(ctx context.Context, t *testing.T, trace *infra7302Trace, d
 			case n.node.NodeType == "Seq Scan":
 				tableScans = append(tableScans, table)
 			case n.node.Index != "":
-				reads = append(reads, fmt.Sprintf("%s by %s on (%s)", n.node.NodeType, n.node.Index, n.node.IndexCond))
+				reads = append(reads, fmt.Sprintf("%s by %s on (%s), filter (%s) removed %.0f rows a loop of %.0f, %d buffers",
+					n.node.NodeType, n.node.Index, n.node.IndexCond, n.node.Filter, n.node.Removed, n.node.ActualLoops, n.node.Hit+n.node.Read))
 				seen[table] = true
 				bound = bound && strings.Contains(n.node.IndexCond, column) && infra7302BindsProjects(n.node.IndexCond, pass.Projects)
 			}
 		}
-		rule("pass index read binding project_key", len(seen) == len(wanted) && bound && len(tableScans) == 0,
+		rule(infra7302PassIndexRule, len(seen) == len(wanted) && bound && len(tableScans) == 0,
 			fmt.Sprintf("reads %v; sequential scans %v; want each of %v read by an index whose condition binds project_key to %v", reads, tableScans, slices.Sorted(maps.Keys(wanted)), pass.Projects))
 
 		owners, others := infra7302PartitionReads(nodes, "CTE meaning_"+record.Graph+"_pass_windows", partitions.owner, infra7302Partitions(pass.Projects), "")

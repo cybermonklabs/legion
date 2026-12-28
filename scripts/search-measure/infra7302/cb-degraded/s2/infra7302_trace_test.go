@@ -313,6 +313,9 @@ type infra7302PlanNode struct {
 	IndexCond    string              `json:"Index Cond"`
 	RecheckCond  string              `json:"Recheck Cond"`
 	Filter       string              `json:"Filter"`
+	Removed      float64             `json:"Rows Removed by Filter"`
+	Hit          int64               `json:"Shared Hit Blocks"`
+	Read         int64               `json:"Shared Read Blocks"`
 	Subplan      string              `json:"Subplan Name"`
 	ActualRows   float64             `json:"Actual Rows"`
 	ActualLoops  float64             `json:"Actual Loops"`
