@@ -63,6 +63,11 @@ func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
 }
 
+// CountUnreadable counts one value of stream that writer read and could not use.
+func (api JetStreamAPI) CountUnreadable(stream, writer string) {
+	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+}
+
 func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
 }
@@ -116,7 +121,7 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	read, err = readSubjectOnce(ctx, api, stream, subject)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+		api.CountUnreadable(stream, writer)
 		return SubjectRead{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return read, err

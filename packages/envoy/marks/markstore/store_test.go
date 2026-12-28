@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -51,6 +52,13 @@ func over(t *testing.T, conn *nats.Conn) *markstore.Store {
 	store, err := markstore.New(conn, "markstore_test", nil)
 	require.NoError(t, err)
 	return store
+}
+
+func completeKey(t *testing.T) string {
+	t.Helper()
+	key, err := native.CompleteKey(owner)
+	require.NoError(t, err)
+	return key
 }
 
 func (r rig) make(t *testing.T, identity string, maxBytes int64) {
@@ -230,16 +238,29 @@ func TestTheStoreOnThreeServers(t *testing.T) {
 		}
 	})
 
-	t.Run("a mark that cannot be decoded is unknown, and can be ended", func(t *testing.T) {
+	t.Run("a mark that cannot be decoded is unknown and counted, and can be ended", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		r.make(t, "identity-a", 0)
 		r.complete(t)
+		registry := &metrics.Registry{}
+		counting, err := markstore.New(r.conn, "counting", bus.RegisterUnreadableSubjects(registry))
+		require.NoError(t, err)
+		counted := func() string {
+			_, err := counting.Read(ctx, owner, "ses_a")
+			require.NoError(t, err)
+			return string(registry.Text("envoy_unreadable_subject_total"))
+		}
+		require.Contains(t, counted(), `{stream="KV_envoy_session_marks",writer="counting"} 0`)
 		key, err := native.MarkKey(owner, "ses_a")
 		require.NoError(t, err)
 		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+key, []byte(`{"state":"later"}`))
 		require.NoError(t, err)
 		standing, _ := r.standing(t, "ses_a")
 		require.Equal(t, marks.Unknown, standing)
+		require.Contains(t, counted(), `writer="counting"} 1`)
+		_, err = r.js.Publish("$KV."+native.MarksBucket+"."+completeKey(t), []byte(`{"store":7}`))
+		require.NoError(t, err)
+		require.Contains(t, counted(), `writer="counting"} 3`)
 		_, err = r.store.End(ctx, r.read(t, "ses_a"), native.MarkEndOperator, time.Now())
 		require.NoError(t, err)
 		standing, mark := r.standing(t, "ses_a")

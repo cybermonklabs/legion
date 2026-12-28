@@ -37,6 +37,7 @@ go_test(
     embed = [":markstore"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

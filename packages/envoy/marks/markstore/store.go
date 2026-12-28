@@ -28,8 +28,8 @@ type Store struct {
 
 // New returns the store of marks over conn, which must send nothing again after a reconnect
 // (nats.ReconnectBufSize(-1)): a write belongs to the connection on which its condition was read.
-// writer names the caller in unreadable, the counter of the keys that the store lists and does not
-// return, which may be nil.
+// writer names the caller in unreadable, the counter of the reads of a key that the store lists and does
+// not return, or whose value cannot be decoded. It may be nil.
 func New(conn *nats.Conn, writer string, unreadable *metrics.Counter) (*Store, error) {
 	if err := sendsOnce(conn); err != nil {
 		return nil, err
@@ -101,6 +101,12 @@ func (s *Store) Read(ctx context.Context, owner, session string) (Reading, error
 	}
 	if err := sameConnection(s.conn, reading); err != nil {
 		return Reading{}, &Outage{Op: op, Err: err}
+	}
+	if _, err := native.DecodeComplete(reading.Complete.Data); reading.Complete.Data != nil && err != nil {
+		s.api.CountUnreadable(stream, s.writer)
+	}
+	if _, err := native.DecodeMark(reading.Mark.Data); reading.Mark.Data != nil && err != nil {
+		s.api.CountUnreadable(stream, s.writer)
 	}
 	return reading, nil
 }
