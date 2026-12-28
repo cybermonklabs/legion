@@ -50,7 +50,7 @@ import {
 import { inRow } from "../test/listener-stand-in";
 import { attemptsIn, completionsIn, positionsIn, withdrawnIn } from "../test/stored-records";
 import { commandReceipts } from "./dispatch-command-receipts";
-import { resolveSubagentTopicRelay } from "./envoy-session";
+import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
 import { cardDetails, createEntryRecords, hostRecord, type RecordHost } from "./host-records";
 import { ENVOY_MESSAGE } from "./missed-messages";
 import { createRecordRuntime } from "./record-runtime";
@@ -2742,6 +2742,104 @@ describe("a start keeps what the session follows", () => {
 
       await host.switchTo(first.reopened(), "resume");
       expect(topicsOf(RECORDED_SESSION)).toContain(topic);
+    })
+  );
+});
+
+describe("a topic that a role left and a subagent follows", () => {
+  const TOPIC = "notifications.team.alerts";
+
+  async function afterRole(label: string) {
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "ops-owner": [TOPIC] });
+    const now = Date.now();
+    const claim = (role: string, at: number) =>
+      earlierRow(
+        "custom",
+        {
+          customType: "envoy-role-claim",
+          data: { role, session_id: RECORDED_SESSION, client_instance_id: "earlier-process" },
+        },
+        at
+      );
+    const held = [
+      ...shownByEarlierBuild(sessionMail("history"), now - 2 * HOUR),
+      claim("ops-owner", now - 3 * HOUR),
+      earlierRow("custom", {
+        customType: "envoy-consumer-state",
+        data: { session_id: RECORDED_SESSION, follows: { [TOPIC]: now - 3 * HOUR } },
+      }),
+      claim("ops-second", now - HOUR),
+    ];
+    const host = await bootRecordedHost(label, new ConfirmedJournal(held), {
+      followedAtListener: [RECORDED_AGENT, TOPIC],
+    });
+    await until(
+      "the end of the role's topic to be saved",
+      rowProbe(() =>
+        positionsIn(host.journal().rows).some(
+          ({ ended }) => typeof ended === "object" && ended !== null && TOPIC in ended
+        )
+      )
+    );
+    const relay = resolveSubagentTopicRelay(
+      `/sessions/${RECORDED_SESSION}/Scout.jsonl`,
+      "ses_child"
+    );
+    if (relay === undefined) throw new Error("the session has no relay for its subagents");
+    const childMail: string[] = [];
+    const child: SubagentTopicTarget = {
+      topics: new Map(),
+      open: () => true,
+      deliver: ({ data }) => {
+        childMail.push(data);
+      },
+    };
+    await relay.subscribe(child, [TOPIC]);
+    let sequence = 0;
+    const shows = async (words: string, storedAt: number) => {
+      sequence += 1;
+      const inbox = host.relay(sequence, sessionMail(words, { topic: TOPIC }), {
+        subject: TOPIC,
+        storedAt,
+      });
+      await settlement(host, inbox);
+      expect(host.settled(inbox)).toEqual(["done"]);
+      return {
+        session: host.shown(`words ${words}`).length,
+        subagent: childMail.filter((data) => data.includes(`words ${words}`)).length,
+      };
+    };
+    return { host, now, relay, child, shows };
+  }
+
+  test(
+    "brings the subagent each new post, and the session what the role was owed",
+    inRow(async () => {
+      const { now, shows } = await afterRole("shared-end");
+      expect(await shows("owed post", now - 2 * HOUR)).toEqual({ session: 1, subagent: 0 });
+      expect(await shows("new post", Date.now())).toEqual({ session: 0, subagent: 1 });
+    })
+  );
+
+  test(
+    "still brings the session what the role was owed once the subagent has left it",
+    inRow(async () => {
+      const { host, now, relay, child, shows } = await afterRole("shared-left");
+      await relay.unsubscribe(child, [TOPIC]);
+      expect(host.listed(TOPIC)).toBe(true);
+      expect(await shows("owed post", now - 2 * HOUR)).toEqual({ session: 1, subagent: 0 });
+    })
+  );
+
+  test(
+    "brings the session each new post again once it follows the topic itself",
+    inRow(async () => {
+      const { host, shows } = await afterRole("shared-again");
+      await shows("new post", Date.now());
+      await host.beat();
+      await host.beat();
+      await host.follow(TOPIC);
+      expect(await shows("later post", Date.now())).toEqual({ session: 1, subagent: 1 });
     })
   );
 });

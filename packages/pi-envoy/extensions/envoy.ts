@@ -127,6 +127,7 @@ import {
   type Follow,
   isFollowedMail,
   isForMainConversation,
+  type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import {
@@ -4625,6 +4626,12 @@ function installDelivery(
   function* subagentFollows({ topics }: SubagentTopicTarget): Iterable<Follow> {
     for (const [topic, since] of topics) yield [topic, { since }];
   }
+  const followingSubagents = (mail: StoredMail): readonly SubagentTopicTarget[] =>
+    reachesPrivateStreamSubject("", mail.subject)
+      ? []
+      : [...subagentTargets].filter(
+          (target) => target.open() && isFollowedMail(subagentFollows(target), mail)
+        );
   const clearSubagentTopics = (): void => {
     for (const target of subagentTargets) target.topics.clear();
     subagentTargets.clear();
@@ -5047,14 +5054,11 @@ function installDelivery(
           frame
         );
         let pending: Promise<void>[] | undefined;
-        if (!reachesPrivateStreamSubject("", frame.subject)) {
-          for (const target of subagentTargets) {
-            if (!target.open() || !isFollowedMail(subagentFollows(target), frame)) continue;
-            const writing = target.deliver(frame);
-            if (writing !== undefined) {
-              pending ??= [];
-              pending.push(writing);
-            }
+        for (const target of followingSubagents(frame)) {
+          const writing = target.deliver(frame);
+          if (writing !== undefined) {
+            pending ??= [];
+            pending.push(writing);
           }
         }
         const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
@@ -5138,6 +5142,7 @@ function installDelivery(
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
         gap: tellGapNotice,
+        isForSubagent: (mail) => followingSubagents(mail).length > 0,
         ...(durableGap === undefined ? {} : { durableGap }),
         log: (message, error) =>
           logger.warn(
@@ -7622,7 +7627,11 @@ function installReconcile(
     const drained = vars.relay?.delivery.endedFollowsDrained() ?? [];
     for (const topic of drained) {
       drainingFollows.delete(topic);
-      if (!parentTopicHeld(topic) && !childTopicHeld(topic)) unregister.add(topic);
+      if (parentTopicHeld(topic) || childTopicHeld(topic)) {
+        vars.relay?.delivery.resumeFollows([topic]);
+      } else {
+        unregister.add(topic);
+      }
     }
     const baseLeft = await dropRoleSubjects(handle, host, [...unregister]);
     if (baseLeft || drained.length > 0 || roleTopicFollows.owed()) {
@@ -8255,6 +8264,7 @@ function installSubagentRelays(
     childRemovalsOnWire,
     childTopicHeld,
     parentTopicHeld,
+    drainingFollows,
     shortRegistryKeysFor,
     noteInbox,
     ledger,
@@ -8473,7 +8483,10 @@ function installSubagentRelays(
     if (vars.shuttingDown || !sessionOpen(parentID) || active === undefined) return;
     const release = topics.filter(
       (topic) =>
-        pendingSubagentRemovals.has(topic) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+        pendingSubagentRemovals.has(topic) &&
+        !parentTopicHeld(topic) &&
+        !parentTopicHeld(topic, drainingFollows) &&
+        !childTopicHeld(topic)
     );
     if (release.length > 0) {
       const previous = childRemovalsOnWire.get(parentID);
