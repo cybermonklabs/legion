@@ -26,40 +26,36 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The two accounts every server lists beside those a configuration declares: nats-server's system
-// account and its global account, which CONNZ names no account for.
 const (
 	systemAccount = "$SYS"
 	globalAccount = "$G"
 )
 
-// defaultPageSize is nats-server's own CONNZ page (DefaultConnListSize), and defaultOverlap how many
-// entries at the end of a page the next page asks again where Options names neither.
 const (
 	defaultPageSize = 1024
 	defaultOverlap  = 16
 )
 
-// restartLimit is the number of times one server's pass starts again at which the census refuses:
-// a server that keeps restarting, or whose connection list keeps shifting under its pages, gives no
-// census.
 const restartLimit = 3
 
 // Options are what a census reads, and how.
+//
+// Servers are the names of the servers the cluster declares, at least one: each must answer, and no
+// other server may. Accounts are the accounts it declares, beside which a server may list only $SYS
+// and $G.
+//
+// PageSize is how many connections each CONNZ page asks for, 1024 where it is 0, and at least 2.
+// Overlap is how many entries at the end of a page the next page asks again, 16 where it is 0, at
+// least 1 and below PageSize, so each page holds the last connection of the page before it.
+//
+// Wait is how long each request gathers answers, bus.RequestTimeout where it is 0. A PING is
+// answered by every server it reaches and no answer says it is the last, so every request waits all
+// of it: one for the account list, then, for each server, one per CONNZ page and one per account it
+// lists.
 type Options struct {
-	// Servers are the names of the servers the cluster declares, at least one: each must answer, and
-	// no other server may. Accounts are the accounts it declares, beside which a server may list only
-	// $SYS and $G.
 	Servers, Accounts []string
-	// PageSize is how many connections each CONNZ page asks for, 1024 where it is 0, and at least 2.
-	// Overlap is how many entries at the end of a page the next page asks again, 16 where it is 0,
-	// at least 1 and below PageSize, so each page holds the last connection of the page before it.
 	PageSize, Overlap int
-	// Wait is how long each request gathers answers, bus.RequestTimeout where it is 0. A PING is
-	// answered by every server it reaches and no answer says it is the last, so every request waits
-	// all of it: one for the account list, then, for each server, one per CONNZ page and one per
-	// account it lists.
-	Wait time.Duration
+	Wait              time.Duration
 
 	seam seam
 }
@@ -125,16 +121,10 @@ var ErrNoServer = errors.New("natscensus: no server is declared, so a census tha
 // refusal stands all the same.
 var ErrServerSilent = errors.New("natscensus: a declared server did not answer")
 
-// silent is a refusal that also matches ErrServerSilent, with err's text.
 type silent struct{ error }
 
 func (s silent) Unwrap() []error { return []error{s.error, ErrServerSilent} }
 
-// errRestarted is an answer after which a server's pass starts again: one whose server_id is not
-// the one the pass began with, from a server that restarted and whose connection ids began again,
-// a page without the last connection of the page before it, from a list that shifted under the
-// pass, or a connection in an account the account list the pass began with does not name, from a
-// reload that added the account and kept the server_id.
 var errRestarted = errors.New("the pass starts again")
 
 // Read is the census of the servers o declares, read on nc, a connection in the system account
@@ -203,19 +193,11 @@ type reader struct {
 	o  Options
 }
 
-// pass is what a server's pass begins with: the server_id and the accounts of the server's account
-// list.
 type pass struct {
 	id       string
 	accounts []string
 }
 
-// accountLists asks every server's account list, unfiltered, and returns the pass each declared
-// server begins with, by the name it answered in. An answer from a server that is not declared, or
-// a server's second answer, refuses the census whatever the lists hold. Otherwise each list is
-// judged against the declared accounts (undeclared) before a declared server that did not answer
-// refuses it as a silent server, so that a refusal marked ErrServerSilent never stands in for one
-// that is not.
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	raws, err := r.ask(ctx, natsgrant.HoldCensusAccountz, struct{}{})
 	if err != nil {
@@ -269,9 +251,6 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 	return passes, nil
 }
 
-// server is server's pass, which begins as p, started again from the server's account list after
-// each errRestarted answer. A list the pass starts again from is judged before its first CONNZ, so
-// that a server falling silent in that pass cannot leave an undeclared account unjudged.
 func (r reader) server(ctx context.Context, server string, p pass) ([]Connection, []AccountGraph, error) {
 	for restarts := 0; ; {
 		connections, err := r.connections(ctx, server, p.id, p.accounts)
@@ -299,8 +278,6 @@ func (r reader) server(ctx context.Context, server string, p pass) ([]Connection
 	}
 }
 
-// accountList is server's account list, asked of it alone, which a pass that starts again begins
-// with.
 func (r reader) accountList(ctx context.Context, server string) (pass, error) {
 	a, err := r.one(ctx, server, natsgrant.HoldCensusAccountz, accountzRequest{Server: server, ExactMatch: true})
 	if err != nil {
@@ -313,12 +290,6 @@ func (r reader) accountList(ctx context.Context, server string) (pass, error) {
 	return pass{id: a.Server.ID, accounts: accounts}, nil
 }
 
-// connections is server's CONNZ, in pages, each answered by the server whose server_id is id. A
-// page lists from offset on, so a connection that closes before the page is read shifts the
-// connections after it toward the page before, past which they would go unread: a page that does
-// not hold the last connection of the page before it starts the pass again. A reload that adds an
-// account keeps the server_id, so a connection in an account outside accounts, the server's account
-// list the pass began with, starts the pass again too, and the list asked again judges the account.
 func (r reader) connections(ctx context.Context, server, id string, accounts []string) ([]Connection, error) {
 	var listed, previous []Connection
 	seen := map[uint64]bool{}
@@ -363,8 +334,6 @@ func (r reader) connections(ctx context.Context, server, id string, accounts []s
 	}
 }
 
-// undeclared refuses server's account list where it names an account the census does not declare,
-// beside $SYS and $G.
 func (r reader) undeclared(server string, accounts []string) error {
 	for _, account := range accounts {
 		if account != systemAccount && account != globalAccount && !slices.Contains(r.o.Accounts, account) {
@@ -374,8 +343,6 @@ func (r reader) undeclared(server string, accounts []string) error {
 	return nil
 }
 
-// accounts is the graph of each account of p's list, by name, each answered by the server whose
-// server_id the pass began with.
 func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 	r.o.seam.beforeAccounts(server)
 	graphs := make([]AccountGraph, 0, len(p.accounts))
@@ -403,8 +370,6 @@ func restartedAs(server, id, began string) error {
 	return fmt.Errorf("%w: %q answered as the server %s, and its pass began with %s", errRestarted, server, id, began)
 }
 
-// one is server's one answer to the request subject of body, which names server: another server's
-// answer, none and two each refuse the census.
 func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
 	raws, err := r.ask(ctx, subject, body)
 	if err != nil {
@@ -430,8 +395,6 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	return answer{}, fmt.Errorf("%w: %q answered %s %d times", ErrPartial, server, subject, len(answers))
 }
 
-// ask sends the request subject, with body as JSON, to every server it reaches, and returns each
-// answer that comes within the wait.
 func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -464,8 +427,6 @@ func (r reader) ask(ctx context.Context, subject string, body any) ([][]byte, er
 	}
 }
 
-// connzRequest is a CONNZ request of one server (nats-server's ConnzEventOptions) for a page of its
-// connections in the default order, by rising connection id.
 type connzRequest struct {
 	Server     string `json:"server_name"`
 	ExactMatch bool   `json:"exact_match"`
@@ -474,16 +435,12 @@ type connzRequest struct {
 	Limit      int    `json:"limit"`
 }
 
-// accountzRequest is an ACCOUNTZ request of one server (AccountzEventOptions): its account list,
-// or, naming Account, that account's graph.
 type accountzRequest struct {
 	Account    string `json:"account,omitempty"`
 	Server     string `json:"server_name"`
 	ExactMatch bool   `json:"exact_match"`
 }
 
-// answer is a server's answer to a system request (nats-server's ServerAPIResponse): the server
-// that answered, its data, or the error it answered in place of data.
 type answer struct {
 	Server struct {
 		Name string `json:"name"`
@@ -504,7 +461,6 @@ func decodeAnswer(raw []byte) (answer, error) {
 	return a, nil
 }
 
-// data is a's data: a server that answered what with an error leaves the census partial.
 func (a answer) data(what string) (json.RawMessage, error) {
 	if a.Error != nil {
 		return nil, fmt.Errorf("%w: %q answered %s with the error %d %s", ErrPartial, a.Server.Name, what, a.Error.Code, a.Error.Description)
@@ -512,8 +468,6 @@ func (a answer) data(what string) (json.RawMessage, error) {
 	return a.Data, nil
 }
 
-// connzPage is one CONNZ page: its connections, how many it says it holds, and how many the server
-// holds in all.
 type connzPage struct {
 	connections  []Connection
 	count, total int
@@ -589,9 +543,6 @@ func decodeAccountGraph(server string, a answer) (AccountGraph, error) {
 	return AccountGraph{Server: server, Account: detail.Name, Imports: detail.Imports, Exports: detail.Exports, Mappings: mappings}, nil
 }
 
-// decodeMappings reads an ACCOUNTZ answer's mappings (nats-server's ExtMap) strictly, so a
-// destination that is not a MapDest is refused rather than read as another, and sorts them by
-// source.
 func decodeMappings(raw json.RawMessage) ([]Mapping, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -617,16 +568,10 @@ func quoted(names []string) string {
 	return strings.Join(q, ", ")
 }
 
-// seam is where a test of this package acts between the requests of a server's pass and sees a
-// pass start again (export_test.go). Every other caller leaves it zero, which does nothing.
 type seam struct {
-	// BeforePage runs before page of server's pass is asked, the first page 0, with the page
-	// before it.
-	BeforePage func(server string, page int, previous []Connection)
-	// BeforeAccounts runs before the graphs of the accounts server lists are read.
+	BeforePage     func(server string, page int, previous []Connection)
 	BeforeAccounts func(server string)
-	// Restarted runs as server's pass starts again.
-	Restarted func(server string)
+	Restarted      func(server string)
 }
 
 func (s seam) beforePage(server string, page int, previous []Connection) {

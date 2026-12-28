@@ -677,7 +677,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
-        "//packages/envoy/githubrate/githubratetest",
+        "//packages/envoy/githubrate/githubratetest",  # keep
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
