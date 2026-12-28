@@ -14,13 +14,8 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -29,8 +24,6 @@ const (
 )
 
 const intentSweep = 2 * time.Second
-
-const intentRelayWait = 120 * time.Second
 
 type intentSend struct {
 	key       string
@@ -216,10 +209,8 @@ func (l *intentListener) await(r *http.Request) bool {
 
 func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T) {
 	t.Parallel()
-	build := openPreviousBuild(t)
-	knowsIntents := hasTable(t, soloDatabase(t, build.executable()), "delivery_intents")
 	dispatchSlots.reserve(t, 2)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuilds(t)
 	listener := startIntentListener(t)
 	previous := builds.startPrevious(t, listener.quickSweepEnv())
 	current := builds.startCurrent(t, listener.env())
@@ -312,24 +303,13 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			t.Errorf("the %s's keyed repeat on the %s answered %s", repeat.what, builds.previousName(), again)
 		}
 	}
-	if knowsIntents {
-		testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
-			stored := 0
-			for id := range owed {
-				stored += len(listener.storedOf(id))
-			}
-			return listener.sends(), stored >= len(owed)
-		})
-	} else {
-		testwait.Span(t, 3*intentSweep, "No test state can show that the previous build never sends: its keyed "+
-			"repeats and its delivery sweep run in its own process, outside synctest, and a send it made would "+
-			"show only as one more send at the listener, which nothing later in the row waits for. Its sweep "+
-			"passes once each intentSweep, so a send it would make lands inside three passes.")
-		if sends := listener.sends(); len(sends) != 0 {
-			t.Fatalf("the %s sent %d delivery of this build's writes under its keyed repeats and its sweep: %+v",
-				builds.previousName(), len(sends), sends)
+	testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay every delivery this build committed", func() ([]intentSend, bool) {
+		stored := 0
+		for id := range owed {
+			stored += len(listener.storedOf(id))
 		}
-	}
+		return listener.sends(), stored >= len(owed)
+	})
 
 	for _, retry := range []struct {
 		what, path, body string
@@ -375,10 +355,8 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 
 func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	t.Parallel()
-	build := openPreviousBuild(t)
-	knowsIntents := hasTable(t, soloDatabase(t, build.executable()), "delivery_intents")
 	dispatchSlots.reserve(t, 2)
-	builds := newTwoBuildsOf(t, build)
+	builds := newTwoBuilds(t)
 	listener := startIntentListener(t)
 	env := listener.env()
 	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
@@ -406,14 +384,9 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 			}), asUser(dispatchTestLogin))
 		messageSent <- answer
 	}()
-	var held []heldSend
-	if knowsIntents {
-		held = listener.awaitSends(t, 1, 60*time.Second, "the previous build's mention")
-		if answer := testwait.Receive(t, "the previous build's answer to the message's post", messageSent); answer.status != http.StatusCreated {
-			t.Fatalf("the %s answered the message's post %d, want 201: %s", builds.previousName(), answer.status, answer.body)
-		}
-	} else {
-		held = listener.awaitSends(t, 2, 60*time.Second, "the previous build's mention and message")
+	held := listener.awaitSends(t, 1, 60*time.Second, "the previous build's mention")
+	if answer := testwait.Receive(t, "the previous build's answer to the message's post", messageSent); answer.status != http.StatusCreated {
+		t.Fatalf("the %s answered the message's post %d, want 201: %s", builds.previousName(), answer.status, answer.body)
 	}
 
 	if err := previous.Cmd.Process.Kill(); err != nil {
@@ -422,9 +395,6 @@ func TestThisReleaseSendsEachDeliveryThePreviousReleaseLeftOnce(t *testing.T) {
 	previous.WaitExit(t, "SIGKILL")
 	requireSendCallersGone(t, held...)
 	listener.letSendsAnswer()
-	if !knowsIntents {
-		<-messageSent
-	}
 	if sends := listener.sends(); len(sends) != 0 {
 		t.Fatalf("the listener answered %d send of the killed process, want none: %+v", len(sends), sends)
 	}
@@ -478,103 +448,6 @@ func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 		`, owedDeliveryAge); err != nil {
 			t.Fatalf("age the pending attempts of %s: %v", table, err)
 		}
-	}
-}
-
-type storedTwoBuildSend struct {
-	key, recipient string
-	sequence       uint64
-	duplicate      bool
-	at, databaseAt time.Time
-	callerGone     <-chan struct{}
-	err            error
-}
-
-type storedTwoBuildListener struct {
-	url      string
-	registry *intentListener
-	js       natsgo.JetStreamContext
-	builds   *twoBuilds
-	arrived  chan storedTwoBuildSend
-	mu       sync.Mutex
-	sends    int
-}
-
-func (l *storedTwoBuildListener) env() map[string]string {
-	return map[string]string{"ENVOY_URL": l.url}
-}
-
-func (l *storedTwoBuildListener) quickSweepEnv() map[string]string {
-	env := l.env()
-	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = intentSweep.String()
-	return env
-}
-
-func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-		l.registry.serve(w, r)
-		return
-	}
-	var send listenerwire.SendRequest
-	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
-		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
-	})
-	data, err := json.Marshal(item)
-	result := storedTwoBuildSend{key: send.IdempotencyKey, recipient: send.TargetSession, callerGone: r.Context().Done()}
-	if err == nil {
-		err = l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
-	}
-	if err == nil {
-		var ack *natsgo.PubAck
-		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
-		if err == nil {
-			result.sequence, result.duplicate = ack.Sequence, ack.Duplicate
-		}
-	}
-	result.at, result.err = time.Now(), err
-	l.mu.Lock()
-	first := l.sends == 0
-	l.sends++
-	l.mu.Unlock()
-	l.arrived <- result
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	if first {
-		<-r.Context().Done()
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"event_id": item.EventID, "recipient": send.TargetSession, "state": "connected", "duplicate": result.duplicate,
-	})
-}
-
-func (l *storedTwoBuildListener) requireNoSend(t *testing.T, when string) {
-	t.Helper()
-	select {
-	case send := <-l.arrived:
-		t.Fatalf("unexpected send %s: %+v", when, send)
-	default:
-	}
-}
-
-func (l *storedTwoBuildListener) nextSend(t *testing.T, parent context.Context, what string) storedTwoBuildSend {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	select {
-	case send := <-l.arrived:
-		return send
-	case <-ctx.Done():
-		t.Fatalf("%s: no send reached the listener: %v", what, ctx.Err())
-		return storedTwoBuildSend{}
 	}
 }
 
