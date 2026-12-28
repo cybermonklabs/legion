@@ -1364,7 +1364,12 @@ type blockState struct {
 // reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
 // the enqueue writes only ids it does.
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
+// Its first step locks all of the owner's rows by their key, the order in which the embedder locks the rows that it
+// commits, and the count of them holds the delete and the enqueue back until every lock is held. An enqueue locks the
+// row of a window even where its text stands, so without that step two transactions could each hold a window that the
+// other waits for.
+//
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every window
 // kind, because a generic plan knows nothing of what the parameter holds: the literal list is
 // what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
@@ -1425,13 +1430,20 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			on conflict (kind, owner_key) do update
 			  set block_state = excluded.block_state, written_at = excluded.written_at
 		),
+		locked as materialized (
+			select e.kind, e.id from embeddings e
+			where e.kind = $1 and e.kind in ` + WindowKinds + ` and split_part(e.id, '#', 1) = $2
+			order by e.kind, e.id for update of e
+		),
 		dropped as (
 			delete from embeddings
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			  and (select count(*) from locked) >= 0
 		)
 		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
 		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
+		where (select count(*) from locked) >= 0
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
 }
 

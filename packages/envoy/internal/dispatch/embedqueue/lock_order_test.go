@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -243,4 +245,91 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTheEmbedderAndTheRewriteOfTheSameWindowsBothFinish: the rewrite of an item's windows locks each of them, also one
+// whose text stands, and the embedder commits the vectors of several windows at once. Two that took them in different
+// orders would each wait for the other, and Postgres would end the deletion of a post, or a commit of vectors already
+// paid for.
+func TestTheEmbedderAndTheRewriteOfTheSameWindowsBothFinish(t *testing.T) {
+	t.Parallel()
+	for _, rewrite := range []struct {
+		name string
+		seed func(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter)
+	}{
+		{"the windows of a changed document", seedRewrittenDocument},
+		{"the windows of a deleted comment", seedDeletedComment},
+	} {
+		for _, embedderFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, the embedder first: %t", rewrite.name, embedderFirst), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				rows, writer := rewrite.seed(t, database)
+				byKey := slices.SortedFunc(slices.Values(rows), func(a, b pendingRow) int { return strings.Compare(a.id, b.id) })
+				first, second := embedderCommit.of(rows), writer
+				if !embedderFirst {
+					first, second = second, first
+				}
+				requireBothFinish(t, database, byKey[1], first, second)
+			})
+		}
+	}
+}
+
+// claimWindows answers the three windows of the kind as the embedder's scan claims them, so that the commit gets them in
+// the order in which it gets them in the server.
+func claimWindows(t *testing.T, database *store.Store, kind string) []pendingRow {
+	t.Helper()
+	claimed, _, err := scanPending(context.Background(), Deps{Store: database, Embedder: &fakeEmbedder{}})
+	if err != nil {
+		t.Fatalf("claim the windows: %v", err)
+	}
+	windows := slices.DeleteFunc(claimed, func(row pendingRow) bool { return row.kind != kind })
+	if len(windows) != 3 {
+		t.Fatalf("the scan claimed %d windows of kind %s, want 3", len(windows), kind)
+	}
+	return windows
+}
+
+// seedRewrittenDocument stores a document whose text holds its windows from the last key to the first, and answers them
+// with the rewrite that follows an edit of each.
+func seedRewrittenDocument(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter) {
+	t.Helper()
+	mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ORDER', 'Lock order', 'alice')`)
+	mustExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1::uuid, 'ORDER', 'notes', 'Notes', 'doc', '{"kind":"user","id":"alice"}')`, lockOrderDocument)
+	mustExec(t, database.Pool, `insert into document_block_versions (artifact_id, version, windows_owed_at)
+		values ($1::uuid, 1, now())`, lockOrderDocument)
+	written := func(edited string) rowsWriter {
+		markdown, blocks := documentOf(
+			[3]string{"b3", "heading", "# The first heading" + edited},
+			[3]string{"b2", "heading", "# The second heading" + edited},
+			[3]string{"b1", "heading", "# The third heading" + edited})
+		return rowsWriter{"the write of the document's windows", func(ctx context.Context, database *store.Store) error {
+			return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				return refs.WriteDocumentWindows(ctx, tx, lockOrderDocument, markdown, blocks)
+			})
+		}}
+	}
+	if err := written("").run(context.Background(), database); err != nil {
+		t.Fatalf("write the document's windows: %v", err)
+	}
+	return claimWindows(t, database, refs.DocumentWindowKind), written(", edited")
+}
+
+func seedDeletedComment(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter) {
+	t.Helper()
+	comment := seedItems(t, database.Pool, "ORDER").comment
+	mustExec(t, database.Pool, `select embeddings_enqueue_window($1, $2 || '#' || block, 'The window of ' || block, array[block])
+		from unnest(array['b3', 'b2', 'b1']) block`, refs.ItemComment.WindowKind(), refs.ItemComment.WindowOwnerKey(comment))
+	return claimWindows(t, database, refs.ItemComment.WindowKind()), rowsWriter{"the deletion of the comment's windows",
+		func(ctx context.Context, database *store.Store) error {
+			return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+				batch := store.NewWriteBatch(ctx)
+				if err := refs.TombstoneItem(&batch, refs.ItemComment, comment); err != nil {
+					return err
+				}
+				return batch.Send(ctx, tx)
+			})
+		}}
 }
