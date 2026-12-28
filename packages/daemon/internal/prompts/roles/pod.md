@@ -66,15 +66,23 @@
   An answer with HTTP 429 starts a wait.
   An answer with HTTP 403 and a `Retry-After` header starts a wait.
   An error message with the words `rate limit`, `rate-limit`, `abuse detection` or `try again later`, in any letter case, starts a wait.
-  These words start no wait when the message only quotes them, for example in a name, as in `Resource not accessible by integration for 'secondary rate limit'`.
+  These words start no wait when a documented top-level REST or git error message only quotes them, for example in a name, as in `Resource not accessible by integration for 'secondary rate limit'`.
+  This exception covers no other message.
   A GraphQL answer starts a wait if any entry of its top-level `errors` array has the type `RATE_LIMITED`, also beside other errors.
   An answer with `x-ratelimit-remaining: 0` starts a wait, also when the call succeeded.
-  A wait holds the calls to one owner: the owner whose token sent the refused call.
-  A call goes with the token of the owner that it names, if `$LEGION_GH_OWNERS_DIR/<owner>`, with `<owner>` in lower case, exists.
+  A wait holds the calls sent with one owner's token: the token that sent the refused call.
+  Find that owner as `legion gh` does, in the steps below.
   A `gh api graphql` call names an owner only in an `owner`, `org`, `organization` or `login` field, not in its query text.
-  A call that names no owner, or names it as `{owner}` or `:owner`, takes the owner of the GitHub repository that the git remotes of its working directory name.
-  In every other case, the call goes with the issue owner's token.
+  A call that names no repository or owner, or names it as `{owner}` or `:owner`, takes the repository in `GH_REPO` if `GH_REPO` is set and the command reads `GH_REPO`.
+  Each command that has a `-R` option reads `GH_REPO`, also when the call does not use `-R`, except `gh search`, `gh codespace` and `gh attestation`.
+  A `gh api` call reads `GH_REPO` only where it names the repository as `{owner}` or `:owner`.
+  Otherwise such a call takes the GitHub repository that the git remotes of its working directory name.
+  If `$LEGION_GH_OWNERS_DIR/renames.txt` has a line `<from> <to>` whose `<from>` is the call's repository, in any letter case, the call goes with the token of the owner in `<to>`.
+  Otherwise the call goes with the token of its repository's owner, or of the owner that it names.
+  If `$LEGION_GH_OWNERS_DIR/<owner>`, with `<owner>` in lower case, does not exist for that owner, the call goes with the issue owner's token.
+  A call that names no repository or owner, in a directory whose git remotes name none, also goes with the issue owner's token.
   The issue owner is the last part of `$GH_CONFIG_DIR`.
+  Use the owner that these steps give both to write a hold and to read one.
   Until the wait ends, send no GitHub call with that owner's token.
   Only the agent whose call GitHub refused may make one `gh api rate_limit` read in the wait.
   Other agents in the pod make no `gh api rate_limit` read for that wait.
@@ -86,11 +94,13 @@
   It shows only the budgets of the issue owner's installation.
   Run it exactly as `gh api rate_limit`, with no other option.
   It spends no hourly budget, but GitHub can count it toward a secondary limit.
-  After a call sent with another owner's token, an error can have the words `API rate limit` and `exceeded`.
-  If that answer shows no reset, the wait lasts at least 60 min.
-  After an error with the words `API rate limit` and `exceeded`, read `gh api rate_limit` at once, also when no resend follows.
+  An answer that starts a wait, and whose own error message has the words `API rate limit` and `exceeded`, is a primary refusal.
+  After a primary refusal, read `gh api rate_limit` at once, also when no resend follows.
   Skip that read after a call sent with another owner's token.
   Make at most one `gh api rate_limit` read for a refused call, also if that read starts a wait.
+  If neither the answer nor that read shows a budget at 0 with its reset, the wait after a primary refusal lasts at least 60 min.
+  This holds also when the read fails, shows budget left, or is skipped.
+  A later `Retry-After` time or reset in the answer itself still sets a later end.
   The wait holds for every agent in your pod.
   When you know the wait's end, after that `gh api rate_limit` read if you make one, write the end time once.
   Write it, in Unix seconds, to a new file in `${TMPDIR:-/tmp}/gh-$(id -u)/wait-until.d/<owner>/`, with `<owner>` in lower case.
@@ -111,9 +121,10 @@
   If GitHub refuses the first resend, a new wait starts, and it lasts at least twice as long as the first wait.
   Send the second resend after that wait.
   If GitHub refuses the second resend, write the hold for that wait, stop, and report that call as unread.
+  Never use `--paginate`, in a direct command, in a script or in a subagent's read.
+  Get one page with each call.
+  Before you ask for the next page, check the status, headers and body of the last page, and read `wait-until.d/<owner>/` again.
   A script sends its GitHub calls with `gh api --include`.
-  A script never uses `--paginate`, and gets one page with each call.
-  Before it asks for the next page, it checks the status, headers and body of the last page.
   A script stops at the first answer that starts a wait, and never resends a call by itself.
   Before each call, a script reads the largest time in `wait-until.d/<owner>/` for the owner whose token sends the call, in lower case, and stops if it has not passed.
   A script that stops at an answer that starts a wait prints the status, headers and body of that answer.
@@ -126,7 +137,8 @@
   If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists, and if neither exists at the end, write `timeout` to that error in the same way.
   Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
   Leave the copy, the claim and its error in place.
-  Tell GitHub-reading subagents these rules and the GitHub App budget.
+  Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
+  If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
