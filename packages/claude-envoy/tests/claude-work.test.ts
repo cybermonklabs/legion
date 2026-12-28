@@ -90,7 +90,12 @@ function created(id: string, subject: string, time: string): Row[] {
       ...call,
       message: {
         content: [
-          { id: toolUseId, input: { description: subject, subject }, name: "TaskCreate", type: "tool_use" },
+          {
+            id: toolUseId,
+            input: { description: subject, subject },
+            name: "TaskCreate",
+            type: "tool_use",
+          },
         ],
         role: "assistant",
       },
@@ -100,7 +105,11 @@ function created(id: string, subject: string, time: string): Row[] {
       ...result,
       message: {
         content: [
-          { content: `Task #${id} created successfully: ${subject}`, tool_use_id: toolUseId, type: "tool_result" },
+          {
+            content: `Task #${id} created successfully: ${subject}`,
+            tool_use_id: toolUseId,
+            type: "tool_result",
+          },
         ],
         role: "user",
       },
@@ -246,7 +255,8 @@ const MISSING = {
 } as const
 
 const NOTIFIED = tasks.findIndex(
-  (row) => typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
+  (row) =>
+    typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
 )
 const CHECK = {
   agent: "general-purpose",
@@ -319,7 +329,8 @@ test("a stopping host ends each subagent still running as incomplete, once", () 
 test("a host that starts after a subagent started shows it incomplete until its end is recorded", () => {
   const view = watching(AFTER_ROWS)
   const notified = tasks.findIndex(
-    (row) => typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
+    (row) =>
+      typeof fields(row["message"])?.["content"] === "string" && row["promptSource"] === "system",
   )
   view.feed(tasks.slice(0, notified))
   expect(view.last().subagents.find(({ id }) => id === "toolu_msg_007_1")).toEqual({
@@ -346,7 +357,13 @@ test("a foreground subagent with no result when the host starts is incomplete", 
   const view = watching(AFTER_ROWS)
   view.feed(through(tasks, "toolu_msg_003_0"))
   expect(view.last().subagents).toEqual([
-    { agent: "general-purpose", id: "toolu_msg_003_0", startedAt: at("21:24:13.864"), state: "incomplete", title: "Count the notes" },
+    {
+      agent: "general-purpose",
+      id: "toolu_msg_003_0",
+      startedAt: at("21:24:13.864"),
+      state: "incomplete",
+      title: "Count the notes",
+    },
   ])
 })
 
@@ -372,7 +389,17 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
     { message: { content: "text" }, type: "assistant" },
     { attachment: null, type: "attachment" },
     { message: 5, type: "user" },
-    { message: { content: [null, 7, { type: "tool_result" }, { tool_use_id: "toolu_unknown", type: "tool_result" }] }, type: "user" },
+    {
+      message: {
+        content: [
+          null,
+          7,
+          { type: "tool_result" },
+          { tool_use_id: "toolu_unknown", type: "tool_result" },
+        ],
+      },
+      type: "user",
+    },
     {
       message: {
         content: [
@@ -391,7 +418,10 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
       toolUseResult: { success: true, taskId: {} },
       type: "user",
     },
-    { attachment: { commandMode: "task-notification", prompt: 9, type: "queued_command" }, type: "attachment" },
+    {
+      attachment: { commandMode: "task-notification", prompt: 9, type: "queued_command" },
+      type: "attachment",
+    },
     {
       attachment: {
         commandMode: "task-notification",
@@ -400,19 +430,30 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
       },
       type: "attachment",
     },
-    { message: { content: [{ id: "toolu_list", input: {}, name: "TaskList", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: { content: [{ id: "toolu_list", input: {}, name: "TaskList", type: "tool_use" }] },
+      type: "assistant",
+    },
     {
       message: { content: [{ tool_use_id: "toolu_list", type: "tool_result" }] },
       toolUseResult: { tasks: [{ id: "1", status: "done", subject: READ }] },
       type: "user",
     },
-    { message: { content: [{ id: "toolu_todo", input: { todos: 3 }, name: "TodoWrite", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: {
+        content: [{ id: "toolu_todo", input: { todos: 3 }, name: "TodoWrite", type: "tool_use" }],
+      },
+      type: "assistant",
+    },
     {
       message: { content: [{ tool_use_id: "toolu_todo", type: "tool_result" }] },
       toolUseResult: { newTodos: [{ content: 5, status: "done" }, null] },
       type: "user",
     },
-    { message: { content: [{ id: "toolu_stop", input: {}, name: "TaskStop", type: "tool_use" }] }, type: "assistant" },
+    {
+      message: { content: [{ id: "toolu_stop", input: {}, name: "TaskStop", type: "tool_use" }] },
+      type: "assistant",
+    },
     {
       message: { content: [{ tool_use_id: "toolu_stop", type: "tool_result" }] },
       toolUseResult: { task_id: ["a81c1f27a25eeb197"] },

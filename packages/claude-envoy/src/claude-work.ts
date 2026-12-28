@@ -182,8 +182,7 @@ export class ClaudeWork {
       rememberBoundedEntry(this.#calls, id, { input, name }, WORK_ROWS_MAX)
       if (name !== "Agent" && (name !== "Task" || typeof input?.["prompt"] !== "string")) continue
       const agent = text(input?.["subagent_type"])
-      const title =
-        text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
+      const title = text(input?.["description"]) ?? text(input?.["name"]) ?? agent ?? id
       this.#mark(this.#subagents.start(id, { agent, at, title }))
     }
   }
@@ -300,7 +299,12 @@ export class ClaudeWork {
     const id = text(task?.["id"])
     const subject = text(task?.["subject"])
     if (id === undefined || subject === undefined) return
-    rememberBoundedEntry(this.#tasks, id, { blockedBy: [], status: "pending", subject }, WORK_ROWS_MAX)
+    rememberBoundedEntry(
+      this.#tasks,
+      id,
+      { blockedBy: [], status: "pending", subject },
+      WORK_ROWS_MAX,
+    )
     this.#family = "tasks"
     this.#changed = true
   }
