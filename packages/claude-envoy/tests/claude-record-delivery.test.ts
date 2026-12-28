@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -252,13 +251,55 @@ test.each([
     })
     await expect(delivery.enqueue({ subject, raw }, openDelivery)).rejects.toThrow("already has")
     expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
-    const inputUuid = personInputUuid(sessionId, postId, 1, "steer", "card")
+    const inputUuid = lines[0]?.inputUuid ?? "no input"
     expect(lines).toEqual([{ inputUuid }, { repeats: inputUuid }].slice(0, sent))
     expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
       "conversation",
     ])
   },
 )
+
+test("a copy of a person's card names the input of the same words to the bridge, and corrected words go in as their own", async () => {
+  const f = await fixture()
+  const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
+  const delivery = deliveryOn(
+    f.runtime,
+    {
+      async notification({ inputUuid, repeats }) {
+        lines.push({
+          ...(inputUuid === undefined ? {} : { inputUuid }),
+          ...(repeats === undefined ? {} : { repeats }),
+        })
+        throw new Error("the Legion inbox closed before it answered")
+      },
+    },
+    true,
+  )
+  const post = {
+    session: sessionId,
+    eventId: "event-1",
+    postId: "44444444-4444-4444-8444-444444444444",
+    body: "Look at the build.",
+  }
+  const corrected = {
+    ...post,
+    eventId: "event-3",
+    dedupeKey: "corrected",
+    body: "Look at the tests.",
+    editedAt: "2026-09-30T00:01:00Z",
+  }
+  for (const copy of [post, { ...post, eventId: "event-2", mode: "aside" as const }, corrected]) {
+    const mail = { subject, raw: personPostFrame(copy) }
+    await expect(delivery.enqueue(mail, openDelivery)).rejects.toThrow("closed before it answered")
+  }
+  const [first, , last] = lines
+  expect(lines).toEqual([
+    { inputUuid: expect.any(String) },
+    { repeats: first?.inputUuid ?? "no input" },
+    { inputUuid: expect.any(String) },
+  ])
+  expect(last?.inputUuid).not.toBe(first?.inputUuid)
+})
 
 test("a Stop takes a person's first card back while the records save its input", async () => {
   const f = await fixture()

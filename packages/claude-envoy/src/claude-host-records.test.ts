@@ -879,10 +879,8 @@ recordsConformance({
       },
       open,
       async show(incoming, saved) {
-        const person = incoming.person
-        if (person === undefined) throw new Error("conformance fixture requires a person identity")
         const records = open()
-        const uuid = personInputUuid(binding.sessionId, person.id, person.attempt, person.mode)
+        const uuid = personInputUuid(incoming)
         const attribution = await records.recordPersonAttribution(incoming, uuid)
         if (attribution.kind !== "committed") throw new Error(JSON.stringify(attribution))
         await appendFile(paths.transcriptPath, user(uuid, "conformance person words"))

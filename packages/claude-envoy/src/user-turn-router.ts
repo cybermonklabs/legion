@@ -15,7 +15,7 @@ import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity"
-import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import { attemptKey, type HandledIdentity, wordsKey } from "@legion/envoy-client/host/identity"
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import type {
   ConfirmedOutcome,
@@ -808,6 +808,7 @@ export function createModUserTurnRouter<Effort>(
       let turn: AcceptedUserTurn | undefined
       let losesRow = false
       const key = attemptKey(identity)
+      const words = wordsKey(identity)
       if (body.startsWith("/")) {
         const decision = decideCommand(view, identity, authoritativeCreatedAt)
         if (decision.kind !== "launch") {
@@ -821,7 +822,9 @@ export function createModUserTurnRouter<Effort>(
         }
         const queued = [...view.commands.values()].find(
           (command) =>
-            command.state === "queued" && key !== undefined && attemptKey(command.identity) === key,
+            command.state === "queued" &&
+            words !== undefined &&
+            wordsKey(command.identity) === words,
         )
         if (queued !== undefined) {
           body = queued.command
@@ -838,7 +841,8 @@ export function createModUserTurnRouter<Effort>(
           turn === undefined &&
           !inPane &&
           eventId !== undefined &&
-          !view.personAttributions.has(key) &&
+          words !== undefined &&
+          !view.personAttributions.has(words) &&
           mod.connected()
         ) {
           const row = await mod.recordedRow(eventId)
@@ -862,7 +866,7 @@ export function createModUserTurnRouter<Effort>(
           if (shown.body.startsWith("/")) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
-          losesRow = view.personAttributions.has(key)
+          losesRow = words !== undefined && view.personAttributions.has(words)
         }
       }
       if (turn === undefined) {
@@ -976,12 +980,7 @@ export function createModUserTurnRouter<Effort>(
             )
             checked()
             const blocks = claudeContentBlocks(pictures.content)
-            const uuid = personInputUuid(
-              runtime.binding.sessionId,
-              delivery.id,
-              delivery.attempt,
-              delivery.mode,
-            )
+            const uuid = personInputUuid(identity)
             if (options.inbox !== undefined) {
               await runtime.attribute(identity, uuid, acceptedTurn.body)
             } else if (losesRow) await runtime.attempt(identity, acceptedTurn.body)

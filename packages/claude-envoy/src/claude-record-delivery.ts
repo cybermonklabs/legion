@@ -17,7 +17,6 @@ import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { type AnswerNotice, sendDispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
 import { deliveryTarget, frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import {
-  attemptKey,
   decideDelivery,
   type HandledIdentity,
   type Held,
@@ -25,6 +24,7 @@ import {
   joins,
   repeats,
   STILL_HELD,
+  wordsKey,
 } from "@legion/envoy-client/host/identity"
 import {
   createDeliveryCoordinator,
@@ -380,7 +380,7 @@ export function createClaudeRecordRuntime(
     attempt: (identity, words) => savePerson(() => store.recordPersonAttempt?.(identity, words)),
     attemptRefused: (identity) => savePerson(() => store.refusePersonAttempt?.(identity)),
     async attribute(identity, uuid, words) {
-      const key = attemptKey(identity)
+      const key = wordsKey(identity)
       const recorded = key === undefined ? undefined : (await read()).personAttributions.get(key)
       if (recorded === undefined || awaitsRow(recorded)) {
         await savePerson(() => store.recordPersonAttribution?.(identity, uuid, words))
@@ -679,17 +679,16 @@ export function createClaudeRecordDelivery(
         notKnown.catch(() => undefined)
       }
 
-      const bridgedAttempt =
-        candidate !== undefined && input.bridgeQueue === true ? attemptKey(identity) : undefined
+      const bridgedWords =
+        candidate !== undefined && input.bridgeQueue === true ? wordsKey(identity) : undefined
       const firstInput = async (): Promise<string | undefined> =>
-        bridgedAttempt === undefined
+        bridgedWords === undefined
           ? undefined
-          : (await runtime.read()).personAttributions.get(bridgedAttempt)?.uuid
+          : (await runtime.read()).personAttributions.get(bridgedWords)?.uuid
 
       const cardInput = async (): Promise<string | undefined> => {
-        if (candidate === undefined || bridgedAttempt === undefined) return undefined
-        const { id, attempt, mode } = candidate
-        const uuid = personInputUuid(runtime.binding.sessionId, id, attempt, mode, "card")
+        if (bridgedWords === undefined) return undefined
+        const uuid = personInputUuid(identity, "card")
         await runtime.attribute(identity, uuid)
         return uuid
       }

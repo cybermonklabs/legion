@@ -4,12 +4,13 @@ import { comparableLines, PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { addCardMarks, heldByMarks, marksOf } from "@legion/envoy-client/host/card-correlation"
 import {
-  attemptKey,
   findRepeat,
   type HandledIdentity,
   heldAs,
   repeats,
   STILL_HELD,
+  type WordsKey,
+  wordsKey,
 } from "@legion/envoy-client/host/identity"
 import {
   type Binding,
@@ -132,15 +133,15 @@ function quotedNotes(rows: readonly ClaudeRecordRow[]): ReadonlyMap<string, Quot
 function unnamedNoteRow(
   view: RecordView,
   rows: readonly ClaudeRecordRow[],
-  key: string,
+  key: WordsKey,
 ): ClaudeRecordRow | undefined {
-  const notes = new Map<string, { readonly person: PersonRowAttribution; readonly at: number }>()
+  const notes = new Map<WordsKey, { readonly person: PersonRowAttribution; readonly at: number }>()
   const held = new Set<string>()
   for (const { record } of view.records) {
     if (record?.kind !== "person-row") continue
     const { payload } = record
     const person = "attribution" in payload ? payload.attribution : payload.row.person
-    const attempt = attemptKey(payload.identity)
+    const attempt = wordsKey(payload.identity)
     if (person === undefined || attempt === undefined) continue
     held.add(person.uuid)
     const { queueAt: at } = person
@@ -312,7 +313,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     rows: readonly ClaudeRecordRow[],
     identity: HandledIdentity,
   ) {
-    const key = attemptKey(identity)
+    const key = wordsKey(identity)
     const person =
       key === undefined
         ? undefined
@@ -330,16 +331,14 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     next: HandledIdentity,
     asOf: number,
   ) {
-    const accepted = new Map<string, HandledIdentity>()
-    for (const { record } of view.records) {
-      if (record?.kind !== "person-row") continue
-      const { identity } = record.payload
-      const key = attemptKey(identity)
-      if (key !== undefined && repeats(heldAs(identity, STILL_HELD), next, asOf))
-        accepted.set(key, identity)
-    }
+    const accepted = view.records.flatMap(({ record }) =>
+      record?.kind === "person-row" &&
+      repeats(heldAs(record.payload.identity, STILL_HELD), next, asOf)
+        ? [record.payload.identity]
+        : [],
+    )
     return findRepeat(
-      [...accepted.values()].flatMap((identity) => {
+      accepted.flatMap((identity) => {
         const { person, exact: row } = attributedRow(view, rows, identity)
         return person === undefined || row === undefined ? [] : [{ identity, person, row }]
       }),
@@ -561,7 +560,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
     async refusePersonAttempt(identity) {
       const view = await records.read(binding)
       if (view.kind === "unavailable") return view
-      const key = attemptKey(identity)
+      const key = wordsKey(identity)
       const attempt =
         view.kind === "found" && key !== undefined
           ? view.value.personAttributions.get(key)
@@ -577,7 +576,7 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         )
       const view = await records.read(binding)
       if (view.kind === "unavailable") return view
-      const key = attemptKey(identity)
+      const key = wordsKey(identity)
       const previous =
         view.kind === "found" && key !== undefined
           ? view.value.personAttributions.get(key)

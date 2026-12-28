@@ -5,7 +5,7 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/delivery"
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
-import { attemptKey, commandKey } from "@legion/envoy-client/host/identity"
+import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -449,7 +449,7 @@ test("Stop during the command reservation save prevents launch and retains start
   await pending
   expect(launched).toBe(0)
   const view = await runtime.read()
-  const key = commandKey(f.identity)
+  const key = commandKey(view.commandsByName, f.identity)
   if (key === undefined) throw new Error("expected command key")
   expect(view.commands.get(key)?.state).toBe("started")
   expect(view.completions[0]?.outcome.kind).toBe("withdrawn")
@@ -524,7 +524,7 @@ async function heldMessage(
 }
 
 async function firstAttempt(f: Awaited<ReturnType<typeof fixture>>): Promise<string | undefined> {
-  const key = attemptKey(f.identity)
+  const key = wordsKey(f.identity)
   if (key === undefined) throw new Error("expected a person's attempt")
   return (await f.runtime.read()).completionByAttempt.get(key)?.outcome.kind
 }

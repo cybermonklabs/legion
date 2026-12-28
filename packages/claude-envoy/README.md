@@ -1118,7 +1118,8 @@ A Stop names a message as withdrawn only once the records hold that, and it wait
 It names no message without such a record: not a note that is already in the conversation, not a message that went back to Envoy and comes again, and none at all while the session's records are not open.
 In a pod, a message can come again because its link to the bridge broke after the bridge got it, so Claude Code may already have it.
 The first copy goes under an input UUID that the records hold before it is sent: one for the person's own words, another for a card.
-A later copy goes as a card without such a UUID, since Claude Code skips an input whose UUID it has read before; its line names the message (`message`) and the input of the first copy (`repeats`).
+A later copy of the same words goes as a card without such a UUID, since Claude Code skips an input whose UUID it has read before; its line names the message (`message`) and the input of the first copy (`repeats`).
+Words that the person corrected go under an input UUID of their own.
 If the first copy still waits at the bridge, or Claude Code has not confirmed it yet, the later one takes its place there, so Claude Code gets the message once.
 If Claude Code has confirmed it, the bridge refuses the later one (`repeat_pending`): the plugin gives that copy back to Envoy, and finds the first one's line in the transcript when it comes again.
 A Stop takes the waiting copy back, wherever it is, and calls the message withdrawn only if no copy of it can be with Claude Code.
