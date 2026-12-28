@@ -199,6 +199,15 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
+Every migration that `testdata/production_migrations.txt` does not name, whatever its number, has one of two forms where it holds up a save or a read of a standing table, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses a third.
+A migration that locks one table or view sets `lock_timeout` to at most 3 s before it, because every later request for that table queues behind the wait.
+A migration that locks several never waits: one `lock table … nowait` takes them all before any other lock, and the runner tries again after a refusal.
+The `lock table` is the first statement behind `set local lock_timeout`, so a refused try has done no work.
+A partitioned table counts as several, and `lock table` on the parent takes its partitions.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+
+The key columns of the content tables are nullable and have no default, and no build writes or reads them yet.
+
 With `DISPATCH_MIGRATE_STEP=off`, a Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
 Until each is valid, the reads it serves use a narrower index or scan their table.
 Retirement keeps a narrow index until its covering index matches the expected definition and is valid, ready and live.
@@ -268,6 +277,10 @@ Ship the contraction no earlier than the following release, once no running buil
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
   A later release can remove the default once every running build supplies the column.
+
+- Give a new column a name that no other table has if the previous build joins the two tables and writes that name with no table in front.
+  Postgres refuses such a statement as ambiguous (SQLSTATE `42702`), and in a sub-select the name can silently read the new column instead of the outer query's.
+  A search for the name does not show this, because the join is often a constant of another file.
 
 - To rename a column, add the new column, backfill it and write both columns in the expanding release.
   Drop the old column in a later release; an in-place `ALTER TABLE … RENAME COLUMN` breaks the previous build's queries.
@@ -682,6 +695,7 @@ A data-only restore with `--disable-triggers` leaves them in mode O, which empti
 A logical-replication apply into the twelve tables marks only through the row triggers of `graph_nodes` and `graph_tuples`, and leaves no mark of the other ten, so after one insert `('everything', '')` into `backlink_pending`, which has the workers count every ask again.
 A schema change made outside Dispatch's migrations to one of the twelve tables (a child table attached, a column swapped) or to a function the count calls marks nothing either, so after one insert the same row.
 A migration that changes the inheritance or columns of one of the twelve tables, or a function the count calls, inserts `('everything', '')` into `backlink_pending` in its last statement.
+Where it locks one of `busy_tables.txt`, a later file of the same release writes that row instead, once for all of them, as `20261225192554` does.
 The worker stores nothing while the triggers and the functions they and the count call differ from this build's (`refs.keptCountManifest`): a migration that changes one sets the new value in the same pull request, which `TestTheKeptCountsManifestIsTheMigrations` names.
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
