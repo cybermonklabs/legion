@@ -121,7 +121,7 @@ export function useRigShell(file: string) {
     return dir;
   }
 
-  function bash(script: string, args: string[] = [], env: Record<string, string | undefined> = {}) {
+  function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
     const result = childSpawn(
       { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
       ["bash", "-c", `${bunBinLine()}\n${script}`, "-", ...args],

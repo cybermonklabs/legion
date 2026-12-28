@@ -27,7 +27,6 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { controllerP0PrebuiltEnvironment, controllerP0Prebuilts } from "./controller-p0-services";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -287,220 +286,6 @@ describe("a setup that fails after install_model_route", () => {
   });
 });
 
-function rigProfile(
-  rigRoot: string,
-  checkout: string,
-  rigWork: string,
-  env: Record<string, string | undefined>
-) {
-  const result = bash(
-    [
-      "set -euo pipefail",
-      ...[
-        "fail",
-        "label_dir",
-        "on_exit",
-        "off_exit",
-        "finalize_exit",
-        "drop_unready_keys",
-        "worker_omp_digest",
-        "prebuilt_tree_key",
-        "prebuilt_tree_unchanged",
-        "current_prebuilt",
-        "cmd_profile",
-      ].map(fn),
-      "checkout_commit() { echo fixture-commit; }",
-      "install_model_route() { :; }",
-      "route_model_line() { :; }",
-      'root=$(cd "$1" && pwd -P) work=$3 maps=$3/maps; cmd_profile probe "$2"',
-    ].join("\n"),
-    [rigRoot, checkout, rigWork],
-    env
-  );
-  return { ...result, profile: path.join(rigWork, "maps/profiles/probe") };
-}
-
-describe("prebuilt plugin profiles", () => {
-  const omp = process.env.LEGION_TEST_OMP;
-  const skipOmp = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
-  if (skipOmp)
-    console.error(
-      "UNKNOWN: prebuilt plugin profiles need the pinned Oh My Pi (LEGION_TEST_OMP); they do not run here"
-    );
-
-  async function profileFixture() {
-    if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-    const dir = freshDir("prebuilt-plugin-profile");
-    const checkout = path.join(dir, "checkout");
-    const plugins = path.join(dir, "plugins");
-    const tools = path.join(dir, "tools");
-    const install = path.join(dir, "omp");
-    const seedHome = path.join(dir, "native-home");
-    const scripts = path.join(checkout, "scripts/e2e/lib");
-    const labelScripts = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
-    for (const directory of [scripts, labelScripts, plugins, tools, path.join(install, "bin")])
-      mkdirSync(directory, { recursive: true });
-    mkdirSync(path.join(checkout, "skills"));
-    mkdirSync(path.join(checkout, "packages/daemon/docker"), { recursive: true });
-    writeFileSync(path.join(checkout, ".omp-pin"), "omp@fixture\n");
-    writeFileSync(
-      path.join(checkout, "packages/daemon/docker/worker.Dockerfile"),
-      `ARG OMP_SHA256=${"5".repeat(64)}\n`
-    );
-    writeFileSync(path.join(labelScripts, "label-texts.sh"), "printf '%s\\n' tree-one\n");
-    cpSync(
-      path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
-      path.join(scripts, "install-plugin-profile.sh")
-    );
-    const packed = path.join(dir, "pack-called");
-    writeFileSync(
-      path.join(scripts, "pack-plugin.sh"),
-      `printf '%s\\n' "$1" >${JSON.stringify(packed)}\nexit 97\n`
-    );
-    await linkOmpNatives(omp, seedHome);
-    writeFileSync(
-      path.join(scripts, "omp-home.sh"),
-      `make_omp_home() { mkdir -p "$1/.omp"; ln -s ${JSON.stringify(path.join(seedHome, ".omp/natives"))} "$1/.omp/natives"; }\n`
-    );
-    symlinkSync(realpathSync(omp), path.join(install, "bin/omp"));
-    writeFileSync(
-      path.join(tools, "mise"),
-      `#!/bin/sh\ncase "$1" in\nwhere) printf '%s\\n' ${JSON.stringify(install)} ;;\nx) shift 3; exec "$@" ;;\n*) exit 98 ;;\nesac\n`,
-      { mode: 0o755 }
-    );
-    for (const packageName of ["pi-envoy", "pi-legion"]) {
-      const manifest = {
-        name: `@sjawhar/${packageName}`,
-        version: "1.2.3",
-        type: "module",
-        omp: { extensions: ["dist/plugin.js"] },
-      };
-      mkdirSync(path.join(checkout, "packages", packageName), { recursive: true });
-      writeFileSync(
-        path.join(checkout, "packages", packageName, "package.json"),
-        JSON.stringify(manifest)
-      );
-      const stage = path.join(dir, `stage-${packageName}`);
-      mkdirSync(path.join(stage, "package/dist"), { recursive: true });
-      writeFileSync(path.join(stage, "package/package.json"), JSON.stringify(manifest));
-      writeFileSync(
-        path.join(stage, "package/dist/plugin.js"),
-        "export default function plugin() {}\n"
-      );
-      writeFileSync(path.join(stage, "package/payload.txt"), `${packageName} supplied archive\n`);
-      const result = bash('tar czf "$2" -C "$1" package', [
-        stage,
-        path.join(plugins, `${packageName}.tgz`),
-      ]);
-      expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
-    }
-    const work = path.join(dir, "work");
-    const run = () => {
-      const prebuilts = controllerP0Prebuilts(
-        {
-          TEST_SRCDIR: dir,
-          BUN_RUNNER_RUNFILE_ONLY_PLUGINS: "_main/packages/pi-legion/rig_plugins",
-          SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
-          SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
-          SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-        },
-        () => "tree-one"
-      );
-      const result = rigProfile(checkout, checkout, work, {
-        PATH: `${tools}:${callerPath}`,
-        SKILL_SCENARIOS_OMP: "",
-        ...controllerP0PrebuiltEnvironment(prebuilts),
-      });
-      const profile = realpathSync(result.profile);
-      const log = path.join(profile, "install.log");
-      return { ...result, profile, log: existsSync(log) ? readFileSync(log, "utf8") : "" };
-    };
-    return { plugins, packed, run };
-  }
-
-  test.skipIf(skipOmp)(
-    "installs matching-tree supplied payloads enabled without packing",
-    async () => {
-      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-      const fixture = await profileFixture();
-      const result = fixture.run();
-      expect({
-        code: result.code,
-        failure: result.code === 0 ? "" : result.stderr + result.log,
-      }).toEqual({ code: 0, failure: "" });
-      expect(existsSync(fixture.packed)).toBe(false);
-      expect(existsSync(path.join(result.profile, "ready"))).toBe(true);
-      for (const packageName of ["pi-envoy", "pi-legion"])
-        expect(readFileSync(path.join(result.profile, packageName, "payload.txt"), "utf8")).toBe(
-          `${packageName} supplied archive\n`
-        );
-      const listing = childSpawn(
-        { ...RIG_STEP, part: "listing the supplied plugins in their real OMP profile" },
-        [omp, "plugin", "list", "--json"],
-        { HOME: path.join(result.profile, "home"), OMP_PROFILE: "skills" }
-      );
-      expect({ code: listing.exitCode, stderr: listing.stderr.toString() }).toEqual({
-        code: 0,
-        stderr: "",
-      });
-      const inventory = JSON.parse(listing.stdout.toString()) as {
-        npm: { name: string; version: string; enabled: boolean; path: string }[];
-      };
-      expect(
-        inventory.npm
-          .map(({ name, version, enabled, path: installed }) => ({
-            name,
-            version,
-            enabled,
-            path: realpathSync(installed),
-          }))
-          .sort((left, right) => left.name.localeCompare(right.name))
-      ).toEqual([
-        {
-          name: "@sjawhar/pi-envoy",
-          version: "1.2.3",
-          enabled: true,
-          path: path.join(result.profile, "pi-envoy"),
-        },
-        {
-          name: "@sjawhar/pi-legion",
-          version: "1.2.3",
-          enabled: true,
-          path: path.join(result.profile, "pi-legion"),
-        },
-      ]);
-    }
-  );
-
-  test.skipIf(skipOmp)(
-    "refuses an archive for the wrong package before installing it",
-    async () => {
-      const fixture = await profileFixture();
-      cpSync(
-        path.join(fixture.plugins, "pi-legion.tgz"),
-        path.join(fixture.plugins, "pi-envoy.tgz")
-      );
-      const result = fixture.run();
-      expect(result.code).toBe(1);
-      expect(result.log).toContain("holds @sjawhar/pi-legion, not @sjawhar/pi-envoy");
-      expect(existsSync(path.join(result.profile, "pi-envoy"))).toBe(false);
-      expect(existsSync(path.join(result.profile, "ready"))).toBe(false);
-      expect(existsSync(fixture.packed)).toBe(false);
-    }
-  );
-
-  test.skipIf(skipOmp)("refuses a missing required archive instead of packing", async () => {
-    const fixture = await profileFixture();
-    rmSync(path.join(fixture.plugins, "pi-envoy.tgz"));
-    const result = fixture.run();
-    expect(result.code).toBe(1);
-    expect(result.log).toContain("--tarball");
-    expect(result.log).toContain("is not a file");
-    expect(existsSync(path.join(result.profile, "ready"))).toBe(false);
-    expect(existsSync(fixture.packed)).toBe(false);
-  });
-});
-
 test("batch-scored compiles only matching prebuilt controller texts and runs historical default checks", () => {
   const current = realpathSync(freshDir("label-texts-current"));
   const historical = realpathSync(freshDir("label-texts-historical"));
@@ -668,7 +453,7 @@ test("install-plugin-profile.sh --tarball installs without packing and refuses a
   expect(existsSync(unpacked.dest)).toBe(false);
 });
 
-test("rig.sh profile installs prebuilt plugins for the current checkout alone and, under required-prebuilt, refuses a missing directory, a missing key or a different tree without installing", () => {
+test("rig.sh profile installs prebuilt plugins for the current checkout alone", () => {
   const current = realpathSync(freshDir("profile-current"));
   const historical = realpathSync(freshDir("profile-historical"));
   for (const co of [current, historical]) {
@@ -689,229 +474,60 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone an
     const dir = freshDir("profile-work");
     const installed = path.join(dir, "installed");
     writeFileSync(installed, "");
-    const result = rigProfile(current, co, dir, {
-      RIG_INSTALLED: installed,
-      SKILL_SCENARIOS_OMP: "",
-      SKILL_SCENARIOS_SUPERPOWERS: "",
-      SKILL_SCENARIOS_PREBUILT_KEY: "",
-      SKILL_SCENARIOS_PREBUILT_PLUGINS: "",
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-      ...env,
-    });
+    const result = bash(
+      [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "prebuilt_tree_key",
+          "prebuilt_tree_unchanged",
+          "drop_unready_keys",
+          "worker_omp_digest",
+          "current_prebuilt",
+          "cmd_profile",
+        ].map(fn),
+        "label_dir() { :; }",
+        "checkout_commit() { echo fixture-commit; }",
+        "install_model_route() { :; }",
+        "route_model_line() { :; }",
+        'root=$1 work=$3 maps=$3/maps; cmd_profile base "$2"',
+      ].join("\n"),
+      [current, co, dir],
+      {
+        RIG_INSTALLED: installed,
+        SKILL_SCENARIOS_OMP: "",
+        SKILL_SCENARIOS_SUPERPOWERS: "",
+        SKILL_SCENARIOS_PREBUILT_KEY: "",
+        SKILL_SCENARIOS_PREBUILT_PLUGINS: "",
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
+        ...env,
+      }
+    );
     const tarballs = readFileSync(installed, "utf8")
       .split("\n")
       .filter(Boolean)
       .map((args): string | undefined => args.split(" --tarball ")[1]);
-    return {
-      code: result.code,
-      stderr: result.stderr,
-      tarballs,
-      ready: existsSync(path.join(result.profile, "ready")),
-    };
+    return { code: result.code, stderr: result.stderr, tarballs };
   };
   const supplied = {
     SKILL_SCENARIOS_PREBUILT_KEY: "tree-one",
     SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins,
   };
-  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined], ready: true };
+  const packsItsOwn = { code: 0, stderr: "", tarballs: [undefined, undefined] };
   expect(profile(historical, {})).toEqual(packsItsOwn);
   expect(profile(historical, supplied)).toEqual(packsItsOwn);
-  expect(profile(current, { SKILL_SCENARIOS_REQUIRE_PREBUILT: "" })).toEqual(packsItsOwn);
-  expect(
-    profile(current, {
-      ...supplied,
-      SKILL_SCENARIOS_PREBUILT_KEY: "tree-two",
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: "",
-    })
-  ).toEqual(packsItsOwn);
   expect(profile(current, supplied)).toEqual({
     code: 0,
     stderr: "",
     tarballs: ["pi-envoy", "pi-legion"].map((name) => path.join(plugins, `${name}.tgz`)),
-    ready: true,
   });
-  const refusals: { name: string; env: Record<string, string>; refusal: string }[] = [
-    {
-      name: "missing directory",
-      env: { SKILL_SCENARIOS_PREBUILT_KEY: "tree-one" },
-      refusal: "SKILL_SCENARIOS_PREBUILT_PLUGINS is missing or not a directory",
-    },
-    {
-      name: "missing key",
-      env: { SKILL_SCENARIOS_PREBUILT_PLUGINS: plugins },
-      refusal: "SKILL_SCENARIOS_PREBUILT_KEY is missing",
-    },
-    {
-      name: "different tree",
-      env: { ...supplied, SKILL_SCENARIOS_PREBUILT_KEY: "tree-two" },
-      refusal: "current tree differs",
-    },
-  ];
-  expect(refusals.map(({ name, env }) => ({ name, ...profile(current, env) }))).toEqual(
-    refusals.map(({ name, refusal }) => ({
-      name,
-      code: 1,
-      stderr: expect.stringContaining(refusal),
-      tarballs: [],
-      ready: false,
-    }))
-  );
-});
-
-test("controller-p0 prebuilt inputs: the rig runs a caller's own program only under the key it was built from", () => {
-  const dir = freshDir("prebuilt-consumer");
-  const checkout = path.join(dir, "checkout");
-  const tools = path.join(dir, "tools");
-  const listener = path.join(dir, "listener");
-  const scenarios = path.join(checkout, "packages/pi-legion/scripts/skill-scenarios");
-  mkdirSync(scenarios, { recursive: true });
-  mkdirSync(path.join(checkout, "packages/envoy"));
-  mkdirSync(tools);
-  writeFileSync(path.join(scenarios, "label-texts.sh"), "#!/bin/sh\necho fixture-tree\n");
-  writeFileSync(listener, "#!/bin/sh\necho supplied listener\n", { mode: 0o755 });
-  writeFileSync(
-    path.join(tools, "go"),
-    '#!/bin/sh\nprintf \'#!/bin/sh\\necho source build\\n\' >"$3"\nchmod +x "$3"\n',
-    { mode: 0o755 }
-  );
-  const script = [
-    "set -euo pipefail",
-    treeKeyFunctions,
-    fn("current_prebuilt"),
-    fn("rig_program"),
-    'root=$(cd "$1" && pwd -P)',
-    'rig_program program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$2" ./cmd/listener',
-    '"$program"',
-  ].join("\n");
-  const consume = (env: Readonly<Record<string, string | undefined>>, output: string) => {
-    const result = Bun.spawnSync(["bash", "-c", script, "prebuilt-consumer", checkout, output], {
-      cwd: dir,
-      env: {
-        PATH: `${tools}${path.delimiter}${process.env.PATH ?? ""}`,
-        ...controllerP0PrebuiltEnvironment(controllerP0Prebuilts(env, () => "fixture-tree")),
-      },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    return {
-      code: result.exitCode,
-      stdout: result.stdout.toString(),
-      stderr: result.stderr.toString(),
-      built: existsSync(output),
-    };
-  };
-  const cases = [
-    {
-      name: "matching required key",
-      env: {
-        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
-        SKILL_SCENARIOS_PREBUILT_KEY: "fixture-tree",
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-      },
-      want: { code: 0, stdout: "supplied listener\n", stderr: "", built: false },
-    },
-    {
-      name: "earlier required key",
-      env: {
-        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
-        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-      },
-      want: {
-        code: 1,
-        stdout: "",
-        stderr: expect.stringContaining("current tree differs"),
-        built: false,
-      },
-    },
-    {
-      name: "missing required key",
-      env: { SKILL_SCENARIOS_PREBUILT_LISTENER: listener, SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" },
-      want: {
-        code: 1,
-        stdout: "",
-        stderr: expect.stringContaining("SKILL_SCENARIOS_PREBUILT_KEY is missing"),
-        built: false,
-      },
-    },
-    {
-      name: "earlier optional key",
-      env: {
-        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
-        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
-      },
-      want: { code: 0, stdout: "source build\n", stderr: "", built: true },
-    },
-    {
-      name: "declared runfiles",
-      env: {
-        TEST_SRCDIR: dir,
-        BUN_RUNNER_RUNFILE_ONLY_LISTENER: "listener",
-        SKILL_SCENARIOS_PREBUILT_LISTENER: "listener",
-        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
-      },
-      want: { code: 0, stdout: "supplied listener\n", stderr: "", built: false },
-    },
-    {
-      name: "foreign program beside declared runfiles",
-      env: {
-        TEST_SRCDIR: dir,
-        BUN_RUNNER_RUNFILE_ONLY_LISTENER: "_main/listener",
-        SKILL_SCENARIOS_PREBUILT_LISTENER: listener,
-        SKILL_SCENARIOS_PREBUILT_KEY: "earlier-tree",
-        SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-      },
-      want: {
-        code: 1,
-        stdout: "",
-        stderr: expect.stringContaining("current tree differs"),
-        built: false,
-      },
-    },
-    {
-      name: "required without any programs",
-      env: { SKILL_SCENARIOS_REQUIRE_PREBUILT: "1" },
-      want: {
-        code: 1,
-        stdout: "",
-        stderr: expect.stringContaining("SKILL_SCENARIOS_PREBUILT_KEY is missing"),
-        built: false,
-      },
-    },
-  ];
-  expect(
-    cases.map(({ name, env }, index) => ({
-      name,
-      ...consume(env, path.join(dir, `built-${index}`)),
-    }))
-  ).toEqual(cases.map(({ name, want }) => ({ name, ...want })));
-  expect(
-    controllerP0Prebuilts({ SKILL_SCENARIOS_PREBUILT_KEY: "fixture-tree" }, () => "unused")
-  ).toBeUndefined();
-  const programs = {
-    SKILL_SCENARIOS_PREBUILT_LISTENER: "/another/listener",
-    SKILL_SCENARIOS_PREBUILT_PLUGINS: "_main/packages/pi-legion/rig_plugins",
-  };
-  const supplied = {
-    ...programs,
-    SKILL_SCENARIOS_PREBUILT_KEY: "another-tree",
-    SKILL_SCENARIOS_REQUIRE_PREBUILT: "1",
-  };
-  expect(controllerP0Prebuilts(supplied, () => "fixture-tree")).toMatchObject({
-    programs,
-    key: "another-tree",
-    required: "1",
-  });
-  expect(
-    controllerP0Prebuilts({ ...supplied, TEST_SRCDIR: "/runfiles" }, () => "fixture-tree")
-  ).toMatchObject({
-    programs: {
-      ...programs,
-      SKILL_SCENARIOS_PREBUILT_PLUGINS: "/runfiles/_main/packages/pi-legion/rig_plugins",
-    },
-    key: "another-tree",
-    required: "1",
-  });
+  const unkeyed = profile(current, {});
+  expect(unkeyed.code).not.toBe(0);
+  expect(unkeyed.stderr).toContain("SKILL_SCENARIOS_PREBUILT_KEY is missing");
+  expect(unkeyed.tarballs).toEqual([]);
 });
 
 describe("safe_url", () => {

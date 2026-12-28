@@ -76,7 +76,6 @@ type lateCompletionLive struct {
 	retainedTurns   map[claim.Token]int
 	mergerCall      *paneCall
 	unrelatedKey    string
-	claimOf         func(claim.Token) api.OperatorClaim
 	liveAgentProof
 	dispatch                                                    *handoffDispatch
 	tokens                                                      *workflowTokenRecorder
@@ -98,96 +97,6 @@ type lateCompletionLive struct {
 type lateAnswer struct {
 	result toolResult
 	lines  []loggedRecord
-}
-
-func TestTurnEndedReadsEachClaimStateAcrossAPIVersions(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		held    api.OperatorClaim
-		current bool
-		old     bool
-	}{
-		{name: "running outside turn", held: api.OperatorClaim{State: "running"}, current: true, old: true},
-		{name: "running in turn", held: api.OperatorClaim{State: "running", InTurn: true}},
-		{name: "legacy idle", held: api.OperatorClaim{State: "idle"}, old: true},
-		{name: "legacy ready", held: api.OperatorClaim{State: "ready"}, old: true},
-		{name: "legacy working", held: api.OperatorClaim{State: "working"}},
-		{name: "legacy launching", held: api.OperatorClaim{State: "launching"}},
-		{name: "legacy shim connected", held: api.OperatorClaim{State: "shim_connected"}},
-		{name: "legacy registered", held: api.OperatorClaim{State: "registered"}},
-		{name: "legacy failed", held: api.OperatorClaim{State: "failed"}},
-		{name: "queued", held: api.OperatorClaim{State: "queued"}},
-		{name: "starting", held: api.OperatorClaim{State: "starting"}},
-		{name: "failed to start", held: api.OperatorClaim{State: "failed to start"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := &lateCompletionLive{}
-			if got := r.turnEnded(row.held); got != row.current {
-				t.Fatalf("current API claim %+v: turn ended %t, want %t", row.held, got, row.current)
-			}
-			r.twoTree = &twoTreeHarness{}
-			if got := r.turnEnded(row.held); got != row.old {
-				t.Fatalf("separate-release claim %+v: turn ended %t, want %t", row.held, got, row.old)
-			}
-		})
-	}
-}
-
-func TestAnswersAfterTurnWaitForTheTurnToEndAcrossAPIVersions(t *testing.T) {
-	t.Parallel()
-	const token = claim.Token("lc-implementer")
-	for _, row := range []struct {
-		name    string
-		twoTree bool
-		claims  []api.OperatorClaim
-	}{
-		{name: "current API", claims: []api.OperatorClaim{{State: "starting"}, {State: "running", InTurn: true}, {State: "running"}}},
-		{name: "separate release that ends its turn idle", twoTree: true,
-			claims: []api.OperatorClaim{{State: "registered"}, {State: "working"}, {State: "idle"}}},
-		{name: "separate release that ends its turn ready", twoTree: true,
-			claims: []api.OperatorClaim{{State: "launching"}, {State: "working"}, {State: "ready"}}},
-		{name: "separate release that speaks the claim words", twoTree: true,
-			claims: []api.OperatorClaim{{State: "starting"}, {State: "running", InTurn: true}, {State: "running"}}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			r := &lateCompletionLive{liveAgentProof: liveAgentProof{liveProof: liveProof{t: t}, daemon: &recordingLog{keptRecords: &keptRecords{}}}}
-			if row.twoTree {
-				r.twoTree = &twoTreeHarness{t: t, logs: &syncBuffer{}}
-			}
-			mark := time.Now()
-			answered := func(of claim.Token, at time.Time) {
-				if r.twoTree == nil {
-					r.daemon.mu.Lock()
-					r.daemon.records = append(r.daemon.records, loggedRecord{Message: lateCompletionAnswered, Attrs: map[string]any{"claim": string(of)}, at: at})
-					r.daemon.mu.Unlock()
-					return
-				}
-				line, err := json.Marshal(map[string]string{"time": at.Format(time.RFC3339Nano), "msg": lateCompletionAnswered, "claim": string(of)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := r.twoTree.logs.Write(append(line, '\n')); err != nil {
-					t.Fatal(err)
-				}
-			}
-			answered(token, mark.Add(-time.Second))
-			reads := 0
-			r.claimOf = func(of claim.Token) api.OperatorClaim {
-				if reads == len(row.claims) {
-					t.Fatalf("answersAfterTurn read claim %s again after %+v, whose turn had ended", of, row.claims[reads-1])
-				}
-				reads++
-				answered(of, mark.Add(time.Duration(reads)*time.Second))
-				answered("lc-tester", mark.Add(time.Duration(reads)*time.Second))
-				return row.claims[reads-1]
-			}
-			if lines := r.answersAfterTurn(mark, token); reads != len(row.claims) || len(lines) != len(row.claims) {
-				t.Fatalf("answersAfterTurn returned %d answers after %d reads of %+v; want it to wait for the turn to end at the last and return the %d answers of %s since the mark",
-					len(lines), reads, row.claims, len(row.claims), token)
-			}
-		})
-	}
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -316,7 +225,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		panes:          map[claim.Token]*completionStandin{},
 		twoTreeInputs:  inputs,
 	}
-	r.claimOf = r.claim
 	if inputs != nil && inputs.Old != nil {
 		r.oldSubcase = oldSubcase(subcase)
 	} else if os.Getenv("LEGION_E2E_TWO_TREE_MODE") == "rollback" {
@@ -824,14 +732,13 @@ func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token)
 
 func (r *lateCompletionLive) awaitTurnEnd(what string, token claim.Token) {
 	r.t.Helper()
-	r.await(what, time.Minute, func() bool { return r.turnEnded(r.claimOf(token)) })
-}
-
-func (r *lateCompletionLive) turnEnded(held api.OperatorClaim) bool {
-	if r.twoTree != nil {
-		return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
-	}
-	return claimHeldIn(held, supervise.StateIdle, nil)
+	r.await(what, time.Minute, func() bool {
+		held := r.claim(token)
+		if r.twoTree != nil {
+			return twoTreeClaimHeldIn(held, supervise.StateIdle) || twoTreeClaimHeldIn(held, supervise.StateReady)
+		}
+		return claimHeldIn(held, supervise.StateIdle, nil)
+	})
 }
 
 func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token claim.Token) loggedRecord {

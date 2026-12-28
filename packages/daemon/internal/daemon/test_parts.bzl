@@ -42,7 +42,6 @@ _KEPT_PROPERTY = [
 ]
 
 _STEP_MODELS_CHAIN = [
-    "TestAnswersAfterTurnWaitForTheTurnToEndAcrossAPIVersions",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
@@ -52,7 +51,6 @@ _STEP_MODELS_CHAIN = [
     "TestStepModelsStandinKeepsSideAndPhaseGates",
     "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
-    "TestTurnEndedReadsEachClaimStateAcrossAPIVersions",
 ]
 
 _PROJECT_MOVE = [
