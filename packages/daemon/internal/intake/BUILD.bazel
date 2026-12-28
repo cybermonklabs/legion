@@ -300,7 +300,7 @@ go_test_part(
     deadline = 60,
     env = {},
     services = [],
-    tags = [],
+    tags = ["cpu:3"],
     tools = [
         "go",
         "source_tree",

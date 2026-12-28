@@ -35,6 +35,7 @@ go_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":verify"],
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/natscred",
