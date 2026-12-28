@@ -75,6 +75,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A topic that a role left keeps its relay filter open until a frame stored past its saved end time arrives and every owed older frame completes.
   `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an undrained topic; only an actual follow calls `resumeFollows`.
+  An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
   Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and requires new-stream time evidence.
   Whether mail is for the main conversation is asked only through `isForMainConversation` (`src/host/follows.ts`): a host that asked only for today's follows would answer `done` to what an ended topic is still owed, and never show it.
 
