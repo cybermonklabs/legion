@@ -1617,7 +1617,9 @@ On a step-on server, the parent status repair runs first on the same connection,
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
-doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
+doubles up to 64 minutes, and each adds up to a tenth more at random. An attempt of
+`fill-task-run-starts` that stores a value or records an unreadable version makes the next wait
+the first wait again. What a repair committed
 stays written (tokens, ask wordings, review hashes in batches of 500, task run starts in batches
 of 128 versions), so a server that takes over after another dies starts from what is left.
 

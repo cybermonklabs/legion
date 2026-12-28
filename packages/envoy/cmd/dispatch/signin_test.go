@@ -126,7 +126,7 @@ func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	job := retirePlainRefreshTokensJob(t)
 	go func() {
 		defer close(retired)
-		if runBootRepairPass(ctx, fake, job, &bootRepairDeps{people: people, canRevoke: true}) {
+		if runBootRepairPass(ctx, fake, job, &bootRepairDeps{people: people, canRevoke: true}).finished {
 			t.Error("the pass reported done with unrecalled tokens")
 		}
 	}()
@@ -189,7 +189,7 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}) {
+	if runBootRepairPass(ctx, clock.Real(), retirePlainRefreshTokensJob(t), &bootRepairDeps{people: people, canRevoke: true}).finished {
 		t.Error("the pass reported done with unrecalled tokens")
 	}
 	if out := logs.String(); !strings.Contains(out, "retired=0 failed=2") {
