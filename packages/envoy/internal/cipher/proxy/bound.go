@@ -107,9 +107,8 @@ func (rate githubRate) fields() []any {
 	if rate.counted {
 		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
 	}
-	if rate.class != "" {
-		fields = append(fields, "class", rate.class)
-	}
+	// MUTANT: the call line names no class, so a secondary 403 reads as a permission's and a
+	// query's RATE_LIMITED as a good 200.
 	if rate.gap {
 		fields = append(fields, "inspection_gap", true)
 	}
