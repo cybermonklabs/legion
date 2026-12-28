@@ -3,7 +3,6 @@ package mergestate
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -114,17 +113,5 @@ func Open(ctx context.Context, client Connection, replicas int) error {
 	if err != nil {
 		return err
 	}
-	info, err := client.JS().StreamInfo("KV_"+bus.MergeStateBucket, nats.Context(ctx))
-	if err != nil {
-		return fmt.Errorf("read merge-state retention: %w", err)
-	}
-	if info.Config.MaxAge != 0 || !info.Config.AllowMsgTTL {
-		config := info.Config
-		config.MaxAge = 0
-		config.AllowMsgTTL = true
-		if _, err = client.JS().UpdateStream(&config, nats.Context(ctx)); err != nil {
-			return fmt.Errorf("give the merge-state bucket no age and per-message TTLs: %w", err)
-		}
-	}
-	return nil
+	return bus.ClearKeyValueMaxAge(ctx, client.Connection(), client.JS(), bus.MergeStateBucket, bus.WithMessageTTLs())
 }

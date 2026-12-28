@@ -7,10 +7,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -89,6 +95,59 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const want = "ENVOY_STREAM_MAX_BYTES is no longer read by Dispatch: the stream's byte limit is the listener's setting"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
+		}
+	},
+	"ENVOY_STREAMS_OPERATOR_MADE": func(t *testing.T) {
+		if err := natsConnect(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "yes"}, localNATS); err == nil || !strings.Contains(err.Error(), `invalid ENVOY_STREAMS_OPERATOR_MADE "yes"`) {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=yes: connect = %v, want the value refused by name", err)
+		}
+		_, url := testnats.Start(t)
+		writes := testnats.WatchStreamWrites(t, url)
+		env := bootEnvironment(map[string]string{"ENVOY_STREAMS_OPERATOR_MADE": "1"})
+		log := slog.New(&logtest.Recorder{})
+		client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(env.lookup), bus.WithLogger(log))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		if got, _ := checkStreamAtStart(t.Context(), client, clock.Real(), log); got != streamMissing {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the start check returned %v, want a missing stream", got)
+		}
+		const redeliveryStream = "KV_" + bus.WebhookRedeliveryBucket
+		_, err = openRedeliveryBucket(client)(t.Context())
+		var notMade *bus.StoreNotMadeError
+		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != redeliveryStream || notMade.ProcessMakesIt || notMade.Repair() != bus.RepairTopologyJob {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: Dispatch's handoff open of the missing bucket returned %v, want %s with the topology Job as maker", err, redeliveryStream)
+		}
+		_, err = redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 1)
+		if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != redeliveryStream || !notMade.ProcessMakesIt || notMade.Repair() != bus.RepairTopologyJob {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the listener's sweep open of the missing bucket returned %v, want %s with the topology Job as maker in this mode", err, redeliveryStream)
+		}
+		for _, stream := range []string{bus.Stream, redeliveryStream} {
+			if _, err := client.JS().StreamInfo(stream); !errors.Is(err, natsgo.ErrStreamNotFound) {
+				t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: %s after the startup and missing-bucket checks: %v, want none made", stream, err)
+			}
+		}
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the startup and missing-bucket checks asked for stream writes: %v", got)
+		}
+		fixture := connectSettingsBus(t, url)
+		bustest.OpenTestBucket(t, fixture, natsgo.KeyValueConfig{
+			Bucket: bus.WebhookRedeliveryBucket, TTL: 72 * time.Hour,
+			Storage: natsgo.FileStorage, Replicas: 1,
+		})
+		if got, want := writes.Take(t), "$JS.API.STREAM.CREATE."+redeliveryStream; !slices.Contains(got, want) {
+			t.Fatalf("the stream-write watch saw %v when the fixture created the redelivery bucket, want %s", got, want)
+		}
+		if _, err := openRedeliveryBucket(client)(t.Context()); err != nil {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the Dispatch handoff could not open the provisioned bucket: %v", err)
+		}
+		if _, err := redeliver.OpenState(t.Context(), client.Connection(), client.JS(), 3); err != nil {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: opening the existing one-copy bucket at replica setting 3: %v", err)
+		}
+		client.Close()
+		if got := writes.Take(t); len(got) != 0 {
+			t.Errorf("ENVOY_STREAMS_OPERATOR_MADE=1: the handoff and sweep opens asked for stream writes: %v", got)
 		}
 	},
 	"NATS_NKEY_SEED": func(t *testing.T) {

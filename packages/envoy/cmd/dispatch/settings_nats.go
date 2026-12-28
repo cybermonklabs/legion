@@ -37,6 +37,11 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
+		{Name: "ENVOY_STREAMS_OPERATOR_MADE", Required: "no",
+			Description: "Dispatch accepts `1`, `0` or unset. With `1`, errors for missing NATS stores name the provisioner. Dispatch makes no stream or bucket in either mode. Its redelivery handoff only opens the existing bucket." +
+				" The topology Job (`envoy-infra topology apply`) provisions the redelivery and private-projects buckets. The private-projects writer waits for its bucket, and with `1` names the bucket and the topology Job at least once a minute while it is missing." +
+				" Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper. Startup waits up to five seconds to connect and then up to five seconds to read the notification stream." +
+				" If NATS confirms the stream is missing, Dispatch exits before binding a port and names a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream. If the connection or read is unavailable, Dispatch logs the problem and serves. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +

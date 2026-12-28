@@ -28,20 +28,19 @@ func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamConte
 	for _, opt := range opts {
 		ctx = opt(ctx)
 	}
-	return ensureKeyValue(ctx, owner.log(), owner.ownStartGuard(), conn, js, config)
+	return ensureKeyValue(ctx, owner.log(), owner.ownStartGuard(), owner, conn, js, config)
 }
 
-// BucketOption changes the stream EnsureKeyValue creates for a bucket it does not find. It rides
-// on the open's context, as the open's clock does (withWaitClock), down to the create's one
-// request (addBucketStream).
+// BucketOption carries a bucket stream setting on the context to EnsureKeyValue's create or
+// ClearKeyValueMaxAge's update.
 type BucketOption func(context.Context) context.Context
 
 type messageTTLsKey struct{}
 
-// WithMessageTTLs creates the bucket's stream with allow_msg_ttl, so a write that carries a
-// Nats-TTL header expires on its own, in the stream's one create: nats.go's KeyValueConfig has no
-// field for it. nats-server 2.11 and later take it; once set, a server refuses any update that
-// turns it off.
+// WithMessageTTLs sets allow_msg_ttl so a write with a Nats-TTL header expires on its own.
+// EnsureKeyValue sets it in the stream's create request because nats.go's KeyValueConfig has no
+// field for it. ClearKeyValueMaxAge sets it in the same update that clears the bucket's age.
+// NATS Server 2.11 and later accept it and refuse updates that turn it off once it is enabled.
 func WithMessageTTLs() BucketOption {
 	return func(ctx context.Context) context.Context { return context.WithValue(ctx, messageTTLsKey{}, true) }
 }
@@ -51,12 +50,12 @@ func messageTTLsOf(ctx context.Context) bool {
 	return asked
 }
 
-func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
 	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
 		mode = openOrCreate
 	}
-	return openKeyValue(ctx, logger, guard, conn, js, config, mode)
+	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)
 }
 
 type bucketOpen int
@@ -67,24 +66,28 @@ const (
 	createOnly
 )
 
-func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
+func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
 	stream := "KV_" + config.Bucket
 	lookup := stream + " STREAM.INFO"
 	create := stream + " create"
-	js = readsRefusals(conn, namedJetStream(conn, js))
+	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads.createsMissing = mode != openOnly
+	js = reads
 	lookUpBucket := func() (nats.KeyValue, error) {
 		kv, err := readAgain(ctx, logger, lookup, readLimitOf(ctx), func() (nats.KeyValue, error) { return js.KeyValue(config.Bucket) })
 		return kv, namedRequest(lookup, err)
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
+	_, operatorMade := operatorMadeOn(conn)
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
+	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
 	case errors.Is(err, nats.ErrBucketNotFound):
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
@@ -139,7 +142,10 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			err = fmt.Errorf("%s %s: %w", step, stream, namedRequest(lookup, err))
 			break
 		}
-		before, raiseErr := raiseStream(ctx, logger, js, info, config.Replicas)
+		before, raiseErr := 0, error(nil)
+		if !operatorMade {
+			before, raiseErr = raiseStream(ctx, logger, js, info, config.Replicas)
+		}
 		switch {
 		case raiseErr != nil:
 			err = raiseErr
@@ -152,7 +158,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	if err != nil {
 		return KeyValue{}, err
 	}
-	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain)
+	handle, err := wrapKeyValue(ctx, conn, kv, created, startSendsAgain, mode)
 	if err == nil && created && (config.Replicas > 1 || createdElsewhere) {
 		err = awaitStreamLeader(ctx, logger, js, afterCreate, stream)
 	}
@@ -239,11 +245,27 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if maxAge <= 0 {
 		return 0, nil
 	}
+	return setKeyValueMaxAge(ctx, conn, js, bucket, maxAge)
+}
+
+// ClearKeyValueMaxAge clears the existing bucket's maximum age and, with WithMessageTTLs, enables
+// per-message expiry. The update preserves the rest of the deployed configuration. On a connection
+// with StreamsOperatorMadeEnvVar set it writes nothing, leaving the bucket as its maker configured it.
+func ClearKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, opts ...BucketOption) error {
+	for _, opt := range opts {
+		ctx = opt(ctx)
+	}
+	_, err := setKeyValueMaxAge(ctx, conn, js, bucket, 0)
+	return err
+}
+
+func setKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, bucket string, maxAge time.Duration) (time.Duration, error) {
 	owner := clientOwning(conn)
+	_, operatorMade := operatorMadeOn(conn)
 	ctx, cancel := hangGuard(withWaitClock(ctx, owner.ownClock()), owner.ownStartGuard())
 	defer cancel()
 	ctx = withReadLimit(ctx)
-	js = readsRefusals(conn, namedJetStream(conn, js))
+	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
 	logger := owner.log()
 	stream := "KV_" + bucket
 	read := stream + " STREAM.INFO"
@@ -251,15 +273,20 @@ func SetKeyValueMaxAge(ctx context.Context, conn *nats.Conn, js nats.JetStreamCo
 	if err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, namedRequest(read, err))
 	}
-	if info.Config.MaxAge == maxAge {
-		return maxAge, nil
+	allowMessageTTLs := messageTTLsOf(ctx)
+	matches := func(current *nats.StreamInfo) bool {
+		return current.Config.MaxAge == maxAge && (!allowMessageTTLs || current.Config.AllowMsgTTL)
+	}
+	if operatorMade || matches(info) {
+		return info.Config.MaxAge, nil
 	}
 	age := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		aged := current.Config
 		aged.MaxAge = maxAge
+		aged.AllowMsgTTL = aged.AllowMsgTTL || allowMessageTTLs
 		return aged, true
 	}
-	if _, err := updateStream(ctx, logger, js, info, age, func(again *nats.StreamInfo) bool { return again.Config.MaxAge == maxAge }); err != nil {
+	if _, err := updateStream(ctx, logger, js, info, age, matches); err != nil {
 		return 0, fmt.Errorf("set %s max age: %w", stream, err)
 	}
 	return maxAge, nil

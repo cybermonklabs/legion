@@ -56,16 +56,23 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
+
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
 Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
 If the stream exists, Dispatch starts.
-If NATS confirms it is missing, Dispatch exits with an error before binding a port.
+If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+These startup and read rules hold whatever `ENVOY_STREAMS_OPERATOR_MADE` says.
 
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the listener alone.
-Dispatch creates and raises no bucket, ignores both settings and warns at startup for each one that is set.
+Dispatch ignores both settings and warns at startup for each one that is set.
+Dispatch creates and raises no bucket. Its redelivery handoff only opens the existing bucket.
+
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0`, the [listener's redelivery sweep](/legion/dispatch/server/webhook-redelivery/) can create its bucket or raise its replica count when it opens the bucket.
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, the listener opens the bucket with the configuration the topology Job (`envoy-infra topology apply`) gave it.
+If the bucket is missing in that mode, the listener logs the name of the bucket's stream and the topology Job, then tries again on the next sweep.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
