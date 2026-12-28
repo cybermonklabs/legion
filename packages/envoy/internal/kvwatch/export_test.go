@@ -32,8 +32,8 @@ func TakeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, b
 	return takeWithinAfter(ctx, c, ended)
 }
 
-// Waiting reports whether w's current read waits for its consumer to deliver the newest record of
-// its keys (completeRead's settle): from when the wait is armed until it ends.
+// Waiting reports whether w's current read waits past its scan's end for its consumer to deliver
+// the newest record of its keys, or the keys it is owed: from when the wait is armed until it ends.
 func Waiting(w *Watcher) bool {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

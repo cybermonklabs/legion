@@ -3,7 +3,6 @@ package kvwatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -40,6 +39,7 @@ func (w *Watcher) completeRead(generation uint64, read Read, idle chan<- struct{
 			w.readIncomplete(generation, newestUnreadCause, err)
 			return false
 		}
+		got.newest = settle
 		if !state.FromLeader || settle < state.LastSeq {
 			return w.awaitHeld(generation, read, state.LastSeq, idle, got)
 		}
@@ -57,8 +57,8 @@ func (w *Watcher) finishWaitedRead(generation uint64, read Read, got *deliveries
 		w.endWait(generation)
 		return
 	case streamSame:
-		if read.Recreated && got.removed && got.owed != nil {
-			w.readIncomplete(generation, recreatedGapCause, errors.New("its bucket was recreated, and a delete marker may have removed a newer row"))
+		if read.lostFences && got.owed != nil {
+			w.readIncomplete(generation, lostFencesCause, errors.New("its bucket was recreated, and an older record may have removed a newer row"))
 			return
 		}
 	}
@@ -81,13 +81,11 @@ func (w *Watcher) expireWait(generation uint64, read Read, got *deliveries) {
 	case streamUnread:
 		cause = unconfirmedCause
 	case streamSame:
-		if got.owed != nil {
-			w.expireOwed(generation, read, got)
+		if len(got.owed) > 0 && w.endsAtList(generation, read, max(got.settle, got.last), got) {
 			return
 		}
 	}
-	w.readIncomplete(generation, cause, fmt.Errorf("its consumer delivered no record at or past sequence %d, the newest of its keys when its scan ended, within %s",
-		got.settle, w.scanIdle))
+	w.readIncomplete(generation, cause, got.undelivered(w.scanIdle))
 }
 
 func (w *Watcher) endWait(generation uint64) {

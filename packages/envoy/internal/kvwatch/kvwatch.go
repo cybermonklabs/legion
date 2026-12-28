@@ -25,11 +25,12 @@ type ScanEnd interface {
 }
 
 type Read struct {
-	Epoch     uint64
-	Recreated bool
-	MaxAge    time.Duration
-	Stream    time.Time
-	LastSeq   uint64
+	Epoch      uint64
+	Recreated  bool
+	MaxAge     time.Duration
+	Stream     time.Time
+	LastSeq    uint64
+	lostFences bool
 }
 
 type Watcher struct {
@@ -83,6 +84,7 @@ type Watcher struct {
 	appliedChanged  chan struct{}
 	waitSince       time.Time
 	waitOwed        bool
+	fenceDrops      uint64
 	incompleteSince time.Time
 	incompleteRuns  int
 	incompleteErr   error
@@ -255,7 +257,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	} else {
 		w.watching++
 	}
-	disconnects := w.disconnects
+	disconnects, fenceDrops := w.disconnects, w.fenceDrops
 	w.mu.Unlock()
 	if stopped {
 		return nil
@@ -334,9 +336,14 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	idleSince := w.now()
 	w.armIdle(w.scanIdle, idle)
 	w.waitSince = time.Time{}
-	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq}
+	read := Read{Epoch: w.epoch, Recreated: recreated, MaxAge: state.MaxAge, Stream: stream, LastSeq: state.LastSeq, lostFences: recreated || w.fenceDrops != fenceDrops}
 	w.mu.Unlock()
 	w.cache.BeginRead(read)
+	if recreated {
+		w.mu.Lock()
+		w.fenceDrops++
+		w.mu.Unlock()
+	}
 	w.applyMu.Unlock()
 	if recreated {
 		w.logger().Info(w.name+" bucket was recreated; its cache is re-read from the new bucket and kept until the read completes",
@@ -360,6 +367,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
+	waits := false
 	got := newDeliveries(since)
 	updates := sub.watcher.Updates()
 	for {
@@ -375,8 +383,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			switch {
 			case scanning && w.idleExpired(generation, got.heard, idle):
 				scanning = false
-				w.endScan(generation, read, scan, started, true, idle, got)
-			case got.waits && w.idleExpired(generation, got.heard, idle):
+				waits = w.endScan(generation, read, scan, started, true, idle, got)
+			case waits && w.idleExpired(generation, got.heard, idle):
+				waits = false
 				w.expireWait(generation, read, got)
 				w.readEnded(generation, got)
 			}
@@ -385,7 +394,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		if delivered == nil {
 			if scanning {
 				scanning = false
-				w.endScan(generation, read, scan, started, false, idle, got)
+				waits = w.endScan(generation, read, scan, started, false, idle, got)
 			}
 			continue
 		}
@@ -399,17 +408,17 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		w.applyCurrent(entry, generation, read)
 		got.take(entry)
-		if !got.waits {
+		if !waits {
 			continue
 		}
 		got.heard = w.now()
-		if !w.advanceWait(generation, read, idle, got) {
+		if waits = w.advanceWait(generation, read, idle, got); !waits {
 			w.readEnded(generation, got)
 		}
 	}
 }
 
-func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}, got *deliveries) {
+func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}, got *deliveries) (waits bool) {
 	w.mu.Lock()
 	current := generation == w.generation
 	if current {
@@ -419,7 +428,6 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if current {
 		w.logWarmUp(scan, time.Since(started), timedOut)
 	}
-	waits := false
 	if timedOut {
 		w.mu.Lock()
 		w.readAgainLater(generation, w.rereadDelay(false), timedOutCause)
@@ -431,6 +439,7 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if !waits {
 		w.readEnded(generation, got)
 	}
+	return waits
 }
 
 func (w *Watcher) readEnded(generation uint64, got *deliveries) {

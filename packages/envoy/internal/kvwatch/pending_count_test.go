@@ -166,6 +166,7 @@ func (p *pending) all() []*pendingWait {
 }
 
 type pausedWatch struct {
+	t       *testing.T
 	ctx     context.Context
 	held    *heldCreate
 	streams jetstream.JetStream
@@ -175,17 +176,25 @@ type pausedWatch struct {
 }
 
 func newPausedWatch(t *testing.T, streams jetstream.JetStream) *pausedWatch {
-	return &pausedWatch{ctx: testwait.Context(t), held: newHeldCreate(t), streams: streams}
+	return &pausedWatch{t: t, ctx: testwait.Context(t), held: newHeldCreate(t), streams: streams}
 }
 
 func (p *pausedWatch) step() watchStep {
+	return p.stepOnceSent(jetstream.AllKeys, 0, func() {})
+}
+
+func (p *pausedWatch) stepOnceSent(keys string, sequence uint64, made func()) watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		before, err := p.consumers(ctx)
 		var watcher jetstream.KeyWatcher
 		if err == nil {
-			watcher, err = kv.WatchAll(ctx)
+			watcher, err = kv.Watch(ctx, keys)
 		}
 		if err == nil {
+			made()
+			if sequence != 0 {
+				awaitSent(p.t, p.streams, before, sequence)
+			}
 			err = p.pause(ctx, before)
 		}
 		close(p.held.created)
@@ -245,6 +254,23 @@ func (p *pausedWatch) resume(t *testing.T) {
 	if _, err := p.streams.ResumeConsumer(ctx, "KV_"+testBucketName, consumer); err != nil {
 		t.Fatalf("resume the read's consumer %s: %v", consumer, err)
 	}
+}
+
+func awaitSent(t *testing.T, streams jetstream.JetStream, before []string, sequence uint64) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stream, err := streams.Stream(ctx, "KV_"+testBucketName)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	eventually(t, fmt.Sprintf("the watch's consumer to have sent record %d", sequence), func() bool {
+		for info := range stream.ListConsumers(ctx).Info() {
+			if !slices.Contains(before, info.Name) && info.Delivered.Stream >= sequence {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 type unexpectedConsumers struct{ names []string }

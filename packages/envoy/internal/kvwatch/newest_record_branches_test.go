@@ -8,6 +8,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -220,5 +221,61 @@ func TestAReadsWaitPastItsScanIsMeasuredFromItsScansEnd(t *testing.T) {
 	if rereads, waits := len(timers.armed(readAgainAfter)), len(timers.idleWaits()); rereads != 1 || waits != 2 {
 		t.Fatalf("after the wait's first signal, the idle timeout past the scan's end: %d re-reads armed, %d idle waits armed; want one re-read and the two waits, none armed again",
 			rereads, waits)
+	}
+}
+
+// a.k has a record that the read's consumer has sent. Another listener then writes a.k once, before
+// the read begins, and one more record leaves the stream's last sequence past a.k's: a key that the
+// read does not watch, or a record that is purged. The read lists its keys at its scan's end, and
+// a.k's older record paid for it there. The read still waits for a.k's newest record.
+func TestAReadThatListsAtItsScansEndWaitsForItsNewestRecord(t *testing.T) {
+	t.Parallel()
+	putAgain := func(t *testing.T, kv bus.KeyValue) { putKeys(t, kv, "a.k") }
+	deleted := func(t *testing.T, kv bus.KeyValue) {
+		if err := kv.Delete("a.k"); err != nil {
+			t.Fatalf("delete a.k: %v", err)
+		}
+	}
+	unwatched := func(t *testing.T, _ *natsgo.Conn, kv bus.KeyValue) { putKeys(t, kv, "b.unwatched") }
+	purged := func(t *testing.T, conn *natsgo.Conn, kv bus.KeyValue) {
+		putKeys(t, kv, "c.gone")
+		purgeKey(t, conn, "c.gone")
+	}
+	for _, row := range []struct {
+		name, keys string
+		older      func(*testing.T, bus.KeyValue)
+		after      func(*testing.T, *natsgo.Conn, bus.KeyValue)
+	}{
+		{name: "a.k was deleted, an unwatched key follows", keys: "a.*", older: deleted, after: unwatched},
+		{name: "a.k held an older value, an unwatched key follows", keys: "a.*", older: putAgain, after: unwatched},
+		{name: "a.k was deleted, a purged record follows", keys: jetstream.AllKeys, older: deleted, after: purged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			conn, kv := bucket(t, uri)
+			_, other := bucket(t, uri)
+			putKeys(t, other, "a.k")
+			row.older(t, other)
+			paused := newPausedWatch(t, kv.Streams())
+			into, timers := newSeen(), &pending{}
+			w := kvwatch.New("test cache", scripted(kv, paused.stepOnceSent(row.keys, 2, func() {})).handle(), into, kvwatch.WithKeys(row.keys),
+				kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+			t.Cleanup(w.Stop)
+			w.Start()
+			wait(t, paused.held.created, "the read's watch to pause its consumer")
+			putKeys(t, other, "a.k")
+			row.after(t, conn, other)
+			paused.held.let()
+			eventually(t, "the read to wait past its scan's end, or to complete", func() bool { return kvwatch.Waiting(w) || w.Following() })
+			if w.Following() {
+				t.Fatalf("the read completed with a.k at revision %d; the bucket has held it at revision 3 since before the read began", into.fenceOf(w, "a.k"))
+			}
+			paused.resume(t)
+			eventually(t, "the read's completion", w.Following)
+			if revision := into.fenceOf(w, "a.k"); !into.has("a.k") || revision != 3 {
+				t.Fatalf("the completed read holds a.k %v, at revision %d; want it at revision 3", into.has("a.k"), revision)
+			}
+		})
 	}
 }

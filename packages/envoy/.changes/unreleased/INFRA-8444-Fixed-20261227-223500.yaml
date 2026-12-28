@@ -7,16 +7,17 @@ body: |-
   session, role claim, known-session or CI copy until its next record arrived, and a row that the
   copy already held was removed. A read now sees that its consumer skipped a revision, or that the
   leader's newest record is older than its stream's state, lists the keys that the leader holds, and
-  completes only once each of them has been delivered or has left the bucket. It waits for no key
-  first written after that list, so only a key that is replaced before each of its deliveries can
-  keep a read waiting.
+  completes only once each of them has been delivered or has left the bucket, and once the newest
+  record of its keys, or a later one, has been delivered. It waits for no key first written after
+  that list, so only a key that is replaced before each of its deliveries can keep a read waiting.
 
   A read that cannot get that list keeps every row, logs a WARN, "could not list the keys its bucket
-  holds", and is read again. It counts toward the cache's "KV read unavailable" on `/healthz`, as a
-  read that cannot read the newest record of its keys does. A read that waits longer than the copy's
-  stale bound is reported there too, and says whether it waits for its newest record or for keys that
-  the bucket holds. A bucket's first read after it was deleted and created again, which can take an
-  old delete marker for the end of a newer row, is read again when it skipped a revision.
+  holds", and is read again. For each cache but the role claims, it counts toward the cache's "KV
+  read unavailable" on `/healthz`, as a read that cannot read the newest record of its keys does. A
+  read that waits longer than the copy's stale bound is reported there too, and says whether it
+  waits for its newest record or for keys that the bucket holds. After a bucket was deleted and
+  created again, an older record can remove a newer row in the first read and in one that overlaps
+  it. Such a read is read again when it had to list its keys.
 time: 2026-12-27T22:35:00Z
 custom:
   Issue: INFRA-8444

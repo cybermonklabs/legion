@@ -102,6 +102,38 @@ func TestAReadOwedAKeyByAFollowerThatHasStoredNothingEnds(t *testing.T) {
 	}
 }
 
+// The stream's state at the scan's end comes from a follower that has stored nothing, and the
+// leader names j as the newest record. The list of keys then comes from a server that has stored
+// less than j, does not hold k and calls itself the leader. The read knows of j, so it takes no
+// list that ends before it. If it did, it would owe nothing and complete at j, with k written again
+// and gone from what its consumer delivers up to there.
+func TestALateListEndsNoReadThatKnowsOfANewerRecord(t *testing.T) {
+	t.Parallel()
+	r := startPausedRead(t, func(kv bus.KeyValue) natsgo.KeyValue {
+		return &lateLeader{KeyValue: kv.Legacy(), real: kv, from: 1, names: 2}
+	})
+	if outcome := r.cache.writeThrough(t, r.w, "k"); outcome != kvwatch.Applied {
+		t.Fatalf("the window write of k into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
+	}
+	putKeys(t, r.other, "j")
+	_, behind := testnats.Start(t)
+	bucket(t, behind)
+	r.answerFromAFollowerAt(0)
+	r.streams.conn.Store(testnats.Connect(t, behind))
+	r.paused.held.let()
+	eventually(t, "the read to wait past its scan's end, or to be read again", func() bool {
+		return kvwatch.Waiting(r.w) || len(r.timers.armed(readAgainAfter)) == 1
+	})
+	if kvwatch.Waiting(r.w) {
+		putKeys(t, r.other, "k")
+		r.paused.resume(t)
+		eventually(t, "the read's completion", r.cache.targetDone)
+	}
+	if !r.cache.has("k") {
+		t.Fatalf("the read removed k, which the bucket held from its window write on: the copy holds %v", r.cache.keyList())
+	}
+}
+
 type pausedRead struct {
 	other   bus.KeyValue
 	paused  *pausedWatch
@@ -119,7 +151,7 @@ func startPausedRead(t *testing.T, leader func(bus.KeyValue) natsgo.KeyValue) *p
 	_, other := bucket(t, uri)
 	r := &pausedRead{other: other, paused: newPausedWatch(t, kv.Streams()), streams: &leaderConn{JetStream: kv.Streams()},
 		cache: newWindowCache(1), timers: &pending{}, now: newClock()}
-	r.streams.conn.Store(kv.Streams().Conn())
+	r.streams.conn.Store(testnats.Connect(t, uri))
 	script := scripted(kv, r.paused.step())
 	script.legacy, script.streams = leader(kv), r.streams
 	r.w = kvwatch.New("test cache", script.handle(), r.cache, kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithNow(r.now.Now),

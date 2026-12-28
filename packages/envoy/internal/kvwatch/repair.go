@@ -24,7 +24,7 @@ const (
 	unsettledCause    = "a read that did not reach the records stored while it scanned"
 	newestUnreadCause = "a read that could not read the newest record of its keys"
 	heldUnreadCause   = "a read that could not list the keys its bucket holds"
-	recreatedGapCause = "a read of a recreated bucket that missed a record"
+	lostFencesCause   = "a read of a recreated bucket that missed a record"
 	scheduledCause    = "a scheduled read"
 )
 

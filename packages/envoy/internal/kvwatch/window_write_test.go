@@ -34,7 +34,8 @@ const (
 // The other two keys are the control that the read still removes what the bucket does not hold: a
 // key deleted from the bucket in the same window, which the copy was never told of, and a row
 // whose records the bucket no longer holds at all. A read that kept every row it did not see would
-// fail both.
+// fail both. The deleted key's write is sent before its delete, so no revision is skipped: a
+// recreated bucket's read that skips one is read again.
 func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 	t.Parallel()
 	for _, path := range []struct {
@@ -141,6 +142,11 @@ func TestAReadKeepsAWriteThatLandedAfterItsConsumerWasMade(t *testing.T) {
 					t.Fatalf("the write of %s into the copy came to outcome %d, want Applied (%d)", key, outcome, kvwatch.Applied)
 				}
 			}
+			state, err := kv.ReadStreamState(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("read the bucket's stream state: %v", err)
+			}
+			awaitSent(t, kv.Streams(), nil, state.LastSeq)
 			if err := kv.Delete(deletedFromTheBucket); err != nil {
 				t.Fatalf("delete %s from the bucket: %v", deletedFromTheBucket, err)
 			}
