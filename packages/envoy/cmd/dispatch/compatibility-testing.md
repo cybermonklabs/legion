@@ -6,9 +6,15 @@ From the repository root, run the comparison against the pinned previous release
 bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
-The release workflow sets `TWO_BUILDS_PREVIOUS` to compare against the full commit of the release it replaces. With that variable unset, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
+To compare against a different release, set `TWO_BUILDS_PREVIOUS` to its full commit ID.
+Without that override, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.
+CI runs the small `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` on a pull request.
+It starts the previous release on this tree's schema, creates a project, a priority and an issue with a comment and an ask through that release, and reads its main pages.
+A failure names the route, and prints that release's log.
+If that release does not start, the failure names no route: read the release's log in it.
+CI's browser targets `//packages/dispatch:e2e_cross_build_previous*` migrate the database to this tree's schema while the previous release serves, but never open its priorities, search or broadcasts.
 See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) for the release roles.
 
 ## Forward repair

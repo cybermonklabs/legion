@@ -452,7 +452,7 @@ var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0
 func prepushRecorderPath() (string, error) {
 	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
 	refused := func(why string) error {
-		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+		return fmt.Errorf("%s %s. Run bazel/tools/prepush-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
 	}
 	switch {
 	case !set:
@@ -477,6 +477,7 @@ func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
 }
 
 func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir change the process's PATH, recorder variable and working directory.
 	strace := func(dir string, mode os.FileMode) string {
 		t.Helper()
 		path := filepath.Join(dir, "strace")
@@ -508,7 +509,7 @@ func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
 			} else {
 				t.Setenv(leakguard.PrepushStraceVar, tc.value)
 			}
-			const installer = ".github/actions/install-strace/install.sh"
+			const installer = "bazel/tools/prepush-strace/install.sh"
 			recorder, err := prepushRecorderPath()
 			if err == nil || !strings.Contains(err.Error(), leakguard.PrepushStraceVar) || !strings.Contains(err.Error(), installer) {
 				t.Errorf("prepushRecorderPath() = %q, %v; want a refusal that names %s and %s", recorder, err, leakguard.PrepushStraceVar, installer)

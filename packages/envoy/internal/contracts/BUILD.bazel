@@ -24,6 +24,7 @@ go_library(
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
+        "per_session_form.go",
         "plan_rating.go",
         "status_answer.go",
         "step_answers.go",
@@ -38,6 +39,7 @@ go_library(
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/prtext",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
     ],
@@ -58,6 +60,7 @@ go_test(
         "flow_fixture_test.go",
         "generated_test.go",
         "github_authority_event_test.go",
+        "github_body_inputs_test.go",
         "github_body_test.go",
         "github_ci_test.go",
         "github_rate_test.go",
@@ -68,6 +71,7 @@ go_test(
         "normalize_pushed_at_test.go",
         "normalize_repository_id_test.go",
         "normalize_test.go",
+        "per_session_form_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
         "status_answer_test.go",
@@ -103,12 +107,6 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    ["ci_ok.go"],
-    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # keep

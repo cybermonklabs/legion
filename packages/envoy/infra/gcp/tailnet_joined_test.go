@@ -73,7 +73,7 @@ func (h *joinedHarness) runOn(t *testing.T, path string, states ...string) (stri
 	require.NoError(t, os.WriteFile(filepath.Join(h.logs, "docker"), nil, 0o600))
 	require.NoError(t, os.RemoveAll(filepath.Join(h.logs, "sleeps")))
 	require.NoError(t, os.RemoveAll(filepath.Join(h.logs, "effects")))
-	cmd := gcp.ShellCommand(t, h.script, h.marker, h.key)
+	cmd := gcp.ShellCommandUntilTheTestDeadline(t, h.script, h.marker, h.key)
 	cmd.Env = []string{
 		"PATH=" + path,
 		"DOCKER_LOG=" + filepath.Join(h.logs, "docker"),

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
@@ -93,20 +94,36 @@ func TestRecordHeldRefusesUntilTheCopyHasReadTheBucket(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
-	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	s := openStore(t, conn, WithClock(fake))
 	h := head{"acme", "widgets", "7", heldCommit}
 	before := settledRecord(t, s, h, fake)
 	unread(t, s)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	heads, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
-	if !errors.Is(err, kvwatch.ErrRefilling) || len(heads) != 0 {
-		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", heads, err)
+	expire := func(what string) {
+		end := fake.Now().Add(RecordWait)
+		fake.AwaitArmedAt(t, what, end)
+		fake.Set(end)
 	}
-	route, cancelRoute := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancelRoute()
-	if status := postHeldRun(route, t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x"); status < 300 {
+	type answer struct {
+		heads []contracts.CIHead
+		err   error
+	}
+	recorded := make(chan answer, 1)
+	go func() {
+		heads, err := s.RecordHeld(t.Context(), heldRun(h.owner, h.repo, h.sha))
+		recorded <- answer{heads, err}
+	}()
+	expire("RecordHeld's wait for the first read")
+	got := testwait.Receive(t, "RecordHeld to refuse the unread copy", recorded)
+	if !errors.Is(got.err, kvwatch.ErrRefilling) || len(got.heads) != 0 {
+		t.Fatalf("RecordHeld before the copy's first read answered %+v, %v, want no head and kvwatch.ErrRefilling", got.heads, got.err)
+	}
+	posted := make(chan int, 1)
+	go func() {
+		posted <- postHeldRun(t.Context(), t, s, &heldRoutePublisher{}, h.owner, h.repo, h.sha, "lint", "feature/x")
+	}()
+	expire("the webhook's wait for the first read")
+	if status := testwait.Receive(t, "the webhook to refuse the unread copy", posted); status < 300 {
 		t.Fatalf("the webhook answered %d to a held delivery before the copy's first read, want it refused for a redelivery", status)
 	}
 	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.Generation != before.Generation || len(st.Checks) != len(before.Checks) {
