@@ -39,6 +39,7 @@ type pacedRig struct {
 
 type lossyBucket struct {
 	*memBucket
+	slow    time.Duration
 	left    int
 	lost    bool
 	refused int
@@ -47,6 +48,7 @@ type lossyBucket struct {
 var errLost = errors.New("nats: connection closed")
 
 func (b *lossyBucket) Get(key string) ([]byte, uint64, error) {
+	_ = loadWait(context.Background(), b.slow)
 	if b.lost {
 		b.refused++
 		return nil, 0, errLost
@@ -55,6 +57,7 @@ func (b *lossyBucket) Get(key string) ([]byte, uint64, error) {
 }
 
 func (b *lossyBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	_ = loadWait(context.Background(), b.slow)
 	if b.left > 0 {
 		b.left--
 		b.lost = b.left == 0
@@ -80,9 +83,12 @@ func (r *pacedRig) all(pulls []PullRequest, mergeable string) Read {
 	return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: mergeable})
 }
 
-func (r *pacedRig) MergeStates(_ context.Context, pulls []PullRequest) (Read, error) {
+func (r *pacedRig) MergeStates(ctx context.Context, pulls []PullRequest) (Read, error) {
 	if err := CheckPulls(pulls); err != nil {
 		r.t.Error(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return Read{}, err
 	}
 	r.queries = append(r.queries, pacedQuery{r.at(), slices.Clone(pulls)})
 	return r.answer(pulls)
@@ -682,6 +688,46 @@ func inBubble(t *testing.T, f func(t *testing.T, ctx context.Context)) {
 		defer synctest.Wait()
 		defer cancel()
 		f(t, ctx)
+	})
+}
+
+func TestSlowClaimsShrinkTheQuery(t *testing.T) {
+	t.Parallel()
+	slowRig := func(t *testing.T) *pacedRig {
+		r := newPacedRig(t, pullsOf("acme", QueryChunk)...)
+		r.reader.Now, r.bucket.slow = time.Now, 200*time.Millisecond
+		return r
+	}
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := slowRig(t)
+		asked := map[PullRequest]bool{}
+		for end := time.Now().Add(10 * time.Minute); time.Now().Before(end) && len(asked) < QueryChunk; {
+			pause(ctx, time.Until(r.reader.Pass(ctx)))
+			for _, q := range r.queries {
+				for _, p := range q.pulls {
+					asked[p] = true
+				}
+			}
+		}
+		if len(r.queries) == 0 {
+			t.Fatal("no query was sent in 10 minutes")
+		}
+		if first := len(r.queries[0].pulls); first >= QueryChunk {
+			t.Errorf("the first query reads %d pull requests, want fewer than %d", first, QueryChunk)
+		}
+		if len(asked) != QueryChunk || len(r.queries) > 10 {
+			t.Errorf("%d queries asked for %d pull requests, want all %d within 10", len(r.queries), len(asked), QueryChunk)
+		}
+	})
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := slowRig(t)
+		ending, end := context.WithTimeout(ctx, time.Second)
+		defer end()
+		began := time.Now()
+		r.reader.Pass(ending)
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("a pass took %s more after its context ended, want it to claim no further", took-time.Second)
+		}
 	})
 }
 

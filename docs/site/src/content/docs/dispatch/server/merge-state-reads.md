@@ -27,6 +27,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - The reader lists the records every 5 seconds (`mergestate.PassInterval`) and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock before it asks GitHub.
   The claim keeps a Dispatch that does not take the hold, such as the release before this one while a deploy rolls, off the same pull request.
+  It claims for at most 5 seconds: on a slow NATS the query then reads the pull requests claimed so far, at least one, and the others keep their place.
   One GraphQL query reads up to 100 pull requests (`mergestate.QueryChunk`) of one installation of the App, over all of its repositories.
   A request to GitHub ends after 10 seconds (`mergestate.QueryTimeout`), and the whole read within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckPulls`), so a record with another number cannot fail a valid pull request's query.
@@ -43,12 +44,16 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   Two `CONFLICTING` reads of one head and base at least a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A read that fails is tried again too, for as long as the lease runs:
+
   - A pull request that GitHub leaves out of its answer waits 30 seconds.
     One in a repository where the App is not installed, or is suspended, waits 10 minutes (`mergestate.UnresolvedWait`).
+
   - When a whole query fails, each of its pull requests is next asked in a query of at most half the size, so one that fails every query is soon asked alone.
     It then waits 30 seconds, 1, 2, 4 and then each time 8 minutes, and joins full queries again once GitHub answers it.
     After three failed queries in a row the installation gets queries of one pull request, until GitHub answers one.
+
   - A rate limit stops the queries of its installation until it ends, and lengthens no pull request's own wait.
+
   - When NATS is lost before an answer is written, the claims run out after 30 seconds and their pull requests are asked again.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.

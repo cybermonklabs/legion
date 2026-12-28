@@ -75,6 +75,7 @@ SMALL_PARTS = {
         "TestFailingLookupsHideNoOtherInstallation",
         "TestLostAnswersChargeNobody",
         "TestOneReaderAsksAndTheOtherStandsBy",
+        "TestSlowClaimsShrinkTheQuery",
         "TestTheLongestUnaskedComesFirst",
     ],
 }

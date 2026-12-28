@@ -23,6 +23,7 @@ const (
 	QueryTimeout = 10 * time.Second
 
 	readTimeout   = ClaimWait - 5*time.Second
+	claimTimeout  = readTimeout - 2*QueryTimeout
 	lookupTimeout = 10 * time.Second
 	probeAfter    = 3
 	aloneDoubles  = 4
@@ -276,6 +277,9 @@ func (r *Reader) read(ctx context.Context, b Bucket, pulls []PullRequest) (claim
 	claims := make(map[PullRequest]Claim, len(pulls))
 	asked := make([]PullRequest, 0, len(pulls))
 	for _, p := range pulls {
+		if len(asked) > 0 && (ctx.Err() != nil || r.now().Sub(began) >= claimTimeout) {
+			break
+		}
 		claim, ok, err := take(b, p, r.now())
 		if err != nil {
 			return false, err
