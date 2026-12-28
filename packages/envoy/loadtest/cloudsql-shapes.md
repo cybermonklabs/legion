@@ -64,6 +64,10 @@ A constraint whose table already holds one of its name, as a partition holds its
 A database the snapshot names as not readable takes a set of no migration, which `neighbour-seed` makes as an empty database, records as `empty` and fills with nothing.
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
+A table that took fewer than 100 updates and deletes for each of its rows holds its size in wide rows instead: its long text columns, those the statements read where they name any.
+In a daemon's database a row that names an issue names one of `issues`, at that issue's generation, and a row that refers to an issue's plan refers to its latest.
+Times that a name such as `expires_at` says lie ahead do lie ahead.
+Before the load starts, `neighbour-drive` explains each statement and records the blocks it touches (`probed_mean_blocks`) beside production's.
 Its databases run with `vacuum_truncate` off, since an autovacuum would cut the dead space that ends a table.
 A table takes its rows without the checks and foreign keys that no row the fill makes meets, each named in `neighbour-seed.json` (`dropped_constraints`, `gaps`): a constraint adds next to nothing to a statement's work, and an empty table would take all of it away.
 Each row of a daemon's database is of one project, as production's are, so a read by project reads the whole table.

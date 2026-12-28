@@ -24,6 +24,8 @@ const (
 	paramType   = "type"
 	paramLimit  = "limit"
 	paramOffset = "offset"
+	// paramNever stands for a time that a null one means: never, which now has not reached.
+	paramNever = "never"
 )
 
 type neighbourParam struct {
@@ -58,6 +60,7 @@ var (
 	paramSet          = regexp.MustCompile(`\bset\s+(\w+)\s*=\s*\$(\d+)\b|,\s*(\w+)\s*=\s*\$(\d+)\b`)
 	paramLimitRef     = regexp.MustCompile(`\blimit\s+\$(\d+)\b`)
 	paramOffsetRef    = regexp.MustCompile(`\boffset\s+\$(\d+)\b`)
+	paramNullIsNever  = regexp.MustCompile(`\bcoalesce\([\w.]+,\s*\$(\d+)\)\s*>=?\s*now\(\)`)
 	paramNumber       = regexp.MustCompile(`\$(\d+)`)
 )
 
@@ -136,6 +139,9 @@ func inferNeighbourParams(text string, oids []uint32, cols neighbourColumns) []n
 	}
 	for _, m := range paramOffsetRef.FindAllStringSubmatch(lower, -1) {
 		set(atoi(m[1]), neighbourParam{Kind: paramOffset})
+	}
+	for _, m := range paramNullIsNever.FindAllStringSubmatch(lower, -1) {
+		set(atoi(m[1]), neighbourParam{Kind: paramNever})
 	}
 	for _, m := range paramAny.FindAllStringSubmatch(lower, -1) {
 		column(m[1], m[2], atoi(m[3]), true)
@@ -266,6 +272,8 @@ func (d neighbourDraw) args(r *mrand.Rand) []any {
 			out[i] = d.limit
 		case paramOffset:
 			out[i] = int64(0)
+		case paramNever:
+			out[i] = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
 		case paramColumn:
 			pool := d.pools[p.Table]
 			at := slices.Index(pool.columns, p.Column)

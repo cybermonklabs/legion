@@ -616,6 +616,9 @@ func (p *catalogSnapshotPair) relations(db string) []neighbourRelation {
 		table := neighbourRelation{Name: catalogRelationName(r.Schema, r.Name), Kind: "table", Bytes: *r.Size}
 		if r.Inserts != nil && r.Deletes != nil {
 			table.Rows = max(0, *r.Inserts-*r.Deletes)
+			if table.Rows > 0 && r.Updates != nil {
+				table.Churn = float64(*r.Updates+*r.Deletes) / float64(table.Rows)
+			}
 		}
 		out = append(out, table)
 	}

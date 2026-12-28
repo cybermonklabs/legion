@@ -51,15 +51,19 @@ func prepareNeighbourStatement(ctx context.Context, conn *pgx.Conn, text string)
 }
 
 // fitLists gives each list s takes as many values as bring its calls to the blocks production's
-// touch, since Query Insights tells no list's length.
+// touch, since Query Insights tells no list's length. It probes a statement with no list once, so
+// the record shows before any load what each statement touches against production's.
 func (s *neighbourDrivenStatement) fitLists(ctx context.Context, conn *pgx.Conn, r *mrand.Rand) error {
 	s.run.ProductionBlocks = s.s.MeanBlocks
 	i := slices.IndexFunc(s.draw.params, func(p neighbourParam) bool { return p.Kind == paramColumn && p.Array })
-	if i < 0 || s.s.MeanBlocks <= 0 {
+	if s.s.MeanBlocks <= 0 {
 		return nil
 	}
-	most := max(1, len(s.draw.pools[s.draw.params[i].Table].rows))
-	for range neighbourListFits {
+	fits, most := 1, 1
+	if i >= 0 {
+		fits, most = neighbourListFits, max(1, len(s.draw.pools[s.draw.params[i].Table].rows))
+	}
+	for range fits {
 		blocks, err := s.probeBlocks(ctx, conn, r)
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
@@ -69,7 +73,11 @@ func (s *neighbourDrivenStatement) fitLists(ctx context.Context, conn *pgx.Conn,
 		if err != nil {
 			return fmt.Errorf("probe the blocks of statement %s: %w", s.s.Hash, err)
 		}
-		s.run.ListValues, s.run.ProbedBlocks = s.draw.list, blocks
+		s.run.ProbedBlocks = blocks
+		if i < 0 {
+			return nil
+		}
+		s.run.ListValues = s.draw.list
 		next := min(most, max(1, int(math.Round(float64(s.draw.list)*s.s.MeanBlocks/max(1, blocks)))))
 		if next == s.draw.list || math.Abs(blocks-s.s.MeanBlocks) <= 0.1*s.s.MeanBlocks {
 			break
@@ -88,7 +96,7 @@ func (s *neighbourDrivenStatement) probeBlocks(ctx context.Context, conn *pgx.Co
 			return 0, err
 		}
 		var raw []byte
-		err = tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+s.s.Text, s.draw.args(r)...).Scan(&raw)
+		err = tx.QueryRow(ctx, "explain (analyze, buffers, serialize text, timing off, format json) "+s.s.Text, s.draw.args(r)...).Scan(&raw)
 		if rbErr := tx.Rollback(ctx); err == nil {
 			err = rbErr
 		}
@@ -100,12 +108,16 @@ func (s *neighbourDrivenStatement) probeBlocks(ctx context.Context, conn *pgx.Co
 				Hit  float64 `json:"Shared Hit Blocks"`
 				Read float64 `json:"Shared Read Blocks"`
 			} `json:"Plan"`
+			Serialization struct {
+				Hit  float64 `json:"Shared Hit Blocks"`
+				Read float64 `json:"Shared Read Blocks"`
+			} `json:"Serialization"`
 		}
 		if err := json.Unmarshal(raw, &plans); err != nil {
 			return 0, err
 		}
 		for _, p := range plans {
-			total += p.Plan.Hit + p.Plan.Read
+			total += p.Plan.Hit + p.Plan.Read + p.Serialization.Hit + p.Serialization.Read
 		}
 	}
 	return total / neighbourListProbes, nil

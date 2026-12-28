@@ -29,6 +29,9 @@ const (
 	neighbourRewrites     = 200
 	neighbourRewriteBatch = 5000
 	neighbourDeadRowsFrom = 1_000_000_000
+	// neighbourWideChurn is the churn under which a table's size is the width of its rows: tables of
+	// few updates hold the same bytes a row in every daemon's database, whatever their updates.
+	neighbourWideChurn = 100
 )
 
 type fillTable struct {
@@ -49,6 +52,8 @@ type fillTable struct {
 	k           int64
 	keys        [][]string
 	live        int64
+	churn       float64
+	pad         int64
 	rewritten   bool
 	// skip passes over each made row whose key another row has.
 	skip bool
@@ -65,6 +70,8 @@ type fillColumn struct {
 	generated bool
 	identity  bool
 	unique    bool
+	indexed   bool
+	wide      bool
 	values    []string
 	floor     *int64
 	null      bool
@@ -79,6 +86,11 @@ type fillFK struct {
 	parent     *fillTable
 	parentCols []string
 	onDelete   string
+	// turns gives each of the parent's rows its next generation once every one is referred to.
+	turns bool
+	// perIssue is the parent's column that names an issue, where the rows that refer to it go to each
+	// issue's latest row first, as an issue's work belongs to its latest plan.
+	perIssue string
 }
 
 type fillCheck struct {
@@ -95,18 +107,20 @@ type fillType struct {
 }
 
 type neighbourFillReport struct {
-	Table       string   `json:"table"`
-	Rows        int64    `json:"rows"`
-	TargetBytes *int64   `json:"target_bytes,omitempty"`
-	Bytes       int64    `json:"bytes"`
-	LeastSize   string   `json:"least_size,omitempty"`
-	Unfilled    string   `json:"unfilled,omitempty"`
-	Short       bool     `json:"short,omitempty"`
-	LiveRows    int64    `json:"production_rows,omitempty"`
-	Rewritten   bool     `json:"rewritten,omitempty"`
-	Nulled      []string `json:"nulled,omitempty"`
-	Defaulted   []string `json:"defaulted,omitempty"`
-	Dropped     []string `json:"dropped_constraints,omitempty"`
+	Table       string `json:"table"`
+	Rows        int64  `json:"rows"`
+	TargetBytes *int64 `json:"target_bytes,omitempty"`
+	Bytes       int64  `json:"bytes"`
+	LeastSize   string `json:"least_size,omitempty"`
+	Unfilled    string `json:"unfilled,omitempty"`
+	Short       bool   `json:"short,omitempty"`
+	LiveRows    int64  `json:"production_rows,omitempty"`
+	Rewritten   bool   `json:"rewritten,omitempty"`
+	// Wide are the columns that hold the width of production's rows, where it had few updates.
+	Wide      []string `json:"wide,omitempty"`
+	Nulled    []string `json:"nulled,omitempty"`
+	Defaulted []string `json:"defaulted,omitempty"`
+	Dropped   []string `json:"dropped_constraints,omitempty"`
 }
 
 type neighbourIndexReport struct {
@@ -137,7 +151,7 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 	for _, t := range tables {
 		t.target = -1
 		if r, ok := sized[t.oid]; ok {
-			t.target, t.live = r.Bytes, r.Rows
+			t.target, t.live, t.churn = r.Bytes, r.Rows, r.Churn
 		}
 	}
 	f.leastRows(tables)
@@ -166,6 +180,9 @@ func (f *neighbourFill) run(ctx context.Context) ([]neighbourFillReport, []neigh
 			r.LiveRows, r.Rewritten = t.live, t.rewritten
 		}
 		for _, c := range t.cols {
+			if c.wide {
+				r.Wide = append(r.Wide, c.name)
+			}
 			if c.null {
 				r.Nulled = append(r.Nulled, c.name)
 			}
@@ -386,8 +403,11 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 			}
 		}
 	}
-	if err := f.readUniqueIndexes(ctx, oids, byOID); err != nil {
+	if err := f.readIndexes(ctx, oids, byOID); err != nil {
 		return nil, err
+	}
+	if f.db.Schema == neighbourSchemaDaemon {
+		daemonKeys(tables)
 	}
 	for _, t := range tables {
 		for _, c := range t.cols {
@@ -418,16 +438,25 @@ func (f *neighbourFill) attNums(ctx context.Context, oids []uint32) (map[uint32]
 	return out, err
 }
 
-func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, byOID map[uint32]*fillTable) error {
-	rows, err := f.conn.Query(ctx, `select indrelid, pg_get_indexdef(indexrelid) from pg_index where indrelid = any($1) and indisunique`, oids)
+func (f *neighbourFill) readIndexes(ctx context.Context, oids []uint32, byOID map[uint32]*fillTable) error {
+	rows, err := f.conn.Query(ctx, `select indrelid, indisunique, pg_get_indexdef(indexrelid) from pg_index where indrelid = any($1)`, oids)
 	if err != nil {
-		return fmt.Errorf("list the unique indexes: %w", err)
+		return fmt.Errorf("list the indexes: %w", err)
 	}
 	var rel uint32
+	var unique bool
 	var def string
-	_, err = pgx.ForEachRow(rows, []any{&rel, &def}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&rel, &unique, &def}, func() error {
 		t := byOID[rel]
 		_, keys, _ := strings.Cut(def, " USING ")
+		for _, c := range t.cols {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\b`).MatchString(keys) {
+				c.indexed = true
+			}
+		}
+		if !unique {
+			return nil
+		}
 		if i := strings.Index(keys, " WHERE "); i >= 0 {
 			keys = keys[:i]
 		} else if _, list, ok := strings.Cut(strings.TrimSuffix(keys, ")"), "("); ok {
@@ -441,7 +470,7 @@ func (f *neighbourFill) readUniqueIndexes(ctx context.Context, oids []uint32, by
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("list the unique indexes: %w", err)
+		return fmt.Errorf("list the indexes: %w", err)
 	}
 	return nil
 }
@@ -463,6 +492,8 @@ func (f *neighbourFill) keyRows(t *fillTable) int64 {
 			}
 			i := slices.IndexFunc(t.fks, func(fk fillFK) bool { return fk.parent != t && fk.parent.rows > 0 && slices.Contains(fk.cols, c.name) })
 			switch {
+			case i >= 0 && t.fks[i].turns && c.name == daemonGeneration:
+				bounded = false
 			case i >= 0:
 				refers = max(refers, t.fks[i].parent.rows)
 			case len(c.values) > 0 && few == nil:
@@ -507,6 +538,101 @@ func (f *neighbourFill) readType(ctx context.Context, oid uint32) error {
 // neighbourDaemonProject is the project of each row of a daemon's database: production's hold one
 // project each, so a read by project reads the whole table there.
 const neighbourDaemonProject = "NBR"
+
+const (
+	daemonIssue      = "issue"
+	daemonGeneration = "generation"
+)
+
+// timeAhead names a time that most rows have not reached: a row past it is one a statement deletes.
+var timeAhead = regexp.MustCompile(`(^|_)(expires|expiry|until|deadline)(_|$)`)
+
+// daemonKeys has each row that names an issue name one of issues, at its generation, where the schema
+// holds no foreign key that says so: a statement that joins the two finds no row otherwise.
+func daemonKeys(tables []*fillTable) {
+	i := slices.IndexFunc(tables, func(t *fillTable) bool { return t.schema == "public" && t.name == "issues" })
+	if i < 0 || tables[i].col("key") == nil {
+		return
+	}
+	issues := tables[i]
+	for _, t := range tables {
+		issue := t.col(daemonIssue)
+		if t == issues || issue == nil || issue.typ != issues.col("key").typ {
+			continue
+		}
+		at := slices.IndexFunc(t.fks, func(fk fillFK) bool { return slices.Contains(fk.cols, daemonIssue) })
+		if at < 0 {
+			at = len(t.fks)
+			t.fks = append(t.fks, fillFK{cols: []string{daemonIssue}, parent: issues, parentCols: []string{"key"}})
+		}
+		for i := range t.fks {
+			if fk := &t.fks[i]; fk.parent != issues && fk.parent != t {
+				if c := slices.Index(fk.cols, daemonIssue); c >= 0 {
+					fk.perIssue = fk.parentCols[c]
+				}
+			}
+		}
+		fk := &t.fks[at]
+		own, of := t.col(daemonGeneration), issues.col(daemonGeneration)
+		if fk.parent != issues || own == nil || of == nil || own.typ != of.typ || slices.Contains(fk.cols, daemonGeneration) {
+			continue
+		}
+		fk.cols, fk.parentCols = append(fk.cols, daemonGeneration), append(fk.parentCols, daemonGeneration)
+		fk.turns = slices.ContainsFunc(t.keys, func(key []string) bool {
+			return slices.Contains(key, daemonGeneration) && !slices.ContainsFunc(key, func(name string) bool { return !slices.Contains(fk.cols, strings.Trim(name, `"`)) })
+		})
+	}
+}
+
+// markWide marks the columns that hold the width of t's rows: text that no index, key or check reads
+// and no statement compares, and of it what the statements that read t name, where they name any.
+func (f *neighbourFill) markWide(t *fillTable) int64 {
+	table := regexp.MustCompile(`\b` + regexp.QuoteMeta(t.name) + `\b`)
+	var reads []string
+	for _, s := range f.statements {
+		if table.MatchString(s) {
+			reads = append(reads, s)
+		}
+	}
+	var all, named []*fillColumn
+	for _, c := range t.cols {
+		typ := f.resolved(c.typOID)
+		if c.generated || c.identity || c.unique || c.indexed || c.null || c.useDef || len(c.values) > 0 || typmodOf(c.typ) > 0 ||
+			!slices.Contains([]string{"text", "varchar", "json", "jsonb", "bytea"}, typ.name) ||
+			slices.ContainsFunc(t.fks, func(fk fillFK) bool { return slices.Contains(fk.cols, c.name) }) ||
+			slices.ContainsFunc(slices.Collect(maps.Values(t.checks)), func(k fillCheck) bool { return slices.Contains(k.cols, c.name) }) {
+			continue
+		}
+		word := `\b` + regexp.QuoteMeta(c.name) + `\b`
+		compared := regexp.MustCompile(word + `\s*(=|<|>|!=|in\b|is\b|like\b)`)
+		if slices.ContainsFunc(reads, compared.MatchString) {
+			continue
+		}
+		all = append(all, c)
+		if slices.ContainsFunc(reads, regexp.MustCompile(word).MatchString) {
+			named = append(named, c)
+		}
+	}
+	if len(named) > 0 {
+		all = named
+	}
+	for _, c := range all {
+		c.wide = true
+	}
+	return int64(len(all))
+}
+
+// padded is expr with n bytes behind it that no compression takes away.
+func (f *neighbourFill) padded(c *fillColumn, expr string, n int64) string {
+	pad := fmt.Sprintf("(select left(string_agg(md5('%s' || g || '.' || i), ''), %d) from generate_series(1, %d) as i)", strings.ReplaceAll(c.name, "'", ""), n, (n+31)/32)
+	switch f.resolved(c.typOID).name {
+	case "json", "jsonb":
+		return fmt.Sprintf("jsonb_build_object('v', %s, 'w', %s)::%s", expr, pad, c.typ)
+	case "bytea":
+		return fmt.Sprintf("(%s || decode(%s, 'hex'))", expr, strings.Replace(pad, fmt.Sprintf(", %d)", n), fmt.Sprintf(", %d)", 2*n), 1))
+	}
+	return fmt.Sprintf("((%s) || %s)::%s", expr, pad, c.typ)
+}
 
 var (
 	checkAnyPattern   = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ANY \(+ARRAY\[(.+?)\]`)
@@ -601,7 +727,11 @@ func (f *neighbourFill) scalarExpr(t *fillTable, c *fillColumn, typ fillType, fo
 	case "uuid":
 		return fmt.Sprintf("md5('%s.%s:' || (%s))::uuid", strings.ReplaceAll(t.name, "'", ""), strings.ReplaceAll(c.name, "'", ""), x), true
 	case "timestamptz", "timestamp":
-		return fmt.Sprintf("(timestamptz '2026-01-01 00:00:00+00' + (%s) * interval '1 second')::%s", x, formatted), true
+		from := "2026-01-01"
+		if timeAhead.MatchString(c.name) {
+			from = "2100-01-01"
+		}
+		return fmt.Sprintf("(timestamptz '%s 00:00:00+00' + (%s) * interval '1 second')::%s", from, x, formatted), true
 	case "date":
 		return fmt.Sprintf("(date '2000-01-01' + ((%s) %% 3000000)::int4)", x), true
 	case "time", "timetz":
@@ -645,6 +775,12 @@ func checkExpr(def string) string {
 // insertSQL inserts, of the candidates $1 to $2, at most $3 rows.
 func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
 	sql, from, why := f.rowsSQL(t, func(i int, fk fillFK, alias string, pcols []string) string {
+		if fk.perIssue != "" {
+			cols, issue := strings.Join(pcols, ", "), pgx.Identifier{fk.perIssue}.Sanitize()
+			return fmt.Sprintf(`join (select row_number() over (order by turn, %[1]s) as j, %[2]s from (select %[2]s,
+				row_number() over (partition by %[1]s order by %[3]s desc) as turn from %[4]s) as ranked) as %[5]s on %[5]s.j = (g - 1) %% %[6]d + 1`,
+				issue, cols, strings.Join(pcols, " desc, "), fk.parent.ident, alias, fk.parent.rows)
+		}
 		return fmt.Sprintf("join (select row_number() over () as j, %s from %s) as %s on %s.j = ((g * %d) %% %d) + 1",
 			strings.Join(pcols, ", "), fk.parent.ident, alias, alias, t.cols[i%len(t.cols)].prime, fk.parent.rows)
 	})
@@ -699,6 +835,9 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 					ok = false
 				default:
 					expr = ref.alias + "." + pgx.Identifier{ref.fk.parentCols[ref.col]}.Sanitize()
+					if ref.fk.turns && c.name == daemonGeneration {
+						expr = fmt.Sprintf("(%s + (g - 1) / %d)", expr, p.rows)
+					}
 				}
 			} else {
 				x := rowExpr
@@ -708,6 +847,9 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 					x = fmt.Sprintf("((g * %d) %% %d)", c.prime, t.k)
 				}
 				expr, ok = f.valueExpr(t, c, x)
+				if ok && c.wide && t.pad > 0 {
+					expr = f.padded(c, expr, t.pad)
+				}
 			}
 		}
 		if !ok {
@@ -944,7 +1086,9 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		rows = min(rows, most)
 	}
 	t.k = distinctValues(rows, ratio)
-	full := func() bool { return have >= t.target || t.unfilled != "" }
+	full := func() bool {
+		return have >= t.target || t.unfilled != "" || t.pad > 0 && float64(have) >= neighbourTableFloor*float64(t.target)
+	}
 	step := func(what func() error) error {
 		if err := what(); err != nil {
 			return fmt.Errorf("fill %s: %w", t.ident, err)
@@ -957,6 +1101,25 @@ func (f *neighbourFill) fillTable(ctx context.Context, t *fillTable) error {
 		}
 		f.logger.Printf("%s: %s: %d rows, %d of %d bytes", f.db.Name, t.ident, t.rows, have, t.target)
 		return nil
+	}
+	if most > 0 && t.churn < neighbourWideChurn && t.target-have-(rows-t.rows)*perRow > t.target/20 {
+		if columns := f.markWide(t); columns > 0 {
+			from, held, asked, taken := have, t.rows, 0.0, 1.0
+			for t.rows < rows && t.unfilled == "" {
+				want := (t.target-have)/(rows-t.rows) - perRow
+				t.pad = int64(float64(max(0, want)) / float64(columns) / taken)
+				before := t.rows
+				if err := step(func() error { return live(min(rows-t.rows, max(100, rows/neighbourSpreads))) }); err != nil {
+					return err
+				}
+				if most > 0 {
+					rows = min(rows, most)
+				}
+				if asked += float64(t.pad * columns * (t.rows - before)); asked > 0 {
+					taken = min(2, max(0.25, float64(have-from-perRow*(t.rows-held))/asked))
+				}
+			}
+		}
 	}
 	spare := max(0, t.target-have-(rows-t.rows)*perRow)
 	if spare > t.target/20 {

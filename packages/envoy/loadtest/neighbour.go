@@ -368,6 +368,8 @@ type neighbourRelation struct {
 	Kind  string `json:"kind"`
 	Bytes int64  `json:"bytes"`
 	Rows  int64  `json:"rows,omitempty"`
+	// Churn is the updates and deletes the table took for each of its rows.
+	Churn float64 `json:"churn,omitempty"`
 }
 
 type neighbourDistribution struct {

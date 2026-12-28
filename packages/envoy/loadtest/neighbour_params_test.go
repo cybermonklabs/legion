@@ -4,6 +4,7 @@ import (
 	mrand "math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -39,6 +40,8 @@ func TestEachParameterIsDrawnFromTheColumnItsStatementComparesItWith(t *testing.
 		{"select pg_advisory_xact_lock(hashtext($1))", []uint32{text}, []string{"type"}},
 		{"select token from claims where project = $1 limit $2", []uint32{text, int8}, []string{"claims.project", "limit"}},
 		{"select token from claims where $1 = project and $2", []uint32{text, bool8}, []string{"claims.project", "type"}},
+		{"delete from pending_task_deliveries d where d.claim_token = any($1) and coalesce(d.confirmed_at, $2) >= now()",
+			[]uint32{textArray, uint32(pgtype.TimestamptzOID)}, []string{"pending_task_deliveries.claim_token[]", "never"}},
 	} {
 		params := inferNeighbourParams(tc.text, tc.oids, neighbourTestColumns)
 		var got []string
@@ -50,6 +53,11 @@ func TestEachParameterIsDrawnFromTheColumnItsStatementComparesItWith(t *testing.
 					s += "[]"
 				}
 				got = append(got, s)
+			case paramNever:
+				got = append(got, p.Kind)
+				if at := (neighbourDraw{params: []neighbourParam{p}}).args(mrand.New(mrand.NewPCG(1, 1)))[0].(time.Time); !at.After(time.Now()) {
+					t.Errorf("%s\n  draws %s for a null time that means never, want a time to come", tc.text, at)
+				}
 			default:
 				got = append(got, p.Kind)
 			}
