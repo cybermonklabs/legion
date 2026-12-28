@@ -187,7 +187,8 @@ func TestOnlyAFreshPassBecomesAStoredPass(t *testing.T) {
 		}
 	}
 	text := first.markdown()
-	for _, want := range []string{"| Ran in this job | 5 |", "| Skipped in this job | 1 |", "| Results Bazel copied from its cache, not runs | 1 |", "has to run | 1 |", "go:linkname"} {
+	for _, want := range []string{"| Ran in this job | 5 |", "| Skipped in this job | 1 |", "| Results Bazel copied from its cache, not runs | 1 |",
+		"| No stored pass with this key | 6 |", "| No key: the tool cannot tell what the test uses | 1 |", "go:linkname"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the report lacks %q:\n%s", want, text)
 		}
@@ -450,7 +451,7 @@ func TestKeysWithoutThePlatformAreLocalAndNeverCompared(t *testing.T) {
 	if _, ok, _ := st.Get(context.Background(), passKey(target, "TestRan", "k1")); ok || r.written != 0 {
 		t.Fatal("a job with local keys stored a pass")
 	}
-	if text := r.markdown(); !strings.Contains(text, "**Nothing was compared:** this job does not use the shared cache") || strings.Contains(text, "has to run") {
+	if text := r.markdown(); !strings.Contains(text, "**Nothing was compared:** this job does not use the shared cache") || strings.Contains(text, "| No stored pass with this key |") {
 		t.Fatalf("the report does not say its keys are local:\n%s", text)
 	}
 	t.Setenv("LEGION_PLATFORM", "digest")
@@ -512,7 +513,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 			}
 		}
 	}
-	expect("on a first run", ci(), "what the test uses: has to run | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
+	expect("on a first run", ci(), "| No key: the tool cannot tell what the test uses | 0 |", "| Candidate passes written | 1 |", "Bazel ran 1 shard attempts of the target",
 		"Not counted: the results of sub_test_shard_5.")
 	from.bep = bep
 	keysAgree(t, dir, from)
@@ -532,7 +533,7 @@ func TestCiKeysAsBazelBuildsAndRefusesAFlagItDoesNotKnow(t *testing.T) {
 	expect("after an edit to the file Bazel compiles", ci(), "would not have had to run again | 0 |")
 	expect("with no edit", ci(), "would not have had to run again | 1 |")
 	write("pkg/sub/more.txt", "two\n")
-	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "what the test uses: has to run | 0 |", "would not have had to run again | 0 |")
+	expect("after an edit to a file that Bazel can embed and the go command does not list", ci(), "| No key: the tool cannot tell what the test uses | 0 |", "would not have had to run again | 0 |")
 	// The test uses Read alone, so another function of the same file is in no key, until the test reads the file.
 	const source = "//go:build cgo\n\npackage sub\n\nfunc Read() int { return 2 }\n"
 	write("pkg/sub/cgo.go", source+"\nfunc Unused() {}\n")
@@ -759,8 +760,11 @@ func TestTheReportStartsWithItsCountsOrWithWhyThereAreNone(t *testing.T) {
 		t.Helper()
 		r.target = target
 		text := r.markdown()
-		if !strings.Contains(text, "**Nothing was skipped:**") {
-			t.Errorf("the report does not say that nothing was skipped:\n%s", text)
+		for _, want := range []string{"**Nothing was skipped:**", "A job that uses the shared cache stores the passes of the tests it runs, a pull request's job too, " +
+			"so no stored pass may stand in for a run yet. A job without it, such as one of a fork or of Dependabot, stores none. "} {
+			if !strings.Contains(text, want) {
+				t.Errorf("the report does not say %q:\n%s", want, text)
+			}
 		}
 		_, after, _ := strings.Cut(text, "cannot fail the job.\n\n")
 		line, _, _ := strings.Cut(after, "\n")
@@ -789,7 +793,7 @@ func TestAStoreThatAnswersNothingGivesNoCounts(t *testing.T) {
 	tests, out := manyTests(60)
 	f := &storeFake{overlap: waitingFor(storeWorkers), records: map[string][]byte{}, failGet: func(string) bool { return true }, failPut: func(string) bool { return true }}
 	text := compareOver(tests, out, f, "abc123").markdown()
-	if !strings.Contains(text, "**Nothing was compared:** the store of earlier runs did not answer: ") || strings.Contains(text, "has to run") {
+	if !strings.Contains(text, "**Nothing was compared:** the store of earlier runs did not answer: ") || strings.Contains(text, "| No stored pass with this key |") {
 		t.Errorf("no lookup was answered and the report reads as if the keys had been compared:\n%s", text)
 	}
 }
@@ -799,7 +803,7 @@ func TestTheReportNamesEachTestByWhatTheStoreHeld(t *testing.T) {
 	st := store.NewMemory()
 	compareOver(tests[:3], out, st, "earlier")
 	text := compareOver(tests, out, st, "later").markdown()
-	for _, want := range []string{"would not have had to run again | 3 |", "No stored pass with this key: has to run | 57 |"} {
+	for _, want := range []string{"would not have had to run again | 3 |", "| No stored pass with this key | 57 |"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
 		}
@@ -810,7 +814,7 @@ func TestTheReportNamesEachTestByWhatTheStoreHeld(t *testing.T) {
 	for i, test := range tests {
 		name := "- `" + test.Name + "`\n"
 		if inFresh, inCovered := strings.Contains(fresh, name), strings.Contains(covered, name); inFresh != (i >= 3) || inCovered != (i < 3) {
-			t.Errorf("%s is listed with the tests that have to run: %t, with those covered: %t; its pass was stored: %t", test.Name, inFresh, inCovered, i < 3)
+			t.Errorf("%s is listed with the tests that have no stored pass: %t, with those covered: %t; its pass was stored: %t", test.Name, inFresh, inCovered, i < 3)
 		}
 	}
 }
@@ -850,12 +854,12 @@ func (h *heldStore) Put(context.Context, string, []byte) error {
 
 func TestTheStoreNeverHasMoreCallsAtOnceThanItsWorkers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tests, out := manyTests(5 * storeWorkers)
+		tests, out := manyTests(60)
 		st := &heldStore{release: make(chan struct{})}
 		go compareOver(tests, out, st, "abc123")
 		synctest.Wait()
-		if got := st.held.Load(); got != storeWorkers {
-			t.Errorf("with no call answered the store holds %d calls, want %d", got, storeWorkers)
+		if got := st.held.Load(); got != 12 {
+			t.Errorf("with no call answered the store holds %d calls, want 12", got)
 		}
 		close(st.release)
 	})
@@ -1029,7 +1033,7 @@ func TestEveryStoreCallThatFailedIsCountedUnderManyWorkers(t *testing.T) {
 		t.Fatalf("the run wrote %d passes, want %d: a write that failed is no pass", r.written, len(tests)-7)
 	}
 	text := r.markdown()
-	for _, want := range []string{"did not answer for 10 of these tests, so they have to run:**", "No stored pass with this key: has to run | 50 |", "| Store calls that failed | 17 |"} {
+	for _, want := range []string{"did not answer for 10 of these tests, so they were not compared:**", "| No stored pass with this key | 50 |", "| Store calls that failed | 17 |"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the report lacks %q:\n%s", want, text)
 		}
@@ -1101,7 +1105,7 @@ func TestAPassIsWrittenAgainOnlyByAnotherKindOfRun(t *testing.T) {
 	}
 	kept := ran("pull_request", "refs/pull/14503/merge", "and-again")
 	text := kept.markdown()
-	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| Same key as a stored pass: would not have had to run again | 1 |", "| No stored pass with this key: has to run | 0 |"} {
+	for _, want := range []string{"| Candidate passes written | 0 |", "| Already stored, not written again | 1 |", "| Same key as a stored pass: would not have had to run again | 1 |", "| No stored pass with this key | 0 |"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("the table lacks %q:\n%s", want, text)
 		}

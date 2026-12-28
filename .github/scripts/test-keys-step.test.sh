@@ -68,6 +68,17 @@ sleep "${JQ_SECONDS:-0}"
 if [ -n "${JQ_FAILS:-}" ]; then echo 'jq: error' >&2; exit "$JQ_FAILS"; fi
 printf -- '--config=ci\n--jobs=8\n'
 STANDIN
+# A stand-in grep: it reads the build events as grep does, after a wait the case asks for.
+cat > "$root/bin/grep" <<STANDIN
+#!/usr/bin/env bash
+if [ -n "\${GREP_SECONDS:-}" ]; then
+  echo \$\$ > "\$CASE/pid"
+  sleep "\$GREP_SECONDS" &
+  trap 'kill \$!; exit 143' TERM
+  wait \$!
+fi
+exec $(command -v grep) "\$@"
+STANDIN
 # A stand-in df: 50 GB are free, or what the case says.
 cat > "$root/bin/df" <<'STANDIN'
 #!/usr/bin/env bash
@@ -85,7 +96,7 @@ else
   echo 'bash 4242 5'
 fi
 STANDIN
-chmod +x "$root/bin/bazel" "$root/bin/jq" "$root/bin/df" "$root/bin/ps"
+chmod +x "$root/bin/bazel" "$root/bin/jq" "$root/bin/grep" "$root/bin/df" "$root/bin/ps"
 
 # The step's run line, as ci.yaml has it.
 step_run=$(python3 - "$workflow" <<'PY'
@@ -174,14 +185,16 @@ check "no bazel command waits for the job's bazel, and testkeys is built as the 
 check "without the job's cache, testkeys keeps its records in a directory of the step" \
   "$(is "$(<"$root/works/store")" "$root/works/tmp/test-keys/store")"
 
+later="The cache goes on uploading what this report wrote after the report ends, and an upload that fails then is not counted here."
 CASE_CACHE=1 run with-cache
-check "with the job's cache, testkeys keeps its records there, and the table is all that the summary holds" \
-  "$(is "$code|$said|$(<"$root/with-cache/store")" '0|the table|http://127.0.0.1:9093')"
+check "with the job's cache, testkeys keeps its records there, and the summary says which failures of its bucket are not counted" \
+  "$(is "$code|$said|$(<"$root/with-cache/store")" "0|the table
+The cache's bucket failed no read and no upload while this report ran. $later|http://127.0.0.1:9093")"
 
 CASE_CACHE=1 run bucket-fails BUCKET_FAILS=1
 check "the reads and uploads that the cache's bucket failed while the report ran are named, and none from before it" \
   "$(is "$code|$said" "0|the table
-**The cache's bucket failed 2 reads and 1 uploads while this report ran** (Access Denied.). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing.")"
+**The cache's bucket failed 2 reads and 1 uploads while this report ran** (Access Denied.). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing. $later")"
 
 CASE_EVENTS=none run no-events
 check 'no build events: it says that the target did not run, and runs no bazel' \
@@ -227,6 +240,16 @@ run hangs-deaf DEAF=cquery TEST_KEYS_SECONDS=5
 check 'a command that ignores that is killed, and the reason is the time as well' \
   "$(is "$code|$said|$alive" "124|$no_table asking Bazel what the test is built from did not end in the 5 seconds that this report may take. $report_alone|no")"
 
+# Reading the build events is a command of the report like the others: it has the report's time,
+# no command starts once that time is used up, and a signal while it reads ends the report.
+run slow-scan GREP_SECONDS=4 TEST_KEYS_SECONDS=2
+check 'a slow read of the build events is stopped when the time is used up, and no bazel runs after it' \
+  "$(is "$code|$said|$calls|$alive" "124|$no_table looking for the target's results in the build events did not end in the 2 seconds that this report may take. $report_alone||no")"
+
+run no-time TEST_KEYS_SECONDS=0
+check 'with no time left no command starts, and the summary says so' \
+  "$(is "$code|$said|$calls" "124|$no_table looking for the target's results in the build events was not started: the 0 seconds that this report may take were used up. $report_alone|")"
+
 CASE_SUMMARY=/dev/full run no-summary FAIL=cquery CODE=23
 check 'a summary it cannot write does not take the exit code away' "$(is "$code" 23)"
 
@@ -239,13 +262,17 @@ CASE_SIGNAL=INT run int-while-bazel-runs HANG=cquery
 check 'SIGINT while a command runs: 130, the reason, and nothing left running' \
   "$(is "$code|$said|$alive" "130|$no_table asking Bazel what the test is built from $stopped $report_alone|no")"
 
-CASE_SIGNAL=TERM CASE_AFTER=jq-started run term-outside-the-waits JQ_SECONDS=2
-check 'SIGTERM between the commands: 143 and the reason, not the status of the last command' \
+CASE_SIGNAL=TERM CASE_AFTER=jq-started run term-while-reading-options JQ_SECONDS=2
+check 'SIGTERM while it reads the options: 143 and the reason, not the status of the last command' \
   "$(is "$code|$said" "143|$no_table reading the options of the job's bazel test $stopped $report_alone")"
 
-CASE_SIGNAL=INT CASE_AFTER=jq-started run int-outside-the-waits JQ_SECONDS=2
-check 'SIGINT between the commands: 130 and the reason' \
+CASE_SIGNAL=INT CASE_AFTER=jq-started run int-while-reading-options JQ_SECONDS=2
+check 'SIGINT while it reads the options: 130 and the reason' \
   "$(is "$code|$said" "130|$no_table reading the options of the job's bazel test $stopped $report_alone")"
+
+CASE_SIGNAL=TERM run term-while-scanning GREP_SECONDS=10
+check 'SIGTERM while it reads the build events: 143, the reason, and nothing left running' \
+  "$(is "$code|$said|$alive" "143|$no_table looking for the target's results in the build events $stopped $report_alone|no")"
 
 CASE_SIGNAL=KILL run kill-while-bazel-runs HANG=compare
 check 'SIGKILL: 137, and the script cannot say anything' "$(is "$code|$said" '137| [and left its files]')"

@@ -19,6 +19,7 @@ bazel=${BAZEL:-bazel}
 out="$RUNNER_TEMP/test-keys"
 child=
 doing='starting'
+late=
 
 say() {
   printf '%s\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY" || true
@@ -33,7 +34,7 @@ finish() {
   rm -rf -- "$out" || true
   case $status in
     0) exit 0 ;;
-    124) how="did not end in the $seconds seconds that this report may take" ;;
+    124) how=${late:-"did not end in the $seconds seconds that this report may take"} ;;
     130 | 143) how='was stopped: the run was cancelled, or the step reached its limit' ;;
     *) how="failed with exit code $status, and the log of this step says why" ;;
   esac
@@ -44,12 +45,17 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# Each command runs in the background, since bash runs no trap while a foreground one runs.
+# Each command runs in the background, since bash runs no trap while a foreground one runs. None
+# starts once the report's time is used up.
 step() {
   doing=$1
   shift
   local from=$SECONDS left=$((seconds - SECONDS))
-  timeout --kill-after=5 "$((left > 0 ? left : 1))" "$@" &
+  if ((left <= 0)); then
+    late="was not started: the $seconds seconds that this report may take were used up"
+    exit 124
+  fi
+  timeout --kill-after=5 "$left" "$@" &
   child=$!
   wait "$child" || {
     local status=$?
@@ -61,9 +67,15 @@ step() {
   printf '%s: %d s\n' "$doing" "$((SECONDS - from))" >&2
 }
 
-if ! grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" "$BEP_DIR/bep.json" 2>/dev/null; then
+found=0
+step "looking for the target's results in the build events" \
+  grep -qE "\"id\":\{\"testResult\":\{\"label\":\"$target(_shard_[0-9]+)?\"" "$BEP_DIR/bep.json" || found=$?
+# grep answers 1 where no line matches, and 2 where it cannot read the file.
+if ((found == 1 || found == 2)); then
   say "\`$target\` did not run in this job, so there is no table of its test keys."
   exit 0
+elif ((found != 0)); then
+  exit "$found"
 fi
 # The job's age is that of the runner's worker for the job, the process that the step runs under:
 # GitHub's runner starts one Runner.Worker for each job, before its first step (actions/runner
@@ -98,10 +110,10 @@ fi
 mkdir -p "$out"
 cache_log="$RUNNER_TEMP/bazel-remote.log"
 log_from=$(stat -c %s -- "$cache_log" 2>/dev/null || echo 0)
-doing="reading the options of the job's bazel test"
 # The queries must describe the build that the test ran in, so they take its options. A line that
 # Bazel cut off as it ended is passed over, as testkeys passes it over.
-jq -R -r 'fromjson? | select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
+step "reading the options of the job's bazel test" \
+  jq -R -r 'fromjson? | select(.optionsParsed) | .optionsParsed.explicitCmdLine[]
   | select(test("^--(target_pattern_file|build_event_json_file|execution_log_compact_file)=") | not)' \
   "$BEP_DIR/bep.json" > "$out/options"
 mapfile -t options < "$out/options"
@@ -128,20 +140,32 @@ step 'comparing the keys' \
 
 # bazel-remote answers a read that its bucket failed as a miss (server/http.go), so the table
 # counts such a test under "no stored pass", and an upload that failed as a pass written. Its own
-# log tells them apart.
+# log tells them apart. It uploads from a queue, so the uploads of what testkeys wrote go on after
+# this: the drain at the job's end waits for them, and the summary says they are not counted.
+# shellcheck disable=SC2016 # a program of awk, which awk expands
+failures='
+  (at = index($0, " S3 ")) {
+    n = split(substr($0, at + 4), f, " ")
+    if (f[1] != "DOWNLOAD" && f[1] != "UPLOAD") next
+    status = f[4]
+    for (i = 5; i <= n; i++) status = status " " f[i]
+    if (status == "OK" || status == "NOT FOUND") next
+    failed[f[1]]++
+    if (example == "") example = status
+  }
+  END { print failed["DOWNLOAD"] + 0, failed["UPLOAD"] + 0, example }'
 if [[ -f $cache_log ]]; then
-  read -r reads uploads example < <(tail -c "+$((log_from + 1))" -- "$cache_log" | awk '
-    (at = index($0, " S3 ")) {
-      n = split(substr($0, at + 4), f, " ")
-      if (f[1] != "DOWNLOAD" && f[1] != "UPLOAD") next
-      status = f[4]
-      for (i = 5; i <= n; i++) status = status " " f[i]
-      if (status == "OK" || status == "NOT FOUND") next
-      failed[f[1]]++
-      if (example == "") example = status
-    }
-    END { print failed["DOWNLOAD"] + 0, failed["UPLOAD"] + 0, example }')
+  later="The cache goes on uploading what this report wrote after the report ends, and an upload that fails then is not counted here."
+  # shellcheck disable=SC2016 # bash -c expands its own arguments
+  if ((seconds - SECONDS <= 0)) || ! step "reading the cache's log" \
+    bash -c 'tail -c "+$1" -- "$2" | awk "$3"' _ "$((log_from + 1))" "$cache_log" "$failures" > "$out/bucket"; then
+    say "The cache's log could not be read in the time this report has, so no failure of the cache's bucket is counted. $later"
+    exit 0
+  fi
+  read -r reads uploads example < "$out/bucket"
   if ((reads + uploads > 0)); then
-    say "**The cache's bucket failed $reads reads and $uploads uploads while this report ran** ($example). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing."
+    say "**The cache's bucket failed $reads reads and $uploads uploads while this report ran** ($example). The cache answers such a read as a miss, so a test counted above as having no stored pass can have one, and a pass counted as written can be missing. $later"
+  else
+    say "The cache's bucket failed no read and no upload while this report ran. $later"
   fi
 fi

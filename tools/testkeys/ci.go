@@ -710,7 +710,8 @@ func (r *report) markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Test keys of `%s`: which tests a stored pass would have covered\n\n", r.target)
 	b.WriteString("Each test has a key, a hash of all that the test can use. A test with the key of a pass that an earlier run stored would not have had to run again. ")
-	b.WriteString("Any job that runs the test stores its passes, a pull request's job too, so no stored pass may stand in for a run yet. ")
+	b.WriteString("A job that uses the shared cache stores the passes of the tests it runs, a pull request's job too, so no stored pass may stand in for a run yet. ")
+	b.WriteString("A job without it, such as one of a fork or of Dependabot, stores none. ")
 	b.WriteString("**Nothing was skipped:** this is a report alone, Bazel ran each test or took its result from its own cache as it would without it, and the report cannot fail the job.\n\n")
 	if r.err != nil {
 		fmt.Fprintf(&b, "**There is no table for this run:** %v\n\n", r.err)
@@ -763,10 +764,10 @@ func (r *report) markdown() string {
 	default:
 		fmt.Fprintf(&b, "| Tests and subtests of this target | %d |\n|---|---:|\n", total)
 		fmt.Fprintf(&b, "| Same key as a stored pass: would not have had to run again | %d |\n", len(r.covered))
-		fmt.Fprintf(&b, "| No stored pass with this key: has to run | %d |\n", len(fresh))
-		fmt.Fprintf(&b, "| No key, since the tool cannot tell what the test uses: has to run | %d |\n\n", unknown)
+		fmt.Fprintf(&b, "| No stored pass with this key | %d |\n", len(fresh))
+		fmt.Fprintf(&b, "| No key: the tool cannot tell what the test uses | %d |\n\n", unknown)
 		if len(r.unread) > 0 {
-			fmt.Fprintf(&b, "**The store of earlier runs did not answer for %d of these tests, so they have to run:** %v\n\n", len(r.unread), r.unreadErr)
+			fmt.Fprintf(&b, "**The store of earlier runs did not answer for %d of these tests, so they were not compared:** %v\n\n", len(r.unread), r.unreadErr)
 		}
 		if len(r.wrong) > 0 {
 			fmt.Fprintf(&b, "**Failed here although a stored pass has the same key:** %s. Such a test is flaky, or its key misses something.\n\n", strings.Join(r.wrong, ", "))
