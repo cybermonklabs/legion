@@ -263,11 +263,15 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 	var failed, skipped bool
 	seenIdentity := make(map[string]bool, 2)
 	for _, attr := range start.Attr {
+		field := localName(attr.Name)
 		if !junitAttribute(start.Name, attr.Name) {
-			continue
+			// Test runners may qualify status or result. Namespace declarations are
+			// bindings, and foreign identity attributes cannot name a testcase.
+			if namespaceDeclaration(attr.Name) || (field != "status" && field != "result") {
+				continue
+			}
 		}
 		name := attr.Name.Local
-		field := localName(attr.Name)
 		switch name {
 		case "name", "classname":
 			if seenIdentity[name] {
@@ -298,7 +302,11 @@ func readCase(decoder *xml.Decoder, start xml.StartElement) (Case, error) {
 		switch element := token.(type) {
 		case xml.StartElement:
 			if depth == 1 {
-				switch classifyElement(element.Name, start.Name.Space) {
+				kind := classifyElement(element.Name, start.Name.Space)
+				if kind == unknownElement && localName(element.Name) == "failure" {
+					kind = failedElement
+				}
+				switch kind {
 				case caseElement:
 					return Case{}, errors.New("the report contains a nested JUnit testcase")
 				case failedElement:

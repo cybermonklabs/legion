@@ -60,6 +60,13 @@ func TestElementIdentity(t *testing.T) {
 						{"case", wrap("testsuite", bindings, wrap("testcase", ` name="bad"`, wrap(foreignTag, ` name="hidden"`, hiddenFailure))+good)},
 					} {
 						cases, err := Parse([]byte(fixture.report))
+						if fixture.scope == "case" && name == "failure" {
+							want := []Case{{Name: "bad", Status: "FAILED"}, {Name: "good", Status: "PASSED"}}
+							if err != nil || !slices.Equal(cases, want) {
+								t.Errorf("foreign failure read %+v, %v; want %+v", cases, err, want)
+							}
+							continue
+						}
 						if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), "urn:foreign") {
 							t.Errorf("foreign %s element read %+v, %v; want an unreadable report naming the foreign namespace", fixture.scope, cases, err)
 						}
