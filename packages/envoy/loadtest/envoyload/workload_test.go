@@ -2616,11 +2616,11 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	if got, want := reads.Load(), int64(len(manifest.Files)+1); got != want {
 		t.Errorf("the workload read %d staged objects, want manifest.json and its %d files", got, len(manifest.Files))
 	}
-	var replay jvReplay
+	var replay workloadReplay
 	if err := json.Unmarshal(end.LoadSections.Replay, &replay); err != nil {
 		t.Fatalf("the record's replay does not read: %v (%s)", err, end.LoadSections.Replay)
 	}
-	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || string(c.ManifestObjectGeneration) != `"7"` || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
+	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || c.ManifestObjectGeneration != "7" || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
 		t.Errorf("the replay's corpus is %+v, want %smanifest.json at generation 7, each file checked", c, prefix)
 	}
 	if replay.Sent != 60 || replay.ForeignSecret.Sent != 1 || replay.ForeignSecret.Refused != 1 || replay.Answers.ByStatus["401"] != 1 || replay.Answers.ByStatus["200"] != 59 {

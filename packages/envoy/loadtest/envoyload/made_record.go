@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"math"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/alertrules"
+	"github.com/sjawhar/envoy/alerts"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -32,6 +36,7 @@ type madeRecord struct {
 	processes []R3Process
 	evaluator EvaluatorRecord
 	audit     *AuditRecord
+	stored    map[string][]byte
 }
 
 func madeAt(d time.Duration) time.Time { return auditControlT0.Add(d) }
@@ -53,7 +58,7 @@ func newMadeRecord(files fs.FS, file, commit, runID string) (*madeRecord, error)
 	if err != nil {
 		return nil, err
 	}
-	m := &madeRecord{committedRun: run}
+	m := &madeRecord{committedRun: run, stored: map[string][]byte{}}
 	for i, step := range owedSteps(run.run) {
 		phase, err := m.phase(i, step)
 		if err != nil {
@@ -66,8 +71,7 @@ func newMadeRecord(files fs.FS, file, commit, runID string) (*madeRecord, error)
 		return nil, fmt.Errorf("%s states no phase", file)
 	}
 	m.end(runID)
-	m.runs()
-	return m, nil
+	return m, m.runs()
 }
 
 func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
@@ -77,8 +81,7 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	}
 	rampEnd := started.Add(step.ramp)
 	ended := rampEnd.Add(step.duration)
-	i := slices.IndexFunc(m.run.Phases, func(p EffectivePhase) bool { return p.Name == step.phase.Name })
-	axes := m.run.Phases[i].Profiles[step.index].Axes
+	axes := step.profile.Axes
 	pf, err := committedProfiles()
 	if err != nil {
 		return PhaseRecord{}, err
@@ -87,13 +90,13 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 	offered := madeOffered(axes)
 	load := StepLoad{LoadPoint: true, Short: []string{}, StoredByFamily: map[string]FamilyStores{}, Refused: map[string]AxisRefusals{}, RefusedActions: map[string]AxisRefusals{},
 		NotServed: map[string]float64{}, Lag: map[string]LatencySummary{}, Waited: map[string]int{waitedForBound: 0, waitedForTurn: 0},
-		Steady: map[string]LoadCounts{
-			"live_sessions":                        {Planned: offered.LiveSessions, Sent: offered.LiveSessions, Accepted: offered.LiveSessions},
-			"webhook_deliveries_per_s/github/push": {Planned: 1200, Sent: 1200, Accepted: 1200},
-		}}
+		Steady: map[string]LoadCounts{"webhook_deliveries_per_s/github/push": {Planned: 1200, Sent: 1200, Accepted: 1200}}}
+	for axis, planned := range step.plannedAxes() {
+		load.Steady[axis] = LoadCounts{Planned: planned, Sent: planned, Accepted: planned}
+	}
 	for family, rate := range axes.StoredPerSByFamily.Value {
 		stored := rate * step.duration.Seconds()
-		load.StoredByFamily[family] = FamilyStores{Profile: stored, Stored: stored}
+		load.StoredByFamily[family] = FamilyStores{Profile: stored, Stored: math.Round(stored)}
 	}
 	p := PhaseRecord{
 		PhaseMeasures: PhaseMeasures{
@@ -104,17 +107,16 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 			SettledAt: new(ended.Add(10 * time.Second)), ComparisonCutAt: ended.Add(11 * time.Second),
 			ReplayRatePerS: step.phase.ReplayRatePerS, Offered: &offered, Load: &load,
 			LostDeliveries: []LostDelivery{}, UndecidedDeliveries: []LostDelivery{}, UnowedReceipts: []LostDelivery{}, RoleForwards: []ForwardedRoleMessage{},
-			Answers:                 &R3Answers{},
-			RequestAnswers:          &ObservationParts{Parts: []string{}},
-			KVWritesPerS:            map[string]float64{"envoy_sessions": 3.5, "envoy_interests": 0.5},
-			StreamBytesRead:         new(uint64(1200)),
-			StreamBytesPerDelivered: new(100.0),
-			StreamReads:             map[string]StreamReads{StreamReadSession: {Consumers: madeSessions, Deliveries: madeMessages, Bytes: 1200}, StreamReadListener: {}, StreamReadService: {}, StreamReadStandIn: {}},
-			StreamReadsThroughAt:    new(ended.Add(10 * time.Second)),
-			Events:                  []string{},
+			Answers:              &R3Answers{},
+			RequestAnswers:       &ObservationParts{Parts: []string{}},
+			KVWritesPerS:         map[string]float64{"envoy_sessions": 3.5, "envoy_interests": 0.5},
+			StreamBytesRead:      new(uint64(1200)),
+			StreamReads:          map[string]StreamReads{StreamReadSession: {Consumers: madeSessions, Deliveries: madeMessages, Bytes: 1200}, StreamReadListener: {}, StreamReadService: {}, StreamReadStandIn: {}},
+			StreamReadsThroughAt: new(ended.Add(10 * time.Second)),
+			Events:               []string{},
 		},
 		Stops: []StopTranscript{},
-		ServiceConsumers: serviceConsumerPhase{From: rampEnd, Until: ended, Stored: madeMessages,
+		ServiceConsumers: serviceConsumerPhase{From: rampEnd, Until: ended,
 			Consumers: []serviceConsumerComparison{}},
 	}
 	for _, e := range step.phase.Events {
@@ -138,15 +140,21 @@ func (m *madeRecord) phase(index int, step owedStep) (PhaseRecord, error) {
 			Subject: "notifications.team." + madeSession(session), StreamSeq: uint64(1000*index + n + 1), StreamID: "made-stream", Delivered: 1,
 			StoredAt: stored, ReceivedAt: stored.Add(time.Millisecond), ReceiptAt: new(stored.Add(time.Millisecond)), AnswerWord: bus.RelayReplyDone, AnsweredAt: stored.Add(time.Millisecond)})
 	}
-	p.count(madeMessages, madeMessages)
+	p.count(madeMessages)
 	return p, nil
 }
 
 func madeSession(n int) string { return fmt.Sprintf("load-session-%08d", n) }
 
-func (p *PhaseRecord) count(stored, eligible int) {
+func (p *PhaseRecord) count(eligible int) {
 	counts := p.recount(p.Registrations, p.Frames)
-	counts.Stored, counts.Eligible = stored, eligible
+	stored := 0.0
+	for _, family := range p.Load.StoredByFamily {
+		stored += family.Stored
+	}
+	counts.Stored, counts.Eligible = int(stored), eligible
+	p.ServiceConsumers.Stored = counts.Stored
+	p.StreamBytesPerDelivered = StreamBytesPerDeliveredMessage(*p.StreamBytesRead, counts.Delivered)
 	counts.Lost, counts.Undecided = len(p.LostDeliveries), len(p.UndecidedDeliveries)
 	counts.Absent = eligible - counts.Delivered - counts.Lost - counts.Undecided
 	p.Counts = &counts
@@ -241,7 +249,7 @@ func madePatches(folder string, paths []string) []PatchRef {
 	return refs
 }
 
-func (m *madeRecord) runs() {
+func (m *madeRecord) runs() error {
 	started, stopped := madeAt(madeFirstPhase), *m.record.Finalization.StopStartedAt
 	first, last := m.phases[0].StartedAt, m.phases[len(m.phases)-1].EndedAt
 	exit := 0
@@ -268,8 +276,6 @@ func (m *madeRecord) runs() {
 		})
 		output(program.Program, instance)
 		process(instance, "program")
-		m.evaluator.MetricsAtStart = append(m.evaluator.MetricsAtStart, MetricsAtStart{Program: program.Program, InstanceID: instance, Address: generation.Address, ReadAt: started,
-			Status: 200, SHA256: sha256Hex([]byte(instance)), Bytes: len(instance)})
 	}
 	output(evaluatorProgram, evaluatorInstanceID)
 	for _, server := range jobServers {
@@ -300,22 +306,46 @@ func (m *madeRecord) runs() {
 		m.consumer.Streams[s.Name] = R3StreamReads{Reads: m.consumer.Reads, FirstAt: &first, MostConsumers: 2}
 	}
 
-	m.evaluator.PrometheusVersion, m.evaluator.RulesSource, m.evaluator.RulesRendered, m.evaluator.RulesCommitted = "3.16.0", rulesSourcePath, "delivery.rules.yaml", rulesCommittedPath
+	m.evaluator.PrometheusVersion, m.evaluator.RulesSource, m.evaluator.RulesRendered, m.evaluator.RulesCommitted = "3.16.0", rulesSourcePath, evaluatorRulesFile, rulesCommittedPath
 	m.evaluator.Intervals = EvaluatorIntervals{ProbeScrapeS: 10, ListenerScrapeS: 60, DispatchScrapeS: 60, EvaluationS: 30, AlertReadS: 5}
-	m.evaluator.RuleOverrides, m.evaluator.Alerts, m.evaluator.Targets, m.evaluator.ReadErrors = []RuleOverrideUsed{}, []ActiveAlert{}, []ScrapedTarget{}, []EvaluatorReadError{}
-	for _, rule := range []struct{ alert, series string }{
-		{"envoy_registration_refused", "envoy_registrations_refused_total"},
-		{"envoy_session_without_consumer", "envoy_sessions_without_consumer"},
-		{"envoy_probe_delivery_overdue", "envoy_probe_overdue_messages_total"},
-		{"envoy_probe_stopped", "envoy_probe_last_send_timestamp_seconds"},
-	} {
-		r := EvaluatorRule{Group: "envoy_delivery", Alert: rule.alert, Expr: rule.series, Series: []string{rule.series}, Status: ruleServed, MissingSeries: []string{}, Health: "ok",
-			Transitions: []RuleTransition{{State: ruleInactive, At: &started, ReadAt: started}}}
-		if owner := seriesProgram(rule.series); !runs[owner] {
-			r.Status, r.Program, r.Health, r.Transitions = ruleNotRun, owner, "", []RuleTransition{}
-		}
-		m.evaluator.Rules = append(m.evaluator.Rules, r)
+	m.evaluator.Alerts, m.evaluator.Targets, m.evaluator.ReadErrors = []ActiveAlert{}, []ScrapedTarget{}, []EvaluatorReadError{}
+	return m.rules(started, runs)
+}
+
+func (m *madeRecord) rules(started time.Time, runs map[string]bool) error {
+	file, err := alertrules.Parse(alerts.DeliveryRules)
+	if err != nil {
+		return err
 	}
+	rules, rendered, overrides, err := evaluatorRules(file, m.run.Run.RuleOverrides, runs)
+	if err != nil {
+		return err
+	}
+	m.evaluator.Rules, m.evaluator.RuleOverrides = rules, nonNilSlice(overrides)
+	m.record.Harness.Rules = &HarnessRules{Source: rulesSourcePath, Rendered: evaluatorRulesFile, RenderedSHA256: sha256Hex(rendered)}
+	serves := map[string]string{}
+	for i := range rules {
+		if rules[i].Status == ruleNotRun {
+			rules[i].Transitions = []RuleTransition{}
+			continue
+		}
+		rules[i].Status, rules[i].Health = ruleServed, "ok"
+		rules[i].Transitions = []RuleTransition{{State: ruleInactive, At: &started, ReadAt: started}}
+		for _, series := range rules[i].Series {
+			serves[seriesProgram(series)] += series + " 0\n"
+		}
+	}
+	for _, p := range m.run.Run.Programs {
+		if !runs[p.Program] || len(p.Generations) == 0 {
+			continue
+		}
+		first := p.Generations[0]
+		body := []byte("go_goroutines 1\n" + serves[p.Program])
+		m.stored[metricsAtStartObject(first.InstanceID)] = body
+		m.evaluator.MetricsAtStart = append(m.evaluator.MetricsAtStart, MetricsAtStart{Program: p.Program, InstanceID: first.InstanceID, Address: first.Address, ReadAt: started,
+			Status: http.StatusOK, SHA256: sha256Hex(body), Bytes: len(body)})
+	}
+	return nil
 }
 
 func (m *madeRecord) generation(program, instance string) (RunProgram, RunGeneration) {

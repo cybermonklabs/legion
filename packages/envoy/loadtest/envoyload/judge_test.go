@@ -729,7 +729,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"a planted drop that shows no loss", map[string]ClauseStatus{"events.drop": ClausePass}, func(m jobj) {
 				c := madeDrop(1545, 16)
 				c.phases[0].LostDeliveries = []LostDelivery{}
-				c.phases[0].count(len(c.phases[0].Frames), len(c.phases[0].Frames))
+				c.phases[0].count(len(c.phases[0].Frames))
 				maps.Copy(m, c.jobj())
 				fault(m)["discard_records"] = []any{}
 			}},

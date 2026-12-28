@@ -311,6 +311,14 @@ type DeliveryAccounting struct {
 	Each          func(DeliveryOutcome, LostDelivery)
 }
 
+// Why a delivery is undecided (LostDelivery.Reason).
+const (
+	UndecidedFollowChanging = "follow_changing"
+	UndecidedRecipientLeft  = "recipient_left"
+	UndecidedForwardLate    = "forward_late"
+	UndecidedSweepDue       = "sweep_due"
+)
+
 // LostDelivery is one delivery CountStorageToReceipt counted, lost or not: the recipient's session, and the
 // stored message's stream sequence, subject and storage time from the harness's own record of what
 // the stream stored (StoredMessage). That record holds no stream id, so neither does this.
@@ -319,6 +327,8 @@ type LostDelivery struct {
 	StreamSeq uint64    `json:"stream_seq"`
 	Subject   string    `json:"subject"`
 	StoredAt  time.Time `json:"stored_at"`
+	OwedTo    string    `json:"owed_to,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
 }
 
 // CountStorageToReceipt counts each stored message's deliveries, by the eligible recipients ledger

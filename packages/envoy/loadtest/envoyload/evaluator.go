@@ -178,6 +178,8 @@ type MetricsAtStart struct {
 	Body       []byte    `json:"-"`
 }
 
+func metricsAtStartObject(instance string) string { return "metrics/" + instance + "-0.prom" }
+
 // ActiveAlert is one alert instance of /api/v1/alerts, told apart by its labels and the time it
 // became active: each state it was read in, from the read that first saw it.
 type ActiveAlert struct {
@@ -273,31 +275,16 @@ func NewEvaluator(cfg EvaluatorConfig) (*Evaluator, error) {
 	e.rulesPath = filepath.Join(e.dir, evaluatorRulesFile)
 	e.configPath = filepath.Join(e.dir, evaluatorConfigFile)
 
-	group, overrides, err := renderRules(cfg.Checkout, cfg.Overrides)
+	file, err := alertrules.Load(filepath.Join(cfg.Checkout, filepath.FromSlash(rulesSourcePath)))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("evaluator: %w", err)
 	}
-	e.overrides = overrides
 	started := map[string]bool{}
 	for _, t := range cfg.Targets {
 		started[t.Program] = true
 	}
-	evaluated := alertrules.Group{Name: group.Name, Rules: []alertrules.AlertingRule{}}
-	for _, r := range group.Rules {
-		series, err := ruleSeries(r.Expr)
-		if err != nil {
-			return nil, fmt.Errorf("evaluator: rule %s: %w", r.Alert, err)
-		}
-		rule := EvaluatorRule{Group: group.Name, Alert: r.Alert, Expr: r.Expr, Series: nonNilSlice(series), MissingSeries: []string{}}
-		if programs := rulePrograms(series); len(programs) > 0 && !slices.ContainsFunc(programs, func(p string) bool { return started[p] }) {
-			rule.Status, rule.Program = ruleNotRun, strings.Join(programs, ",")
-		} else {
-			evaluated.Rules = append(evaluated.Rules, r)
-		}
-		e.rules = append(e.rules, rule)
-	}
-	if e.rendered, err = evaluated.Marshal(); err != nil {
-		return nil, fmt.Errorf("evaluator: %w", err)
+	if e.rules, e.rendered, e.overrides, err = evaluatorRules(file, cfg.Overrides, started); err != nil {
+		return nil, err
 	}
 	config, err := prometheusConfig(cfg.Targets, e.rulesPath)
 	if err != nil {
@@ -357,11 +344,36 @@ func scrapeInterval(program string) time.Duration {
 	}
 }
 
-func renderRules(checkout string, overrides []RuleOverride) (alertrules.Group, []RuleOverrideUsed, error) {
-	file, err := alertrules.Load(filepath.Join(checkout, filepath.FromSlash(rulesSourcePath)))
+// evaluatorRules is each rule of file with the run's overrides, not_run where no started program owns
+// one of its series, and the render of the others, which Prometheus loads.
+func evaluatorRules(file alertrules.File, overrides []RuleOverride, started map[string]bool) ([]EvaluatorRule, []byte, []RuleOverrideUsed, error) {
+	group, used, err := renderRules(file, overrides)
 	if err != nil {
-		return alertrules.Group{}, nil, fmt.Errorf("evaluator: %w", err)
+		return nil, nil, nil, err
 	}
+	rules := make([]EvaluatorRule, 0, len(group.Rules))
+	evaluated := alertrules.Group{Name: group.Name, Rules: []alertrules.AlertingRule{}}
+	for _, r := range group.Rules {
+		series, err := ruleSeries(r.Expr)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("evaluator: rule %s: %w", r.Alert, err)
+		}
+		rule := EvaluatorRule{Group: group.Name, Alert: r.Alert, Expr: r.Expr, Series: nonNilSlice(series), MissingSeries: []string{}}
+		if programs := rulePrograms(series); len(programs) > 0 && !slices.ContainsFunc(programs, func(p string) bool { return started[p] }) {
+			rule.Status, rule.Program = ruleNotRun, strings.Join(programs, ",")
+		} else {
+			evaluated.Rules = append(evaluated.Rules, r)
+		}
+		rules = append(rules, rule)
+	}
+	rendered, err := evaluated.Marshal()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("evaluator: %w", err)
+	}
+	return rules, rendered, used, nil
+}
+
+func renderRules(file alertrules.File, overrides []RuleOverride) (alertrules.Group, []RuleOverrideUsed, error) {
 	group, err := file.Render(nil)
 	if err != nil {
 		return alertrules.Group{}, nil, fmt.Errorf("evaluator: %w", err)
@@ -466,6 +478,19 @@ func (e *Evaluator) Start(ctx context.Context) error {
 	return e.waitReady(ctx)
 }
 
+func addServedSeries(served map[string]bool, program string, body []byte) error {
+	names, err := servedSeriesOf(body)
+	if err != nil {
+		return err
+	}
+	for name := range names {
+		if seriesProgram(name) == program {
+			served[name] = true
+		}
+	}
+	return nil
+}
+
 func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 	served := map[string]bool{}
 	var reads []MetricsAtStart
@@ -482,14 +507,8 @@ func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 		case err != nil:
 			return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
 		default:
-			names, err := servedSeriesOf(body)
-			if err != nil {
+			if err := addServedSeries(served, t.Program, body); err != nil {
 				return fmt.Errorf("evaluator: the /metrics of %s: %w", t.InstanceID, err)
-			}
-			for name := range names {
-				if seriesProgram(name) == t.Program {
-					served[name] = true
-				}
 			}
 			read.SHA256, read.Bytes, read.Body = sha256Hex(body), len(body), body
 		}

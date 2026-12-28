@@ -54,7 +54,8 @@ func madeJSON[T any](value any) T {
 }
 
 func madeFrom(file string) *madeCase {
-	return &madeCase{madeRecord: made(newMadeRecord(committedRunFiles, file, testHarnessCommit, judgeTestRun)), store: judgeTestStore{}, events: jobj{}, faults: jobj{}, drives: jobj{}}
+	record := made(newMadeRecord(committedRunFiles, file, testHarnessCommit, judgeTestRun))
+	return &madeCase{madeRecord: record, store: maps.Clone(record.stored), events: jobj{}, faults: jobj{}, drives: jobj{}}
 }
 
 func once(build func() *madeCase) func() jobj {
@@ -213,7 +214,7 @@ func madeEvents() *madeCase {
 		"messages_after_move": 200, "next_delivery": latencySummary(slices.Clone(ms)), "no_delivery": 0, "timing_observed_through_at": p.EndedAt,
 		"timing_observations": ObservationParts{Count: len(next), Parts: []string{c.part(next...)}}})
 
-	p.count(len(p.Frames)+1, len(p.Frames)+1)
+	p.count(len(p.Frames) + 1)
 	return c
 }
 
@@ -407,7 +408,7 @@ func madeDrop(deliveries, dropped int) *madeCase {
 		discards = append(discards, StoredDiscard{InstanceID: frame.ListenerInstance, At: frame.ReceivedAt, MachineID: fmt.Sprintf("machine-%d", session), ProcessID: fmt.Sprint(41 + session), SessionID: frame.SessionID,
 			StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Subject: frame.Subject, StoredAt: frame.StoredAt, Delivered: 1, AckSent: true})
 	}
-	p.count(deliveries, deliveries)
+	p.count(deliveries)
 	cut.Frames, cut.Lost, cut.Counts = p.Frames, p.LostDeliveries, *p.Counts
 	reconciliation := made(reconcileStoredDiscards(cut, discards))
 	c.faults["drop_after_storage"] = c.event(p, p.StartedAt, jobj{"every": 100, "dropped": dropped, "discarded_attempts": dropped, "matched_lost": dropped, "discard_records": discards, "reconciliation": reconciliation,
@@ -420,7 +421,7 @@ func madeCountAtSend(excess int64) *madeCase {
 	c := madeFrom("runs/h-v-events-count-at-send.yaml")
 	p := &c.phases[0]
 	c.answers(p)
-	p.count(madeMessages+1, madeMessages+1)
+	p.count(madeMessages + 1)
 	reads := map[string][]ListenerMetricsRead{}
 	snapshots := []ObjectRef{}
 	receipts := int64(len(p.Frames))
@@ -493,7 +494,7 @@ func madeStoreFaults() *madeCase {
 		for _, message := range act.Stored {
 			committed.Messages = append(committed.Messages, FaultCommittedRead{StreamSeq: message.StreamSeq, Found: *p.Fault != "expired_or_restored_stream", EventID: message.EventID})
 		}
-		p.count(len(p.Frames), len(p.Frames))
+		p.count(len(p.Frames))
 		side := jobj{"source": "made", "value": "made", "at": at}
 		c.faults[*p.Fault] = c.event(p, p.StartedAt, jobj{"sender_status": side, "recipient_transcript": side, "committed_effect": side, "sends": []any{}, "misreceived": []any{}, "agree": true, "detected": true, "fault_seen": true,
 			"boundaries": madeBoundaries(p), "evidence": []EventEvidence{madeShown("fault_act", at, act), madeShown("committed_read", p.ComparisonCutAt, committed)}})

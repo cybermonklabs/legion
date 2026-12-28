@@ -1432,7 +1432,7 @@
       }
     },
     "lost_delivery": {
-      "$comment": "One delivery with no receipt: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id.",
+      "$comment": "One delivery with no receipt: the recipient's session, and the stored message's stream sequence, subject and storage time from the harness's ordered consumer, whose record holds no stream id. owed_to is the session that a role message is owed to where that is not session_id. reason says why a delivery is undecided, and stands on no lost one.",
       "type": "object",
       "required": ["session_id", "stream_seq", "subject", "stored_at"],
       "additionalProperties": false,
@@ -1440,7 +1440,9 @@
         "session_id": { "type": "string", "minLength": 1 },
         "stream_seq": { "$ref": "#/$defs/count" },
         "subject": { "type": "string", "minLength": 1 },
-        "stored_at": { "$ref": "#/$defs/time" }
+        "stored_at": { "$ref": "#/$defs/time" },
+        "owed_to": { "type": "string", "minLength": 1 },
+        "reason": { "enum": ["follow_changing", "recipient_left", "forward_late", "sweep_due"] }
       }
     },
     "forwarded_role_message": {

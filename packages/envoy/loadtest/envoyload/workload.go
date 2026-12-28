@@ -6333,7 +6333,7 @@ func (w *loadWorkload) startEvaluator(ctx context.Context) error {
 		if m.Body == nil {
 			continue
 		}
-		if _, err := w.oc.Recorder.Store.InsertOnce(ctx, "metrics/"+m.InstanceID+"-0.prom", octetStream, m.Body); err != nil {
+		if _, err := w.oc.Recorder.Store.InsertOnce(ctx, metricsAtStartObject(m.InstanceID), octetStream, m.Body); err != nil {
 			return err
 		}
 	}

@@ -153,6 +153,7 @@ func compareJSON(path string, got, want any, differences *issueList) {
 
 type owedStep struct {
 	phase          RunPhase
+	profile        ResolvedProfile
 	index          int
 	scale          string
 	factor         float64
@@ -170,11 +171,11 @@ func owedSteps(run *EffectiveRun) []owedStep {
 			if err != nil {
 				factor = 1
 			}
-			owed = append(owed, owedStep{phase: file, scale: file.Scale, factor: factor, ramp: phase.Ramp, duration: phase.Duration})
+			owed = append(owed, owedStep{phase: file, profile: phase.Profiles[0], scale: file.Scale, factor: factor, ramp: phase.Ramp, duration: phase.Duration})
 			continue
 		}
 		for index, factor := range file.Steps {
-			owed = append(owed, owedStep{phase: file, index: index, scale: strconv.FormatFloat(factor, 'g', -1, 64), factor: factor, ramp: phase.Ramp, duration: phase.StepDuration})
+			owed = append(owed, owedStep{phase: file, profile: phase.Profiles[index], index: index, scale: strconv.FormatFloat(factor, 'g', -1, 64), factor: factor, ramp: phase.Ramp, duration: phase.StepDuration})
 		}
 	}
 	return owed
@@ -278,9 +279,13 @@ func (v *judgeView) phaseIssues() []string {
 
 func (v *judgeView) profileRunIssues() []string {
 	issues := issueList(v.phaseIssues())
-	for _, p := range v.phases {
+	owed := owedSteps(v.run)
+	for i, p := range v.phases {
 		if issue := p.loadIssue(); issue != "" {
 			issues.addf("phase %s at %s times %s", p.Name, deref(p.Profile.Scale), issue)
+		}
+		if i < len(owed) {
+			issues = append(issues, owed[i].loadIssues(p)...)
 		}
 	}
 	return issues

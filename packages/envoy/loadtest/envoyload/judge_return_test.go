@@ -1,0 +1,179 @@
+package envoyload
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestEveryLoadCheckRequiresItsBuilds(t *testing.T) {
+	for _, check := range []string{"h-v-job", "h-v-profiles", "h-v-event-faults", "h-v-memory", "h-v-api-audit", "h-v-replay", "h-v-drive-events"} {
+		t.Run(check, func(t *testing.T) {
+			m := judgeRunOf(check)
+			if report := judgeOK(t, sideAJudges(), check, m, JudgeOptions{}); !report.Passed {
+				t.Fatalf("unchanged record: %s\n%s", report.Error, verdictText(report))
+			}
+			m["builds"] = []any{}
+			if report := judgeOK(t, sideAJudges(), check, m, JudgeOptions{}); report.Passed || !strings.Contains(report.Error+verdictText(report), "build") {
+				t.Fatalf("missing builds: %s\n%s", report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
+func TestTheJudgeRequiresTheResolvedBuildItRequested(t *testing.T) {
+	m := judgeRunOf("h-v-job")
+	for _, build := range m["builds"].([]any) {
+		build.(jobj)["commit"] = strings.Repeat("f", 40)
+	}
+	report := judgeOK(t, sideAJudges(), "h-v-job", m, JudgeOptions{})
+	if statusOf(report, "job.target-identity") != ClauseFail || !strings.Contains(verdictText(report), "resolved") {
+		t.Fatalf("different resolved commits: %s\n%s", report.Error, verdictText(report))
+	}
+}
+
+func TestMemoryWindowUsesEveryCollectedReadAndFailure(t *testing.T) {
+	for _, field := range []string{"io_stat", "io_pressure", "diskstats", "advisory_subscribers", "failures"} {
+		t.Run(field, func(t *testing.T) {
+			m := judgeRunOf("h-v-memory")
+			step := first(m["steps"])
+			if field == "failures" {
+				step[field] = []any{jobj{"kind": "step_read", "detail": "collection exceeded its window"}}
+			} else {
+				var read jobj
+				if field == "advisory_subscribers" {
+					read = first(first(step["servers"])[field])["read"].(jobj)
+				} else {
+					read = first(step["servers"])[field].(jobj)
+				}
+				at := madeJSON[time.Time](read["started_at"])
+				read["completed_at"] = at.Add(6 * time.Second)
+			}
+			report := judgeOK(t, sideAJudges(), "h-v-memory", m, JudgeOptions{})
+			if statusOf(report, "memory.window") != ClauseFail {
+				t.Fatalf("%s: %s\n%s", field, report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
+func TestTheJudgeRequiresEveryAlertRuleOnce(t *testing.T) {
+	for _, how := range []string{"drop", "repeat"} {
+		t.Run(how, func(t *testing.T) {
+			m := judgeRunOf("h-v-job")
+			e := m["evaluator"].(jobj)
+			rules := e["rules"].([]any)
+			if how == "drop" {
+				e["rules"] = slices.Delete(slices.Clone(rules), 1, 2)
+			} else {
+				e["rules"] = append(rules, rules[1])
+			}
+			report := judgeOK(t, sideAJudges(), "h-v-job", m, JudgeOptions{})
+			if report.Passed || !strings.Contains(verdictText(report), "envoy_session_without_consumer") {
+				t.Fatalf("%s rule: %s\n%s", how, report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
+func TestAnExpectedClauseFailureDoesNotExcuseAFailedJob(t *testing.T) {
+	m := madeDrives("runs/h-v-drive-5cecedcd.yaml").jobj()
+	job := made(ParseManagerJobRecord(workloadRaw(judgeTestJob(judgeTestRun, 1, 0, "Failed"))))
+	if report := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{JobRecord: &job}); !strings.Contains(report.Error, "did not complete") {
+		t.Fatalf("failed Job beside expected clause: %s\n%s", report.Error, verdictText(report))
+	}
+}
+
+func TestTheAuditDrainFollowsEveryProgramAndEqualRead(t *testing.T) {
+	for _, how := range []string{"running", "late", "early-system-answer"} {
+		t.Run(how, func(t *testing.T) {
+			m := judgeRunOf("h-v-api-audit")
+			drain := first(m["audit"].(jobj)["drain"])
+			last := madeJSON[time.Time](drain["equal_reads"].([]any)[1].(jobj)["now"])
+			switch how {
+			case "running":
+				first(m["programs"])["ended_at"] = nil
+			case "late":
+				first(m["programs"])["ended_at"] = last.Add(time.Minute)
+			case "early-system-answer":
+				drain["system_varz"].(jobj)["answered_at"] = last.Add(-time.Minute)
+			}
+			report := judgeOK(t, sideAJudges(), "h-v-api-audit", m, JudgeOptions{})
+			if statusOf(report, "audit.drain") != ClauseFail {
+				t.Fatalf("%s: %s\n%s", how, report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
+func TestTheJudgeRecomputesStreamBytesPerDelivered(t *testing.T) {
+	m := judgeRunOf("h-v-event-faults")
+	phaseOf(m, 0)["stream_bytes_per_delivered"] = 1
+	report := judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{})
+	if statusOf(report, "events.stream-bytes") != ClauseFail {
+		t.Fatalf("wrong ratio: %s\n%s", report.Error, verdictText(report))
+	}
+}
+
+func TestAStreamCreatedAfterTheFirstSampleStillOwesItsCadence(t *testing.T) {
+	m := judgeRunOf("h-v-event-faults")
+	c := m["consumer_reads"].(jobj)
+	stream := c["streams"].(jobj)["KV_envoy_sessions"].(jobj)
+	firstAt := madeJSON[time.Time](c["first_at"])
+	stream["first_at"], stream["reads"] = firstAt.Add(time.Second), 1
+	report := judgeOK(t, sideAJudges(), "h-v-event-faults", m, JudgeOptions{})
+	if statusOf(report, "events.consumer-reads") != ClauseFail {
+		t.Fatalf("stream read once: %s\n%s", report.Error, verdictText(report))
+	}
+}
+
+func TestTheInProcessReplayRequiresItsAnswerStatuses(t *testing.T) {
+	for _, request := range []string{"webhook_delivery", "webhook_replay"} {
+		t.Run(request, func(t *testing.T) {
+			m := judgeRunOf("h-v-drive-events")
+			answers := driveReadOf(m, "webhook_replay_in_process", "answers")["value"].([]any)
+			for _, answer := range answers {
+				if a := answer.(jobj); a["request"] == request {
+					a["status"] = http.StatusInternalServerError
+				}
+			}
+			report := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
+			if statusOf(report, "drives.replay-inflight") != ClauseFail {
+				t.Fatalf("wrong %s status: %s\n%s", request, report.Error, verdictText(report))
+			}
+		})
+	}
+}
+
+func TestAResendCannotInventItsStoredEvent(t *testing.T) {
+	m := judgeRunOf("h-v-drive-events")
+	for _, answer := range driveReadOf(m, "resend_in_process", "answers")["value"].([]any) {
+		if a := answer.(jobj); a["request"] == "team_publish_resend" {
+			a["duplicate"], a["event_id"] = false, "another-event"
+		}
+	}
+	report := judgeOK(t, sideAJudges(), "h-v-drive-events", m, JudgeOptions{})
+	if statusOf(report, "drives.resends") != ClauseFail {
+		t.Fatalf("resend invented an event: %s\n%s", report.Error, verdictText(report))
+	}
+}
+
+func TestTheRecordChangeEnumeratorFindsNestedAndRepeatedValues(t *testing.T) {
+	text := made(parseJSONText([]byte(`{"a":"repeated-value","b":[{"name":"first","at":"repeated-value"}],"empty":[]}`)))
+	changes := recordChanges(text)
+	for _, want := range []struct{ path, how string }{{"/a", howRemoved}, {"/empty", howFilled}, {"/b", howEmptied}, {"/b/*", howDropped}, {"/b/*", howRepeated}, {"/a = /b/*/at", howTogether}} {
+		if !slices.ContainsFunc(changes, func(c valueChange) bool { return c.path == want.path && c.how == want.how }) {
+			t.Errorf("no %s %s", want.how, want.path)
+		}
+	}
+	for _, c := range changes {
+		for _, edits := range c.tries {
+			if !json.Valid(spliced(text.data, 0, len(text.data), edits)) {
+				t.Errorf("%s makes invalid JSON", c)
+			}
+		}
+	}
+}

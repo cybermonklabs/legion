@@ -1940,6 +1940,7 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 	}
 	expect := func(t *testing.T, what string, rec *EndRecord, opts JudgeOptions, failing ...string) {
 		t.Helper()
+		opts.Attempt = recordFolder("testdata")
 		report, err := JudgeRecord(ctx, "h-v-api-audit", rec, opts)
 		if err != nil {
 			t.Errorf("%s: %v", what, err)
@@ -2033,12 +2034,16 @@ func TestTheControlRecordAndItsCopiesPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, "a copy that also leaves out a tenth", tenth, JudgeOptions{CopyOf: original}, "audit.step-total", "audit.whole-total")
-	const controlFile = "runs/controls/audit-tenth-out.yaml"
+	tenth, err = apiAuditControlRecord("api-audit-control-tenth-out", auditControlLeaveOutEveryTenth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const controlFile = "runs/controls/audit-tenth-left-out.yaml"
 	control := expectingFailures(madeJSON[jobj](tenth), "audit.step-total", "audit.whole-total")
 	files := control[judgeTestRunFilesKey].(fstest.MapFS)
 	files[controlFile], files[auditControlRunFile] = files[auditControlRunFile], &fstest.MapFile{Data: made(committedRunFiles.ReadFile(auditControlRunFile))}
 	control["run"].(jobj)["file"] = controlFile
-	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original}); !report.Passed {
+	if report := judgeOK(t, sideAJudges(), "h-v-api-audit", control, JudgeOptions{CopyOf: original, Attempt: recordFolder("testdata")}); !report.Passed {
 		t.Errorf("the tenth-out copy as its control reads %s (%s)\n%s", report.Status, report.Error, verdictText(report))
 	}
 }
