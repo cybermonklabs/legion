@@ -425,6 +425,40 @@ test("task posts the claim's question and reads the task the daemon records thro
   expect(requests).toHaveLength(1);
 });
 
+test("a declared wait keeps the daemon's native task attempt and launch", async () => {
+  const request = {
+    ...READER,
+    sessionId: "ses_implementer_208",
+    waitingOn: "the build inputs",
+    wakeAt: "2026-12-01T17:05:00Z",
+  };
+  const wait = {
+    id: "b8281a16-a805-47bb-9f5d-7231b0998230",
+    issue: "LEGION-208",
+    claim: request.claimToken,
+    task: "default/implementer",
+    kind: "task",
+    waitingOn: request.waitingOn,
+    wakeAt: request.wakeAt,
+  };
+  const native = {
+    ...wait,
+    taskAttempt: "a588558f-d05e-494c-8a94-4e2af0de0cf7",
+    taskLaunch: 2,
+  };
+  for (const declared of [wait, native]) {
+    const { fetch, requests } = daemon(() => Response.json({ wait: declared }));
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch,
+    });
+    await expect(client.declareWait(request)).resolves.toEqual({ wait: declared });
+    expect(requests).toEqual([
+      { method: "POST", url: "http://daemon.test/legion/v1/claims/wait", body: request },
+    ]);
+  }
+});
+
 test("a ready carrying the capability report is the daemon's golden ReadyRequest, field for field", async () => {
   const fixture = daemonFixture("ready.json");
   const golden: ReadyInput = LegionReadyRequest.parse(fixture);

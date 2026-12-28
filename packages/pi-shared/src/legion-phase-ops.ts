@@ -695,7 +695,11 @@ export async function executePhaseOp(
     }
     case "acknowledge_wait": {
       const { answer_event_id, deadline_event_id } = args;
-      if ((answer_event_id === undefined) === (deadline_event_id === undefined)) {
+      const eventId = answer_event_id ?? deadline_event_id;
+      if (
+        eventId === undefined ||
+        (answer_event_id !== undefined && deadline_event_id !== undefined)
+      ) {
         throw new Error("Send exactly one of answer_event_id or deadline_event_id with wait_id.");
       }
       const dispatch = await architectDispatch(runtime);
@@ -704,7 +708,9 @@ export async function executePhaseOp(
         args.wait_id,
         {
           disposition: "received",
-          ...(answer_event_id === undefined ? { deadline_event_id } : { answer_event_id }),
+          ...(answer_event_id === undefined
+            ? { deadline_event_id: eventId }
+            : { answer_event_id: eventId }),
         },
         runtime.restart?.signal
       );
@@ -845,8 +851,22 @@ async function completeTaskReport(
       "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
     );
   }
-  const pullRequest = pull.data.pull_request;
-  const hasMerge = body.pull_request?.merge_commit !== undefined;
+  const suppliedPull = pull.data.pull_request;
+  const pullRequest =
+    suppliedPull === undefined
+      ? undefined
+      : {
+          repository: suppliedPull.repository,
+          number: suppliedPull.number,
+          ...(suppliedPull.repository_id === undefined
+            ? {}
+            : { repository_id: suppliedPull.repository_id }),
+          ...(suppliedPull.pull_id === undefined ? {} : { pull_id: suppliedPull.pull_id }),
+          ...(suppliedPull.merge_commit === undefined
+            ? {}
+            : { merge_commit: suppliedPull.merge_commit }),
+        };
+  const hasMerge = pullRequest?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
   if (
     (phase !== "planning" &&
@@ -956,7 +976,9 @@ async function completeTaskReport(
     runtime.restart?.signal
   );
   if (receipt === undefined) {
-    throw new Error("Dispatch is not configured for this session. The task report is saved for replay.");
+    throw new Error(
+      "Dispatch is not configured for this session. The task report is saved for replay."
+    );
   }
   return receipt;
 }
