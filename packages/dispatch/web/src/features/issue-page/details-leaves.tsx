@@ -22,7 +22,7 @@ import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
-const LIST_MORE_WORDS = {
+export const LIST_MORE_WORDS = {
   authorText,
   pageChrome,
   show_more: CONTROL_LABELS.show_more,
@@ -62,9 +62,6 @@ export interface ListPages<E extends Element> {
 
 export interface ListMore {
   readonly entry?: (index: number) => Element | null | undefined;
-  readonly next?: () => Promise<boolean>;
-  readonly counted?: boolean;
-  readonly retryTarget?: () => Element | null | undefined;
 }
 
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
@@ -76,27 +73,15 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
     drawn,
     list,
     reveal,
-    more: (
-      count,
-      {
-        counted = true,
-        entry = (index: number) => list.current?.children[index],
-        next,
-        retryTarget,
-      } = {}
-    ) => {
-      if (count <= drawn && next === undefined) return null;
+    more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
+      if (count <= drawn) return null;
       return {
         held: busy,
-        left: counted && count > drawn ? count - drawn : undefined,
+        left: count - drawn,
         onMore: () =>
           void press({
-            draw: (available) => {
-              if (next === undefined || available === true) reveal(drawn + LIST_PAGE);
-            },
-            focusTarget: (available) =>
-              next === undefined || available === true ? entry(drawn) : retryTarget?.(),
-            read: next,
+            draw: () => reveal(drawn + LIST_PAGE),
+            focusTarget: () => entry(drawn),
           }),
         words: LIST_MORE_WORDS,
       };

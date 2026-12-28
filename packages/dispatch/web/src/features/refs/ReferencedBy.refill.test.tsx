@@ -1,10 +1,12 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { eventRefreshTargets } from "../../api/event-refresh";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { showMoreName } from "../issue-page/show-more-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -17,6 +19,7 @@ import {
   DETAILS,
   FORMS,
   type Form,
+  HEADER,
   ISSUE,
   LIST,
   notesBlock,
@@ -220,6 +223,39 @@ for (const form of FORMS) {
     expect(reads.count).toHaveBeenCalledTimes(counts);
   });
 }
+
+test("today's header with the application's stale time: opened again within it, it reads nothing, and opened again after it, it reads its pages and one count", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  const start = Date.now();
+  setSystemTime(start);
+  try {
+    const list = openList(HEADER, reads, appQueryClient());
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    await user.click(controlOf(HEADER));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(reads.offsets()).toEqual([0, 20]);
+    expect(reads.count).toHaveBeenCalledTimes(1);
+
+    list.close();
+    setSystemTime(start + APP_QUERY_DEFAULTS.staleTime - 1000);
+    list.open();
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(rows()).toHaveLength(20);
+    expect(reads.offsets()).toEqual([0, 20]);
+    expect(reads.count).toHaveBeenCalledTimes(1);
+
+    list.close();
+    setSystemTime(start + APP_QUERY_DEFAULTS.staleTime + 1000);
+    list.open();
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 0, 20]));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(reads.count).toHaveBeenCalledTimes(2);
+  } finally {
+    setSystemTime();
+  }
+});
 
 for (const { drawn, left, total } of [
   { drawn: 21, left: null, total: 21 },

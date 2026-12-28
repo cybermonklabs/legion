@@ -334,8 +334,14 @@ test("today's header: its first page's read is followed by a count read of the h
     "header",
     "header",
     "header",
-    "header",
   ]);
+  const firstPages = reads.page.mock.invocationCallOrder.filter(
+    (_, index) => reads.page.mock.calls[index]?.[0].offset === 0
+  );
+  expect(firstPages).toHaveLength(3);
+  expect(
+    reads.count.mock.invocationCallOrder.map((sent, index) => sent > (firstPages[index] ?? sent))
+  ).toEqual([true, true, true]);
 });
 
 test("the new page's Details: closed while its pages are held and opened again, it draws them with the number it named and reads nothing", async () => {
@@ -683,6 +689,174 @@ test("the new page's Details: after a press at the end of the held rows read the
   await waitFor(() => expect(listedCount()).toBe("47"));
   expect(rows()).toHaveLength(46);
   expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+});
+
+async function pressToEveryRow(client: QueryClient): Promise<void> {
+  const user = userEvent.setup();
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(26)));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(40));
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(rows()).toHaveLength(45));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+}
+
+test("the new page's Details: when the count read with a press's read again fails and a count read alone sent while that read's first page is out answers a newer count, the end holds the count the press acted on, lifts at once, and Show more names the newer count less the rows drawn", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count
+    .mockResolvedValueOnce({ count: 46 })
+    .mockRejectedValueOnce(new Error("the count is down"))
+    .mockResolvedValueOnce({ count: 47 });
+  const list = openList(DETAILS, reads, newClient(), { margin: true });
+  await pressToEveryRow(list.client);
+
+  const first = reads.hold(0);
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(list.client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("idle"));
+  await readCountAlone(list.client);
+  await waitFor(() => expect(list.client.getQueryData<Count>(COUNT_KEY)?.count).toBe(47));
+  await act(async () => first.resolve(referencedByPageAt(ISSUE, LIST, 0)));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]);
+  expect(rows()).toHaveLength(45);
+  expect(listedCount()).toBe("47");
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(2));
+  expect(reads.count).toHaveBeenCalledTimes(3);
+});
+
+test("the new page's Details: once a count that differs from the end of a read again brings Show more back, a later count equal to the end's leaves it standing", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count
+    .mockResolvedValueOnce({ count: 46 })
+    .mockResolvedValueOnce({ count: 46 })
+    .mockResolvedValueOnce({ count: 47 })
+    .mockResolvedValueOnce({ count: 46 });
+  const list = openList(DETAILS, reads, newClient(), { margin: true });
+  await pressToEveryRow(list.client);
+
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(control(DETAILS)).toBeNull();
+
+  await readCountAlone(list.client);
+  await waitFor(() => expect(listedCount()).toBe("47"));
+  await waitFor(() => expect(controlOf(DETAILS).textContent).toBe(showMoreName(2)));
+
+  await readCountAlone(list.client);
+  await waitFor(() => expect(listedCount()).toBe("46"));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+  expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]);
+});
+
+test("the new page's Details: a count read alone sent while a read again's walk is out, whose count read failed, answering a row added during that walk lifts the end once the walk ends, and Show more names that count less the rows drawn", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count
+    .mockResolvedValueOnce({ count: 46 })
+    .mockRejectedValueOnce(new Error("the count is down"))
+    .mockResolvedValueOnce({ count: 47 });
+  const list = openList(DETAILS, reads, newClient(), { margin: true });
+  await pressToEveryRow(list.client);
+
+  const second = reads.hold(20);
+  const third = reads.hold(40);
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20]));
+  await waitFor(() => expect(reads.count).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(list.client.getQueryState(COUNT_KEY)?.fetchStatus).toBe("idle"));
+  reads.rows = [notesBlock("b0"), ...LIST];
+  await readCountAlone(list.client);
+  await waitFor(() => expect(list.client.getQueryData<Count>(COUNT_KEY)?.count).toBe(47));
+  await act(async () => second.resolve(referencedByPageAt(ISSUE, reads.rows, 20)));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 20, 40]));
+  await act(async () => third.resolve(referencedByPageAt(ISSUE, reads.rows, 40)));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(rows()).toHaveLength(45);
+  expect(listedCount()).toBe("47");
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(2));
+  expect(reads.count).toHaveBeenCalledTimes(3);
+});
+
+test("the new page's Details: a press's read of the pages again that finds a row a refresh added before them leaves Show more standing with the newer count less the rows drawn", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count.mockResolvedValueOnce({ count: 46 });
+  const list = openList(DETAILS, reads, newClient(), { margin: true });
+  await pressToEveryRow(list.client);
+
+  reads.count.mockResolvedValue({ count: 47 });
+  const first = reads.hold(0);
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0]));
+  reads.rows = [notesBlock("b0"), ...LIST];
+  act(() => refreshQueries(list.client, eventRefreshTargets(CITATION, "alice")));
+  await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
+  await waitFor(() => expect(rows()).toHaveLength(46));
+  await waitFor(() => expect(list.client.isFetching()).toBe(0));
+  expect(listedCount()).toBe("47");
+  expect(controlOf(DETAILS).textContent).toBe(showMoreName(1));
+});
+
+for (const { total, window } of [
+  { total: 65, window: 40 },
+  { total: 53, window: 60 },
+]) {
+  test(`the new page's Details: opened with its pages evicted and ${window} of ${total} rows asked for, a corrected post that cancels its second page's read waits on the read that replaces it, and that read failing says so with Retry in Show more's place`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads(comments(1, total));
+    const list = openList(DETAILS, reads);
+    await waitFor(() => expect(rows()).toHaveLength(20));
+    for (let asked = 20; asked < window; asked += 20) {
+      await user.click(controlOf(DETAILS));
+      await waitFor(() => expect(rows()).toHaveLength(Math.min(asked + 20, total)));
+    }
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    const offsets = reads.offsets();
+
+    list.close();
+    list.client.removeQueries({ exact: true, queryKey: pagesKey(DETAILS) });
+    reads.hold(20);
+    list.open();
+    await waitFor(() => expect(reads.offsets()).toEqual([...offsets, 0, 20]));
+    const replacement = reads.hold(0);
+    act(() => markCorrectedPost(list.client, EDIT_OF_FIRST_COMMENT));
+    await waitFor(() => expect(reads.offsets()).toEqual([...offsets, 0, 20, 0]));
+    await act(async () => replacement.reject(new Error("the pages are down")));
+    await within(panel()).findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+    expect(control(DETAILS)).toBeNull();
+    expect(rows()).toHaveLength(20);
+    expect(reads.offsets()).toEqual([...offsets, 0, 20, 0]);
+  });
+}
+
+test("the new page's Details: a press whose read of the pages again a corrected post cancels waits on the read that replaces it, and that read failing says so with Retry in Show more's place", async () => {
+  const user = userEvent.setup();
+  const reads = stubReads();
+  reads.count.mockResolvedValueOnce({ count: 46 });
+  const list = openList(DETAILS, reads);
+  await pressToEveryRow(list.client);
+
+  reads.hold(0);
+  await user.click(controlOf(DETAILS));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0]));
+  const replacement = reads.hold(0);
+  act(() => markCorrectedPost(list.client, EDIT_OF_FIRST_COMMENT));
+  await waitFor(() => expect(reads.offsets()).toEqual([0, 20, 40, 0, 0]));
+  await act(async () => replacement.reject(new Error("the pages are down")));
+  const retry = await within(panel()).findByRole("button", { name: "Retry" });
+  await waitFor(() => expect(retry).toHaveFocus());
+  expect(within(panel()).getAllByText("Referenced by unavailable.")).toHaveLength(1);
+  expect(control(DETAILS)).toBeNull();
+  expect(rows()).toHaveLength(45);
+  expect(reads.offsets()).toEqual([0, 20, 40, 0, 0]);
 });
 
 for (const again of [46, 45]) {

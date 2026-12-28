@@ -21,6 +21,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { blockFragment } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
@@ -28,6 +29,7 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { postDeletion } from "./post-marks";
 import { referencesQuery, standsFailed, useNewIssuePageFreshness } from "./reference-target";
 import { referenceTriggerProps } from "./reference-trigger";
+import { referencedByDrawing } from "./referenced-by-drawing";
 import {
   blockItem,
   citesFromIssueConversation,
@@ -39,10 +41,8 @@ import {
   heldReferencedByRows,
   heldReferencedBySources,
   REFERENCED_BY_PAGE_ROWS,
-  type ReferencedByCount,
   referencedByCountQuery,
   referencedByPagesQuery,
-  referencedByView,
   type SourceSize,
   useReferencedByRead,
 } from "./referenced-by-pages";
@@ -300,16 +300,8 @@ interface ReferencedByProps {
   page?: boolean;
   pages?: {
     readonly drawn: number;
-    readonly more: (
-      count: number,
-      options: {
-        readonly entry: RowAt;
-        readonly next?: () => Promise<boolean>;
-        readonly counted?: boolean;
-        readonly retryTarget?: () => Element | null | undefined;
-      }
-    ) => ListMoreValue | null;
-    readonly reveal?: (count: number) => void;
+    readonly more: (count: number, options: { readonly entry: RowAt }) => ListMoreValue | null;
+    readonly reveal: (count: number) => void;
   };
   reference: string;
   retried?: RefObject<boolean>;
@@ -319,7 +311,7 @@ interface ReferencedByProps {
 
 export function ReferencedBy(props: ReferencedByProps): ReactNode {
   if (parseNodeReference(props.reference)?.kind !== "issue") return <WholeList {...props} />;
-  return <CountedPages {...props} />;
+  return <PagedList {...props} />;
 }
 
 function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
@@ -327,117 +319,107 @@ function WholeList({ page = false, pages, reference, ...drawing }: ReferencedByP
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
   const paged = page ? pages : undefined;
+  const unavailable = standsFailed(query) || query.isError;
   return (
     <ListDrawing
       {...drawing}
-      count={edges?.length}
       drawn={paged?.drawn}
       edges={edges}
       empty={edges?.length === 0}
-      failedLast={query.isError}
+      heading={edges?.length}
+      loading={query.isPending && !unavailable}
       page={page}
-      read={query}
+      retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
       under={(rowCount, rowAt) => ({
         kind: "details",
         more: paged?.more(rowCount, { entry: rowAt }) ?? null,
       })}
+      unavailable={unavailable ? { retrying: query.isFetching } : undefined}
     />
   );
 }
 
-function CountedPages(props: ReferencedByProps): ReactNode {
-  const freshness = useNewIssuePageFreshness();
-  const surface = props.page ? "details" : "header";
-  const count = useQuery({ ...referencedByCountQuery(props.reference, surface), ...freshness });
-  return <PagedList {...props} count={count.data} />;
-}
-
-function PagedList({
-  count,
-  page = false,
-  pages,
-  reference,
-  ...drawing
-}: ReferencedByProps & { count: ReferencedByCount | undefined }): ReactNode {
+function PagedList({ page = false, pages, reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const surface = page ? "details" : "header";
   const query = useInfiniteQuery({ ...referencedByPagesQuery(reference, surface), ...freshness });
   const edges = heldReferencedByRows(query.data);
   const sources = heldReferencedBySources(query.data);
-  const held = edges?.length ?? 0;
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
-  const drawn = paged?.drawn ?? ownDrawn;
-  const { read, state } = useReferencedByRead(reference, surface, drawn);
-  const view = referencedByView(state, query.data, count, drawn);
+  const window = paged?.drawn ?? ownDrawn;
+  const { read, state } = useReferencedByRead(reference, surface, window);
+  const count = useQuery({ ...referencedByCountQuery(reference, surface), ...freshness });
   const { busy, press } = usePressAndFocus();
+  const drawn = referencedByDrawing({
+    count: count.data,
+    pages: query.data,
+    pressing: busy,
+    read: query,
+    state,
+    window,
+  });
   const nextRetry = useRef<HTMLButtonElement>(null);
-  const next = view.reads ? () => read.press(drawn) : undefined;
 
-  const pressNext = (rowAt: RowAt, reading: (() => Promise<boolean>) | undefined, window: number) =>
+  const pressNext = (rowAt: RowAt, reading: (() => Promise<boolean>) | undefined, to: number) =>
     press({
       draw: (answer) => {
         if (reading !== undefined && answer !== true) return;
-        if (paged === undefined) setOwnDrawn(window);
-        else paged.reveal?.(window);
+        if (paged === undefined) setOwnDrawn(to);
+        else paged.reveal(to);
       },
       focusTarget: (answer) => {
         if (answer === false) return nextRetry.current;
-        return reading === undefined || answer === true ? rowAt(view.rows) : undefined;
+        return reading === undefined || answer === true ? rowAt(drawn.rows) : undefined;
       },
       read: reading,
     });
   return (
     <ListDrawing
       {...drawing}
-      count={page ? view.listed : query.data === undefined || query.hasNextPage ? undefined : held}
-      drawn={drawn}
+      drawn={drawn.rows}
       edges={edges}
-      empty={query.data !== undefined && !query.hasNextPage && held === 0}
-      failedLast={view.refreshFailed}
+      empty={drawn.empty}
+      heading={drawn.heading}
+      loading={drawn.loading}
       page={page}
-      read={query}
+      retry={() => read.retry()}
       sizeOf={(key) => sources.get(key)}
       under={(_rowCount, rowAt) => {
-        if (view.failed) {
-          const window = state.failed?.window ?? drawn;
+        const footer = drawn.footer;
+        if (footer?.kind === "retry") {
           return {
-            held: busy,
+            held: footer.busy,
             kind: "retry",
-            onRetry: () => void pressNext(rowAt, () => read.retry(), window),
+            onRetry: () => void pressNext(rowAt, () => read.retry(), footer.window),
             retryRef: nextRetry,
           };
         }
+        const onMore = () =>
+          void pressNext(
+            rowAt,
+            footer?.reads === true ? () => read.press(window) : undefined,
+            window + REFERENCED_BY_PAGE_ROWS
+          );
         if (paged !== undefined) {
           return {
             kind: "details",
-            more: paged.more(view.left === undefined ? held : drawn + view.left, {
-              counted: view.left !== undefined,
-              entry: (index) => rowAt(Math.min(index, held)),
-              next,
-              retryTarget: () => nextRetry.current,
-            }),
+            more:
+              footer === undefined
+                ? null
+                : { held: footer.disabled, left: footer.left, onMore, words: LIST_MORE_WORDS },
           };
         }
         return {
-          fetching: busy,
-          hasMore: view.more,
+          fetching: footer?.disabled === true,
+          hasMore: footer !== undefined,
           kind: "app",
-          onFetch: () => void pressNext(rowAt, next, drawn + REFERENCED_BY_PAGE_ROWS),
+          onFetch: onMore,
         };
       }}
+      unavailable={drawn.unavailable}
     />
   );
-}
-
-interface ListRead {
-  readonly data: unknown;
-  readonly errorUpdateCount: number;
-  readonly isFetching: boolean;
-  readonly isPending: boolean;
-  readonly refetch: (options?: {
-    readonly cancelRefetch?: boolean;
-  }) => Promise<{ readonly isError: boolean }>;
 }
 
 type ListFooter =
@@ -495,28 +477,30 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
 
 function ListDrawing({
   className,
-  count,
   drawn,
   edges,
   empty,
-  failedLast,
+  heading,
+  loading,
   page,
-  read,
   retried,
+  retry,
   retryRef,
   sizeOf,
   toggle,
   under,
+  unavailable,
 }: Pick<ReferencedByProps, "className" | "retried" | "retryRef" | "toggle"> & {
-  count: number | undefined;
   drawn: number | undefined;
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
-  failedLast: boolean;
+  heading: number | undefined;
+  loading: boolean;
   page: boolean;
-  read: ListRead;
+  retry: () => Promise<boolean>;
   sizeOf?: (key: string) => SourceSize | undefined;
   under: (rowCount: number, rowAt: RowAt) => ListFooter;
+  unavailable: { readonly retrying: boolean } | undefined;
 }): ReactNode {
   const groups = groupBySource(edges ?? [], sizeOf);
   const tokens = LIST_TOKENS[page ? "page" : "app"];
@@ -538,36 +522,33 @@ function ListDrawing({
     const card = row?.closest("[data-reference-card]");
     return card?.querySelector(marked) === row ? card : row;
   };
-  const retry = () => {
+  const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
-    void read.refetch({ cancelRefetch: false }).then((answer) => {
-      if (retried !== undefined && answer.isError) retried.current = false;
+    void retry().then((answered) => {
+      if (retried !== undefined && !answered) retried.current = false;
     });
   };
-  const failed = standsFailed(read) || (retried === undefined && failedLast);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
       {toggle === undefined ? (
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
-          Referenced by{count === undefined ? "" : ` (${count})`}
+          Referenced by{heading === undefined ? "" : ` (${heading})`}
         </h3>
       ) : null}
-      {read.isPending && !failed ? (
-        <p className={`text-sm ${tokens.line}`}>Loading references…</p>
-      ) : null}
-      {failed ? (
+      {loading ? <p className={`text-sm ${tokens.line}`}>Loading references…</p> : null}
+      {unavailable === undefined ? null : (
         <Unavailable page={page}>
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(read.isFetching, retry)}
+            {...heldPress(unavailable.retrying, pressRetry)}
             ref={retryRef}
             type="button"
           >
-            {read.isFetching ? "Retrying…" : "Retry"}
+            {unavailable.retrying ? "Retrying…" : "Retry"}
           </button>
         </Unavailable>
-      ) : null}
+      )}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (
         <ul className="space-y-2">
