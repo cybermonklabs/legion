@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"os"
 	"strconv"
@@ -29,19 +30,29 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 			redact.PrintRefusal(stderr, "legion probe-credentials", err)
 			return 1
 		}
-		log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelWarn})))
-		report, err := daemon.ProbeCredentials(ctx, cfg, os.Getenv, release, log)
+		probe := daemon.NewCredentialProbe()
+		stdout, stderr := probe.Printed(stdout), probe.Printed(stderr)
+		// Go's standard logger prints nothing while the probe runs: net/http writes to it the bytes
+		// a service sends on an idle connection.
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(io.Discard)
+		logger := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(&slog.HandlerOptions{Level: slog.LevelWarn})))
+		report, err := probe.Run(ctx, cfg, os.Getenv, release, logger)
 		if err != nil {
 			redact.PrintRefusal(stderr, "legion probe-credentials", err)
 			return 1
 		}
-		listener := strconv.Quote(report.ListenerSession)
-		if report.ListenerSessionWithheld {
-			listener = "withheld"
-		}
-		fmt.Fprintf(stdout, "probe-credentials: Dispatch credential=broker session=%q\n", report.DispatchSession)
-		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%s\n", listener)
+		fmt.Fprintf(stdout, "probe-credentials: Dispatch credential=broker session=%s\n", session(report.DispatchSession, report.DispatchSessionWithheld))
+		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%s\n", session(report.ListenerSession, report.ListenerSessionWithheld))
 		return 0
 	})
 	return cmd
+}
+
+// session is a session the probe returned as its result line prints it.
+func session(name string, withheld bool) string {
+	if withheld {
+		return "withheld"
+	}
+	return strconv.Quote(name)
 }

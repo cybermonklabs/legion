@@ -5,11 +5,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
@@ -38,8 +43,15 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		listenerSession  = "controller-session"
 		inactive         = `{"error":"unauthorized","code":"BROKER_TOKEN_NOT_ACTIVE"}`
 		invalidGrant     = `{"error":"invalid_grant"}`
-		// echoed marks where a refusal's body quotes the credential its request presented.
-		echoed = "{credential}"
+		// echoed marks where a refusal's body quotes the credential its request presented, and
+		// encoded where it quotes it with each byte percent-encoded and each character \u-escaped.
+		echoed  = "{credential}"
+		encoded = "{encoded credential}"
+		// serviceWords are words a service chose that are no code or id the probe declares.
+		serviceWords = "SERVICE-OWN-WORDS-5713"
+		// soon marks a time three seconds after the answer that holds it.
+		soon       = "{soon}"
+		slowAnswer = 2500 * time.Millisecond
 		// codeShaped is a broker token with the form of a refusal's code, which Dispatch's API declares no code of.
 		codeShaped = "PROBE_TEST_ACCESS_28472"
 	)
@@ -53,20 +65,42 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		}
 		return string(encoded)
 	}
+	// trailing is a whole 200 answer with body, then on the same connection the credential its
+	// request presented.
+	trailing := func(body string) string {
+		return fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s%s", len(body), body, echoed)
+	}
+	// chunked is an answer whose one chunk is body, then a trailer line that does not parse, which
+	// holds words of the service's own and the credential its request presented.
+	chunked := func(status, header, body string) string {
+		return fmt.Sprintf("HTTP/1.1 %s\r\nContent-Type: application/json\r\n%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n%s %s %s\r\n\r\n", status, header, len(body), body, serviceWords, echoed, encoded)
+	}
+	whoamiAnswer := `{"kind":"agent","owner":"operator@example.test","project":"EXAMPLE","scopes":[],"service":null,"session":"` + dispatchSession + `"}`
 	type refusal struct {
 		status int
 		body   string
 	}
+	retradeRefused := refusal{400, `{"error":"invalid_dpop_proof","error_description":"` + serviceWords + ` ` + echoed + ` ` + encoded + `"}`}
 	for _, tc := range []struct {
 		name, service, diagnostic                                     string
 		dispatchBearer, listenerBearer, noIdentity, absentToken, echo bool
 		refusals                                                      map[int]refusal
 		requests                                                      []string
-		// issued is the broker's token when it is not brokerToken; listener is the listener's printed
-		// session when it is not listenerSession; the answer to request cut ends before its
-		// Content-Length, under a status line whose reason phrase is the credential it presented.
-		issued, listener string
-		cut              int
+		// issued is the broker's token when it is not brokerToken; dispatch and listener are the
+		// services' printed sessions when they are not dispatchSession and listenerSession; the
+		// answer to request cut ends before its Content-Length, under a status line whose reason
+		// phrase is the credential it presented.
+		issued, dispatch, listener string
+		cut                        int
+		// raw answers request N with these bytes as written, with the credential that request
+		// presented in place of echoed.
+		raw map[int]string
+		// decoded means the refusal line carries what Go's JSON decoder says of the refused body:
+		// the byte it stopped at, or the type it wanted, and not the decoder's own message.
+		decoded bool
+		// slow is the request answered after slowAnswer; dialFails the connection to the services
+		// the probe cannot make, with an error in words of the network's own.
+		slow, dialFails int
 	}{
 		{name: "broker", requests: []string{trade, whoami, project, listener}},
 		{name: "shared listener bearer", service: "Envoy listener", diagnostic: "envoy_token_file", listenerBearer: true},
@@ -85,6 +119,7 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "Dispatch echoes the broker token", service: "Dispatch", diagnostic: "ORIGIN_REFUSED", echo: true, refusals: map[int]refusal{2: {403, `{"error":"refused credential ` + echoed + `","code":"ORIGIN_REFUSED"}`}}, requests: []string{trade, whoami}},
 		{name: "listener echoes the broker token", service: "Envoy listener", diagnostic: "status 403", echo: true, refusals: map[int]refusal{4: {403, `{"error":"refused credential ` + echoed + `"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "Dispatch echoes the token it asks to replace", diagnostic: "BROKER_TOKEN_NOT_ACTIVE", echo: true, refusals: map[int]refusal{2: {401, `{"error":"refused credential ` + echoed + `","code":"BROKER_TOKEN_NOT_ACTIVE"}`}}, requests: []string{trade, whoami, trade, whoami, project, listener}},
+		{name: "Dispatch's code is the token, which is a code Dispatch declares", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: "ORIGIN_REFUSED", refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
 		{name: "Dispatch's code is the code-shaped token", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: codeShaped, refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
 		{name: "whoami names the token as the session", service: "Dispatch", diagnostic: "403 ACTOR_SESSION_MISMATCH", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("session")}}, requests: []string{trade, whoami}},
 		{name: "whoami names the token as the project", service: "Dispatch", diagnostic: "answers the project", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("project")}}, requests: []string{trade, whoami}},
@@ -92,23 +127,63 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "listener names the token as the holder", echo: true, listener: "withheld", refusals: map[int]refusal{4: {200, `{"holder":"` + echoed + `","holder_state":"live"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "listener's answer is not JSON", service: "Envoy listener", diagnostic: "status 200): its answer is not JSON", echo: true, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener}},
 		{name: "listener's answer ends early under a status line with the token", diagnostic: "answered status 200, and its answer could not be read to its end", echo: true, cut: 4, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "Dispatch redirects to a Location that holds the token and does not parse", echo: true, raw: map[int]string{2: "HTTP/1.1 302 Found\r\nLocation: http://[" + echoed + "/\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "listener redirects to a Location that holds the token and does not parse", echo: true, raw: map[int]string{4: "HTTP/1.1 302 Found\r\nLocation: http://[" + echoed + "/\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "Dispatch redirects to a host the token names", echo: true, raw: map[int]string{2: "HTTP/1.1 302 Found\r\nLocation: http://" + echoed + ".example.test/api/v1/whoami\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "Dispatch's status code is the token", echo: true, raw: map[int]string{2: "HTTP/1.1 2" + echoed + " OK\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "listener's header line holds the token", echo: true, raw: map[int]string{4: "HTTP/1.1 200 OK\r\n" + echoed + "\r\nContent-Length: 0\r\n\r\n"}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "the broker token is the Dispatch session whoami answers", issued: dispatchSession, dispatch: "withheld", requests: []string{trade, whoami, project, listener}},
+		{name: "listener's 404 is not JSON", service: "Envoy listener", diagnostic: "status 404", echo: true, decoded: true, refusals: map[int]refusal{4: {404, `{"error":"` + echoed}}, requests: []string{trade, whoami, project, listener}},
+		{name: "listener's 404 is JSON of another shape", service: "Envoy listener", diagnostic: "status 404", decoded: true, refusals: map[int]refusal{4: {404, `{"error":404}`}}, requests: []string{trade, whoami, project, listener}},
+		{name: "Dispatch sends the token after its whole answer", echo: true, raw: map[int]string{2: trailing(`{"kind":"agent","owner":"operator@example.test","project":"EXAMPLE","scopes":[],"service":null,"session":"` + dispatchSession + `"}`)}, requests: []string{trade, whoami, project, listener}},
+		{name: "the broker's token type is the token it issues", refusals: map[int]refusal{1: {200, `{"access_token":"` + brokerToken + `","token_type":"` + brokerToken + `","expires_in":3600}`}}, requests: []string{trade, trade, whoami, project, listener}},
+		{name: "Dispatch's whole answer ends in a trailer line that does not parse", echo: true, raw: map[int]string{2: chunked("200 OK", "", whoamiAnswer)}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "Dispatch's refusal with a proof nonce ends in a trailer line that does not parse", echo: true, raw: map[int]string{2: chunked("400 Bad Request", "DPoP-Nonce: nonce\r\n", `{"error":"refused"}`)}, requests: []string{trade, whoami, whoami, project, listener}},
+		{name: "listener's whole answer ends in a trailer line that does not parse", echo: true, raw: map[int]string{4: chunked("200 OK", "", `{"holder":"`+listenerSession+`","holder_state":"live"}`)}, requests: []string{trade, whoami, project, listener, listener}},
+		{name: "broker refuses a later trade in words of its own while its token is live", echo: true, slow: 2, refusals: map[int]refusal{1: {200, `{"access_token":"` + brokerToken + `","token_type":"DPoP","expires_in":11,"credential_id":"` + serviceWords + `","credential_expires_at":"` + soon + `"}`}, 3: retradeRefused, 5: retradeRefused}, requests: []string{trade, whoami, trade, project, trade, listener}},
+		{name: "Dispatch's whoami answer is not JSON", service: "Dispatch", decoded: true, refusals: map[int]refusal{2: {200, `{"session":"` + dispatchSession + `" ` + serviceWords + `}`}}, requests: []string{trade, whoami}},
+		{name: "the connection to Dispatch fails in words of the network's own", dialFails: 1, requests: []string{trade, whoami, project, listener}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			var requests, echoes []string
+			var requests, echoes, refusedBodies []string
+			var dials int
 			token := cmp.Or(tc.issued, brokerToken)
+			// echoing is text with credential where it marks one, and the time where it marks soon.
+			echoing := func(text, credential string) string {
+				var percent, escaped strings.Builder
+				for _, b := range []byte(credential) {
+					fmt.Fprintf(&percent, "%%%02X", b)
+				}
+				for _, r := range credential {
+					fmt.Fprintf(&escaped, `\u%04x`, r)
+				}
+				return strings.NewReplacer(echoed, credential, encoded, percent.String()+" "+escaped.String(),
+					soon, time.Now().Add(3*time.Second).UTC().Format(time.RFC3339)).Replace(text)
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				key := r.Method + " " + r.URL.Path
 				mu.Lock()
 				requests = append(requests, key)
 				request := len(requests)
 				refused, found := tc.refusals[request]
-				if key == trade && len(requests) > 1 {
+				if key == trade && len(requests) > 1 && !found {
 					token = replacementToken
 				}
 				presented := token
 				mu.Unlock()
+				if request == tc.slow {
+					time.Sleep(slowAnswer)
+				}
 				w.Header().Set("Content-Type", "application/json")
+				if answer, ok := tc.raw[request]; ok {
+					credential := strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")
+					mu.Lock()
+					echoes = append(echoes, credential)
+					mu.Unlock()
+					rawAnswer(t, w, echoing(answer, credential))
+					return
+				}
 				if key != trade {
 					if r.Header.Get("Authorization") != "DPoP "+presented || r.Header.Get("DPoP") == "" {
 						t.Errorf("%s did not present the broker token with a proof", key)
@@ -126,8 +201,11 @@ func TestProbeCredentialsCommand(t *testing.T) {
 						mu.Lock()
 						echoes = append(echoes, credential)
 						mu.Unlock()
-						refused.body = strings.ReplaceAll(refused.body, echoed, credential)
 					}
+					refused.body = echoing(refused.body, strings.TrimPrefix(cmp.Or(r.PostFormValue("subject_token"), r.Header.Get("Authorization")), "DPoP "))
+					mu.Lock()
+					refusedBodies = append(refusedBodies, refused.body)
+					mu.Unlock()
 					if request == tc.cut {
 						cutShort(t, w, refused.status, presented, refused.body)
 						return
@@ -155,6 +233,13 @@ func TestProbeCredentialsCommand(t *testing.T) {
 			transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 				if address != service+":80" {
 					return nil, fmt.Errorf("unexpected address %s", address)
+				}
+				mu.Lock()
+				dials++
+				failed := dials == tc.dialFails
+				mu.Unlock()
+				if failed {
+					return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New(serviceWords)}
 				}
 				return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 			}
@@ -221,9 +306,13 @@ runtime:
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			var stdout, stderr bytes.Buffer
+			var stdout, stderr, logged bytes.Buffer
+			priorLog := log.Writer()
+			log.SetOutput(&logged)
 			code := run(ctx, []string{"legion", "probe-credentials", "--config", put("legion.yaml", config)}, &stdout, &stderr)
+			log.SetOutput(priorLog)
 			wantCode := 0
+			var refusalLine string
 			if tc.service != "" {
 				wantCode = 1
 				const prefix = "legion probe-credentials: "
@@ -231,10 +320,35 @@ runtime:
 				for line := range strings.Lines(stderr.String()) {
 					if text, ok := strings.CutPrefix(line, prefix); ok {
 						service, _, _ = strings.Cut(text, ":")
+						refusalLine = text
 					}
 				}
 				if service != tc.service {
 					t.Errorf("refusing service = %q, want %q", service, tc.service)
+				}
+			}
+			if tc.decoded {
+				mu.Lock()
+				bodies := slices.Clone(refusedBodies)
+				mu.Unlock()
+				if len(bodies) == 0 {
+					t.Fatal("no refusal was sent, so there is no decoder reason to look for")
+				}
+				var refusal listenerwire.RoleRefusal
+				var syntax *json.SyntaxError
+				var kind *json.UnmarshalTypeError
+				var reason string
+				err := json.Unmarshal([]byte(bodies[len(bodies)-1]), &refusal)
+				switch {
+				case errors.As(err, &syntax):
+					reason = strconv.FormatInt(syntax.Offset, 10)
+				case errors.As(err, &kind):
+					reason = kind.Type.String()
+				default:
+					t.Fatalf("the refused body decodes as a role refusal (%v), so the case tests no decoder reason", err)
+				}
+				if !strings.Contains(refusalLine, reason) || strings.Contains(refusalLine, err.Error()) {
+					t.Errorf("refusal %q, want the decoder's reason %q and not its message %q", refusalLine, reason, err.Error())
 				}
 			}
 			mu.Lock()
@@ -243,8 +357,24 @@ runtime:
 			if tc.echo && (len(echoedCredentials) == 0 || slices.Contains(echoedCredentials, "")) {
 				t.Fatalf("echoed credentials %q, want the credential of each refused request", echoedCredentials)
 			}
+			// printed is all the command printed: its two streams, and Go's standard logger.
+			printed := stdout.String() + stderr.String() + logged.String()
+			// carries is whether printed holds credential in a form a printer may give it.
+			carries := func(credential string) bool {
+				var lower, upper, escapedLower, escapedUpper strings.Builder
+				for _, b := range []byte(credential) {
+					fmt.Fprintf(&lower, "%%%02x", b)
+					fmt.Fprintf(&upper, "%%%02X", b)
+				}
+				for _, r := range credential {
+					fmt.Fprintf(&escapedLower, `\u%04x`, r)
+					fmt.Fprintf(&escapedUpper, `\u%04X`, r)
+				}
+				return slices.ContainsFunc([]string{credential, url.QueryEscape(credential), lower.String(), upper.String(), escapedLower.String(), escapedUpper.String()},
+					func(form string) bool { return strings.Contains(printed, form) })
+			}
 			for _, credential := range echoedCredentials {
-				if strings.Contains(stdout.String(), credential) || strings.Contains(stderr.String(), credential) {
+				if carries(credential) {
 					t.Fatal("the command printed the credential a refusal echoed")
 				}
 			}
@@ -253,9 +383,12 @@ runtime:
 				tokens = append(tokens, tc.issued)
 			}
 			for _, token := range tokens {
-				if strings.Contains(stdout.String(), token) || strings.Contains(stderr.String(), token) {
+				if carries(token) {
 					t.Fatal("the command printed a token value")
 				}
+			}
+			if strings.Contains(printed, serviceWords) {
+				t.Errorf("the command printed words a service or the network chose:\n%s", printed)
 			}
 			if code != wantCode || !strings.Contains(stderr.String(), tc.diagnostic) || ctx.Err() != nil {
 				t.Errorf("exit %d, stderr %q, context %v; want exit %d and diagnostic %q before the deadline", code, stderr.String(), ctx.Err(), wantCode, tc.diagnostic)
@@ -266,7 +399,7 @@ runtime:
 					t.Errorf("stdout = %q, want two credential result lines", stdout.String())
 				}
 				for _, want := range []struct{ service, session string }{
-					{"Dispatch", strconv.Quote(dispatchSession)},
+					{"Dispatch", cmp.Or(tc.dispatch, strconv.Quote(dispatchSession))},
 					{"Envoy listener", cmp.Or(tc.listener, strconv.Quote(listenerSession))},
 				} {
 					if !slices.ContainsFunc(lines, func(line string) bool {
@@ -293,13 +426,19 @@ runtime:
 // its Content-Length.
 func cutShort(t *testing.T, w http.ResponseWriter, status int, reason, body string) {
 	t.Helper()
+	rawAnswer(t, w, fmt.Sprintf("HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, reason, len(body)+30, body))
+}
+
+// rawAnswer writes answer on the request's connection as it is, and closes the connection.
+func rawAnswer(t *testing.T, w http.ResponseWriter, answer string) {
+	t.Helper()
 	conn, _, err := http.NewResponseController(w).Hijack()
 	if err != nil {
-		t.Errorf("take the connection to cut the answer short: %v", err)
+		t.Errorf("take the connection to write the answer: %v", err)
 		return
 	}
 	defer conn.Close()
-	if _, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, reason, len(body)+30, body); err != nil {
-		t.Errorf("write the answer cut short: %v", err)
+	if _, err := io.WriteString(conn, answer); err != nil {
+		t.Errorf("write the answer: %v", err)
 	}
 }

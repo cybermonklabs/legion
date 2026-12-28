@@ -1,16 +1,25 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -32,20 +41,56 @@ type credentials struct {
 }
 
 // CredentialProbeReport names the sessions returned by Dispatch and the listener's role lookup.
-// ListenerSessionWithheld means the listener named a holder the probe does not print (printable),
-// and ListenerSession is then empty.
+// DispatchSessionWithheld and ListenerSessionWithheld mean that service named a session the probe
+// does not print (printable), and that session is then empty.
 type CredentialProbeReport struct {
-	DispatchSession, ListenerSession string
-	ListenerSessionWithheld          bool
+	DispatchSession, ListenerSession                 string
+	DispatchSessionWithheld, ListenerSessionWithheld bool
 }
 
-// ProbeCredentials checks the daemon's credentials without starting its workflow or renewing its token.
-// Its error and its retry warnings print no words a service chose in an answer (withoutAnswers), and
-// no value an answer gave that has no id's form or holds a credential the probe presented
-// (presentedCredentials): they go to a candidate Job's log, and a service may echo a credential.
-func ProbeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
-	report, err := probeCredentials(context.WithValue(ctx, answerFreeDetails{}, &presentedCredentials{}), cfg, getenv, release, log)
-	return report, withoutAnswers(err)
+// CredentialProbe checks the daemon's credentials without starting its workflow or renewing its
+// token. What it prints goes to a candidate Job's log, and a service may echo a credential: each
+// stream its caller prints to passes Printed, which withholds every credential the probe holds.
+// Its requests turn each failure that would quote an answer, or the network, into one that does not
+// (presentingTransport); its error and its retry warnings print no other words a service chose in an
+// answer (answerFree); the clients it makes log nothing (clientLog); and its report prints no value
+// an answer gave that has no id's form (printable).
+type CredentialProbe struct{ sent *presentedCredentials }
+
+func NewCredentialProbe() CredentialProbe { return CredentialProbe{sent: &presentedCredentials{}} }
+
+// Printed is w with each credential the probe holds withheld from what is written to it, in each
+// form a printer gives it (presentedCredentials.withheld). Each write must hold whole lines, as
+// fmt's, log's and slog's do, so that no credential is split between two writes.
+func (p CredentialProbe) Printed(w io.Writer) io.Writer { return withheldWriter{out: w, sent: p.sent} }
+
+func (p CredentialProbe) Run(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
+	ctx = context.WithValue(ctx, answerFreeDetails{}, p.sent)
+	report, err := probeCredentials(ctx, cfg, getenv, release, log)
+	if err != nil {
+		return CredentialProbeReport{}, answerFree(ctx, err)
+	}
+	if !p.sent.printable(report.DispatchSession) {
+		report.DispatchSession, report.DispatchSessionWithheld = "", true
+	}
+	if !p.sent.printable(report.ListenerSession) {
+		report.ListenerSession, report.ListenerSessionWithheld = "", true
+	}
+	return report, nil
+}
+
+// answerFree is err as the probe prints it: withoutAnswers, with each credential the probe presented
+// withheld from what remains, whatever way an answer brought it into the text.
+func answerFree(ctx context.Context, err error) error {
+	err = withoutAnswers(err)
+	if err == nil {
+		return nil
+	}
+	text := presentedIn(ctx).withheld(err.Error())
+	if text == err.Error() {
+		return err
+	}
+	return &answerFreeError{text: text, err: err}
 }
 
 func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
@@ -70,7 +115,7 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	if err != nil {
 		return CredentialProbeReport{}, err
 	}
-	dispatchClient := daemonDispatchClient(cfg, cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(http.DefaultTransport)), release, log, dispatch.WithoutContractDeclaration())
+	dispatchClient := daemonDispatchClient(cfg, cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(http.DefaultTransport)), release, presentedIn(ctx).clientLog(log), dispatch.WithoutContractDeclaration())
 	session, err := dispatchCredential(ctx, cfg, dispatchClient, log, probeDispatchRetry())
 	if err != nil {
 		return CredentialProbeReport{}, credentialServiceError("Dispatch", err)
@@ -82,11 +127,7 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	if listener.fault != nil {
 		return CredentialProbeReport{}, fmt.Errorf("Envoy listener: role lookup failed: %w", listener.fault)
 	}
-	report := CredentialProbeReport{DispatchSession: session, ListenerSession: listener.holder}
-	if !presentedIn(ctx).printable(listener.holder) {
-		report.ListenerSession, report.ListenerSessionWithheld = "", true
-	}
-	return report, nil
+	return CredentialProbeReport{DispatchSession: session, ListenerSession: listener.holder}, nil
 }
 
 func probeDispatchRetry() func(error) bool {
@@ -133,7 +174,8 @@ type answerQuoter interface {
 }
 
 // withoutAnswers is err with the text of each error in its chain that quotes a service's answer
-// (answerQuoter) replaced by that error's Unquoted text. It unwraps to err.
+// (answerQuoter, and Go's JSON decoder's errors: decoderQuoter) replaced by that error's Unquoted
+// text. It unwraps to err.
 func withoutAnswers(err error) error {
 	if err == nil {
 		return nil
@@ -157,6 +199,9 @@ func answerQuoters(err error) []answerQuoter {
 		if quoter, ok := err.(answerQuoter); ok {
 			found = append(found, quoter)
 		}
+		if quoter, ok := decoderQuoterOf(err); ok {
+			found = append(found, quoter)
+		}
 		switch wrapped := err.(type) {
 		case interface{ Unwrap() error }:
 			if inner := wrapped.Unwrap(); inner != nil {
@@ -172,6 +217,26 @@ func answerQuoters(err error) []answerQuoter {
 	}
 	walk(err)
 	return found
+}
+
+// decoderQuoter is an error of Go's JSON decoder, whose text can quote the answer it read (a syntax
+// error names the byte it stopped at, a type error the number it found), said by its position or
+// the type it wanted alone.
+type decoderQuoter struct {
+	error
+	unquoted string
+}
+
+func (e decoderQuoter) Unquoted() string { return e.unquoted }
+
+func decoderQuoterOf(err error) (decoderQuoter, bool) {
+	switch decoder := err.(type) {
+	case *json.SyntaxError:
+		return decoderQuoter{err, fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d", decoder.Offset)}, true
+	case *json.UnmarshalTypeError:
+		return decoderQuoter{err, fmt.Sprintf("its answer is JSON of another shape: the decoder wanted a %s", decoder.Type)}, true
+	}
+	return decoderQuoter{}, false
 }
 
 type answerFreeError struct {
@@ -267,6 +332,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 		return nil, nil, credentialServiceError("Secrets broker", fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded at %s: %w",
 			why, dispatch.DaemonSession(cfg.Project), broker, err))
 	}
+	presentedIn(ctx).add(held.AccessToken)
 	return client, held, nil
 }
 
@@ -398,7 +464,7 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 }
 
 // daemonBrokerClient trades the daemon's pod identity at the broker; sent, when not nil, records
-// each subject token the trades present.
+// each subject token the trades present, and each proof their requests carry.
 func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, sent *presentedCredentials) (*cipherclient.Client, cipheraddr.Address, error) {
 	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
@@ -420,7 +486,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: broker, Key: key, Subject: sent.source(identity), Session: dispatch.DaemonSession(cfg.Project),
-		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
+		NoLauncherCredential: true, HTTP: sent.client(cipherclient.HTTPClient()), Log: sent.clientLog(log),
 	})
 	if err != nil {
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s: %w", why, err)
@@ -467,9 +533,10 @@ func answerValue(ctx context.Context, value *string) string {
 	return strconv.Quote(*value)
 }
 
-// presentedCredentials holds each credential the probe presented: the subject token of each trade,
-// and the bearer and the DPoP proof of each request to Dispatch and the listener. The daemon's boot
-// holds none (a nil *presentedCredentials), and prints what its answers name.
+// presentedCredentials holds each credential the probe presented or holds: the subject token and
+// the DPoP proof of each trade, the token the first trade gave, and the bearer and the DPoP proof of
+// each request to Dispatch and the listener. The daemon's boot holds none (a nil
+// *presentedCredentials), and prints what its answers name.
 type presentedCredentials struct {
 	mu     sync.Mutex
 	values []string
@@ -500,17 +567,120 @@ func (p *presentedCredentials) transport(base http.RoundTripper) http.RoundTripp
 	return presentingTransport{base: base, sent: p}
 }
 
+// client is c with its requests sent through transport; c itself outside the probe.
+func (p *presentedCredentials) client(c *http.Client) *http.Client {
+	if p == nil {
+		return c
+	}
+	recording := *c
+	recording.Transport = p.transport(cmp.Or(c.Transport, http.DefaultTransport))
+	return &recording
+}
+
+// clientLog is the log of a client the probe makes: none, since a client's lines quote its answers;
+// log itself outside the probe.
+func (p *presentedCredentials) clientLog(log *slog.Logger) *slog.Logger {
+	if p == nil {
+		return log
+	}
+	return slog.New(slog.DiscardHandler)
+}
+
 type presentingTransport struct {
 	base http.RoundTripper
 	sent *presentedCredentials
 }
 
+// errRedirectElsewhere, errLocationUnparsed, unreadAnswer and unanswered say a failure net/http would
+// say with words of the answer or of the network: a redirect's Location, a status line, header or
+// body it could not read, or a certificate's names.
+var (
+	errRedirectElsewhere = errors.New("its answer redirects to another origin, which the probe does not follow (the Location is not printed)")
+	errLocationUnparsed  = errors.New("its answer redirects to a Location that does not parse as a URL (the Location is not printed)")
+)
+
+type unreadAnswer struct{ err error }
+
+func (e *unreadAnswer) Error() string {
+	return "its answer could not be read (the reader's error quotes the answer, and is not printed)"
+}
+func (e *unreadAnswer) Unwrap() error { return e.err }
+
+type unanswered struct{ err error }
+
+func (e *unanswered) Error() string {
+	var dns *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var dial *net.OpError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.Is(e.err, context.Canceled):
+		return "it got no answer: the request was canceled"
+	case errors.Is(e.err, context.DeadlineExceeded), errors.As(e.err, &timeout) && timeout.Timeout():
+		return "it got no answer in time"
+	case errors.As(e.err, &dns):
+		return "it got no answer: its host name does not resolve"
+	case errors.As(e.err, &certificate):
+		return "it got no answer: its TLS certificate does not verify (the certificate's names are not printed)"
+	case errors.Is(e.err, syscall.ECONNREFUSED):
+		return "it got no answer: it refused the connection"
+	case errors.As(e.err, &dial) && dial.Op == "dial":
+		return "it got no answer: no connection could be made"
+	}
+	return "it got no answer (the network's error is not printed)"
+}
+func (e *unanswered) Unwrap() error { return e.err }
+
+// answerBody is an answer's body whose read failures say no word of it (unreadAnswer).
+type answerBody struct{ io.ReadCloser }
+
+func (b answerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = &unreadAnswer{err: err}
+	}
+	return n, err
+}
+
+// RoundTrip records what r presents, and fails with no words of the answer or of the network where
+// net/http would quote them: it sends no redirect to another origin, refuses a redirect whose
+// Location does not parse, says a request that got no answer by its kind alone (unanswered), and
+// replaces an error that came after the answer's first byte, its body's included (unreadAnswer).
+// Each connection closes after its answer, so that no byte a service sends after it reaches
+// net/http's log of an idle connection.
 func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Response != nil && (r.Response.Request == nil || !sameOrigin(r.URL, r.Response.Request.URL)) {
+		return nil, errRedirectElsewhere
+	}
 	if _, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok {
 		t.sent.add(credential)
 	}
 	t.sent.add(r.Header.Get("DPoP"))
-	return t.base.RoundTrip(r)
+	var answered atomic.Bool
+	traced := r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotFirstResponseByte: func() { answered.Store(true) }}))
+	traced.Close = true
+	response, err := t.base.RoundTrip(traced)
+	if err != nil {
+		if answered.Load() {
+			return nil, &unreadAnswer{err: err}
+		}
+		return nil, &unanswered{err: err}
+	}
+	switch response.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		if location := response.Header.Get("Location"); location != "" {
+			if _, err := r.URL.Parse(location); err != nil {
+				_ = response.Body.Close()
+				return nil, errLocationUnparsed
+			}
+		}
+	}
+	response.Body = answerBody{response.Body}
+	return response, nil
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return b != nil && strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
 }
 
 // source is identity recording each subject token it gives a trade; identity itself outside the probe.
@@ -530,6 +700,78 @@ func (s presentingSource) Token(ctx context.Context) (string, string, error) {
 	token, kind, err := s.Source.Token(ctx)
 	s.sent.add(token)
 	return token, kind, err
+}
+
+// presentedWithheld stands for a credential the probe presented in the text it prints.
+const presentedWithheld = "(a credential the probe presented, not printed)"
+
+// withheld is text with each credential the probe presented replaced by presentedWithheld, in each
+// form a printer gives it: as it is, quoted by Go or by JSON, and escaped for a URL's query or path.
+// Outside the probe it is text itself.
+func (p *presentedCredentials) withheld(text string) string {
+	if p == nil {
+		return text
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var words []redact.Word
+	for _, credential := range p.values {
+		for _, form := range printedForms(credential) {
+			words = append(words, redact.Word{Text: form, Shown: presentedWithheld, Exact: true})
+		}
+	}
+	shown, _ := redact.Withheld(text, words)
+	return shown
+}
+
+// printedForms are the texts by which a printer may carry credential: as it is, escaped for a URL's
+// query or path, each byte percent-encoded, each character \u-escaped (with hex digits of either
+// case), and each of those as Go or JSON quotes it.
+func printedForms(credential string) []string {
+	var lower, upper, escapedLower, escapedUpper strings.Builder
+	for _, b := range []byte(credential) {
+		fmt.Fprintf(&lower, "%%%02x", b)
+		fmt.Fprintf(&upper, "%%%02X", b)
+	}
+	for _, r := range credential {
+		fmt.Fprintf(&escapedLower, `\u%04x`, r)
+		fmt.Fprintf(&escapedUpper, `\u%04X`, r)
+	}
+	forms := []string{credential, url.QueryEscape(credential), url.PathEscape(credential), lower.String(), upper.String(), escapedLower.String(), escapedUpper.String()}
+	for _, form := range slices.Clone(forms) {
+		forms = append(forms, withoutQuotes(strconv.Quote(form)), inJSONString(form, false), inJSONString(form, true))
+	}
+	slices.Sort(forms)
+	return slices.Compact(forms)
+}
+
+// inJSONString is s as a JSON string holds it, without its quotes; html escapes <, > and & as
+// encoding/json does unless told not to.
+func inJSONString(s string, html bool) string {
+	var encoded strings.Builder
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(html)
+	_ = encoder.Encode(s)
+	return withoutQuotes(strings.TrimSuffix(encoded.String(), "\n"))
+}
+
+func withoutQuotes(quoted string) string { return quoted[1 : len(quoted)-1] }
+
+// withheldWriter writes to out what is written to it, with each credential sent presented withheld.
+type withheldWriter struct {
+	out  io.Writer
+	sent *presentedCredentials
+}
+
+func (w withheldWriter) Write(b []byte) (int, error) {
+	text := w.sent.withheld(string(b))
+	if text == string(b) {
+		return w.out.Write(b)
+	}
+	if _, err := io.WriteString(w.out, text); err != nil {
+		return 0, err
+	}
+	return len(b), nil
 }
 
 // idForm is the form of the ids an answer names: a session, a project, a person.

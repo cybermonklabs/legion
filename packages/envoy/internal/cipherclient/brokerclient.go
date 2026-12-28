@@ -850,19 +850,27 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
 }
 
+// read is the token answer, or a failure whose text names a value the answer gave and whose
+// Unquoted text does not (quotingError).
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
 	case answer.AccessToken == "":
 		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
 	case !strings.EqualFold(answer.TokenType, "DPoP"):
-		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
+		return nil, &quotingError{
+			fmt.Sprintf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType)),
+			fmt.Sprintf("the broker at %s answered a token_type other than DPoP, and this grant mints DPoP-bound tokens alone; the value is not printed", shown),
+		}
 	case answer.RefreshToken != "":
 		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
 	}
 	seconds, err := answer.ExpiresIn.Int64()
 	if err != nil || seconds <= 0 {
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String()))
+		return nil, &quotingError{
+			fmt.Sprintf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String())),
+			fmt.Sprintf("the broker at %s answered no usable expires_in; its value is not printed", shown),
+		}
 	}
 	now := c.now()
 	token := &Token{
@@ -875,7 +883,10 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
 		if err != nil {
-			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt))
+			return nil, &quotingError{
+				fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt)),
+				fmt.Sprintf("the broker at %s answered a %s that is no RFC 3339 time; its value is not printed", shown, oauthwire.ExtraCredentialExpiresAt),
+			}
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
