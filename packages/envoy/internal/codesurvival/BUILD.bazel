@@ -9,6 +9,8 @@ go_library(
         "keys.go",
         "measure.go",
         "replay.go",
+        "zz_planted.go",
+        "zz_planted_e2e.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/codesurvival",
     visibility = ["//packages/envoy:__subpackages__"],
