@@ -222,8 +222,11 @@ A registration answer that reports a gap or names another stream, and a frame th
 A gap answered to a resume point above the consumer's start on the same stream lowers that
 point to the start less one; a gap on another stream is told as `stream_recreated`.
 
-A keyed loss names its stream and the lost message's sequence, independently of the resume
-point. A host that supplies `durableGap` advertises `confirms_gap`; it must resolve that
+A notice's key is the listener's own (`stream_id` and `sequence`). The client compares it and sends
+it back, and reads no stream or message from it. One key can cover several losses, and messages
+that leave the stream after the notice and before the session's next answer are told by no notice
+of their own. So the words of a `retention_gap` say that more can be lost until the session takes
+its next message. A host that supplies `durableGap` advertises `confirms_gap`; it must resolve that
 callback only after the notice's conversation effect and gap record are durable.
 Reports with the same key join pending work; different keys remain distinct, even at lower
 sequences. Failure leaves the loss unconfirmed and eligible on its next report.
