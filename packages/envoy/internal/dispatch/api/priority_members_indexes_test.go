@@ -26,10 +26,11 @@ var priorityMembersReadIndexes = []string{
 }
 
 // TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites holds each index of priority_members, in
-// its keys, its included columns and its predicate (indexCoveredColumns), to naming no column that
-// each event of a member issue writes on its issue (appendWrittenIssueColumns) and so on each of its
-// rows (issues_priority_members_pair): an index that names one takes an entry at each event, and so
-// does every other index of the table, since the row's update is then no heap-only one.
+// its keys, its included columns and its predicate (indexCoveredColumns), to naming none of the
+// three columns that each event of a member issue writes on each of its rows
+// (issues_priority_members_pair), which are those of appendWrittenIssueColumns that the table has: an
+// index that names one takes an entry at each event, and so does every other index of the table whose
+// predicate the new row meets, since the row's update is then no heap-only one.
 //
 // Negative controls: an index whose predicate alone names last_seq, and the index of a unique
 // constraint that names it, fail the check.
@@ -57,7 +58,7 @@ func TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites(t *testing.T) {
 	}
 	for _, index := range indexes {
 		if columns := eventWritten(database.Pool, index); len(columns) > 0 {
-			t.Errorf("%s covers %v, which each event of a member issue writes, so each event writes an entry into every index of priority_members", index, columns)
+			t.Errorf("%s covers %v, which each event of a member issue writes, so no update of a row at an event is heap-only", index, columns)
 		}
 	}
 
