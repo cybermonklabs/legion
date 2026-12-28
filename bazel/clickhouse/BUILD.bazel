@@ -196,7 +196,6 @@ clickhouse_state(
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
-        ("server_volume_large_insert", "1717986918", "", ":state_migrated", "512"),
         ("server_volume_ci_wait_volume", "1717986918", "", ":state_ci_wait_volume", ""),
         ("server_volume_github_use", "1717986918", "", ":state_github_use_volume", ""),
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
@@ -204,7 +203,7 @@ clickhouse_state(
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
-        ("server_volume_timeline", "1717986918", "", ":state_migrated", "256"),
+        ("server_volume_timeline", "1717986918", "", ":state_migrated", "512"),
     ]
 ]
 

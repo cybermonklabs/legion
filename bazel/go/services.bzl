@@ -156,15 +156,6 @@ SERVICES = {
         },
         data = [],
     ),
-    "clickhouse_volume_large_insert": struct(
-        label = "//bazel/clickhouse:server_volume_large_insert",
-        env = {
-            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_large_insert.native}",
-            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
-            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_large_insert.http}",
-        },
-        data = [],
-    ),
     "clickhouse_volume_timeline": struct(
         label = "//bazel/clickhouse:server_volume_timeline",
         env = {
