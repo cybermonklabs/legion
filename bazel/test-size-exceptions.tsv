@@ -987,7 +987,9 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_dispatch_reads_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_visibility_test	medium	moderate	300
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_use_minute_in_parts_test	medium	moderate	300	//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_use_volume_test	medium	moderate	300
+//packages/envoy/internal/dispatch/telemetry:telemetry_containers_handoff_waits_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_issue_prs_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_views_claims_test	medium	moderate	120
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_linear_views_test	medium	moderate	300
