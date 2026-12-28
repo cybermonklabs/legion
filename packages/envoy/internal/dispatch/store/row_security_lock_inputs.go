@@ -24,14 +24,21 @@ type rowSecurityLockTable struct {
 	order      []string
 	rank       int
 	candidates []string
+	reaches    []string
 }
 
 // RowSecurityLockBodySQL renders a lock-only PL/pgSQL body for a fixed RETURNS void wrapper.
 // It combines all inputs before ordering source rows, and takes no required-parent-only stamp locks.
+// Each statement runs only where an input can name a row of its source, since one that finds no row still locks the
+// whole table. The guards read the inputs alone.
 // Call it after composing the registry, outside runtime writes; it neither creates a SQL type nor renders grants.
 func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInput) (string, error) {
+	return rowSecurityLockBody(classes, inputs, true)
+}
+
+func rowSecurityLockBody(classes RowSecurityList, inputs []RowSecurityLockInput, guarded bool) (string, error) {
 	var tables []rowSecurityLockTable
-	var sessions []string
+	var sessions, sessionReaches []string
 	for index, input := range inputs {
 		input.Rows = strings.TrimSuffix(strings.TrimSpace(input.Rows), ";")
 		sources, err := RowSecurityInsertSources(classes, input.Table)
@@ -54,6 +61,10 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 			}
 			return nil
 		}
+		reaching := func(conditions []string) string {
+			return "select from (\n" + input.Rows + "\n) t where " + strings.Join(conditions, " or ")
+		}
+		reached := map[int][]string{}
 		for _, source := range sources {
 			if err := require(source.When + " and " + source.On); err != nil {
 				return "", fmt.Errorf("row security: lock input %d (%s), source %s: %w", index, input.Table, source.Table, err)
@@ -77,11 +88,22 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 			if !slices.Contains(tables[at].candidates, candidate) {
 				tables[at].candidates = append(tables[at].candidates, candidate)
 			}
+			condition, err := rowSecurityLockReach(source.When, source.On)
+			if err != nil {
+				return "", fmt.Errorf("row security: lock input %d (%s), source %s: %w", index, input.Table, source.Table, err)
+			}
+			if !slices.Contains(reached[at], condition) {
+				reached[at] = append(reached[at], condition)
+			}
+		}
+		for at, conditions := range reached {
+			tables[at].reaches = append(tables[at].reaches, reaching(conditions))
 		}
 		plan, err := classes.stampSessionPlan(input.Table)
 		if err != nil {
 			return "", fmt.Errorf("row security: lock input %d (%s) sessions: %w", index, input.Table, err)
 		}
+		var named []string
 		for _, session := range plan {
 			if !classes.sourceLock(session.Source, classes.stampGuardsParent(input.Table)).orders {
 				continue
@@ -93,6 +115,16 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 			if !slices.Contains(sessions, candidate) {
 				sessions = append(sessions, candidate)
 			}
+			condition, _, err := splitStampSource(session.Named)
+			if err != nil {
+				return "", fmt.Errorf("row security: lock input %d (%s) session: %w", index, input.Table, err)
+			}
+			if condition = "(" + condition + ")"; !slices.Contains(named, condition) {
+				named = append(named, condition)
+			}
+		}
+		if len(named) != 0 {
+			sessionReaches = append(sessionReaches, reaching(named))
 		}
 	}
 	slices.SortFunc(tables, func(a, b rowSecurityLockTable) int { return cmp.Compare(a.rank, b.rank) })
@@ -101,8 +133,14 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 		body.WriteString("declare\n  lock_input_session_id text;\n")
 	}
 	body.WriteString("begin\n")
+	lock := func(reaches []string, statement string) {
+		if guarded {
+			statement = "  if exists (\n" + strings.Join(reaches, "\nunion all\n") + "\n  ) then\n" + statement + "  end if;\n"
+		}
+		body.WriteString(statement)
+	}
 	if len(sessions) != 0 {
-		fmt.Fprintf(&body, `  for lock_input_session_id in
+		lock(sessionReaches, fmt.Sprintf(`  for lock_input_session_id in
     select distinct named.id from (
 %s
     ) named where named.id is not null order by named.id
@@ -112,7 +150,7 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
       perform pg_advisory_xact_lock_shared(%d, hashtext(lock_input_session_id));
     end if;
   end loop;
-`, strings.Join(sessions, "\nunion all\n"), SessionLockNamespace)
+`, strings.Join(sessions, "\nunion all\n"), SessionLockNamespace))
 	}
 	for _, table := range tables {
 		order := make([]string, len(table.order))
@@ -121,7 +159,7 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
 			order[index] = "p." + pgx.Identifier{column}.Sanitize()
 			keys[index] = pgx.Identifier{column}.Sanitize()
 		}
-		fmt.Fprintf(&body, `  perform 1 from %s p
+		lock(table.reaches, fmt.Sprintf(`  perform 1 from %s p
   join (
     select distinct %s from (
 %s
@@ -129,13 +167,46 @@ func RowSecurityLockBodySQL(classes RowSecurityList, inputs []RowSecurityLockInp
   ) lock_input_keys using (%s)
   order by %s
   for key share of p;
-`, pgx.Identifier{"public", table.name}.Sanitize(), strings.Join(keys, ", "), strings.Join(table.candidates, "\nunion all\n"), strings.Join(keys, ", "), strings.Join(order, ", "))
+`, pgx.Identifier{"public", table.name}.Sanitize(), strings.Join(keys, ", "), strings.Join(table.candidates, "\nunion all\n"), strings.Join(keys, ", "), strings.Join(order, ", ")))
 	}
 	if len(tables) == 0 && len(sessions) == 0 {
 		body.WriteString("  null;\n")
 	}
 	body.WriteString("end;\n")
 	return body.String(), nil
+}
+
+// rowSecurityLockReach is the condition on an input row t without which when and on join it to no row p. It leaves out
+// what of on it cannot decide from t, so it never excludes a row that they join.
+func rowSecurityLockReach(when, on string) (string, error) {
+	tree, err := pgquery.Parse("select where " + on)
+	if err != nil {
+		return "", fmt.Errorf("read the source condition %q: %w", on, err)
+	}
+	conditions := []string{when}
+	var read func(*pg_query.Node)
+	read = func(node *pg_query.Node) {
+		if all := node.GetBoolExpr(); all.GetBoolop() == pg_query.BoolExprType_AND_EXPR {
+			for _, part := range all.GetArgs() {
+				read(part)
+			}
+			return
+		}
+		equal := node.GetAExpr()
+		if equal.GetKind() != pg_query.A_Expr_Kind_AEXPR_OP || len(equal.GetName()) != 1 || equal.GetName()[0].GetString_().GetSval() != "=" {
+			return
+		}
+		for _, side := range []*pg_query.Node{equal.GetLexpr(), equal.GetRexpr()} {
+			if fields := side.GetColumnRef().GetFields(); len(fields) == 2 && fields[0].GetString_().GetSval() == "t" {
+				conditions = append(conditions, "t."+fields[1].GetString_().GetSval()+" is not null")
+			}
+		}
+	}
+	read(tree.GetStmts()[0].GetStmt().GetSelectStmt().GetWhereClause())
+	if conditions[0] == "true" && len(conditions) > 1 {
+		conditions = conditions[1:]
+	}
+	return "(" + strings.Join(conditions, " and ") + ")", nil
 }
 
 func rowSecurityLockInputColumns(rows string) ([]string, error) {
