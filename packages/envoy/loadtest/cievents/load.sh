@@ -181,7 +181,7 @@ done
 echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 DBNAME=ci_events_$$
-DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, sys, urllib.parse as u; p = u.urlsplit(os.environ["URL"]); print(u.urlunsplit((p.scheme, p.netloc, "/" + sys.argv[1], p.query, p.fragment)))' \
+DATABASE=$(URL="$DISPATCH_TEST_DATABASE_URL" python3 -c 'import os, re, sys; print(re.sub(r"^(\w+://(?:[^/@]*@)?[^/?]*)(?:/[^?]*)?", lambda m: m[1] + "/" + sys.argv[1], os.environ["URL"], count=1))' \
   "$DBNAME")
 pg_url_run "$DISPATCH_TEST_DATABASE_URL" psql -v ON_ERROR_STOP=1 -X -c "CREATE DATABASE $DBNAME" -c "SELECT version()" -c "SHOW max_connections" > "$OUT/database-create.txt"
 start_dispatch() {
