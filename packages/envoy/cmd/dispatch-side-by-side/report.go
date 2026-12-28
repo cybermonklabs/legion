@@ -116,8 +116,10 @@ func placeOf(where string) string {
 }
 
 type report struct {
-	Base            string            `json:"base"`
-	Head            string            `json:"head"`
+	Base string `json:"base"`
+	Head string `json:"head"`
+	// SameCode is whether the base and the head build one server, so that the run judges no change.
+	SameCode        bool              `json:"same_code"`
 	Subject         string            `json:"subject,omitempty"`
 	Filter          []string          `json:"filter,omitempty"`
 	Worlds          []string          `json:"worlds"`
@@ -421,6 +423,14 @@ func firstAndTally(differences []located) ([]located, []tallied) {
 
 // verdict is the run's exit and why.
 func (r report) verdict() (int, string) {
+	exit, why := r.outcome()
+	if r.SameCode {
+		why += "; both sides are the same code, so the run judges no change"
+	}
+	return exit, why
+}
+
+func (r report) outcome() (int, string) {
 	var amiss []string
 	for _, count := range []struct {
 		found int
@@ -453,6 +463,10 @@ func (r report) markdown() string {
 	line("")
 	if len(r.Filter) > 0 {
 		line("**Filtered by --route (`%s`): only the routes it names were sent, so this report is no record of a run.**", strings.Join(r.Filter, "`, `"))
+		line("")
+	}
+	if r.SameCode {
+		line("**Both sides are the same code: the base and the head build one server, so this run judges no change.**")
 		line("")
 	}
 	line("Base `%s`, head `%s`: %d requests to %d routes (%d of them a drive's Setup sent), in %d worlds.", r.Base, r.Head, r.Requests,

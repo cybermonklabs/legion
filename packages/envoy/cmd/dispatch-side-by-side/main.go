@@ -32,6 +32,8 @@
 // that agree show nothing: the base answered another status than the recorder, a side holds no row a
 // request names, neither side has an item in a list the recorder filled, or a drive failed on the
 // recorder and its route was answered 2xx to no other. go run answers 1 for both 1 and 2.
+// Where the base and the head build one server, as where a head changes tests alone, the report and the
+// last line say that both sides are the same code: such a run judges no change.
 //
 // Where a read of the subject has a rule for who may see a row that looks at something other than
 // the project, such as a session, a party or an author, the subject writes two steps in the form of
@@ -162,6 +164,13 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	} else if err := buildServer(ctx, opts.head, binaries[head], buildLog); err != nil {
 		return report{}, err
 	}
+	sameCode, err := oneServer(ctx, opts, baseTree == headTree)
+	if err != nil {
+		return report{}, err
+	}
+	if sameCode {
+		say(progress, "both sides are the same code: the run judges no change")
+	}
 	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
 	list, err := listMounts(ctx, binaries[base], opts, env)
 	if err != nil {
@@ -197,7 +206,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		return report{}, err
 	}
 	found := newReport(selected, whole.tables, whole.log, of)
-	found.Base, found.Head = baseCommit, headCommit
+	found.Base, found.Head, found.SameCode = baseCommit, headCommit, sameCode
 	found.Matched = append(slices.Clone(matchedNotHeldEqual), found.Matched...)
 	if err := writeJSON(filepath.Join(opts.out, "report.json"), found); err != nil {
 		return report{}, err
