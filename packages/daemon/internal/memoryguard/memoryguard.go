@@ -116,6 +116,9 @@ type Config struct {
 	Start    Settings
 	IssuePod bool
 	Observe  func(now time.Time, reading, limit uint64)
+	// Self is the PID of the guard's own process, which it never ends; zero is os.Getpid(). A test
+	// sets a PID no kernel assigns, so the processes of its fake /proc can carry any PID.
+	Self int
 }
 
 type phase int
@@ -324,7 +327,7 @@ func New(cfg Config) *Guard {
 		clock:        cfg.Clock,
 		signal:       cfg.Signal,
 		observe:      cfg.Observe,
-		self:         os.Getpid(),
+		self:         cmp.Or(cfg.Self, os.Getpid()),
 		issuePod:     cfg.IssuePod,
 		settings:     cmp.Or(cfg.Start, Defaults()),
 		on:           true,
@@ -940,7 +943,7 @@ func (g *Guard) listStarted(sr *startedSearch) {
 	}
 	t := &Table{proc: g.proc, byPID: make(map[int]*Process, len(band.byPID)), children: map[int][]*Process{}, unread: map[int]error{}}
 	var newPIDs []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue

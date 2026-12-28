@@ -27,6 +27,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsMinHeight } from "./design-controls";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -143,9 +144,14 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
 
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
+  size: "compact" | "control" | "default" = "default",
   onPage = false
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
+  const height =
+    size === "control"
+      ? `ds-control ${dsMinHeight} py-1`
+      : size === "compact"
+        ? "min-h-6 py-0 leading-[18px]"
+        : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

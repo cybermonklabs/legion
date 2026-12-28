@@ -70,6 +70,16 @@ filegroup(
     visibility = ["//bazel/tools:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "pinned_go_jsonschema",
+    srcs = [
+        "pinned/go-jsonschema/go.mod",
+        "pinned/go-jsonschema/go.sum",
+    ],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 sh_binary(
     name = "gofmt_command",
     srcs = ["//bazel/go:gofmt-check.sh"],

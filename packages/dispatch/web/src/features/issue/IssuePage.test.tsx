@@ -111,7 +111,7 @@ const issue = {
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -3200,7 +3200,14 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
+    const waiting = await screen.findByText("Waiting on you (1)");
+    expect([...waiting.classList]).toEqual(
+      expect.arrayContaining([
+        "border-page-waiting",
+        "bg-page-waiting-tint",
+        "text-page-waiting-text",
+      ])
+    );
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
