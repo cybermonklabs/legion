@@ -472,13 +472,14 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"})
+	url := source.origin.URL(issue.repository)
+	argv := []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"}
 	if half, err := halfBuiltVirtualClone(ctx, run, gitDir, cloneDir); err != nil {
 		return 0, 0, nil, err
 	} else if half {
-		argv = append(argv, "--unshallow", "--filter=blob:none")
+		argv = slices.Concat(asPromisor(url), argv, []string{"--unshallow", "--filter=blob:none"})
 	}
-	argv = slices.Concat(argv, []string{source.origin.URL(issue.repository)}, fetchRefs)
+	argv = slices.Concat(isolatedGit, argv, []string{url}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -503,6 +504,10 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 		return 0, 0, nil, err
 	}
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
+}
+
+func asPromisor(url string) []string {
+	return []string{"-c", "remote." + url + ".promisor=true", "-c", "remote." + url + ".partialclonefilter=blob:none"}
 }
 
 func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {

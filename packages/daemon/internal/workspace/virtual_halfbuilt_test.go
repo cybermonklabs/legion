@@ -25,6 +25,13 @@ func (r failUnshallow) Run(ctx context.Context, command Command) (Result, error)
 	return r.Runner.Run(ctx, command)
 }
 
+func requireOriginAlone(t *testing.T, clone, when string) {
+	t.Helper()
+	if remotes := strings.Fields(runSetup(t, clone, "git", "remote")); !slices.Equal(remotes, []string{"origin"}) {
+		t.Errorf("%s the clone names the remotes %q, want origin alone: legion gh refuses a remote with no URL", when, remotes)
+	}
+}
+
 func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 	t.Parallel()
 	jj, err := exec.LookPath("jj")
@@ -57,6 +64,7 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			} else {
 				r.provision()
 			}
+			requireOriginAlone(t, checkout.Clone, "after the first provision")
 			r.mu.Lock()
 			r.status, r.mounts = vwstest.Status(vwsv1.StatusResult_UNAVAILABLE, "vwsd not ready"), nil
 			r.mu.Unlock()
@@ -69,6 +77,7 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			if _, err := os.Lstat(filepath.Join(next.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the checkout's clone still has a .git/shallow (%v), want its history whole", err)
 			}
+			requireOriginAlone(t, next.Clone, "after the checkout")
 			runIn := func(at string, args ...string) (string, error) {
 				command := exec.Command(args[0], args[1:]...)
 				command.Dir = at

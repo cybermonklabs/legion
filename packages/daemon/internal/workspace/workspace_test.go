@@ -157,9 +157,7 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	}
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
 		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
-				actual.Argv[i] = "file://" + r.remote
-			}
+			actual.Argv[i] = strings.ReplaceAll(arg, "https://github.com/acme/widgets", "file://"+r.remote)
 		}
 	}
 	environ := os.Environ()
