@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -461,6 +462,9 @@ func (r *passRig) keptForASilentHolder(t *testing.T) (first, second contracts.En
 	first.PayloadSummary, second.PayloadSummary = "the first event", "the second event"
 	r.claimed(t, passHolder, passRole, "INFRA")
 	r.goesSilent()
+	delivery := *r.deps.delivery
+	delivery.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
+	r.deps.delivery = &delivery
 	r.send(t, passOf(t, passDispatch(), first)).require(t, "the first event, for a silent holder", http.StatusAccepted)
 	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
 	r.sends = clocktest.New(r.harness.sessionClock.Now())

@@ -219,7 +219,7 @@ func (s *roleSend) reportOlderKept() {
 	logger := s.d.delivery.logger
 	attrs := []slog.Attr{slog.String("role", s.role), slog.String("event_id", s.item.EventID)}
 	if s.older.err != nil {
-		logger.LogEvent(slog.LevelWarn, "listener role send ended before it could read whether an older message is kept for its role",
+		logger.LogEvent(slog.LevelWarn, "listener role send ended because it could not read its role's kept messages",
 			append(attrs, slog.String("error", s.older.err.Error()))...)
 		return
 	}

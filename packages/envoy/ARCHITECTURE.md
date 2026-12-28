@@ -345,7 +345,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
 
-- A hand-over of Dispatch never overtakes an older message that is kept for the same role.
+- A hand-over of Dispatch never overtakes an older message that is kept for the same role without a keep time of its own.
   The listener asks the kept lane itself before each forward, because the end of a drain does not say that nothing waits: a drain also ends where the holder has gone, and waits where another listener walks the lane.
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
