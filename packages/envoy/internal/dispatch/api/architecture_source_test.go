@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -362,6 +363,57 @@ func waitForTheSavesImport(t *testing.T, handler http.Handler, project, repo str
 		}
 		return sourceStrings(sources), false
 	})
+}
+
+// The import a save of an architecture source starts runs after the save answers and appends its
+// own event. awaitBackgroundWrites, which a test calls before it counts events or fingerprints the
+// database, waits for it: it does not return while the import is held in its read of the source's
+// tree, and once it returns the source's row and the event log hold the import's read.
+func TestAwaitingBackgroundWritesWaitsForTheImportASaveStarts(t *testing.T) {
+	t.Parallel()
+	fake := twoSourceFake()
+	reached, held := make(chan struct{}), make(chan struct{})
+	var reach, release sync.Once
+	answers := fake.handler(t)
+	options := architectureAppOptions(t, fake)
+	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/git/trees/") {
+			reach.Do(func() { close(reached) })
+			<-held
+		}
+		answers.ServeHTTP(w, r)
+	}})
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	t.Cleanup(func() { release.Do(func() { close(held) }) })
+	createTestProject(t, handler, "CORE")
+	imports := func() int64 {
+		return countRows(t, database, `select count(*) from events where project_key = 'CORE' and type like 'architecture.%'`)
+	}
+
+	saved := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("put CORE source legion/arch: status=%d body=%s", saved.Code, saved.Body.String())
+	}
+	testwait.Receive(t, "the save's import to read the source's tree", reached)
+	awaited := make(chan struct{})
+	go func() {
+		defer close(awaited)
+		awaitBackgroundWrites(t, served)
+	}()
+	testwait.Quiet(t, "awaitBackgroundWrites's return while the save's import is held", awaited, time.Second,
+		"awaitBackgroundWrites cannot signal that it is still waiting for the held import")
+	if got := imports(); got != 0 {
+		t.Fatalf("the import held in its tree read appended %d architecture events, want none yet", got)
+	}
+	release.Do(func() { close(held) })
+	testwait.Receive(t, "awaitBackgroundWrites's return once the import is released", awaited)
+	sources := listSources(t, handler, "CORE")
+	if len(sources) != 1 || sources[0].LastSyncAt == nil || sources[0].LastCommit == nil || *sources[0].LastCommit != shaArch {
+		t.Fatalf("after awaitBackgroundWrites the sources are %v, want legion/arch read at %s", sourceStrings(sources), shaArch)
+	}
+	if got := imports(); got != 1 {
+		t.Fatalf("after awaitBackgroundWrites the import appended %d architecture events, want 1", got)
+	}
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {
