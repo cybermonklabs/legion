@@ -19,6 +19,7 @@ The target hands the script each of these instead, so the run builds nothing and
 | the broker's address | `//packages/envoy/internal/testnats/cmd/loopbackhost`, in `LEGION_E2E_LOOPBACKHOST` |
 | the Envoy commands its driver starts | Bazel's test builds of only the commands that proof's driver starts (`_DAEMON_PROOF_ENVOY`: Dispatch, the listener, fixturebuckets), in testbuild's `LEGION_TEST_BUILD_*`; testbuild refuses any other it starts |
 | the database | a PostgreSQL server of the target's own (the `postgres` service), in `LEGION_TEST_PG_DSN` |
+| the loopback guard's PostgreSQL client library | the `loopback_libpq` tool, in `LOOPBACK_LIBPQ` |
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
 `//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
@@ -39,6 +40,7 @@ The target hands the script each of these instead, so this run too builds nothin
 | `legion` and `legiond` | `//packages/daemon/cmd/legion` and `//packages/daemon/cmd/legiond`, in `LEGION_TEST_BUILD_LEGION` and `LEGION_TEST_BUILD_LEGIOND` |
 | the broker | `//bazel/tools:nats_server_2_15_4`, in `LEGION_E2E_NATS_BIN` |
 | the database | a PostgreSQL server of the target's own (the `postgres` service), in `LEGION_TEST_PG_DSN`, which the rig takes as `LEGION_E2E_PG_DSN` |
+| the loopback guard's PostgreSQL client library | the `loopback_libpq` tool, in `LOOPBACK_LIBPQ` |
 | jq, psql and tmux | the pinned tools of those names (`jq`, `postgresql`, `tmux`) |
 
 Its `legion.yaml` names no project, so the daemon's boot resolves no git, jj or gh, and the target declares none.

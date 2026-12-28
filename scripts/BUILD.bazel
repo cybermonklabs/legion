@@ -80,6 +80,7 @@ tool_harness_test(
     tags = ["x86_64"],
     tools = [
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -108,6 +109,7 @@ tool_harness_test(
     tools = [
         "jj",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "tmux",
     ],
@@ -251,6 +253,7 @@ with_tools_test(
         "bun",
         "bun_checkout",
         "jq",
+        "loopback_libpq",
         "postgresql",
         "source_tree",
     ],
@@ -313,6 +316,7 @@ bun_build(
         tools = [
             "bun",
             "git",
+            "loopback_libpq",
             "postgresql",
         ],
     )
@@ -381,6 +385,7 @@ _BROKER_PROOFS = {
             "bun",
             "git",
             "jj",
+            "loopback_libpq",
             "postgresql",
             "tmux",
         ],
@@ -449,7 +454,7 @@ bun_build(
         test = "//bazel/sh:checkout.sh",
         tools = [
             "bun",
-            "postgresql",
+            "loopback_libpq",
             "source_tree",
         ],
     )
