@@ -128,4 +128,101 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
 	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
+
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"PRIV"})
+	require.NoError(t, err)
+	for label, grant := range grants {
+		name := earlyFamilyName(label)
+		exported := earlyFamilyBuilder(t, name)
+		if _, listener := listeners[name]; listener || name == "Host" {
+			requireEarlyFamilyDenies(t, name, grant, exported, name == "Host")
+			continue
+		}
+		require.Equal(t, grant.PublishDeny, exported.PublishDeny, "%s takes no row", name)
+		require.Equal(t, grant, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantNone), "%s", name)
+	}
+}
+
+func requireEarlyFamilyDenies(t *testing.T, name string, built, denied natsgrant.Permissions, host bool) {
+	t.Helper()
+	require.Equal(t, built.PublishDeny, denied.PublishDeny[:len(built.PublishDeny)], "%s keeps its own denies", name)
+	added := 0
+	for _, row := range earlyFamilyRows() {
+		count := 0
+		for _, deny := range denied.PublishDeny {
+			if deny == row.deny {
+				count++
+			}
+		}
+		want := 1
+		if row.hostOnly && !host {
+			want = 0
+		}
+		require.Equal(t, want, count, "%s's deny of %s", name, row.deny)
+		if want == 1 && !slices.Contains(built.PublishDeny, row.deny) {
+			added++
+		}
+	}
+	require.Len(t, denied.PublishDeny, len(built.PublishDeny)+added, "%s", name)
+}
+
+func TestEarlyFamilyExports(t *testing.T) {
+	var want []natsgrant.ProtectedFamily
+	for _, row := range earlyFamilyRows() {
+		want = append(want, natsgrant.ProtectedFamily{Capture: row.capture, Writers: row.writers})
+	}
+	families := natsgrant.ProtectedFamilies()
+	require.Equal(t, want, families)
+	families[0].Writers[0] = "changed"
+	require.Equal(t, want, natsgrant.ProtectedFamilies(), "each call returns lists of its own")
+
+	builders := natsgrant.Builders()
+	var names []string
+	for _, builder := range builders {
+		names = append(names, builder.Name)
+	}
+	require.Equal(t, []string{
+		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon", "Dispatch", "Edge",
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
+		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "OSSVFind", "OSSVFindConsumers",
+		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier", "Session", "SessionPattern",
+		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+	}, names)
+	for _, row := range earlyFamilyRows() {
+		for _, builder := range builders {
+			if !slices.Contains(row.writers, builder.Name) {
+				require.True(t, natsgrant.PassesFamily(builder.Grant, row.capture), "%s reaches %s", builder.Name, row.capture)
+			}
+		}
+	}
+
+	require.ElementsMatch(t, earlyFamilyCaptures(), natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), builders))
+	for _, narrow := range []struct{ deny, narrower string }{
+		{"notifications.envoy.ownerwake.>", "notifications.envoy.ownerwake.*"},
+		{"notifications.envoy.mailbox.>", "notifications.envoy.mailbox.role.>"},
+		{"notifications.envoy.notice.>", "notifications.envoy.notice._.*"},
+	} {
+		wantDenied := slices.DeleteFunc(earlyFamilyCaptures(), func(capture string) bool { return capture == narrow.deny })
+		require.ElementsMatch(t, wantDenied, natsgrant.DeniedFamilies(natsgrant.ProtectedFamilies(), narrowedBuilders(narrow.deny, narrow.narrower)))
+	}
+
+	for _, row := range []struct {
+		name, capture string
+		allow, deny   []string
+		passes        bool
+	}{
+		{"no allow of the capture", "a.b.>", []string{"a.c.>"}, nil, true},
+		{"the capture allowed", "a.b.>", []string{"a.>"}, nil, false},
+		{"an empty allow admits every subject", "a.b.>", nil, nil, false},
+		{"an empty allow under a covering deny", "a.b.>", nil, []string{"a.>"}, true},
+		{"a literal allow inside a wildcard capture", "a.*.c", []string{"a.b.c"}, nil, false},
+		{"a longer deny than the capture", "a.b", []string{"a.>"}, []string{"a.b.>"}, false},
+		{"a deny one token too short", "a.b.>", []string{"a.>"}, []string{"a.b.*"}, false},
+		{"two denies that cover together", "a.b.>", []string{"a.>"}, []string{"a.b.*", "a.b.*.>"}, true},
+		{"two denies that leave a hole", "a.b.>", []string{"a.>"}, []string{"a.b.*", "a.b.c.>"}, false},
+		{"a deny of one literal of a wildcard token", "a.*", []string{"a.*"}, []string{"a.b"}, false},
+	} {
+		grant := natsgrant.Permissions{Publish: row.allow, PublishDeny: row.deny}
+		require.Equal(t, row.passes, natsgrant.PassesFamily(grant, row.capture), row.name)
+	}
 }

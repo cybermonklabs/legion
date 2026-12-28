@@ -1,6 +1,5 @@
 ["TestACompletionWhoseOutcomeIsUnknownRevokesNothing"]	300
 ["TestAFormerHostIsNotServed"]	300
-["TestAKeyedWriteNeverRunsUnkeyed"]	300
 ["TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd"]	300
 ["TestAMethodAKnownPathDoesNotServeIsJSONNoRoute"]	300
 ["TestAPIV1EndsAtTheInstantItsSettingNames"]	300

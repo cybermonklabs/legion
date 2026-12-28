@@ -25,6 +25,9 @@ RANKERS = {
     ),
 }
 
+# keep
+_READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
+
 go_library(
     name = "store",
     srcs = glob(
@@ -38,7 +41,6 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
-        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/filetext",
@@ -69,7 +71,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + [
+        anchored(ISOLATED.values() + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -170,6 +172,22 @@ go_test(
     )
     for name, test in ISOLATED.items()
 ]
+
+# keep
+go_test_part(
+    name = "store_reads_rest_on_test",
+    size = "small",
+    timeout = "short",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(_READS_REST_ON),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
 
 # keep
 [

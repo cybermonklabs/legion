@@ -448,6 +448,8 @@ func threeBadRequests(t *testing.T) {
 	if len(reportPaths) != 0 {
 		t.Errorf("the traversal walk missed report routes %v", slices.Sorted(maps.Keys(reportPaths)))
 	}
+	// Some reads need a service or a row that this test's seed does not give. The floor lies just
+	// under the share that answers, so a seed that breaks for many reads fails.
 	if reads := answered + len(unanswered); answered*100 < reads*82 {
 		t.Fatalf("only %d of %d reads answered a row for the traversal probe, too few to prove anything; without a row: %s",
 			answered, reads, strings.Join(unanswered, ", "))

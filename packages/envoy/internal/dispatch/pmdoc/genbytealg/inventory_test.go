@@ -38,6 +38,7 @@ func TestSourceInventoryUsesOnlySelectedBuildFiles(t *testing.T) {
 	dir := t.TempDir()
 	for name, source := range map[string]string{
 		"selected.go": "package fixture\nconst Limit = 8\n",
+		"cgo.go":      "package fixture\nimport \"C\"\nfunc Walk() {}\n",
 		"ignored.go":  "package fixture\nfunc Walk() {}\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o644); err != nil {
@@ -47,6 +48,20 @@ func TestSourceInventoryUsesOnlySelectedBuildFiles(t *testing.T) {
 	got, err := inspectStdSources(listedPackage{Dir: dir, GoFiles: []string{"selected.go"}})
 	if err != nil || got.Bodies || !slices.Equal(got.Files, []string{"selected.go"}) {
 		t.Fatalf("ignored build input affected the inventory: %+v, %v", got, err)
+	}
+	for _, tc := range []struct {
+		input  listedPackage
+		files  []string
+		bodies bool
+	}{
+		{listedPackage{Dir: dir, GoFiles: []string{"selected.go"}, SFiles: []string{"native.s"}}, []string{"native.s", "selected.go"}, false},
+		{listedPackage{Dir: dir, GoFiles: []string{"selected.go"}, CgoFiles: []string{"cgo.go"}}, []string{"cgo.go", "selected.go"}, true},
+		{listedPackage{Dir: dir, GoFiles: []string{"selected.go"}, EmbedFiles: []string{"data.txt"}}, []string{"data.txt", "selected.go"}, false},
+	} {
+		got, err := inspectStdSources(tc.input)
+		if err != nil || got.Bodies != tc.bodies || !slices.Equal(got.Files, tc.files) {
+			t.Fatalf("source inventory = %+v, %v; want bodies %t and the selected files %v", got, err, tc.bodies, tc.files)
+		}
 	}
 	if _, err := inspectStdSources(listedPackage{Dir: dir, GoFiles: []string{"missing.go"}}); err == nil {
 		t.Fatal("missing selected source accepted")

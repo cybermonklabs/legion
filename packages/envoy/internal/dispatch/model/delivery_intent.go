@@ -109,14 +109,6 @@ const (
 	IntentRefused = "refused"
 )
 
-// IntentPostKinds, IntentReasons and IntentStates are every value the post_kind, reason and state
-// checks of delivery_intents allow (migration 20261222210717_delivery_intents).
-var (
-	IntentPostKinds = []string{IntentPostComment, IntentPostMessage, IntentPostBroadcast}
-	IntentReasons   = []string{IntentReasonMention, IntentReasonDirect, IntentReasonBroadcast}
-	IntentStates    = []string{IntentPending, IntentSent, IntentQueued, IntentKept, IntentFailed, IntentRefused}
-)
-
 // DeliveryIntentInsertColumns is the delivery_intents column list every writer of an intent
 // inserts: the six delivery writers of internal/dispatch/api and the outbox's adoption of an
 // attempt a build before the delivery intents left. The remaining columns take their defaults -

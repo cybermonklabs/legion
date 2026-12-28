@@ -23,15 +23,6 @@ func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
 const HealthApplicationName = healthApplicationName
 const HealthRetirementAllowance = healthRetirementAllowance
 
-// SearchItemKindsForTest is the kind of each search item source, the kinds Go writes to search_items.
-func SearchItemKindsForTest() []string {
-	kinds := make([]string, len(searchItemSources))
-	for i, source := range searchItemSources {
-		kinds[i] = source.kind
-	}
-	return kinds
-}
-
 // GitHubTokenInSealedFormForTest reports whether value is in the sealed form a stored GitHub token
 // takes, the one githubTokenSeal.open reads (sealedGitHubTokenBody).
 func GitHubTokenInSealedFormForTest(value string) bool {
