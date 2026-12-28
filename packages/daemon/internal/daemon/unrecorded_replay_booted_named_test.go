@@ -156,6 +156,8 @@ func replayNamedSubtests(t *testing.T) {
 	t.Cleanup(dispatchServer.Close)
 	b.cfg.DispatchURL = dispatchServer.URL
 	var lockTrace replayIdentityTrace
+	// unlink's branch names no issue, so its dequeue is heard only through the link index; the boot loads its link.
+	rows["unlink"].retainLink()
 	b.boot(func(o *overrides) { o.storeTracer = &lockTrace })
 
 	t.Run("order", func(t *testing.T) {
