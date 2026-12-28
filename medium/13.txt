@@ -1,0 +1,8 @@
+//packages/daemon/internal/launcher:launcher_test
+//packages/daemon/internal/launcher:launcher_test_shard_2
+//packages/daemon/internal/launcher:launcher_test_shard_3
+//packages/daemon/internal/launcher:launcher_test_shard_4
+//packages/daemon/internal/launcher:launcher_test_shard_5
+//packages/daemon/internal/launcher:launcher_test_shard_6
+//packages/daemon/internal/launcher:launcher_test_shard_7
+//packages/daemon/internal/launcher:launcher_test_shard_8
