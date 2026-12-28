@@ -42,6 +42,7 @@ func assertGroup(t *testing.T, label string, g StatusGroup, want []string) {
 }
 
 func TestRenderSummaryJSON(t *testing.T) {
+	t.Parallel()
 	s := State{
 		Owner: "sjawhar", Repo: "legion", Number: "13728", SHA: "a1b2c3d9999999",
 		Checks: mkChecks(map[string][2]string{
@@ -84,6 +85,7 @@ func TestRenderSummaryJSON(t *testing.T) {
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
+	t.Parallel()
 	_, sum := renderOrFail(t, State{
 		Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef",
 		Checks: map[string]Check{
@@ -104,6 +106,7 @@ func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
 }
 
 func TestRenderSummaryCarriesEachCheckConclusionWord(t *testing.T) {
+	t.Parallel()
 	words := []string{"neutral", "timed_out", "skipped", "success", "failure", "action_required", "startup_failure", "stale", "cancelled"}
 	checks := map[string]Check{"unconcluded": {CheckRunID: 100, Status: "completed"}}
 	for i, word := range words {
@@ -179,6 +182,7 @@ func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRenderSummaryCarriesSnapshot(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:  "example-org",
 		Repo:   "example-repo",
@@ -203,6 +207,7 @@ func TestRenderSummaryCarriesSnapshot(t *testing.T) {
 }
 
 func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing.T) {
+	t.Parallel()
 	state := State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef"}
 	delivered := contracts.RepositoryIDs{ID: "1296269", NodeID: "MDEwOlJlcG9zaXRvcnkxMjk2MjY5"}
 	before := state.Hash()
@@ -233,6 +238,7 @@ func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing
 }
 
 func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:      "example-org",
 		Repo:       "example-repo",
@@ -262,6 +268,7 @@ func TestRenderSummaryMarksOnlyPreviouslyEmittedSettlementSuperseded(t *testing.
 }
 
 func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
+	t.Parallel()
 	spec := map[string][2]string{}
 	for i := 0; i < 12; i++ {
 		spec["skip-"+string(rune('a'+i))] = [2]string{"completed", "skipped"}
@@ -274,6 +281,7 @@ func TestRenderSummarySkippedKeepsAllNames(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
+	t.Parallel()
 	raw, sum := renderOrFail(t, State{
 		Owner: "o", Repo: "r", Number: "1", SHA: "sha",
 		Checks: mkChecks(map[string][2]string{"a": {"completed", "success"}, "b": {"completed", "success"}}),
@@ -290,6 +298,7 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 }
 
 func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
+	t.Parallel()
 	_, sum := renderOrFail(t, State{
 		Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef",
 		Checks: mkChecks(map[string][2]string{
@@ -303,6 +312,7 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 }
 
 func TestClassify(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		status, conclusion string
 		want               category
@@ -335,6 +345,7 @@ func TestClassify(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
+	t.Parallel()
 	state := State{
 		Owner:  "example-org",
 		Repo:   "example-repo",

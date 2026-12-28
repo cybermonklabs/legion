@@ -66,6 +66,7 @@ func rewriteHeadAsEarlierBuild(t *testing.T, s *Store, h head, edit func(st *Sta
 }
 
 func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -117,6 +118,7 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 
 // A record this build's listener creates starts whole, as one the reconcile's writer creates does.
 func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -140,6 +142,7 @@ func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 // as not whole, and this build's next write keeps it so, since the runs it adds are only the runs
 // written since.
 func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -164,6 +167,7 @@ func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 // only the run Checks held, so the record reads as not whole. A whole listing of the head's check
 // runs (Writer.RecordHeadRuns) puts each run back and marks the runs whole.
 func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -204,6 +208,7 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 // A whole listing of a head's check runs marks a record whose runs are not whole as whole also
 // where it lists no run, and refuses a run of another head before it writes anything.
 func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -236,6 +241,7 @@ func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 // alone as when its alias has expired and folded with it (MergeStates), as the settler reads the
 // head. The listing makes no record under a spelling the bucket did not hold.
 func TestAWholeListingFoldsIntoTheHeadsOtherSpellings(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)

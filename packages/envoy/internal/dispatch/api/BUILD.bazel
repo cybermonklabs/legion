@@ -1,10 +1,13 @@
-load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
+
+# keep
+exports_files(
+    ["artifact_upload_multipart_LICENSE"],
+    visibility = ["//packages/envoy:__pkg__"],
+)
 
 # gazelle:build_tags basebuild
 
@@ -102,6 +105,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -152,8 +156,6 @@ go_library(
 
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
-# Put one empty file named for each top-level Go test in test_membership/<group>/.
-# The shard exclusions and dedicated parts use the same names.
 _TEST_MEMBERSHIP = {
     group: [
         path.removeprefix("test_membership/" + group + "/")
@@ -168,11 +170,11 @@ _TEST_MEMBERSHIP = {
         "bm25_move",
         "bm25_ranker",
         "alone",
-        "append_cost",
         "builtin_hidden_rows",
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "cut_bounds",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -182,23 +184,22 @@ _TEST_MEMBERSHIP = {
         "issue_list_reads",
         "issue_list_scale",
         "issue_list_statements",
-        "issue_list_statements_filled",
         "issue_list_stream",
         "issue_list_totals",
         "norace",
-        "norace_counted",
+        "on_request",
         "pg_stat",
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "term_list_walks",
+        "unreadable_rows",
     ]
 }
-
-COUNTED_WALK_PACKAGES = [
-    "github.com/sjawhar/envoy/internal/dispatch/api",
-    "slices",
-    "sort",
-    "maps",
-]
 
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
@@ -216,8 +217,8 @@ go_test(
             _TEST_MEMBERSHIP["access_plan"] +
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
-            _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -225,11 +226,17 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_totals"] +
             _TEST_MEMBERSHIP["issue_list_reads"] +
             _TEST_MEMBERSHIP["issue_list_statements"] +
-            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["on_request"] +
+            _TEST_MEMBERSHIP["reads_rest_on"] +
+            _TEST_MEMBERSHIP["references_access"] +
+            _TEST_MEMBERSHIP["references_access_backlinks"] +
+            _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
+            _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -295,7 +302,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -387,6 +394,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -439,6 +447,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -495,7 +504,6 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testwait",
         "@com_github_google_uuid//:uuid",
@@ -549,6 +557,50 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+[
+    go_test_part(
+        name = "api_" + group + "_test",
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(_TEST_MEMBERSHIP[group]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",  # keep
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = _API_PART_TAGS,
+    )
+    for group in [
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
+        "unreadable_rows",
+    ]
+]
+
+# keep
+go_test_part(
+    name = "api_cut_bounds_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["cut_bounds"]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_cut_bounds_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:1400"],
 )
 
 # keep
@@ -714,7 +766,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(
-            _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["norace"] +
             _TEST_MEMBERSHIP["issue_list_scale"],
         ),
@@ -828,25 +879,6 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "api_issue_list_statements_filled_test",
-    size = "small",
-    timeout = "short",
-    of = "api_issue_list_filters_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_statements_filled"]),
-    ],
-    check = "//packages/envoy/scripts:required_cases_check",
-    deadline = 60,
-    env = dict(
-        _API_ENV,
-        DISPATCH_API_ISSUE_LIST_CORPORA = "access-tree",
-    ),
-    shared = True,
-)
-
-# keep
-go_test_part(
     name = "api_issue_list_key_sets_test",
     size = "small",
     timeout = "short",
@@ -872,14 +904,35 @@ go_test_part(
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["alone"] + _TEST_MEMBERSHIP["issue_list_stream"]),
+        anchored(_TEST_MEMBERSHIP["alone"]),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 300,
+    env = _API_ENV,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_issue_list_stream_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["issue_list_stream"]),
+    ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_API_ISSUE_LIST_CORPORA = "scale",
+        DISPATCH_ISSUE_LIST_LARGE_SCALE = "30000",
         DISPATCH_ISSUE_LIST_SCALE_TESTS = "1",
     ),
     shared = True,
@@ -892,14 +945,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_xid_window_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
         "^TestXidWindow.*$$",
     ],
-    deadline = 300,
+    deadline = 60,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
@@ -936,57 +989,48 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "api_norace_counted_test",
+    name = "api_on_request_test",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     of = "api_issue_list_filters_test",
     args = [
         "-test.run",
-        anchored(_TEST_MEMBERSHIP["norace_counted"]),
+        anchored(_TEST_MEMBERSHIP["on_request"]),
     ],
-    data = [":api_counted_walk_binary"],
     deadline = 60,
-    env = _API_ENV | {
-        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
-    },
+    env = _API_ENV,
+    env_inherit = [
+        "DISPATCH_APPEND_COST",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_BENCH_TIMING",
+        "DISPATCH_READS_ANALYZED",
+        "DISPATCH_READS_QUERY_SALT",
+        "DISPATCH_RECORD_BASE",
+        "DISPATCH_RECORD_GOLDENS",
+        "DISPATCH_SEARCH_WORKERS_MEASURE",
+    ],
     shared = True,
-    tags = ["resources:memory:1200"],
+    tags = _API_PART_TAGS + [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # keep
-go_srcs(
-    name = "counted_go_srcs",
-    testonly = True,
-    deps = [
-        ":api",
-        "//packages/envoy/internal/testcleanup",
+go_test_part(
+    name = "api_term_list_walks_test",
+    size = "small",
+    timeout = "short",
+    of = "api_issue_list_filters_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["term_list_walks"]),
     ],
-)
-
-go_module_seed(
-    name = "counted_walk_seed",
-    testonly = True,
-    flags = [
-        "-trimpath",
-        "-vet=off",
-        "-covermode=atomic",
-        "-coverpkg=" + ",".join([package for package in COUNTED_WALK_PACKAGES if "." not in package]),
-    ],
-    module = "packages/envoy",
-    deps = [":api"],
-)
-
-go_coverage_test_binary(
-    name = "api_counted_walk_binary",
-    testonly = True,
-    srcs = [
-        "spec_form_counted_walk_test.go",
-        ":counted_go_srcs",
-        "//:go_work",
-    ],
-    coverpkg = COUNTED_WALK_PACKAGES,
-    memory = 3000,
-    seed = ":counted_walk_seed",
+    deadline = 60,
+    env = _API_ENV,
+    services = [],
+    shared = True,
+    tags = ["resources:memory:1500"],
 )
 
 # keep

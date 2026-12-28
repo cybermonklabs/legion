@@ -34,6 +34,7 @@ func writerJS(t *testing.T, conn *natsgo.Conn) natsgo.JetStreamContext {
 }
 
 func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -125,6 +126,7 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 }
 
 func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 	if err != nil {
@@ -150,6 +152,7 @@ func TestOpenWriterFailsAndCreatesNothingWithoutTheBucket(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -263,6 +266,7 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 // controls are a CarriesHead that never sets AskedWaits, and one that reads no asked record its
 // scan left out.
 func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -321,6 +325,7 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 }
 
 func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
+	t.Parallel()
 	_, uri := testnats.Start(t)
 	listener := testnats.Connect(t, uri)
 	store := openListener(t, listener)
@@ -383,6 +388,7 @@ func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 }
 
 func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -439,6 +445,7 @@ func TestAWriterReportsWhetherTheObservationChangedTheRecord(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))

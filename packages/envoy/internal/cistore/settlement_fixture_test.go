@@ -114,6 +114,7 @@ type fixtureHead struct {
 }
 
 func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
+	t.Parallel()
 	fixture := readSettlementFixture(t, "listener-rules.json")
 	if len(fixture.Settlement.Statuses) == 0 {
 		t.Fatal("the shared fixture's settlement names no status")
@@ -123,6 +124,7 @@ func TestTheListenerSettlesCheckRunsAsTheSharedFixtureSays(t *testing.T) {
 }
 
 func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing.T) {
+	t.Parallel()
 	fixture := readSettlementFixture(t, "failed-run-under-skipped-run.json")
 	if len(fixture.Settlement.ConcludedRuns) == 0 {
 		t.Fatal("the fixture's settlement names no concluded run")
@@ -131,6 +133,7 @@ func TestTheListenerSettlesAFailedRunUnderASkippedRunAsItsFixtureSays(t *testing
 }
 
 func TestTheListenerSettlesRunsOfTwoAppsAsItsFixtureSays(t *testing.T) {
+	t.Parallel()
 	fixture := readSettlementFixture(t, "runs-of-two-apps.json")
 	if len(fixture.Settlement.CheckRunsByApp) <= len(fixture.Settlement.CheckRuns) {
 		t.Fatalf("the fixture's settlement names %d runs by App and %d check runs; want a name run by two Apps",
@@ -140,6 +143,7 @@ func TestTheListenerSettlesRunsOfTwoAppsAsItsFixtureSays(t *testing.T) {
 }
 
 func TestTheListenerSettlesWithTheRepositoryIDsOfItsDeliveriesAsItsFixtureSays(t *testing.T) {
+	t.Parallel()
 	fixture := readSettlementFixture(t, "repository-ids.json")
 	if fixture.Repository == nil || fixture.Settlement.RepositoryID == "" || fixture.Settlement.RepositoryNodeID == "" {
 		t.Fatalf("the fixture's deliveries carry the repository %+v and its settlement names the ids %q and %q; want both",
@@ -364,6 +368,7 @@ func (r idsRig) stored(t *testing.T) cistore.State {
 }
 
 func TestAWebhookOfARunDispatchAlreadyReadGivesTheSettlementTheRepositoryIDs(t *testing.T) {
+	t.Parallel()
 	r := openIDsRig(t, fixtureHead{owner: "example-org", repo: "example-repo", number: "46", sha: "1111111111111111111111111111111111111111"})
 	run := r.run("build", 600, contracts.GithubActionsAppID)
 	if changed, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
@@ -384,6 +389,7 @@ func TestAWebhookOfARunDispatchAlreadyReadGivesTheSettlementTheRepositoryIDs(t *
 }
 
 func TestARejectedVerdictRunGivesTheRecordTheRepositoryIDsOfItsDelivery(t *testing.T) {
+	t.Parallel()
 	r := openIDsRig(t, fixtureHead{owner: "example-org", repo: "example-repo", number: "47", sha: "2222222222222222222222222222222222222222"})
 	if changed, err := r.writer.RecordRuns(t.Context(), []contracts.CIObservation{r.run("build", 700, contracts.GithubActionsAppID)}); err != nil || !changed {
 		t.Fatalf("Dispatch's read of the head's run: changed %v, %v", changed, err)

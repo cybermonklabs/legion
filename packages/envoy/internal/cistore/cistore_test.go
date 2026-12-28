@@ -24,9 +24,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var serverURLs sync.Map
+
+// serverURL returns the address of a NATS server that only t uses, the same at each call by t,
+// since a test that connects twice needs one server. testnats.URL gives an account on a server that
+// every test of the binary shares, with its storage limit and its list of connections.
+func serverURL(t testing.TB) string {
+	t.Helper()
+	name := t.Name()
+	if url, started := serverURLs.Load(name); started {
+		return url.(string)
+	}
+	_, url := testnats.Start(t)
+	serverURLs.Store(name, url)
+	t.Cleanup(func() { serverURLs.Delete(name) })
+	return url
+}
+
 func connectNATS(t testing.TB) (*natsgo.Conn, func()) {
 	t.Helper()
-	conn := bustest.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, serverURL(t))
 	return conn, conn.Close
 }
 
@@ -189,6 +206,7 @@ func (kv *interleavingKV) Update(key string, value []byte, revision uint64) (uin
 	return updated, err
 }
 func TestStateUnmarshalJSONAcceptsLegacyAndNumericCheckRunIDs(t *testing.T) {
+	t.Parallel()
 	for name, checkRunID := range map[string]string{
 		"legacy string": `"987654321"`,
 		"number":        "987654321",
@@ -241,6 +259,7 @@ func TestDecodeStateSeparatesRetiredHeadsFromCommitRecords(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
+	t.Parallel()
 	legacy := `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890abcdef1234567890abcdef12",` +
 		`"checks":{"build":{"status":"completed","conclusion":"failure","updated_at":"2026-09-01T00:00:00Z"},` +
 		`"lint":{"status":"completed","conclusion":"success"}},"generation":3,"settled_emitted":true}`
@@ -276,6 +295,7 @@ func TestStateUnmarshalJSONKeepsChecksWithoutRunIDs(t *testing.T) {
 }
 
 func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
+	t.Parallel()
 	legacy := `{"owner":"example-org","repo":"example-repo","number":"42","sha":"abcdef1234567890abcdef1234567890abcdef12",` +
 		`"checks":{"build":{"check_run_id":"900","status":"completed","conclusion":"success","updated_at":"2026-09-07T03:00:00Z"},` +
 		`"lint":{"check_run_id":"901","status":"completed","conclusion":"failure","updated_at":"2026-09-07T03:01:00Z"}}}`
@@ -294,6 +314,7 @@ func TestStateUnmarshalJSONMapsLegacyCheckUpdatedAtToObservedAt(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRecordAccumulatesChecks(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -326,6 +347,7 @@ func TestRecordAccumulatesChecks(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestRecordConcurrentNoLostUpdate(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -357,6 +379,7 @@ func TestRecordConcurrentNoLostUpdate(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestHashStableAndOrderIndependent(t *testing.T) {
+	t.Parallel()
 	a := State{Checks: map[string]Check{
 		"x": {Status: "completed", Conclusion: "success"},
 		"y": {Status: "in_progress"},
@@ -378,6 +401,7 @@ func TestHashStableAndOrderIndependent(t *testing.T) {
 }
 
 func TestListReflectsRecords(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -392,6 +416,7 @@ func TestListReflectsRecords(t *testing.T) {
 }
 
 func TestRecordIgnoresStaleCheckRunID(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -417,6 +442,7 @@ func TestRecordIgnoresStaleCheckRunID(t *testing.T) {
 }
 
 func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -484,6 +510,7 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 }
 
 func TestRewatchRestartsStoppedWatcher(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -535,6 +562,7 @@ func TestRewatchRestartsStoppedWatcher(t *testing.T) {
 }
 
 func TestWatchEvictsMalformedState(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -557,6 +585,7 @@ func TestWatchEvictsMalformedState(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -581,6 +610,7 @@ func TestDottedRepositoriesRecordUnderTheirOwnKeys(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
+	t.Parallel()
 	var spellings KeySpellings
 	for _, repo := range []string{".GitHub..v2.", ".github..V2.", "_GitHub__v2_"} {
 		spellings.add(Key("Example-Org", repo, "42", "abc"))
@@ -601,6 +631,7 @@ func TestTheMarksKeepCaseAndDottedRepositorySpellings(t *testing.T) {
 }
 
 func TestRecordSameIDDoesNotRegressCompletedAtEqualOrMissingTimestamps(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -640,6 +671,7 @@ func TestRecordSameIDDoesNotRegressCompletedAtEqualOrMissingTimestamps(t *testin
 }
 
 func TestRecordTimestamplessObservationUpdatesTimestamplessState(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -656,6 +688,7 @@ func TestRecordTimestamplessObservationUpdatesTimestamplessState(t *testing.T) {
 }
 
 func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -690,6 +723,7 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 }
 
 func TestClaimSettlementRechecksDurableDebounce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -734,6 +768,7 @@ func TestClaimSettlementRechecksDurableDebounce(t *testing.T) {
 }
 
 func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -798,6 +833,7 @@ func TestClaimSettlementStampsClaimAtCASTime(t *testing.T) {
 }
 
 func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -849,6 +885,7 @@ func TestStateVersionAdvancesWhenClaimsAreReleasedReclaimedAndReplaced(t *testin
 }
 
 func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
