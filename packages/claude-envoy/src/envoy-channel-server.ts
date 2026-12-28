@@ -92,6 +92,7 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
@@ -120,7 +121,7 @@ import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
 import {
   MOD_PLUGIN_NAME,
@@ -968,7 +969,9 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
 export function mcpResult(value: unknown): {

@@ -1080,7 +1080,10 @@ class CopyJob:
 
 
                 stamp = ["-ldflags", f"-X main.buildCommit={commit}"] if program == "dispatch" else []
-                self.command(["go", "build", *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
+                hooked = program == "dispatch" and any(
+                    row.startswith("DISPATCH_TEST_") for build in self.plan["builds"] if build["commit"] == commit for row in build["rows"])
+                tags = ["-tags", "testhooks"] if hooked else []
+                self.command(["go", "build", *tags, *stamp, "-o", target, f"./cmd/{program}"], cwd=tree / "packages/envoy")
             self.binaries[key] = target
         return self.binaries[key]
 
@@ -1541,7 +1544,7 @@ class CopyJob:
                         stop_child(self.server)
                         self.server = None
         with self.stage("clear-processes", build=name):
-            self.psql("DELETE FROM public.server_processes;")
+            self.psql("SET statement_timeout = '30s';\nDELETE FROM public.server_processes;")
         if self.cache:
             counts = self.cache.counts()
             if self.public:
