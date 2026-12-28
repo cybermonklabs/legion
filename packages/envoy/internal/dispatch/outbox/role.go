@@ -737,7 +737,7 @@ func fallbackRoleForward(ctx context.Context, deps Deps, item contracts.Envelope
 // the copy. A copy kept now would wait one hour, and its end would cost a keep of the outbox's
 // bound (maxRoleKeeps) for a session that is still alive: the walk that drops it at the end of
 // that hour tells Dispatch with an expiry notice (cmd/listener, endKeptCopyWithExpiryNotice), and
-// the outbox keeps the event again or records it undelivered (readKeptExpiries).
+// the outbox keeps the event again or records it undelivered (takeKeptNotices).
 //
 // The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload
 // is the event itself, which has no top-level delivery key, so the listener reads it as an untagged
@@ -777,7 +777,7 @@ func forwardOf(role string, item contracts.Envelope, resolution roles.Resolution
 // copy's hour is handed (cmd/listener/role_keep.go), and which the listener's walk drops at the end
 // of that hour, or inside it when the role's live holder does not take its delivery mode, with an
 // expiry notice to Dispatch rather than a dead letter, so that the outbox
-// keeps it again or records it undelivered (readKeptExpiries), and which a holder that claimed the
+// keeps it again or records it undelivered (takeKeptNotices), and which a holder that claimed the
 // role while the keep was in flight is handed by the keep itself (handOverKept). The keep carries
 // no holder, so the route is keyed on its role topic as the skip it replaced was, and holds back
 // no session's later events.
