@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// made first, from the pool and locking nothing (refuseUploadBeforeItsObject, and fileBaseRefusal
-// closed or missing is refused before the body is spooled or parsed, refuseUploadToAClosedIssue):
 func (s *server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, sha string, input artifactUploadInput, target artifactTarget) bool {
 	if kind == "doc" || s.deps.Files == nil {
 		return true
