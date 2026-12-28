@@ -586,7 +586,7 @@ plant_step() {
 # though the declaration's own line holds the same word. The copy of the schema's file holds four
 # such ends: the checkout's own, two more schemas whose closing lines carry comment text, and one
 # whose closing line starts a second statement. The copy of page-words.ts holds one after
-# PRESET_ORDER, whose bare "decisions", lines are admitted.
+# PRESET_ORDER, whose bare lines that name the step are admitted.
 readonly schema_file=packages/contracts/src/dispatch-api-documents.ts
 schema_end="$(statement_end_line "$schema_file" DocumentRoleSchema)"
 [[ "$schema_end" =~ ^[1-9][0-9]*$ ]] ||
