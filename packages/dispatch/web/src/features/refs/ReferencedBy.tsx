@@ -4,8 +4,9 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { RETRYING } from "../../components/QueryError";
+import { useReadButton } from "../../components/read-button";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -411,6 +412,11 @@ export function ReferencedBy({
     });
   };
   const failed = standsFailed(query) || (retried === undefined && query.isError);
+  const again = useReadButton({
+    reads: [query],
+    start: retry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -428,11 +434,11 @@ export function ReferencedBy({
           {}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.fetchStatus !== "idle", retry)}
+            {...again.props}
             ref={retryRef}
             type="button"
           >
-            {query.fetchStatus !== "idle" ? "Retrying…" : "Retry"}
+            {again.label}
           </button>
         </p>
       ) : null}

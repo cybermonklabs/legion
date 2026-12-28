@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -201,7 +202,7 @@ export function IssueComponentsLine({
       )}
       {inheritedFrom}
       {}
-      {page !== null ? null : sources.isPending ? (
+      {page !== null ? null : sources.isPending && !readFailed(sources) ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}
         </span>

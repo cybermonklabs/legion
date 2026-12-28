@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { heldField, heldOrDisabled } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -135,10 +136,7 @@ const DELIVERY_SETTINGS_NOT_LOADED = "Couldn't load the delivery settings.";
 
 export function DeliverySettingsForm(): ReactNode {
   const settings = useQuery(deliverySettingsQuery());
-  if (settings.isPending) {
-    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
-  }
-  if (settings.isError) {
+  if (readFailed(settings)) {
     return (
       <div className="mt-6">
         <QueryError
@@ -148,6 +146,9 @@ export function DeliverySettingsForm(): ReactNode {
         />
       </div>
     );
+  }
+  if (settings.data === undefined) {
+    return <p className={`mt-6 ${textMutedOnCanvas}`}>Loading delivery settings…</p>;
   }
   return <DeliverySettingsFields record={settings.data} />;
 }

@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { readFailed } from "../../api/page-error";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -177,7 +178,7 @@ function RepositoryList({
   const defaultRepo = projects.data;
   const [open, setOpen] = useState(false);
   const [refused, setRefused] = useState(false);
-  const failure = projects.isError ? "Could not load projects." : null;
+  const failure = readFailed(projects) ? "Could not load projects." : null;
   const options = [
     ...(defaultRepo === undefined ? [] : [defaultRepo]),
     ...(repo === null || repo === defaultRepo ? [] : [repo]),

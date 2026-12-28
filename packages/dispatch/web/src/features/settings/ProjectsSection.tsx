@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { usePageRead, readFailed } from "../../api/page-error";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
 import {
   projectDefaultAssigneesQuery,
@@ -143,7 +143,7 @@ export function ProjectsSection(): ReactNode {
                         onReach={() => setWantUsers(true)}
                         people={users.status}
                         project={candidate.key}
-                        readFailed={defaults.isError}
+                        readFailed={readFailed(defaults)}
                         stored={defaultAssignees.get(candidate.key)}
                       />
                     </TableCell>
@@ -169,7 +169,7 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue takes it when it and its parent issues name no
             repository.
           </p>
-          {defaults.isError ? (
+          {readFailed(defaults) ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."

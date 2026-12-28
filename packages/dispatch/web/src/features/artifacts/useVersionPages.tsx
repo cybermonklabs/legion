@@ -4,8 +4,7 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { useReadState } from "../../api/page-error";
 import type { Version } from "../../api/types";
-import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { useReadButton } from "../../components/read-button";
 
 export function useVersionPages(
   artifactId: string,
@@ -36,8 +35,15 @@ export function useVersionPages(
   }, [pages, seed]);
   const read = useReadState(queryKey);
   const failed = read.error !== undefined;
-  const out = query.fetchStatus !== "idle";
-  const more = () => (query.hasNextPage ? query.fetchNextPage() : query.refetch());
+  const button = useReadButton({
+    reads: [query],
+    start: () =>
+      void (failed && !query.isFetchNextPageError ? query.refetch() : query.fetchNextPage()),
+    words: {
+      busy: "Loading versions…",
+      idle: failed ? "Retry loading versions" : "Load older versions",
+    },
+  });
   const afterOptions = !paged ? null : read.kind === "loading" ? (
     <p className="px-3 py-2 text-sm" role="status">
       Loading versions…
@@ -45,12 +51,10 @@ export function useVersionPages(
   ) : failed || query.hasNextPage ? (
     <button
       className="min-h-11 w-full px-3 py-2 text-left text-sm refused:cursor-not-allowed refused:opacity-50"
-      {...heldPress(out, () => {
-        void more().finally(pressWriteOut(pressOfWrite()));
-      })}
+      {...button.props}
       type="button"
     >
-      {out ? "Loading versions…" : failed ? "Retry loading versions" : "Load older versions"}
+      {button.label}
     </button>
   ) : null;
   return {
@@ -58,7 +62,7 @@ export function useVersionPages(
     onScrollEnd:
       paged && !failed && query.hasNextPage
         ? () => {
-            if (!out) void more();
+            if (!button.out) void query.fetchNextPage();
           }
         : undefined,
     versions,

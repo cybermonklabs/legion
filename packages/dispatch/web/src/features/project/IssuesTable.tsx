@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type PageRead, usePageRead } from "../../api/page-error";
+import { readFailed, usePageRead } from "../../api/page-error";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -665,7 +665,7 @@ export function IssuesTable({
   const unreadableAncestors =
     missingParents.length === 0
       ? 0
-      : ancestry.isError
+      : readFailed(ancestry)
         ? missingParents.length
         : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();

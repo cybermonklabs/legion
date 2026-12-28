@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
@@ -70,10 +71,7 @@ export function DeletedDocumentRoute({
         ? api.listArtifacts(owner.issue, { include_deleted: true })
         : api.listProjectArtifacts(owner.project, { include_deleted: true, unlinked: true }),
   });
-  if (documents.isPending) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
-  }
-  if (documents.isError) {
+  if (readFailed(documents)) {
     return (
       <QueryError
         error={documents.error}
@@ -82,6 +80,9 @@ export function DeletedDocumentRoute({
         reads={[documents]}
       />
     );
+  }
+  if (documents.data === undefined) {
+    return <p className={textMutedOnCanvas}>Loading document…</p>;
   }
   const artifact = artifactAtAddress(documents.data, slug);
   if (artifact === undefined) {

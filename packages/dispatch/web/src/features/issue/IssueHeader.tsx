@@ -22,6 +22,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { CappedGroup } from "../../components/CappedGroup";
 import {
   ARM_ON_PRESS,
@@ -142,8 +143,8 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const subscriberList = readFailed(subscribers) ? [] : (subscribers.data ?? []);
+  const subscribersCounted = !readFailed(subscribers) && subscribers.data !== undefined;
   const unsubscribe = useKeyedWrite({
     method: "DELETE",
     write: (sessionId: string, bounds) =>
@@ -774,7 +775,7 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {subscribers.isError ? (
+      {readFailed(subscribers) ? (
         <QueryError
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."

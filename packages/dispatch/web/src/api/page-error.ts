@@ -23,6 +23,16 @@ function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
   return { error, kind: drawable ? "old" : "failed", replaced: !drawable };
 }
 
+/**
+ * Whether the last read of `query` failed, also while it is asked again: `isError` is false as soon
+ * as a first read is.
+ */
+export function readFailed(
+  query: Pick<UseQueryResult, "data" | "errorUpdateCount" | "isError">
+): boolean {
+  return query.isError || (query.data === undefined && query.errorUpdateCount > 0);
+}
+
 export function readState(client: QueryClient, queryKey: QueryKey): ReadState {
   return stateOf(failedRead(client, queryKey), client.getQueryData(queryKey) !== undefined);
 }

@@ -4,7 +4,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { usePageRead, useReadState } from "../../api/page-error";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -22,12 +22,12 @@ import type {
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
-import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -385,9 +385,13 @@ function PagedReferenceDisclosure({
   readonly issueKey: string;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const page = useInfiniteQuery({
-    ...issueReferencesPageQuery(issueKey, direction),
-    enabled: open,
+  const pagesQuery = issueReferencesPageQuery(issueKey, direction);
+  const page = useInfiniteQuery({ ...pagesQuery, enabled: open });
+  const { error } = useReadState(pagesQuery.queryKey);
+  const more = useReadButton({
+    reads: [page],
+    start: () => void page.fetchNextPage(),
+    words: { busy: "Show more references", idle: "Show more references" },
   });
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
@@ -412,15 +416,15 @@ function PagedReferenceDisclosure({
                 />
               ))}
             </ul>
-          ) : page.isPending ? (
+          ) : page.isPending && error === undefined ? (
             <p className={textMutedOnSurface} role="status">
               Loading references…
             </p>
           ) : null}
-          {page.isError ? (
+          {error !== undefined ? (
             <QueryError
-              error={page.error}
-              message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+              error={error}
+              message={`References unavailable: ${apiErrorMessage(error, "the read failed")}`}
               onRetry={() =>
                 void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
               }
@@ -428,13 +432,12 @@ function PagedReferenceDisclosure({
             />
           ) : page.hasNextPage ? (
             <Button
-              onClick={() => void page.fetchNextPage()}
-              onClickCapture={page.fetchStatus === "idle" ? armHeldClick : undefined}
-              pending={page.fetchStatus !== "idle"}
+              onClick={more.props.onClick}
+              pending={more.out}
               type="button"
               variant="ghost"
             >
-              Show more references
+              {more.label}
             </Button>
           ) : null}
         </section>
@@ -559,7 +562,9 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
     enabled: issueKey !== undefined,
   });
   const read = usePageRead(issueArtifactsQuery(issueKey).queryKey, artifacts);
-  const references = useQuery(issueReferenceCountsQuery(issueKey));
+  const referencesQuery = issueReferenceCountsQuery(issueKey);
+  const references = useQuery(referencesQuery);
+  const referencesRead = useReadState(referencesQuery.queryKey);
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -634,10 +639,10 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {}
-      {references.isError ? (
+      {referencesRead.error !== undefined ? (
         <QueryError
-          error={references.error}
-          message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
+          error={referencesRead.error}
+          message={`References unavailable: ${apiErrorMessage(referencesRead.error, "the read failed")}`}
           onRetry={() => void references.refetch()}
           reads={[references]}
         />

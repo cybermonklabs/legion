@@ -3,6 +3,7 @@ import { Fragment, type ReactNode } from "react";
 
 import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
+import { useReadState } from "../../api/page-error";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -319,10 +320,11 @@ export function StepReadNotice({
   issueKey: string;
   query: UseQueryResult<IssueSteps>;
 }): ReactNode {
-  if (query.isError) {
+  const { error } = useReadState(issueStepsQuery(issueKey).queryKey);
+  if (error !== undefined) {
     return (
       <QueryError
-        message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
+        message={`Couldn't load the steps of ${issueKey}: ${(error as Error).message}`}
         onRetry={() => void query.refetch()}
         reads={[query]}
       />

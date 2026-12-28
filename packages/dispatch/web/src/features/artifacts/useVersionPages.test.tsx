@@ -180,8 +180,11 @@ test("Load older versions pressed with no network is held, and reads once when t
   expect(sent()).toBe(1);
 });
 
-test("Retry loading versions reads the versions again after a later read of a whole list failed", async () => {
-  read.mockResolvedValue({ ...NEWEST, total: 2 });
+test.each([
+  ["a whole list", 2],
+  ["a list with more pages", 100],
+])("Retry loading versions reads the versions again after a later read of %s failed", async (_list, total) => {
+  read.mockResolvedValue({ ...NEWEST, total });
   const user = userEvent.setup();
   const [, picker] = PICKERS[1] as (typeof PICKERS)[number];
   render(
@@ -195,8 +198,10 @@ test("Retry loading versions reads the versions again after a later read of a wh
   await act(() => client.refetchQueries({ queryKey: ["artifact", artifact.id, "versions"] }));
   const retry = await screen.findByRole("button", { name: "Retry loading versions" });
   read.mockClear();
-  read.mockResolvedValue({ ...NEWEST, total: 2 });
+  read.mockResolvedValue({ ...NEWEST, total });
   await user.click(retry);
-  await waitFor(() => expect(retry).not.toBeInTheDocument());
-  expect(sent()).toBe(1);
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Retry loading versions" })).toBeNull()
+  );
+  expect(read.mock.calls).toEqual([[artifact.id, 0]]);
 });

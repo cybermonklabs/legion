@@ -19,6 +19,7 @@ import type {
   Message,
   MessageDelivery,
 } from "../../api/types";
+import { usePageReads } from "../../api/page-error";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -206,12 +207,16 @@ function SentOutcomes({
   const messageId = one?.answer?.id;
   const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery(agentMessageThreadQuery(one?.sessionId ?? "", messageId));
-  const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
-  const broadcast = useQuery({
-    ...broadcastQuery(broadcastId ?? ""),
-    enabled: broadcastId !== undefined,
-  });
+  const messageOf = agentMessageThreadQuery(one?.sessionId ?? "", messageId);
+  const commentOf = commentQuery(commentId);
+  const broadcastOf = broadcastQuery(broadcastId ?? "");
+  const message = useQuery(messageOf);
+  const comment = useQuery({ ...commentOf, enabled: commentId !== undefined });
+  const broadcast = useQuery({ ...broadcastOf, enabled: broadcastId !== undefined });
+  const read = usePageReads(
+    [messageOf.queryKey, commentOf.queryKey, broadcastOf.queryKey],
+    [message, comment, broadcast]
+  ).find(({ error }) => error !== undefined);
 
   let rows: OutcomeRow[];
   if (sent.kind === "broadcast") {
@@ -237,7 +242,6 @@ function SentOutcomes({
     const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-  const read = [message, comment, broadcast].find((each) => each.isError);
 
   return (
     <section aria-label="Where your message went" className="space-y-3">

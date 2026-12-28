@@ -11,6 +11,7 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -192,7 +193,7 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !readFailed(subscribersQuery));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
@@ -241,7 +242,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError
+    !readFailed(subscribersQuery)
   ) {
     return null;
   }
@@ -360,7 +361,7 @@ export function AskRecipients({
           </ul>
         </>
       )}
-      {subscribersQuery.isError ? (
+      {readFailed(subscribersQuery) ? (
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}

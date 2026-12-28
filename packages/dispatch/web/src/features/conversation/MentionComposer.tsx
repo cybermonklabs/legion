@@ -34,6 +34,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
+import { ownRead } from "../../components/read-button";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -1478,8 +1479,7 @@ function ComposerSendStateSection({
       <QueryError
         message={readFailureText}
         onRetry={rereadComment}
-        retryLabel={readFailure?.retrying === true ? "Retrying…" : "Retry"}
-        retrying={readFailure?.retrying === true}
+        reads={[ownRead(readFailure?.retrying === true, true)]}
       />
     ) : (
       <OutlineRefusal

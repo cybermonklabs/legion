@@ -7,6 +7,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
@@ -141,11 +142,11 @@ export function CreateIssueDialog({
               emptyMessage={
                 projects.isPending
                   ? "Loading projects…"
-                  : projects.isError || available.length > 0
+                  : readFailed(projects) || available.length > 0
                     ? "No project matches that."
                     : "No projects yet"
               }
-              error={projects.isError ? "Could not load projects." : null}
+              error={readFailed(projects) ? "Could not load projects." : null}
               label="Project"
               mode="single"
               onOpenChange={setProjectListOpen}
@@ -169,7 +170,7 @@ export function CreateIssueDialog({
               No projects yet — create one under Settings first.
             </p>
           ) : null}
-          {projects.isError ? (
+          {readFailed(projects) ? (
             <QueryError
               message="Could not load projects."
               onRetry={() => void projects.refetch()}

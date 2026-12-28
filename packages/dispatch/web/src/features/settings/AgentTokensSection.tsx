@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, api } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
+import { usePageRead, readFailed } from "../../api/page-error";
 import { meQuery, projectsQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
@@ -501,7 +501,7 @@ export function AgentTokensSection(): ReactNode {
               was revoked.
             </p>
           ) : checkingReplacement ? (
-            projects.isError ? (
+            readFailed(projects) ? (
               <QueryError
                 message="Could not check the token's projects."
                 onRetry={() => void projects.refetch()}
@@ -566,10 +566,10 @@ export function AgentTokensSection(): ReactNode {
           onCancel={() => setNewTokenOpen(false)}
           onLabelChange={createToken.forgetUnanswered}
           onMint={mint}
-          projectError={projects.isError}
+          projectError={readFailed(projects)}
           projectKeys={projectKeys}
           refusal={
-            me.isError ? (
+            readFailed(me) ? (
               <QueryError
                 message="Could not check which projects the new token needs."
                 onRetry={() => void me.refetch()}

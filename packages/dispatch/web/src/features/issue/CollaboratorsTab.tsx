@@ -10,6 +10,7 @@ import type {
   IssueCollaboratorPerson,
   IssueCollaborators,
 } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -93,10 +94,7 @@ function Worked({
 
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
-  if (query.isPending) {
-    return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
-  }
-  if (query.isError) {
+  if (readFailed(query)) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."
@@ -104,6 +102,9 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
         reads={[query]}
       />
     );
+  }
+  if (query.data === undefined) {
+    return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
   }
   const collaborators = query.data;
   const sections = collaboratorSections(collaborators);

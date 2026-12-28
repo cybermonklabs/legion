@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
+import { readFailed } from "../../api/page-error";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
@@ -37,7 +38,7 @@ function useRelatedItems(project: string, title: string) {
 
 export function RelatedItems({ project, title }: { project: string; title: string }): ReactNode {
   const { query, shown, trimmed, waiting } = useRelatedItems(project, title);
-  const failed = shown && !waiting && query.isError;
+  const failed = shown && !waiting && readFailed(query);
   const answer = failed || waiting ? undefined : query.data;
   const checking = shown && !failed && answer === undefined;
   let body: ReactNode;
