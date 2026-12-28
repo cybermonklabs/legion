@@ -1468,9 +1468,11 @@ func (s *server) inReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error)
 
 const plainReadWorkMem = "32MB"
 
+const plainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
+
 func (s *server) inPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, readOneSnapshot, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
+		if _, err := tx.Exec(ctx, plainReadSettings); err != nil {
 			return err
 		}
 		return read(tx)

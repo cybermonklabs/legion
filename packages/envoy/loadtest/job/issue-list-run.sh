@@ -299,7 +299,9 @@
 #                 Part 2 runs TestEachV1ListEndsWholeWithNoStatistics and part 3
 #                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at the head
-#                 and, for part 3, at the base; they write no-statistics.md and pairs.md.
+#                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
+#                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
+#                 load's stack, and pairs.md counts the round trips of each list.
 #   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
@@ -1918,6 +1920,7 @@ load_setup() {
 
 
 v1_pool=51
+step_set_aside=""
 load_step() {
   local f
   local -a flags=()
@@ -3899,9 +3902,9 @@ run_v1_load() {
   failed+=("part 1 ($why, report.md)")
 }
 
-build_v1_server() {
-  (cd -- "$1/packages/envoy" && GOWORK=off go build -o "$2" ./cmd/dispatch) >"$out/$3.build.log" 2>&1 ||
-    fail "the $3 server did not build ($3.build.log)"
+build_v1_program() {
+  (cd -- "$1/packages/envoy" && GOWORK=off go build -o "$2" "$4") >"$out/$3.build.log" 2>&1 ||
+    fail "the program $3 did not build ($3.build.log)"
 }
 
 run_v1_tests() {
@@ -3909,14 +3912,15 @@ run_v1_tests() {
   start_test_pg
   mkdir -p -- "$work/bin"
   build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatch test binary did not build at $head_commit (dispatch-test.build.log)"
-  build_v1_server "$src" "$work/bin/dispatch-head" head
+  build_v1_program "$src" "$work/bin/dispatch-head" head ./cmd/dispatch
   export DISPATCH_V1_TENFOLD_HEAD_SERVER=$work/bin/dispatch-head DISPATCH_V1_TENFOLD_OUT=$out
   [ "$v1_part" = 3 ] || run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-2 "$v1_statistics_test"
   if [ "$v1_part" != 2 ]; then
     fetch_commit "$base_commit"
     export_base "$work/base-tree"
-    build_v1_server "$work/base-tree" "$work/bin/dispatch-base" base
-    DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-3 "$v1_pairs_test"
+    build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base ./cmd/dispatch
+    build_v1_program "$src" "$work/bin/loadgen" loadgen ./loadtest
+    DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base DISPATCH_V1_TENFOLD_LOADGEN=$work/bin/loadgen run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-3 "$v1_pairs_test"
   fi
   for t in no-statistics.md pairs.md; do [ ! -f "$out/$t" ] || upload "$out/$t"; done
   while IFS=$'\t' read -r _ t got; do

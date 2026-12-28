@@ -193,20 +193,22 @@ type issueRun struct {
 	repos      map[string]*string
 }
 
-func readIssueRun(ctx context.Context, tx pgx.Tx, keys []string) (issueRun, error) {
-	run := issueRun{keys: keys, parts: make([][issueFactCount]issueFactRows, len(keys)/issueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
-	rows, err := tx.Query(ctx, issueFactsQuery, keys)
-	if err != nil {
-		return issueRun{}, err
-	}
-	defer rows.Close()
+func newIssueRun(keys []string) issueRun {
+	return issueRun{keys: keys, parts: make([][issueFactCount]issueFactRows, len(keys)/issueRunPart+1), components: map[string]*issueOwnerComponents{}, repos: map[string]*string{}}
+}
+
+func (run *issueRun) queue(batch *pgx.Batch) {
+	batch.Queue(issueFactsQuery, run.keys).Query(run.scan)
+}
+
+func (run *issueRun) scan(rows pgx.Rows) error {
 	resolved := 0
 	var members issueFactRows
 	for rows.Next() {
 		var fact issueFact
 		var read issueFactRows
 		if err := rows.Scan(&fact, &read.places, &read.first, &read.second, &read.optional, &read.ids, &read.number, &read.holds, &read.also); err != nil {
-			return issueRun{}, err
+			return err
 		}
 		switch fact {
 		case issueFactOwner:
@@ -226,17 +228,17 @@ func readIssueRun(ctx context.Context, tx pgx.Tx, keys []string) (issueRun, erro
 			resolved += len(read.places)
 		}
 		part := int(read.places[0]) / issueRunPart
-		read.index(min(issueRunPart, len(keys)+1))
+		read.index(min(issueRunPart, len(run.keys)+1))
 		if issueFactReads[fact].repeats {
 			read.share()
 		}
 		run.parts[part][fact] = read
 	}
 	if err := rows.Err(); err != nil {
-		return issueRun{}, err
+		return err
 	}
-	if resolved != len(keys) {
-		return issueRun{}, fmt.Errorf("an issue listing read the resolved values of %d issues for %d keys", resolved, len(keys))
+	if resolved != len(run.keys) {
+		return fmt.Errorf("an issue listing read the resolved values of %d issues for %d keys", resolved, len(run.keys))
 	}
 	for row, owner := range members.first {
 		components := run.components[owner]
@@ -249,7 +251,7 @@ func readIssueRun(ctx context.Context, tx pgx.Tx, keys []string) (issueRun, erro
 			components.unknown = append(components.unknown, members.second[row])
 		}
 	}
-	return run, nil
+	return nil
 }
 
 func (run *issueRun) drop(read int) {
@@ -346,39 +348,43 @@ func newIssueBlock(moved bool) *issueBlock {
 	return block
 }
 
-func (block *issueBlock) read(ctx context.Context, tx pgx.Tx, run *issueRun, from, to int, into []displaymodel.IssueSummary) ([]displaymodel.IssueSummary, error) {
+func (block *issueBlock) queue(batch *pgx.Batch, run *issueRun, from, to int, issues *[]displaymodel.IssueSummary) {
+	batch.Queue(issueRowsQuery, run.keys[from:to], block.moved).Query(func(rows pgx.Rows) error {
+		return block.scan(rows, run, from, to, issues)
+	})
+}
+
+func (block *issueBlock) scan(rows pgx.Rows, run *issueRun, from, to int, into *[]displaymodel.IssueSummary) error {
 	clear(block.actors)
 	clear(block.places)
 	keys := run.keys[from:to]
 	for place, key := range keys {
 		block.places[key] = place
 	}
-	rows, err := tx.Query(ctx, issueRowsQuery, keys, block.moved)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	issues := slices.Grow(into[:0], len(keys))[:len(keys)]
+	issues := slices.Grow((*into)[:0], len(keys))[:len(keys)]
+	*into = issues
 	read := 0
 	for ; rows.Next(); read++ {
 		block.row = issueSummaryRow{}
 		if err := rows.Scan(block.targets...); err != nil {
-			return nil, err
+			return err
 		}
 		place := block.places[block.row.issue.Key]
 		run.fill(from+place+1, block.project, &block.row)
-		if issues[place], err = block.row.resolveWith(block.actors); err != nil {
-			return nil, err
+		issue, err := block.row.resolveWith(block.actors)
+		if err != nil {
+			return err
 		}
+		issues[place] = issue
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if read != len(keys) {
-		return nil, fmt.Errorf("a block of an issue listing read %d issues for %d keys", read, len(keys))
+		return fmt.Errorf("a block of an issue listing read %d issues for %d keys", read, len(keys))
 	}
 	run.drop(to)
-	return issues, nil
+	return nil
 }
 
 func readIssueKeys(ctx context.Context, tx pgx.Tx, query string, arguments ...any) ([]string, error) {
@@ -389,13 +395,15 @@ func readIssueKeys(ctx context.Context, tx pgx.Tx, query string, arguments ...an
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func readIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) ([]displaymodel.IssueSummary, error) {
-	if len(keys) == 0 {
-		return []displaymodel.IssueSummary{}, nil
-	}
-	run, err := readIssueRun(ctx, tx, keys)
-	if err != nil {
-		return nil, err
-	}
-	return newIssueBlock(moved).read(ctx, tx, &run, 0, len(keys), nil)
+func queueIssueKeys(batch *pgx.Batch, keys *[]string, query string, arguments ...any) {
+	batch.Queue(query, arguments...).Query(func(rows pgx.Rows) (err error) {
+		*keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+}
+
+func queueIssuesByKey(batch *pgx.Batch, keys []string, moved bool, issues *[]displaymodel.IssueSummary) {
+	run := newIssueRun(keys)
+	run.queue(batch)
+	newIssueBlock(moved).queue(batch, &run, 0, len(keys), issues)
 }

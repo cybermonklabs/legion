@@ -2273,14 +2273,25 @@ type issueStreamCommitTrace struct {
 	cancel  context.CancelFunc
 }
 
-func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.EqualFold(strings.TrimSpace(data.SQL), "commit") && conn.PgConn().PID() == trace.backend.Load() {
+func (trace *issueStreamCommitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (trace *issueStreamCommitTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (trace *issueStreamCommitTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	last := data.Batch.QueuedQueries[data.Batch.Len()-1]
+	if last.SQL == "commit" && conn.PgConn().PID() == trace.backend.Load() {
 		return context.WithValue(ctx, issueStreamCommitContextKey{}, true)
 	}
 	return ctx
 }
 
-func (trace *issueStreamCommitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (trace *issueStreamCommitTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (trace *issueStreamCommitTrace) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
 	if ctx.Value(issueStreamCommitContextKey{}) == nil || data.Err != nil {
 		return
 	}
@@ -2423,10 +2434,11 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 }
 
 // TestAStreamReadsAFirstBlockThenFullOnes holds the stream's sequence: its first fetch asks for the
-// keys of the first block, 50 of every list, each fetch after a full one asks for a run's, 40,000, and
-// the stream ends at the first fetch that returns fewer keys than it asked for. The values beside the
-// rows are read once for a run, and the rows in blocks of at most the largest. Each body, plain and with
-// gzip, equals the one of a block that holds every issue.
+// keys of one largest block, 4,000. A list that ends there is one run and one block. A longer one writes
+// its first 50 issues first, and each fetch after that fills a run of 40,000. The stream ends at the
+// first fetch that returns fewer keys than it asked for. The values beside the rows are read once for a
+// run, and the rows in blocks of at most the largest. Each body, plain and with gzip, equals the one of
+// a block that holds every issue.
 func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
@@ -2473,16 +2485,16 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		}
 		return body, ran
 	}
-	seedSmallStreamIssues(t, rawDB, "USUAL", 50)
+	seedSmallStreamIssues(t, rawDB, "USUAL", 60)
 	for _, tc := range []struct {
 		filter string
 		issues int
 		want   sequence
 	}{
-		{"project=NONE", 0, sequence{asked: []int{50}}},
-		{"advances=none-advances", 0, sequence{asked: []int{50}}},
-		{"advances=none-advances&open=true", 0, sequence{asked: []int{50}}},
-		{"project=USUAL", 50, sequence{[]int{50, 40000}, []int{50}, []int{50}}},
+		{"project=NONE", 0, sequence{asked: []int{4000}}},
+		{"advances=none-advances", 0, sequence{asked: []int{4000}}},
+		{"advances=none-advances&open=true", 0, sequence{asked: []int{4000}}},
+		{"project=USUAL", 60, sequence{[]int{4000}, []int{60}, []int{60}}},
 	} {
 		if _, ran := read(tc.filter, "identity", tc.issues); !reflect.DeepEqual(ran, tc.want) {
 			t.Errorf("%s: the stream asked for, ran and read %v keys, want %v", tc.filter, ran, tc.want)
@@ -2493,14 +2505,15 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		issues, largest int
 		want            sequence
 	}{
-		{"an empty list", 0, 3, sequence{asked: []int{2}}},
-		{"a list shorter than the first block", 1, 3, sequence{[]int{2}, []int{1}, []int{1}}},
-		{"a list of the first block's size", 2, 3, sequence{[]int{2, 6}, []int{2}, []int{2}}},
-		{"a block larger than the one before it", 5, 3, sequence{[]int{2, 6}, []int{2, 3}, []int{2, 3}}},
-		{"a full last run that ends at a block's edge", 8, 3, sequence{[]int{2, 6, 6}, []int{2, 6}, []int{2, 3, 3}}},
-		{"a full last run that ends inside a block", 8, 4, sequence{[]int{2, 6, 6}, []int{2, 6}, []int{2, 4, 2}}},
-		{"two runs, the last one short", 12, 3, sequence{[]int{2, 6, 6}, []int{2, 6, 4}, []int{2, 3, 3, 3, 1}}},
-		{"two runs, the last one full", 14, 3, sequence{[]int{2, 6, 6, 6}, []int{2, 6, 6}, []int{2, 3, 3, 3, 3}}},
+		{"an empty list", 0, 3, sequence{asked: []int{3}}},
+		{"a list shorter than the first block", 1, 3, sequence{[]int{3}, []int{1}, []int{1}}},
+		{"a list shorter than the largest block", 2, 3, sequence{[]int{3}, []int{2}, []int{2}}},
+		{"a list of the largest block's size", 3, 3, sequence{[]int{3, 5}, []int{2, 1}, []int{2, 1}}},
+		{"a block larger than the one before it", 5, 3, sequence{[]int{3, 5}, []int{2, 3}, []int{2, 3}}},
+		{"a full last run that ends at a block's edge", 8, 3, sequence{[]int{3, 5, 6}, []int{2, 6}, []int{2, 3, 3}}},
+		{"a full last run that ends inside a block", 8, 4, sequence{[]int{4, 4, 6}, []int{2, 6}, []int{2, 4, 2}}},
+		{"two runs, the last one short", 12, 3, sequence{[]int{3, 5, 6}, []int{2, 6, 4}, []int{2, 3, 3, 3, 1}}},
+		{"two runs, the last one full", 14, 3, sequence{[]int{3, 5, 6, 6}, []int{2, 6, 6}, []int{2, 3, 3, 3, 3}}},
 	} {
 		project := fmt.Sprintf("GROW%d", index)
 		seedSmallStreamIssues(t, rawDB, project, tc.issues)
@@ -2519,6 +2532,93 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		}
 	}
 	requireStreamPoolClean(t, sentDB, 0)
+}
+
+// TestAShortListTakesTwoRoundTrips holds how often a listing waits for the database from the begin
+// of its transaction to the commit, on a connection that has prepared its statements. Over a network
+// each trip costs a short list as much as a statement does.
+func TestAShortListTakesTwoRoundTrips(t *testing.T) {
+	t.Parallel()
+	rawDB := storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	sentDB := storetest.SentStore(t, storetest.SingleConnection(t, rawDB), sent)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: sentDB, identity: headerIdentity(sentDB)})
+	seedSmallStreamIssues(t, rawDB, "SHORT", 3)
+	seedSmallStreamIssues(t, rawDB, "LONGER", 5)
+	seedSmallPriority(t, rawDB, "trips", "SHORT")
+	setIssueStreamBlocks(served, 2, 4)
+	const opening, block, fetch, last = "begin declare fetch", "values rows", "fetch", "values rows commit"
+	for _, tc := range []struct {
+		query  string
+		issues int
+		want   []string
+	}{
+		{"project=NONE", 0, []string{opening, "commit"}},
+		{"project=SHORT", 3, []string{opening, last}},
+		{"advances=trips", 3, []string{opening, last}},
+		{"advances=trips&open=true", 3, []string{opening, last}},
+		{"route_status=no_holder&project=SHORT", 0, []string{opening, "commit"}},
+		{"project=LONGER", 5, []string{opening, block, fetch, last}},
+		{"project=SHORT&limit=3", 3, []string{"begin", last}},
+		{"advances=trips&limit=2", 2, []string{"begin", last}},
+	} {
+		var trips []string
+		for range 2 {
+			before := sent.RoundTripCount()
+			response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+tc.query, nil, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%.300s", tc.query, response.Code, response.Body.String())
+			}
+			if listed := bytes.Count(response.Body.Bytes(), []byte(`"key":`)); listed != tc.issues {
+				t.Fatalf("%s answers %d issues, want %d", tc.query, listed, tc.issues)
+			}
+			trips = tripsOfItsTransaction(sent.RoundTripsSince(before))
+		}
+		if !slices.Equal(trips, tc.want) {
+			t.Errorf("%s waits for the database %d times, %q, want %d, %q", tc.query, len(trips), trips, len(tc.want), tc.want)
+		}
+	}
+}
+
+func tripsOfItsTransaction(sent []storetest.RoundTrip) []string {
+	var trips []string
+	for _, trip := range sent {
+		var words []string
+		for _, statement := range trip.Statements {
+			switch word, _, _ := strings.Cut(strings.TrimSpace(statement.SQL), " "); {
+			case statement.SQL == issueFactsQuery:
+				words = append(words, "values")
+			case statement.SQL == issueRowsQuery:
+				words = append(words, "rows")
+			case slices.Contains([]string{"begin", "declare", "fetch", "commit"}, word):
+				words = append(words, word)
+			}
+		}
+		switch named := strings.Join(words, " "); {
+		case strings.HasPrefix(named, "begin"):
+			trips = []string{named}
+		case trips != nil && !strings.HasSuffix(trips[len(trips)-1], "commit"):
+			trips = append(trips, named)
+		}
+	}
+	return trips
+}
+
+func seedSmallPriority(t *testing.T, database *store.Store, id, project string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		with priority as (
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', $1, 'priority', 'project', 'live', jsonb_build_object('title', $1::text, 'owner', 'alice', 'rank', 'a', 'description', ''),
+			        now(), '{"kind":"user","id":"alice"}', 0)
+		)
+		insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed,
+		                              last_seq, last_event_at, last_event_at_seq, rank, created_at)
+		select $1, key, true, false, project_key, status, closed_at, claimed_by is not null,
+		       last_seq, last_event_at, last_event_at_seq, rank, created_at
+		from issues where project_key = $2`, id, project); err != nil {
+		t.Fatalf("seed the priority %s: %v", id, err)
+	}
 }
 
 // TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection verifies that a streamed listing on a

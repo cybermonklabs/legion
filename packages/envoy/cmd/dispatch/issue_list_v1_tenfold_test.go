@@ -7,8 +7,11 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,8 +29,10 @@ import (
 const (
 	v1TenfoldHeadServerEnv = "DISPATCH_V1_TENFOLD_HEAD_SERVER"
 	v1TenfoldBaseServerEnv = "DISPATCH_V1_TENFOLD_BASE_SERVER"
+	v1TenfoldLoadgenEnv    = "DISPATCH_V1_TENFOLD_LOADGEN"
 	v1TenfoldOutEnv        = "DISPATCH_V1_TENFOLD_OUT"
 
+	v1PairRoundTrip = "1ms"
 	v1PairIssues    = 30000
 	v1PairSmallKeys = 500
 	v1PairSmallMS   = 2.0
@@ -80,7 +85,7 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 		}
 	}
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
-	server := startV1ListServer(t, database, head, roster)
+	server := startV1ListServer(t, database.Pool.Config().ConnString(), head, roster)
 	project := v1Query("project", corpus.LargestProject)
 	label := mostCarriedLabel(t, database)
 	forms := []v1ListForm{
@@ -125,7 +130,9 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 }
 
 // TestNoV1ListTakesMoreDatabaseTimeThanTheBase reads each list in turns from a server of the head
-// and one of the base, over v1PairIssues issues and over Tenfold's, with statistics. A list passes
+// and one of the base, over v1PairIssues issues and over Tenfold's, with statistics. Each server
+// reaches PostgreSQL through a proxy of its own that adds v1PairRoundTrip to each round trip and counts
+// them, as the load test's stack does: over a network a list pays for each. A list passes
 // when the upper end of the 99% confidence interval of its mean paired difference in db_ms, head
 // less base, is below a tenth of the base's mean, or below v1PairSmallMS for a list that fits in one
 // block. A list that does not pass is read once more, and that reading alone counts. At
@@ -137,12 +144,12 @@ func TestEachV1ListEndsWholeWithNoStatistics(t *testing.T) {
 //
 //nolint:paralleltest // it times two servers' reads in turns.
 func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
-	head, base := os.Getenv(v1TenfoldHeadServerEnv), os.Getenv(v1TenfoldBaseServerEnv)
-	if head == "" || base == "" {
-		t.Skip(v1TenfoldHeadServerEnv + " or " + v1TenfoldBaseServerEnv + " is unset: issue-list-run.sh v1-tenfold builds both servers and sets them")
+	head, base, loadgen := os.Getenv(v1TenfoldHeadServerEnv), os.Getenv(v1TenfoldBaseServerEnv), os.Getenv(v1TenfoldLoadgenEnv)
+	if head == "" || base == "" || loadgen == "" {
+		t.Skip(v1TenfoldHeadServerEnv + ", " + v1TenfoldBaseServerEnv + " or " + v1TenfoldLoadgenEnv + " is unset: issue-list-run.sh v1-tenfold builds each and sets them")
 	}
 	report := &strings.Builder{}
-	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	fmt.Fprintf(report, "| corpus | list | issues | reading | pairs | time | head p50 | head p95 | base p50 | base p95 | base mean | head less base, mean | 99%% interval | most allowed | round trips, head | round trips, base |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, profile := range []issuelistseed.Profile{issuelistseed.Sized(v1PairIssues), issuelistseed.Tenfold} {
 		t.Run(profile.String(), func(t *testing.T) {
 			database, corpus := seedV1Lists(t, profile)
@@ -150,7 +157,11 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				t.Fatal(err)
 			}
 			roster := startV1Roster(t, v1SessionRoutes(t, database))
-			pair := v1ListPair{corpus: profile.String(), servers: [2]*dispatchProcess{startV1ListServer(t, database, head, roster), startV1ListServer(t, database, base, roster)}, report: report}
+			pair := v1ListPair{corpus: profile.String(), report: report}
+			for side, binary := range []string{head, base} {
+				pair.proxies[side] = startV1Proxy(t, loadgen, database)
+				pair.servers[side] = startV1ListServer(t, pair.proxies[side].databaseURL, binary, roster)
+			}
 			tenfold := profile == issuelistseed.Tenfold
 			small := 200
 			if tenfold {
@@ -180,6 +191,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 				{name: "the largest priority, open=true", query: priority + "&open=true", reads: 20, fullTime: !tenfold},
 				{name: "one parent's children", query: v1Query("parent", corpus.ParentOf20), reads: small},
 				{name: "the smallest project", query: v1Query("project", smallestProject(t, corpus)), reads: small},
+				{name: "a label in the largest project", query: v1Query("project", corpus.LargestProject) + "&" + v1Query("label", mostCarriedLabel(t, database)), reads: 20},
 				{name: "pinned=true", query: "pinned=true", reads: small},
 			})
 			if _, err := database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = (
@@ -199,6 +211,7 @@ func TestNoV1ListTakesMoreDatabaseTimeThanTheBase(t *testing.T) {
 type v1ListPair struct {
 	corpus  string
 	servers [2]*dispatchProcess
+	proxies [2]v1Proxy
 	report  *strings.Builder
 }
 
@@ -208,18 +221,20 @@ func (pair v1ListPair) baseAnswersWhole(t *testing.T, form v1ListForm) bool {
 	if read.status == http.StatusOK && read.cut == "" {
 		return true
 	}
-	fmt.Fprintf(pair.report, "| %s | %s | | | | the base answers %d after %.0f ms, cut %q | | | | | | | | |\n", pair.corpus, form.name, read.status, read.wholeMS, read.cut)
+	fmt.Fprintf(pair.report, "| %s | %s | | | | the base answers %d after %.0f ms, cut %q | | | | | | | | | | |\n", pair.corpus, form.name, read.status, read.wholeMS, read.cut)
 	return false
 }
 
 func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again int) {
 	t.Helper()
-	var database, full [2][]float64
+	var database, full, trips [2][]float64
 	keys := 0
 	for try := range form.reads + 1 {
 		for turn := range pair.servers {
 			side := (turn + try) % len(pair.servers)
+			before := pair.proxies[side].roundTrips(t)
 			read := readV1List(t, pair.servers[side], form.query, fmt.Sprintf("v1-pair/%s/%s/%d/%d", pair.corpus, strings.ReplaceAll(form.name, " ", "-"), reading, try))
+			made := pair.proxies[side].roundTrips(t) - before
 			if read.status != http.StatusOK || read.cut != "" {
 				t.Fatalf("%s: server %d answered %d, cut %q: %s", form.name, side, read.status, read.cut, read.access)
 			}
@@ -227,7 +242,7 @@ func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again i
 				keys = read.keys
 				continue
 			}
-			database[side], full[side] = append(database[side], read.databaseMS), append(full[side], read.wholeMS)
+			database[side], full[side], trips[side] = append(database[side], read.databaseMS), append(full[side], read.wholeMS), append(trips[side], made)
 		}
 	}
 	for _, timed := range []struct {
@@ -240,8 +255,8 @@ func (pair v1ListPair) read(t *testing.T, form v1ListForm, reading int) (again i
 			half = v1PairSmallMS / 2
 		}
 		difference, margin, deviation := pairedInterval(timed.sides[0], timed.sides[1])
-		fmt.Fprintf(pair.report, "| %s | %s | %d | %d | %d | %s | %.1f | %.1f | %.1f | %.1f | %.1f | %+.2f | %+.2f to %+.2f | %.2f |\n", pair.corpus, form.name, keys, reading, form.reads, timed.name,
-			quantile(timed.sides[0], 50), quantile(timed.sides[0], 95), quantile(timed.sides[1], 50), quantile(timed.sides[1], 95), baseMean, difference, difference-margin, difference+margin, 2*half)
+		fmt.Fprintf(pair.report, "| %s | %s | %d | %d | %d | %s | %.1f | %.1f | %.1f | %.1f | %.1f | %+.2f | %+.2f to %+.2f | %.2f | %.0f | %.0f |\n", pair.corpus, form.name, keys, reading, form.reads, timed.name,
+			quantile(timed.sides[0], 50), quantile(timed.sides[0], 95), quantile(timed.sides[1], 50), quantile(timed.sides[1], 95), baseMean, difference, difference-margin, difference+margin, 2*half, quantile(trips[0], 50), quantile(trips[1], 50))
 		if timed.judged && difference+margin >= 2*half {
 			again = max(again, form.reads, pairsWithin(deviation, half))
 		}
@@ -259,9 +274,63 @@ func seedV1Lists(t *testing.T, profile issuelistseed.Profile) (*store.Store, iss
 	return database, corpus
 }
 
-func startV1ListServer(t *testing.T, database *store.Store, binary string, roster *v1Roster) *dispatchProcess {
+type v1Proxy struct{ databaseURL, stats string }
+
+var v1ProxyAddresses = regexp.MustCompile(`proxy stats on (\S+)\n(?s:.*)proxy listening (\S+) `)
+
+func startV1Proxy(t *testing.T, loadgen string, database *store.Store) v1Proxy {
 	t.Helper()
-	server := startDispatchProcessWith(t, database.Pool.Config().ConnString(),
+	target, err := url.Parse(database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("read the database's address: %v", err)
+	}
+	log := filepath.Join(t.TempDir(), "proxy.log")
+	output, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = output.Close() }()
+	proxy := exec.Command(loadgen, "proxy", "-listen", "127.0.0.1:0", "-target", target.Host, "-rtt", v1PairRoundTrip, "-stats", "127.0.0.1:0")
+	proxy.Stdout, proxy.Stderr = output, output
+	if err := proxy.Start(); err != nil {
+		t.Fatalf("start the latency proxy: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = proxy.Process.Kill()
+		_ = proxy.Wait()
+	})
+	var addresses []string
+	testwait.Until(t, "the latency proxy to listen", func() (string, bool) {
+		written, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addresses = v1ProxyAddresses.FindStringSubmatch(string(written))
+		return string(written), addresses != nil
+	})
+	target.Host = addresses[2]
+	return v1Proxy{databaseURL: target.String(), stats: addresses[1]}
+}
+
+func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
+	t.Helper()
+	response, err := http.Get(proxy.stats)
+	if err != nil {
+		t.Fatalf("read the proxy's counts: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var counts struct {
+		RoundTrips *float64 `json:"round_trips"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&counts); err != nil || counts.RoundTrips == nil {
+		t.Fatalf("read the proxy's count of round trips: %v", err)
+	}
+	return *counts.RoundTrips
+}
+
+func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
+	t.Helper()
+	server := startDispatchProcessWith(t, databaseURL,
 		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	server.waitHealthy(t)
 	return server

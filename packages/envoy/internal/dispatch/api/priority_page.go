@@ -132,19 +132,12 @@ func (s *server) readPriorityPage(ctx context.Context, priority string, open boo
 	if after := page.after; after != nil {
 		query, arguments = priorityListings.after, []any{priority, open, page.limit + 1, after.Status, after.Rank, after.CreatedAt, after.Key}
 	}
-	err = s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		keys, err := readIssueKeys(ctx, tx, query, arguments...)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, priorityListings.count, priority, open).Scan(&total); err != nil {
-			return err
-		}
+	issues, err = s.readIssuePageByKeys(ctx, query, arguments, false, func(batch *pgx.Batch, keys []string) []string {
+		batch.Queue(priorityListings.count, priority, open).QueryRow(func(row pgx.Row) error { return row.Scan(&total) })
 		if more = len(keys) > page.limit; more {
 			keys = keys[:page.limit]
 		}
-		issues, err = readIssuesByKey(ctx, tx, keys, false)
-		return err
+		return keys
 	})
 	return issues, total, more, err
 }

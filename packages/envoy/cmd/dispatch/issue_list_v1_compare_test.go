@@ -76,6 +76,9 @@ type v1CompareCase struct {
 type v1StreamBlocks struct{ first, largest, run int }
 
 func (blocks v1StreamBlocks) fetches(issues int) int {
+	if issues < blocks.largest {
+		return 1
+	}
 	of := func(keys int) int { return (keys + blocks.largest - 1) / blocks.largest }
 	after := issues - blocks.first
 	fetches := 1 + after/blocks.run*of(blocks.run) + of(after%blocks.run)

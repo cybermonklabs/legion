@@ -34,9 +34,9 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 	}
 	setIssueStreamBlocks(served, 2, 2)
 	setIssueStreamRun(served, 4)
-	stream := issueStream{s: served, reader: newIssueBlock(false), fetch: 2}
+	stream, read := issueStream{s: served, reader: newIssueBlock(false)}, &issueListRead{tx: tx}
 	for block := range 3 {
-		items, last, err := stream.next(t.Context(), tx)
+		items, last, err := stream.next(t.Context(), read)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 			}
 		}
 	}
-	if items, last, err := stream.next(t.Context(), tx); err != nil || !last || len(items) != 0 {
+	if items, last, err := stream.next(t.Context(), read); err != nil || !last || len(items) != 0 {
 		t.Fatalf("empty block: last=%t items=%d err=%v", last, len(items), err)
 	}
 }

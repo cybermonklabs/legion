@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
   `GET /api/v1/issues` of the present reads its issues' keys in their order first, then the issues by
-  their keys, all in one snapshot. An unpaged answer writes its first 50 issues at once and up to
-  4,000 at a time after them, and every such answer now streams, the list of one priority
+  their keys, all in one snapshot. A page, and an unpaged answer of fewer than 4,000 issues, is read in
+  two round trips to PostgreSQL. A longer unpaged answer writes its first 50 issues at once and up to
+  4,000 at a time after them. Every such answer now streams, the list of one priority
   (`advances=<id>`) and each `route_status` among them. What stands beside an issue's own row (its
   resolved priority, repository and components, blockers, children, priorities and document) is read
   once for up to 40,000 issues.

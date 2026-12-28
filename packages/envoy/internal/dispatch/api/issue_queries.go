@@ -855,25 +855,6 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, page.holding(issues, total))
 }
 
-func (s *server) readIssuePage(ctx context.Context, read listingText, arguments []any, page *issuePage, moved bool) ([]displaymodel.IssueSummary, int, error) {
-	var issues []displaymodel.IssueSummary
-	total := 0
-	err := s.inPlainReadSnapshot(ctx, func(tx pgx.Tx) error {
-		keys, err := readIssueKeys(ctx, tx, read.page, append(slices.Clone(arguments), page.limit, page.offset)...)
-		if err != nil {
-			return err
-		}
-		if len(keys) < page.limit && (len(keys) > 0 || page.offset == 0) {
-			total = page.offset + len(keys)
-		} else if err := tx.QueryRow(ctx, read.count, arguments...).Scan(&total); err != nil {
-			return err
-		}
-		issues, err = readIssuesByKey(ctx, tx, keys, moved)
-		return err
-	})
-	return issues, total, err
-}
-
 func (s *server) finishIssueListing(w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, paged bool, roster *routeRoster) bool {
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		prefix := ""

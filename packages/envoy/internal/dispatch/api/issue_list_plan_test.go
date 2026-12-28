@@ -85,7 +85,9 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	keys := fixture.keys[:limit]
 	most := limit
 	if err := fixture.server.inReadSnapshot(t.Context(), func(tx pgx.Tx) error {
-		run, err := readIssueRun(t.Context(), tx, keys)
+		run, batch := newIssueRun(keys), &pgx.Batch{}
+		run.queue(batch)
+		err := tx.SendBatch(t.Context(), batch).Close()
 		for _, part := range run.parts {
 			for _, facts := range part {
 				most = max(most, len(facts.rows))
