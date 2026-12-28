@@ -138,6 +138,10 @@ func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project 
 // replay offers the other project's question and not that one, and is the first answer with that
 // one offer cut out.
 //
+// A status comment that Dispatch wrote names issues of other projects in its text, and the check
+// keeps an excerpt of it. Once one of those projects is private with bob off its list, the replay
+// leaves the comment's offer out, and a person's comment of the same text stays.
+//
 // At main the replay answers the kept bytes as they are, so every row fails at its second repeat.
 func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 	t.Parallel()
@@ -290,6 +294,43 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		}
 		if want := withoutElementsNaming(t, kept, nil, goes); !bytes.Equal(replay.Body.Bytes(), want) {
 			t.Fatalf("the replay answers\n  %s\nwant the first answer with the offer of %s, whose project bob may no longer read, cut out\n  %s",
+				replay.Body.String(), goes, want)
+		}
+	})
+
+	t.Run("an offer of a status comment that names an issue of a project the caller loses: POST /api/v1/projects/{key}/related", func(t *testing.T) {
+		t.Parallel()
+		handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+		seedMember(t, database, deps, "bob", "full", "")
+		parent := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+		child := createInteractionIssue(t, handler, "OTHB", "Notes of OTHB", "Notes on the OTHB side.")
+		body := "Dispatch changed the zymurgy ledger totals below.\n\n- " + child.Key + " moved from `triage` to `done` (`include_children`)"
+		goes := storeLegacyStatusComment(t, &privateProjectRig{brokerTokenRig: &brokerTokenRig{
+			handler: handler, deps: deps, database: database, served: served}}, parent.Key, body)
+		stays := searchComment(t, handler, parent.Key, "alice", body)
+		drainSearchItems(t, t.Context(), database)
+
+		send := func(what string) *httptest.ResponseRecorder {
+			t.Helper()
+			response := keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related",
+				map[string]any{"title": "Zymurgy ledger totals"}, "bob", "kept-offers-replay-status")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+			}
+			return response
+		}
+		kept := send("the first request").Body.Bytes()
+		if got := namedIn(t, keptMember(t, kept), "related", "id"); !slices.Contains(got, stays) || !slices.Contains(got, goes) {
+			t.Fatalf("the first answer offers %v, want the person's comment %s and the status comment %s", got, stays, goes)
+		}
+
+		makeProjectPrivate(t, database, deps, "OTHB")
+		replay := send("the repeat once OTHB is private and bob is off its list")
+		if !replayed(replay) {
+			t.Fatalf("the repeat once OTHB is private ran the check again: %s", replay.Body.String())
+		}
+		if want := withoutElementsNaming(t, kept, nil, goes); !bytes.Equal(replay.Body.Bytes(), want) {
+			t.Fatalf("the replay answers\n  %s\nwant the first answer with the offer of %s, whose text names an issue bob may no longer read, cut out\n  %s",
 				replay.Body.String(), goes, want)
 		}
 	})

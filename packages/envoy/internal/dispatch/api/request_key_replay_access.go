@@ -262,7 +262,8 @@ select named.place
               when 'document' then exists (select from artifacts a
                 where a.id = ` + store.CastableUUID("named.id") + ` and ` + access.DocumentClause("a", "$6") + ` offset 0)
               when 'comment' then exists (select from comments c
-                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + ` offset 0)
+                where c.id = ` + store.CastableUUID("named.id") + ` and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$6") + `
+                  and ` + searchStatusCommentWholeSQL("c.author", "$6") + ` offset 0)
               when 'ask' then exists (select from asks k
                 where k.id = ` + store.CastableUUID("named.id") + `
                   and ` + access.ItemOwnerClause("k.issue_key", "coalesce(k.artifact_id, k.block_artifact_id)", "$6") + ` offset 0)
