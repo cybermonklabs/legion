@@ -395,20 +395,16 @@ Dispatch skips an invalid stored direct destination without dropping the event f
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
 the session still gets the comment on its own inbox topic, as the route, a follower, an author or
-the claimant. While the mention is still being sent, for up to a minute, Dispatch holds that copy
-back and checks again a few seconds later. One copy is not guaranteed: when the mention's receipt
-times out, or its send is stranded for over a minute, Dispatch records it as failed though it may
-have landed, and when a process stops between a mention's claim and its send, Dispatch sends the
-comment on the session's inbox topic once that claim lapses and sends the mention again, so the
-session can get the comment twice, once as the mention and once on its inbox topic. A session
-treats the second copy as the same comment. A comment's edit reaches every one
+the claimant. While the mention is still being sent, Dispatch holds that copy back until the mention
+has arrived or failed. One copy is not guaranteed: when the mention's receipt times out, Dispatch
+records it as failed though it may have landed, so the session can get the comment twice, once as
+the mention and once on its inbox topic. A session treats the second copy as the same comment. A
+comment's edit reaches every one
 of these sessions, mentioned or not; a resolution or reopening reaches the route, the claimant, the
 ask's followers and the thread root's author (unless that author left the thread), mentioned or
-not. Neither is held back with the new
-comment: while the new comment waits on its mention, an edit to it can arrive first. A session that
-gets an edit, resolution or reopening of a comment it has not seen yet should expect the comment
-to follow. Anything else on an issue, including every event an agent makes outside an ask the
-session follows, reaches an agent only if the agent subscribes to it.
+not. Each waits behind the new comment while that comment waits on its mention. Anything else on an
+issue, including every event an agent makes outside an ask the session follows, reaches an agent
+only if the agent subscribes to it.
 [Dispatch for agents](/legion/dispatch/for-agents/#what-reaches-you) covers this from the agent's
 side. Because the stream keeps them, an agent whose connection was down when one of these was
 published still gets it when it reconnects
@@ -737,13 +733,14 @@ daemon's answering record says it does not answer, so no lookup carries either f
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
 for the role again, up to three times in all; a session that holds the role by then is sent it
-instead. If the third keep also ends with no session taking it, Dispatch stops and appends a
-`role.undelivered` event to the event's own issue, document or project. That event names the
-event, the role and how many times it was kept, and it shows in that issue's history. It
-notifies no route, so it is never itself sent to the role. Dispatch also posts a message on the
-issue, or on the issue of the document the event is about: one message for each role in each
-hour, posted when that hour ends, naming every event the role did not take on that issue in the
-hour. Dispatch writes the message itself, so it is not sent to the role either.
+instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
+comment that says so, at once. The comment names the event and the role, says when Dispatch first
+kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
+last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project
+document. An event whose project document is deleted gets no comment, only a line in the server's
+log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
+role either.
 
 ### What a restored session gets
 

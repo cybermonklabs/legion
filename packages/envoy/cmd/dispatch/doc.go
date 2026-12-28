@@ -262,14 +262,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
-// fallback copies behind an earlier event. These
-// gauges omit owner labels because owner keys are private and unbounded.
-//
-// A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
-// its owner, the earlier event and its publish_error. Each failed attempt to publish that earlier
-// event logs dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until
+// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
+// dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
