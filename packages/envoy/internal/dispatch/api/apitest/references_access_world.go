@@ -87,11 +87,16 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 			return status, body
 		}
 		var window struct {
-			Items []json.RawMessage `json:"items"`
-			Total int               `json:"total"`
+			Items  []json.RawMessage `json:"items"`
+			Limit  int               `json:"limit"`
+			Offset int               `json:"offset"`
+			Total  int               `json:"total"`
 		}
 		if err := json.Unmarshal(body, &window); err != nil {
 			t.Fatalf("%s: decode the window at %d: %v: %s", r.Name, offset, err, body)
+		}
+		if window.Limit != 1 || window.Offset != offset {
+			t.Fatalf("%s: the window at %d answers limit %d and offset %d", r.Name, offset, window.Limit, window.Offset)
 		}
 		if offset == 0 {
 			total = window.Total
@@ -376,9 +381,6 @@ func (s *referencesAccessSeeder) seedAuthorHalf() {
 	s.linkingComment("comment that links the reserved items", "reserved constraint", "reserved lens")
 }
 
-// reservedItems writes on X a constraint and a lens with a finding that the first reader reserves, X's
-// requirement pointing at that constraint, and an open lens that names that lens as what triggered it.
-// Without the reserved items, the requirement points at nothing and the open lens names nothing.
 func (s *referencesAccessSeeder) reservedItems() {
 	s.t.Helper()
 	s.constraint("reserved constraint", "X", map[string]any{
@@ -397,9 +399,6 @@ func (s *referencesAccessSeeder) reservedItems() {
 	s.lens("triggered lens", false, "X", triggered)
 }
 
-// lensOnHiddenResult writes a lens of X, with a finding, on the result P recorded against X's check.
-// Without the result no route can place the lens, so its node and its finding's are stored as the
-// full seed holds them, less the lens's place.
 func (s *referencesAccessSeeder) lensOnHiddenResult() {
 	s.t.Helper()
 	const label = "lens on the result"
@@ -628,8 +627,6 @@ func (s *referencesAccessSeeder) document(label string, hidden bool, issue, name
 	})
 }
 
-// cites records the row at label as one the second reader's reads of an issue owe, where it is
-// readable and its text links to that issue.
 func (s *referencesAccessSeeder) cites(label string, hidden bool, text string) {
 	for _, issue := range []string{"X", "Y"} {
 		key, held := s.world.keys[issue]
@@ -931,11 +928,6 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	return reads
 }
 
-// firstReaderStatus is the status the first reader's whole read of the node at label, in
-// direction, answers on the full seed: 200, but 404 for an address no reader's read takes there. A
-// revision past the comment's current one, a block id the comment does not hold and a block of
-// the deleted comment name no block. An outbound read resolves no result node, since only an
-// inbound read asks the loaders for results (refs.WithResultNodes).
 func (w *ReferencesAccessWorld) firstReaderStatus(label, direction string) int {
 	switch label {
 	case "comment of P block, pinned past its revision", "comment of P, a block it does not hold", "deleted comment of P block":
@@ -999,9 +991,10 @@ var (
 // a server assigned replaced by the label of the seed row that holds it, from the full seed's
 // labels and this world's own. Times and source_seq values use only the exact stored local
 // inventory frozen by PrepareReferencesAccessScalars; a value no label names is marked
-// UNLABELLED. Each list the backlinks read orders by an id a server assigned (links, linked_from
-// and members, and the items of a page of its rows) is sorted again by node kind and label; every
-// other order stays as answered.
+// UNLABELLED. Each list the backlinks read orders by an id a server assigned is sorted again by
+// label: links, linked_from and the items of a page of its rows within each run of one node kind,
+// and members across kinds, since the read orders them by an id or an address. Every other order
+// stays as answered.
 func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 	labels := maps.Clone(w.full.values)
 	maps.Copy(labels, w.values)
@@ -1018,8 +1011,14 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 			lists = append(slices.Clone(lists), "items")
 		}
 		for _, name := range lists {
-			if rows, ok := object[name].([]any); ok {
-				slices.SortStableFunc(rows, func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
+			rows, _ := object[name].([]any)
+			for len(rows) > 0 {
+				run := 1
+				for run < len(rows) && (name == "members" || listedKind(rows[run]) == listedKind(rows[0])) {
+					run++
+				}
+				slices.SortStableFunc(rows[:run], func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
+				rows = rows[run:]
 			}
 		}
 	}
@@ -1028,6 +1027,11 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 		return []byte(strconv.Itoa(status) + " " + err.Error())
 	}
 	return []byte(strconv.Itoa(status) + " " + string(encoded))
+}
+
+func listedKind(row any) string {
+	kind, _, _ := strings.Cut(listedKey(row), "\x00")
+	return kind
 }
 
 func listedKey(row any) string {
