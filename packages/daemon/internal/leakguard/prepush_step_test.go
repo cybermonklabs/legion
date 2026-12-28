@@ -286,12 +286,12 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	eachClient(t, func(t *testing.T, client prepushClient) {
-		r := newPrepushRig(t, kit)
-		local := filepath.Join(r.root, "local.git")
-		r.bare(t, local)
-		kit.trust(t, local)
-
 		t.Run("a push by path to the listed local repository", func(t *testing.T) {
+			t.Parallel()
+			r := newPrepushFixture(t, kit)
+			local := filepath.Join(r.root, "local.git")
+			r.bare(t, local)
+			kit.trust(t, local)
 			repo := r.repo(t, "local-only", local, false)
 			fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL")
 			r.branch(t, repo, "l", fail)
@@ -315,6 +315,11 @@ func TestPushStepRunsNothingForALocalPush(t *testing.T) {
 			samePrograms(t, res.programs, without.programs)
 		})
 		t.Run("a stand-in run that pushes to the listed local repository", func(t *testing.T) {
+			t.Parallel()
+			r := newPrepushRig(t, kit)
+			local := filepath.Join(r.root, "local.git")
+			r.bare(t, local)
+			kit.trust(t, local)
 			repo := r.repo(t, "repo", r.qURL, true)
 			clean := r.commit(t, repo, r.tree(map[string]string{"PUSHLOCAL": "x\n"}), "a commit whose stand-in pushes", r.main[2])
 			r.branch(t, repo, "m", clean)
@@ -522,30 +527,34 @@ func TestPushStepTrustsNoUnlistedDestination(t *testing.T) {
 	t.Parallel()
 	kit := harnessKit(t)
 	stepless := steplessKit(t)
+	seed := newPrepushRig(t, kit)
+	githubBin := filepath.Join(t.TempDir(), "github-bin")
+	writePrepushGitHubBin(t, githubBin)
+	kit.trust(t, prepushGURL)
 	eachClient(t, func(t *testing.T, client prepushClient) {
-		r := newPrepushRig(t, kit)
-		g := r.serveGitHub(t)
-		for _, dest := range r.untrustedDestinations(t) {
-			t.Run(dest.name, func(t *testing.T) {
-				clean := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n"}), "a clean commit", r.main[2])
-				fail := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n", "FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
-				branches := map[string]string{dest.label + "-clean": clean, dest.label + "-fail": fail}
-				for name, commit := range branches {
-					r.branch(t, dest.repo, name, commit)
-				}
-				p := prepushPush{args: dest.push(client, dest.label+"-clean", dest.label+"-fail"), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{g.bin}, protocols: dest.protocols, record: true}
+		for _, scenario := range untrustedPrepushDestinations {
+			t.Run(scenario.name, func(t *testing.T) {
+				t.Parallel()
+				r := newPrepushFixture(t, kit)
+				dest := scenario.prepare(r, t, seed.qURL)
+				clean := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n"}), "a clean commit", seed.main[2])
+				fail := r.commit(t, dest.repo, r.tree(map[string]string{dest.label: "x\n", "FAIL": "x\n"}), "a commit that holds FAIL", seed.main[2])
+				cleanRef, failRef := dest.label+"-clean", dest.label+"-fail"
+				branches := map[string]string{cleanRef: clean, failRef: fail}
+				r.setBranches(t, dest.repo, client, branches)
+				p := prepushPush{args: dest.push(client, cleanRef, failRef), env: slices.Concat(dest.env, []string{prepushTrustPath + "=" + dest.trust}), path: []string{githubBin}, protocols: dest.protocols, record: true}
 				untouched := func(t *testing.T, res prepushResult) {
 					t.Helper()
-					r.landed(t, res, dest.bare, dest.label+"-clean", clean, dest.label+"-fail", fail)
+					r.landed(t, res, dest.bare, cleanRef, clean, failRef, fail)
 					noStep(t, res)
 					if res.sentinel {
-						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", dest.name)
+						t.Errorf("a stand-in check wrote its sentinel for a push to %s, which the list does not hold", scenario.name)
 					}
 				}
 				with := r.push(t, dest.repo, p)
 				untouched(t, with)
 				refs := r.refs(t, dest.bare)
-				r.unpush(t, dest.repo, dest.bare, dest.tracking(client), branches)
+				r.unpush(t, dest.repo, dest.bare, dest.tracking(client), client, branches)
 				p.kit = stepless
 				without := r.push(t, dest.repo, p)
 				untouched(t, without)

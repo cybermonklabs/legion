@@ -45,16 +45,10 @@ type prepushRig struct {
 
 func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	t.Helper()
-	root := t.TempDir()
-	r := &prepushRig{kit: kit, root: root, home: filepath.Join(root, "home"), pairs: sandbox.GitConfigPairs()}
-	r.setup = fixturegit.Isolated(t, r.home).With("GIT_ALLOW_PROTOCOL=git:file")
+	r := newPrepushFixture(t, kit)
 	r.daemon = fixturegit.ServeGitDaemon(t, kit.git)
 	r.q, r.qURL = r.daemon.Bare(r.setup, "q.git", "main")
 	r.pinMaintenance(t, r.q)
-	r.standIn = map[string]string{}
-	for name, file := range prepushStandInFiles {
-		r.standIn[name] = prepushFile(t, filepath.Join("testdata/prepush-standin", file))
-	}
 	parent := ""
 	for i := range 3 {
 		var parents []string
@@ -66,6 +60,18 @@ func newPrepushRig(t *testing.T, kit *prepushKit) *prepushRig {
 	}
 	r.git(t, r.q, "update-ref", "refs/heads/main", parent)
 	kit.trust(t, r.qURL)
+	return r
+}
+
+func newPrepushFixture(t *testing.T, kit *prepushKit) *prepushRig {
+	t.Helper()
+	root := t.TempDir()
+	r := &prepushRig{kit: kit, root: root, home: filepath.Join(root, "home"), pairs: sandbox.GitConfigPairs()}
+	r.setup = fixturegit.Isolated(t, r.home).With("GIT_ALLOW_PROTOCOL=git:file")
+	r.standIn = make(map[string]string, len(prepushStandInFiles))
+	for name, file := range prepushStandInFiles {
+		r.standIn[name] = prepushFile(t, filepath.Join("testdata/prepush-standin", file))
+	}
 	r.rules = leakguardtest.WriteRules(t, root)
 	r.check = leakguardtest.Write(t, root, prepushCheck)
 	return r

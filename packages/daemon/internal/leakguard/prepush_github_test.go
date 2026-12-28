@@ -39,27 +39,7 @@ func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	r.git(t, g.path, "config", "http.receivepack", "true")
 	r.git(t, g.path, "fetch", r.q, "refs/heads/main:refs/heads/main")
 	g.standIn = fixturegit.NewGitHubStandIn(t, g.path, false, prepushGitHubToken)
-	if err := os.Mkdir(g.bin, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeExecutable(t, filepath.Join(g.bin, "gh"), []byte("#!/bin/sh\n"+
-		"# The gh of the harness's pushes to github.com: it answers the leak guard's REST read of a\n"+
-		"# repository's visibility (leakguard.VisibilityReadWithHeadersArgs) as GitHub answers it for a\n"+
-		"# private repository, its status line, a header and the body --jq prints, and fails any other.\n"+
-		"if [ \"$1 $2 $3\" = 'api --hostname github.com' ] && [ \"$5 $6 $7\" = '--include --jq .visibility' ]; then\n"+
-		"  printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\nprivate\\n'\n"+
-		"  exit 0\n"+
-		"fi\n"+
-		"echo \"gh: the harness's stand-in answers the guard's visibility read alone, not: $*\" >&2\n"+
-		"exit 1\n"))
-	writeExecutable(t, filepath.Join(g.bin, "legion"), []byte("#!/bin/sh\n"+
-		"# The credential helper the runtime's git settings name for github.com: it answers a get with\n"+
-		"# the GitHub stand-in's credential and takes a store or an erase as nothing.\n"+
-		"[ \"$1\" = git-credential ] || { echo \"legion: the harness's stand-in is a credential helper alone, not: $*\" >&2; exit 2; }\n"+
-		"cat >/dev/null\n"+
-		"[ \"$2\" = get ] || exit 0\n"+
-		"echo username=x-access-token\n"+
-		"printf 'password=%s\\n' "+shellprefix.Literal(prepushGitHubToken)+"\n"))
+	writePrepushGitHubBin(t, g.bin)
 	ssh := filepath.Join(r.root, "prepush-ssh")
 	writeExecutable(t, ssh, []byte("#!/bin/sh\n"+
 		"# The ssh of the harness's pushes, which GIT_SSH_COMMAND names: git hands it the host and the\n"+
@@ -77,6 +57,31 @@ func (r *prepushRig) serveGitHub(t *testing.T) *prepushGitHub {
 	g.env = slices.Concat(g.standIn.Env, []string{"GIT_SSH_COMMAND=" + shellprefix.Literal(ssh), "GIT_SSH_VARIANT=simple"})
 	r.kit.trust(t, prepushGURL)
 	return g
+}
+
+func writePrepushGitHubBin(t *testing.T, bin string) {
+	t.Helper()
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, filepath.Join(bin, "gh"), []byte("#!/bin/sh\n"+
+		"# The gh of the harness's pushes to github.com: it answers the leak guard's REST read of a\n"+
+		"# repository's visibility (leakguard.VisibilityReadWithHeadersArgs) as GitHub answers it for a\n"+
+		"# private repository, its status line, a header and the body --jq prints, and fails any other.\n"+
+		"if [ \"$1 $2 $3\" = 'api --hostname github.com' ] && [ \"$5 $6 $7\" = '--include --jq .visibility' ]; then\n"+
+		"  printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json; charset=utf-8\\r\\n\\r\\nprivate\\n'\n"+
+		"  exit 0\n"+
+		"fi\n"+
+		"echo \"gh: the harness's stand-in answers the guard's visibility read alone, not: $*\" >&2\n"+
+		"exit 1\n"))
+	writeExecutable(t, filepath.Join(bin, "legion"), []byte("#!/bin/sh\n"+
+		"# The credential helper the runtime's git settings name for github.com: it answers a get with\n"+
+		"# the GitHub stand-in's credential and takes a store or an erase as nothing.\n"+
+		"[ \"$1\" = git-credential ] || { echo \"legion: the harness's stand-in is a credential helper alone, not: $*\" >&2; exit 2; }\n"+
+		"cat >/dev/null\n"+
+		"[ \"$2\" = get ] || exit 0\n"+
+		"echo username=x-access-token\n"+
+		"printf 'password=%s\\n' "+shellprefix.Literal(prepushGitHubToken)+"\n"))
 }
 
 func (g *prepushGitHub) pushing(args []string, env ...string) prepushPush {
@@ -231,7 +236,7 @@ func (g *prepushGitHub) sshCommands(t *testing.T) []string {
 }
 
 type prepushDestination struct {
-	name, label    string
+	label          string
 	bare, repo     string
 	target, remote string
 	env            []string
@@ -258,50 +263,73 @@ func (d prepushDestination) tracking(client prepushClient) string {
 	return d.remote
 }
 
-func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
+var untrustedPrepushDestinations = []struct {
+	name    string
+	prepare func(*prepushRig, *testing.T, string) prepushDestination
+}{
+	{"a local bare repository by path", (*prepushRig).untrustedLocal},
+	{"G's name under another owner", func(r *prepushRig, t *testing.T, origin string) prepushDestination {
+		return r.untrustedHost(t, origin, "owner", "github.com", "other-owner/widgets.git")
+	}},
+	{"G's name on a look-alike host", func(r *prepushRig, t *testing.T, origin string) prepushDestination {
+		return r.untrustedHost(t, origin, "lookalike", "github.com.example.test", "acme/widgets.git")
+	}},
+	{"the pushurl of a remote whose URL is G's", func(r *prepushRig, t *testing.T, origin string) prepushDestination {
+		return r.untrustedMirror(t, origin, "pushurl", "origin")
+	}},
+	{"the repository an insteadOf makes of G's URL", func(r *prepushRig, t *testing.T, origin string) prepushDestination {
+		return r.untrustedMirror(t, origin, "insteadof", "mirror")
+	}},
+	{"a served repository the role lists itself", (*prepushRig).untrustedSelfListed},
+}
+
+func (r *prepushRig) untrustedLocal(t *testing.T, origin string) prepushDestination {
 	t.Helper()
 	local := filepath.Join(r.root, "local.git")
 	r.bare(t, local)
-	byPath := r.repo(t, "by-path", r.qURL, false)
+	byPath := r.repo(t, "by-path", origin, false)
 	r.jj(t, byPath, "git", "remote", "add", "local", local)
-	dests := []prepushDestination{{
-		name: "a local bare repository by path", label: "local",
-		bare: local, repo: byPath, target: local, remote: "local", protocols: "git:file",
-	}}
-	for _, host := range []struct{ name, label, host, path string }{
-		{"G's name under another owner", "owner", "github.com", "other-owner/widgets.git"},
-		{"G's name on a look-alike host", "lookalike", "github.com.example.test", "acme/widgets.git"},
-	} {
-		served := fixturegit.ServeGitHost(t, r.kit.git, host.host)
-		bare, url := served.Bare(r.setup, host.path, "main")
-		r.pinMaintenance(t, bare)
-		repo := r.repo(t, host.label, r.qURL, false)
-		r.jj(t, repo, "git", "remote", "add", "dest", url)
-		ca, _ := prepushLookup(served.Env, "GIT_SSL_CAINFO")
-		bin := standInBin(t, filepath.Join(r.root, host.label+"-bin"), map[string]func(string) string{"git": func(real string) string {
-			return "#!/bin/sh\n" +
-				"if [ -z \"${GIT_SSL_CAINFO:-}\" ]; then\n" +
-				"  GIT_SSL_CAINFO=" + shellprefix.Literal(ca) + "\n" +
-				"  export GIT_SSL_CAINFO\n" +
-				"fi\n" +
-				"exec " + shellprefix.Literal(real) + " \"$@\"\n"
-		}})
-		dests = append(dests, prepushDestination{name: host.name, label: host.label, bare: bare, repo: repo, target: "dest", remote: "dest", env: served.Env, trust: bin, protocols: "https"})
-	}
-	mirroredBare, mirroredURL := r.daemon.Bare(r.setup, "mirrored.git", "main")
+	return prepushDestination{label: "local", bare: local, repo: byPath, target: local, remote: "local", protocols: "git:file"}
+}
+
+func (r *prepushRig) untrustedHost(t *testing.T, origin, label, host, path string) prepushDestination {
+	t.Helper()
+	served := fixturegit.ServeGitHost(t, r.kit.git, host)
+	bare, url := served.Bare(r.setup, path, "main")
+	r.pinMaintenance(t, bare)
+	repo := r.repo(t, label, origin, false)
+	r.jj(t, repo, "git", "remote", "add", "dest", url)
+	ca, _ := prepushLookup(served.Env, "GIT_SSL_CAINFO")
+	bin := standInBin(t, filepath.Join(r.root, label+"-bin"), map[string]func(string) string{"git": func(real string) string {
+		return "#!/bin/sh\n" +
+			"if [ -z \"${GIT_SSL_CAINFO:-}\" ]; then\n" +
+			"  GIT_SSL_CAINFO=" + shellprefix.Literal(ca) + "\n" +
+			"  export GIT_SSL_CAINFO\n" +
+			"fi\n" +
+			"exec " + shellprefix.Literal(real) + " \"$@\"\n"
+	}})
+	return prepushDestination{label: label, bare: bare, repo: repo, target: "dest", remote: "dest", env: served.Env, trust: bin, protocols: "https"}
+}
+
+func (r *prepushRig) untrustedMirror(t *testing.T, origin, label, remote string) prepushDestination {
+	t.Helper()
+	daemon := fixturegit.ServeGitDaemon(t, r.kit.git)
+	mirroredBare, mirroredURL := daemon.Bare(r.setup, "mirrored.git", "main")
 	r.pinMaintenance(t, mirroredBare)
-	mirrored := r.repo(t, "mirrored", r.qURL, false)
+	mirrored := r.repo(t, "mirrored", origin, false)
 	r.git(t, mirrored, "remote", "set-url", "origin", prepushGURL)
 	r.git(t, mirrored, "remote", "set-url", "--push", "origin", mirroredURL)
 	r.git(t, mirrored, "config", "url."+mirroredURL+".insteadOf", prepushGURL)
 	r.git(t, mirrored, "remote", "add", "mirror", prepushGURL)
-	dests = append(dests,
-		prepushDestination{name: "the pushurl of a remote whose URL is G's", label: "pushurl", bare: mirroredBare, repo: mirrored, target: "origin", remote: "origin", protocols: "git"},
-		prepushDestination{name: "the repository an insteadOf makes of G's URL", label: "insteadof", bare: mirroredBare, repo: mirrored, target: "mirror", remote: "mirror", protocols: "git"},
-	)
-	selfListedBare, selfListedURL := r.daemon.Bare(r.setup, "self-listed.git", "main")
+	return prepushDestination{label: label, bare: mirroredBare, repo: mirrored, target: remote, remote: remote, protocols: "git"}
+}
+
+func (r *prepushRig) untrustedSelfListed(t *testing.T, origin string) prepushDestination {
+	t.Helper()
+	daemon := fixturegit.ServeGitDaemon(t, r.kit.git)
+	selfListedBare, selfListedURL := daemon.Bare(r.setup, "self-listed.git", "main")
 	r.pinMaintenance(t, selfListedBare)
-	selfListed := r.repo(t, "self-listed", r.qURL, false)
+	selfListed := r.repo(t, "self-listed", origin, false)
 	r.jj(t, selfListed, "git", "remote", "add", "dest", selfListedURL)
 	ghDir := filepath.Join(r.root, "role-gh")
 	lists := []string{
@@ -318,15 +346,24 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 		}
 	}
 	r.git(t, selfListed, "config", "legion.prepushRepositories", selfListedURL)
-	dests = append(dests, prepushDestination{
-		name: "a served repository the role lists itself", label: "self-listed", bare: selfListedBare, repo: selfListed, target: "dest", remote: "dest",
+	return prepushDestination{
+		label: "self-listed", bare: selfListedBare, repo: selfListed, target: "dest", remote: "dest",
 		env:       []string{"GH_CONFIG_DIR=" + ghDir, "LEGION_PREPUSH_REPOSITORIES=" + lists[0], "PREPUSH_REPOSITORIES=" + selfListedURL},
 		protocols: "git",
-	})
-	return dests
+	}
 }
 
-func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, branches map[string]string) {
+func (r *prepushRig) setBranches(t *testing.T, repo string, client prepushClient, branches map[string]string) {
+	t.Helper()
+	for name, commit := range branches {
+		r.git(t, repo, "update-ref", "refs/heads/"+name, commit)
+	}
+	if client == jjClient {
+		r.jj(t, repo, "git", "import")
+	}
+}
+
+func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, client prepushClient, branches map[string]string) {
 	t.Helper()
 	for name := range branches {
 		r.git(t, dest, "update-ref", "-d", "refs/heads/"+name)
@@ -334,9 +371,9 @@ func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, branches ma
 			r.git(t, repo, "update-ref", "-d", "refs/remotes/"+remote+"/"+name)
 		}
 	}
-	r.jj(t, repo, "git", "import")
-	for name, commit := range branches {
-		r.branch(t, repo, name, commit)
+	if client == jjClient {
+		r.jj(t, repo, "git", "import")
+		r.setBranches(t, repo, client, branches)
 	}
 }
 
