@@ -1056,7 +1056,7 @@ func (h *Harness) RecordChecks(n int, head string, view cievents.WindowChecks) {
 	}
 	h.Exec(`
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
-		select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp)), $5
+		select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp) || jsonb_build_object('lane_gap_rule', 'known_at')), $5
 		from ci_window_evidence_stamp($1, $3) stamp
 		on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, failed_checks = excluded.failed_checks,
 			unread = false, updated_at = now()`, Repo, n, head, encoded, failed)

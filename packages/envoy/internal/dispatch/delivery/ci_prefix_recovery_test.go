@@ -241,7 +241,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
 		input, raw, seq := copies(delivery, missed)
 		lastCopy = seq
-		item, err := contracts.GitHubCIReceiptForCopy(input, seq, epoch)
+		item, err := contracts.GitHubCIReceiptFirstForCopy(input, seq, epoch)
 		if err != nil {
 			t.Fatal(err)
 		}

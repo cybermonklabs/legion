@@ -27,7 +27,7 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 
 func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) (json.RawMessage, error) {
 	var evidence json.RawMessage
-	err := q.QueryRow(ctx, `select to_jsonb(e) from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
+	err := q.QueryRow(ctx, `select to_jsonb(e) || jsonb_build_object('lane_gap_rule', 'known_at') from ci_window_evidence_stamp($1, $2) e`, repo, sha).Scan(&evidence)
 	return evidence, err
 }
 
