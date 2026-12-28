@@ -1374,75 +1374,92 @@ test_suite(
     tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
 )
 
-_VERIFIED_GITHUB_SHARDS = [
-    (
-        "%s_%d" % (lane, shard),
-        [
-            "verified-github-" + lane,
-            "--shard=%d/%d" % (shard, shards),
-        ] + specs,
-        ["e2e/verified-github-%s-shard-weights.json" % lane] + specs,
+_VERIFIED_GITHUB_LANES = {
+    "events": {
+        "programs": ["e2e/run-github-listener.sh"],
+        "shards": 5,
+        "specs": [
+            "e2e/github-snippet-cache.multiprocess.e2e.ts",
+            "e2e/verification-ci.multiprocess.e2e.ts",
+        ],
+    },
+    "ui": {
+        "programs": [],
+        "shards": 7,
+        "specs": [
+            "e2e/github-account-link.multiprocess.e2e.ts",
+            "e2e/github-line-snippets.e2e.ts",
+        ],
+    },
+}
+
+[
+    e2e_import_closure(
+        name = "e2e_verified_github_%s_closure" % lane,
+        testonly = True,
+        srcs = [":e2e_closure_srcs"],
+        reads = _E2E_READERS,
+        specs = run["specs"],
+        stack = "real",
     )
-    for lane, shards, specs in [
-        (
-            "ui",
-            7,
-            [
-                "e2e/github-account-link.multiprocess.e2e.ts",
-                "e2e/github-line-snippets.e2e.ts",
-            ],
-        ),
-        (
-            "events",
-            5,
-            [
-                "e2e/github-snippet-cache.multiprocess.e2e.ts",
-                "e2e/verification-ci.multiprocess.e2e.ts",
-            ],
-        ),
-    ]
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
+]
+
+_VERIFIED_GITHUB_SHARDS = [
+    (lane, shard, run)
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
     for shard in range(
         1,
-        shards + 1,
+        run["shards"] + 1,
     )
 ]
 
 [
     bun_script_test(
-        name = "e2e_verified_github_" + shard,
+        name = "e2e_verified_github_%s_%d" % (lane, shard),
         size = "small",
         command = _BUILT_OPTIONS + [
             "--verified-github-binaries",
             "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
             "--",
             "e2e/multiprocess-run.sh",
-        ] + args,
-        data = _VERIFIED_GITHUB_BUILT_DATA + [
+            "verified-github-" + lane,
+            "--shard=%d/%d" % (
+                shard,
+                run["shards"],
+            ),
+        ] + run["specs"],
+        data = _VERIFIED_GITHUB_BUILT_DATA + _REAL_BROWSER_DATA + run["programs"] + [
             "e2e/multiprocess-run.sh",
+            "e2e/run-signin-issuer.sh",
+            "e2e/verified-github-%s-shard-weights.json" % lane,
             ":cross-build-chromium-netlink.so",
-            ":e2e_harness_data",
+            ":e2e_group_inputs",
             ":layout_postgres_template",
             "//packages/contracts:dist",
-        ] + inputs,
+        ],
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
             "BUN_RUNNER_RUNFILE_ONLY_VERIFIED_GITHUB_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
         },
         env_inherit = _SEALED_BROWSER_ENV,
-        overlay = API_GENERATED,
+        overlay = ":e2e_verified_github_%s_closure" % lane,
         tags = [
             "cpu:2",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["tar"],
     )
-    for shard, args, inputs in _VERIFIED_GITHUB_SHARDS
+    for lane, shard, run in _VERIFIED_GITHUB_SHARDS
 ]
 
 test_suite(
     name = "e2e_verified_github",
-    tests = [":e2e_verified_github_" + shard for shard, _, _ in _VERIFIED_GITHUB_SHARDS],
+    tests = [
+        ":e2e_verified_github_%s_%d" % (lane, shard)
+        for lane, shard, _ in _VERIFIED_GITHUB_SHARDS
+    ],
 )
 
 genrule(
