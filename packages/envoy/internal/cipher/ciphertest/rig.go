@@ -140,24 +140,23 @@ type rigConfig struct {
 
 	projects projectaccess.Access
 
-	holdRequiresDeadline bool
-	profiles             string
-	startAirlock         func(*requests.Machine)
-	edge                 bool
-	secondPodIssuer      bool
-	edgeDeviceLimit      *ratelimit.Limit
-	edgeDeviceLogin      func(api.DeviceLoginFunc) api.DeviceLoginFunc
-	dispatchSignInOff    bool
-	secretStore          secretstore.Store
-	storeName            string
-	storeFields          map[string]string
-	storePrefix          string
-	openStore            secretstore.Backend
-	rereadBudget         *ratelimit.Limit
-	storeCheck           func(ctx context.Context) error
-	observe              func(*http.Request)
-	admitted             func(*http.Request)
-	renewalAnswer        time.Duration
+	profiles          string
+	startAirlock      func(*requests.Machine)
+	edge              bool
+	secondPodIssuer   bool
+	edgeDeviceLimit   *ratelimit.Limit
+	edgeDeviceLogin   func(api.DeviceLoginFunc) api.DeviceLoginFunc
+	dispatchSignInOff bool
+	secretStore       secretstore.Store
+	storeName         string
+	storeFields       map[string]string
+	storePrefix       string
+	openStore         secretstore.Backend
+	rereadBudget      *ratelimit.Limit
+	storeCheck        func(ctx context.Context) error
+	observe           func(*http.Request)
+	admitted          func(*http.Request)
+	renewalAnswer     time.Duration
 }
 
 const (
