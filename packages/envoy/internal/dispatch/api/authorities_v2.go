@@ -1,9 +1,6 @@
 package api
 
-// held to that session by withinSessionScope (the row's SessionPath); a row that declares any
-
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -36,28 +33,23 @@ func addressesSessions(body requestBody) bool {
 // is 403 OAUTH_SCOPE_REQUIRED naming the scope, under the challenge refuseMissingScope gives it; a
 func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	rules, sessions := route.Authorities, addressesSessions(route.Body)
+	method, pattern := route.Method, route.Pattern
 	if len(rules) == 0 && !sessions {
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		decoded, ok := decodedV2(r)
 		if !ok {
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern))
+			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", method, pattern))
 			return
 		}
-		resolved := false
 		for _, rule := range rules {
 			if !rule.holdsFor(decoded) {
 				continue
 			}
-			actor, human, err := s.optionalActor(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
+			actor, _, ok := s.admittedCaller(w, r)
+			if !ok {
 				return
-			}
-			if !resolved {
-				r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
-				resolved = true
 			}
 			for _, scope := range rule.Scopes {
 				if actor.Credential.Holds(scope) {
@@ -83,7 +75,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 		}
 		if addressing, ok := decoded.body.(sessionAddressing); ok {
 			for _, session := range addressing.sessionsAddressed(r) {
-				if s.refusesSessionOtherThanProved(w, r, route, session) {
+				if s.refusesSessionOtherThanProved(w, r, method, pattern, session) {
 					return
 				}
 			}
@@ -135,10 +127,10 @@ func (rule authorityRule) String() string {
 	return "the member " + rule.Where.Name
 }
 
-func (d *v2Decoder) authorityFaults() []string {
+func (d *v2Decoder) authorityFaults(route apiRoute) []string {
 	var faults []string
-	body := d.route.Body
-	for _, rule := range d.route.Authorities {
+	body := route.Body
+	for _, rule := range route.Authorities {
 		fault := ""
 		switch {
 		case rule.Where.Name == "" || len(rule.Scopes) == 0:

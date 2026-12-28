@@ -579,20 +579,18 @@ func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 	})
 }
 
-// The schema login holds no CREATE SETTINGS PROFILE, and the migrations apply as it
-// (migratedStore): Dispatch's read limits are the role legion_dispatch_reader's own settings,
-// which TestTheReaderRolesReadTheStoreUnderTheirLimits reads, and no settings profile holds them.
-// On ClickHouse 26.8 that grant alone would let a leaked schema password make a profile of
-// readonly = 1 TO ALL, which makes every login read-only, is kept in Keeper, and the default user
-// cannot drop; the login is refused a profile of its own. Control: the profile path restored, a
-// migration that makes the profile and a schema login that holds the grant, fails each check here,
-// and the migration alone, under the login's grants, fails to apply.
+// The schema login holds no CREATE SETTINGS PROFILE: Dispatch's read limits are the role
+// legion_dispatch_reader's own settings, which TestTheReaderRolesReadTheStoreUnderTheirLimits
+// reads, and no settings profile holds them. On ClickHouse 26.8 that grant alone would let a
+// leaked schema password make a profile of readonly = 1 TO ALL, which makes every login read-only,
+// is kept in Keeper, and the default user cannot drop. Under the current grants, building
+// //bazel/clickhouse:state_migrated (which applies the migrations as legion_schema) refuses a
+// migration that creates a settings profile with ACCESS_DENIED (497). A SchemaGrants change that
+// names SETTINGS PROFILE fails SHOW GRANTS on the restored store; a wider right (such as ACCESS
+// MANAGEMENT) that omits those words fails the live CREATE SETTINGS PROFILE probe below.
 func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
-	}
-	if profiles := store.Query(t, telemetrytest.Admin, "SELECT count() FROM system.settings_profiles WHERE name = 'legion_dispatch_reader'"); profiles != "0" {
-		t.Errorf("the migrations made %s settings profiles named legion_dispatch_reader, want none: the limits are the role's own settings", profiles)
 	}
 	t.Cleanup(func() {
 		if err := store.Client(telemetrytest.Admin).Exec(context.Background(), "DROP SETTINGS PROFILE IF EXISTS legion_schema_probe"); err != nil {

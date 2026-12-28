@@ -62,6 +62,11 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	return newHandoffRigWithClient(t, liveWindow, client)
+}
+
+func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus.Client) *handoffRig {
+	t.Helper()
 	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {

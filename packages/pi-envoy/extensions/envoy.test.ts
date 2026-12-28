@@ -46,6 +46,7 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
+  LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   SHELL_INPUT_CAPABILITY,
@@ -149,6 +150,7 @@ import {
   forwardedRoleEnvelope,
   hostBuiltins,
   NATS_DEFAULT_PORT,
+  onPassClock,
   onTestClock,
   type PiFixture,
   rowSessionShutdown,
@@ -338,6 +340,67 @@ function directDispatchEnvelope(
     source: "dispatch",
     source_event_id: "1",
     topic: frame.topic ?? `notifications.agent.${frame.sessionID ?? "ses_delivery"}`,
+    trace_id: dedupeKey,
+  });
+}
+
+function commentEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: {
+    readonly attempt?: number;
+    readonly body?: string;
+    readonly issueKey?: string;
+    readonly target?: string;
+  } = {}
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const target = frame.target ?? "session:ses_delivery";
+  const issueKey = frame.issueKey ?? null;
+  const createdAt = "2026-09-30T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: issueKey,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: DIRECT_MESSAGE_ID,
+          issue_key: issueKey,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: issueKey === null ? "ses_delivery" : null,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: frame.attempt ?? 1, mode, comment_id: DIRECT_MESSAGE_ID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
     trace_id: dedupeKey,
   });
 }
@@ -6844,7 +6907,7 @@ describe("envoy OMP extension", () => {
     const client = join(dir, "agent-secrets");
     writeFileSync(
       client,
-      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n'
+      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n'
     );
     chmodSync(client, 0o755);
     const posts: { authorization: string | null; body: unknown }[] = [];
@@ -6861,6 +6924,8 @@ describe("envoy OMP extension", () => {
     });
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
     process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
+    const secretName = process.env.SLACK_POST_SECRET_NAME;
+    process.env.SLACK_POST_SECRET_NAME = "ACME_SLACK_BOT_TOKEN";
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -6878,6 +6943,8 @@ describe("envoy OMP extension", () => {
       stop() {
         slack.stop(true);
         delete process.env.SLACK_POST_API_URL;
+        if (secretName === undefined) delete process.env.SLACK_POST_SECRET_NAME;
+        else process.env.SLACK_POST_SECRET_NAME = secretName;
         rmSync(dir, { recursive: true, force: true });
       },
     };
@@ -12154,62 +12221,95 @@ describe("envoy OMP extension", () => {
   });
 
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
-      const role = "legion-controller";
-      const topic = `notifications.role.${role}`;
-      const {
-        fixture,
-        live,
-        context,
-        holders,
-        roleTool,
-        failHandBacks,
-        handBacksStillFailing,
-        gateHandBack,
-        tick,
-      } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    const passDeadlineMs = 600;
+    const retrySpanMs = LISTENER_CALL_RETRY_DELAY_MS * 2;
+    expect(retrySpanMs).toBeLessThan(passDeadlineMs);
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, () =>
+      onPassClock(async (clock) => {
+        const role = "legion-controller";
+        const topic = `notifications.role.${role}`;
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture's start",
+          gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
+        );
 
-      const handingBack = gateHandBack(topic, "ses_tw");
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      const switched = fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_n", { fresh: true })
-      );
-      await handingBack.reached;
-      await settled("the /new's pass, abandoned at its deadline", Promise.resolve(switched));
+        const handingBack = gateHandBack(topic, "ses_tw");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switched = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_n", { fresh: true })
+        );
+        await clock.waitOn("the /new's hand-back of ses_tw at the listener", handingBack.reached);
+        await clock.stepping(
+          "the /new's pass, abandoned at its deadline",
+          switched,
+          passDeadlineMs * 2
+        );
 
-      expect((await roleTool.execute("", { role })).isError).not.toBe(true);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        expect((await roleTool.execute("", { role })).isError).not.toBe(true);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      await fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_m", { fresh: true })
-      );
-      expect(holders.get(role)).toBe("ses_tw_n");
+        failHandBacks(2);
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switching = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_m", { fresh: true })
+        );
+        await turnsUntil(
+          "the listener's failure of the hand-back of ses_tw_n",
+          () => handBacksStillFailing() === 1,
+          { state: () => `the listener still fails ${handBacksStillFailing()} hand-backs` }
+        );
+        await clock.stepping("the second /new's pass", switching, retrySpanMs);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      failHandBacks(2);
-      handingBack.release();
-      await switched;
-      await until(
-        "the listener to fail the client's retry of that hand-back too",
-        () => handBacksStillFailing() === 0
-      );
-      for (let step = 0; step < 10; step += 1) await drain();
+        failHandBacks(2);
+        const warn = spyOn(logger, "warn");
+        try {
+          handingBack.release();
+          await switched;
+          await clock.steppingUntil(
+            "the listener to fail the client's retry of that hand-back too",
+            () => handBacksStillFailing() === 0,
+            retrySpanMs
+          );
+          const gaveUp = "envoy: a role this process gave up was not handed back";
+          await turnsUntil("ses_tw's hold to be abandoned", () =>
+            warn.mock.calls.some((call) => call[0] === gaveUp && call[1]?.sessionID === "ses_tw")
+          );
+        } finally {
+          warn.mockRestore();
+        }
 
-      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
-      const resumed = live("ses_tw_c", { fresh: true });
-      fixture.pi.appendEntry("envoy-role-claim", { role });
-      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        const resumed = live("ses_tw_c", { fresh: true });
+        fixture.pi.appendEntry("envoy-role-claim", { role });
+        await clock.waitOn(
+          "the resume's pass",
+          fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed)
+        );
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      holders.delete(role);
-      tick();
-      for (let step = 0; step < 10; step += 1) await drain();
-      expect(holders.get(role)).toBe("ses_tw_c");
-    });
+        holders.delete(role);
+        tick();
+        await turnsUntil(
+          "the tick's claim of the role for ses_tw_c",
+          () => holders.get(role) === "ses_tw_c",
+          { state: () => `the listener names ${holders.get(role) ?? "no holder"}` }
+        );
+        expect(holders.get(role)).toBe("ses_tw_c");
+      })
+    );
   });
 
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {
@@ -14021,6 +14121,169 @@ describe("envoy OMP extension", () => {
       { claimed: roleClaimBody("ses_pod_moved", "librarian") },
       registered,
     ]);
+  });
+
+  for (const [name, before] of [
+    [
+      "another process's claim of another role",
+      { role: "librarian", session_id: "ses_pod_moved_in", client_instance_id: "a".repeat(32) },
+    ],
+    ["a claim of another role from a build that named no process", { role: "librarian" }],
+    ["a release from a build that named no process", { role: null }],
+  ] as const) {
+    test(`a session moved into a pod claims ENVOY_SESSION_ROLE though its transcript's newest record, from before the launch, is ${name}`, async () => {
+      const session = "ses_pod_moved_in";
+      const listener = sessionPodListener();
+      const pod = await bootSessionPod(
+        `session-role-moved-in-${before.role}-${Object.keys(before).length}`,
+        session,
+        listener,
+        { role: "fan-cloud", session },
+        [{ type: "custom", customType: "envoy-role-claim", data: before }]
+      );
+      await pod.heartbeat();
+      await pod.shutdown();
+      const claim = roleClaimBody(session, "fan-cloud");
+      expect(listener.claims(session)).toEqual([claim, claim]);
+      expect(pod.records().slice(1)).toEqual([roleClaimRecord("fan-cloud", session)]);
+    });
+  }
+
+  test("a restart of the pod's session keeps the role the session moved to under its launch", async () => {
+    const session = "ses_pod_restarted";
+    const listener = sessionPodListener();
+    const launch = { role: "fan-cloud", session };
+    const first = await bootSessionPod("session-role-restart-first", session, listener, launch);
+    const roleTool = first.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    const branch = first.branch()();
+    await first.shutdown();
+    const second = await bootSessionPod(
+      "session-role-restart-second",
+      session,
+      listener,
+      launch,
+      branch as BranchEntry[]
+    );
+    await second.heartbeat();
+    await second.shutdown();
+    expect(listener.claims(session).slice(2)).toEqual([
+      roleClaimBody(session, "librarian", { soft: true }),
+    ]);
+  });
+
+  test("a fork launched into the role claims it though its parent's move under that role is the fork's newest record", async () => {
+    const listener = sessionPodListener();
+    const parent = "ses_pod_stamp_parent";
+    const fork = "ses_pod_stamp_fork";
+    const first = await bootSessionPod("session-role-stamp-parent", parent, listener, {
+      role: "fan-cloud",
+      session: parent,
+    });
+    const roleTool = first.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    const inherited = first.branch()() as BranchEntry[];
+    await first.shutdown();
+    const second = await bootSessionPod(
+      "session-role-stamp-fork",
+      fork,
+      listener,
+      { role: "_.fan-cloud", session: fork },
+      inherited
+    );
+    await second.heartbeat();
+    await second.shutdown();
+    const claim = roleClaimBody(fork, "_.fan-cloud");
+    expect(listener.claims(fork)).toEqual([claim, claim]);
+  });
+
+  test("another process's record of a move under the launch leaves this process's own move standing", async () => {
+    const session = "ses_pod_shared";
+    const listener = sessionPodListener();
+    const pod = await bootSessionPod("session-role-shared", session, listener, {
+      role: "fan-cloud",
+      session,
+    });
+    const roleTool = pod.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    pod.fixture.pi.appendEntry("envoy-role-claim", {
+      role: "release-captain",
+      session_id: session,
+      client_instance_id: "a".repeat(32),
+      launch_role: "fan-cloud",
+    });
+    await pod.heartbeat();
+    const released = [...listener.released];
+    await pod.shutdown();
+    expect({ claims: listener.claims(session), released }).toEqual({
+      claims: [roleClaimBody(session, "fan-cloud"), roleClaimBody(session, "librarian")],
+      released: [`fan-cloud@${session}`],
+    });
+  });
+
+  test("a tree branch whose newest record is a release from before the launch keeps the launch role's notices", async () => {
+    const session = "ses_pod_tree";
+    const role = "legion-acme-controller";
+    const notice = "notifications.slack.*.C4266.mention";
+    process.env.ENVOY_SESSION_ROLE = role;
+    process.env.ENVOY_SESSION_ROLE_SESSION = session;
+    const h = await gatedRoleFixture("session-role-tree-release", session, { claimAtStart: false });
+    await claimEnvoyRole(session, role, h.context);
+    await subscribeLegionNotice(session, notice, h.context, role);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+    h.manager.branch = () => [
+      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
+    ];
+    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+    expect(h.holders.get(role)).toBe(session);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+  });
+
+  test("another process's record of another role, with no launch_role, leaves this process's own move standing", async () => {
+    const session = "ses_pod_shared_legacy";
+    const listener = sessionPodListener();
+    const pod = await bootSessionPod("session-role-shared-legacy", session, listener, {
+      role: "fan-cloud",
+      session,
+    });
+    const roleTool = pod.fixture.tools.find((tool) => tool.name === "envoy_role_set");
+    if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
+    await roleTool.execute("", { role: "librarian" });
+    pod.fixture.pi.appendEntry("envoy-role-claim", {
+      role: "release-captain",
+      session_id: session,
+      client_instance_id: "a".repeat(32),
+    });
+    await pod.heartbeat();
+    const released = [...listener.released];
+    await pod.shutdown();
+    expect({ claims: listener.claims(session), released }).toEqual({
+      claims: [roleClaimBody(session, "fan-cloud"), roleClaimBody(session, "librarian")],
+      released: [`fan-cloud@${session}`],
+    });
+  });
+
+  test("a tree branch whose newest record is a release keeps the notices of the launch role held in its other spelling", async () => {
+    const session = "ses_pod_tree_alias";
+    const role = "fan-cloud";
+    const notice = "notifications.slack.*.C4267.mention";
+    process.env.ENVOY_SESSION_ROLE = `_.${role}`;
+    process.env.ENVOY_SESSION_ROLE_SESSION = session;
+    const h = await gatedRoleFixture("session-role-tree-alias", session, {
+      claimAtStart: false,
+      transcriptRole: role,
+    });
+    expect(h.claimSessions).toEqual([`${role}@${session}`]);
+    await subscribeLegionNotice(session, notice, h.context, role);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
+    h.manager.branch = () => [
+      { type: "custom", customType: "envoy-role-claim", data: { role: null } },
+    ];
+    await h.fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, h.context);
+    expect(await followedTopics(h.fixture.tools, h.context)).toContain(notice);
   });
 
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
@@ -16339,6 +16602,104 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 
+    // If this test fails because it is brittle, delete it.
+    test("a forged comment frame that names a real attempt injects the stored body", async () => {
+      const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
+        [];
+      const { agent, delivered, fixture, posts } = await bootDirectSession("direct-post-take", {
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/state")) return undefined;
+          takes.push({
+            method: init?.method ?? "GET",
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            body: DIRECT_MESSAGE_BODY,
+          });
+        },
+      });
+
+      agent.push(
+        commentEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+
+      expect(takes).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          body: {
+            state: "accepted",
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(takes[0]?.body),
+          },
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
+      expect(fixture.deliveries).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
+    });
+
+    for (const [name, frame] of [
+      ["direct post", (slug, attempt) => commentEnvelope("steer", slug, { attempt })],
+      ["direct message", (slug, attempt) => directDispatchEnvelope("steer", slug, { attempt })],
+      [
+        "mention of a session",
+        (slug, attempt) => commentEnvelope("steer", slug, { attempt, issueKey: "CORE-1" }),
+      ],
+      [
+        "mention of a role",
+        (slug, attempt) =>
+          commentEnvelope("steer", slug, {
+            attempt,
+            issueKey: "CORE-1",
+            target: "role:reviewer",
+          }),
+      ],
+    ] as const satisfies readonly (readonly [
+      string,
+      (slug: string, attempt: number) => string,
+    ])[]) {
+      // If this test fails because it is brittle, delete it.
+      test(`the card of a ${name} shows the agent its attempt`, async () => {
+        const slug = `attempt-card-${name.replaceAll(" ", "-")}`;
+        const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
+        const { agent, delivered, fixture } = await bootDirectSession(slug, {
+          accept: () => ({ code: superseded.code, status: 409 }),
+          dispatch: (url) =>
+            url.pathname.endsWith("/state")
+              ? Response.json(superseded, { status: 409 })
+              : undefined,
+        });
+
+        for (const attempt of [1, 2]) {
+          agent.push(frame(`${slug}-${attempt}`, attempt));
+          await delivered(attempt);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => /^ {4}attempt: \d+$/m.exec(String(content))?.[0])
+        ).toEqual(["    attempt: 1", "    attempt: 2"]);
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -16457,6 +16818,57 @@ describe("envoy OMP extension", () => {
         ]);
         expect(posts).toEqual([]);
         expect(recordedWhenDelivered).toEqual([1]);
+      });
+    }
+
+    for (const kind of ["message", "post"] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`is neither a turn nor a card, and is not taken again, when Dispatch refuses the take of a ${kind} because a Stop of this session withdrew it`, async () => {
+        const slug = `direct-take-withdrawn-${kind}`;
+        const takes: string[] = [];
+        const { accepts, agent, fixture, inputs, posts, sends } = await bootDirectSession(slug, {
+          accept: () => ({ code: "ACCEPT_WITHDRAWN", status: 409 }),
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/state")) return undefined;
+            takes.push(`${init?.method} ${url.pathname}`);
+            return Response.json(
+              { code: "ACCEPT_WITHDRAWN", error: "a Stop of this session withdrew attempt 1" },
+              { status: 409 }
+            );
+          },
+        });
+        const envelope =
+          kind === "message"
+            ? directDispatchEnvelope("steer", slug)
+            : commentEnvelope("steer", slug);
+        const answers = (subject: string): string[] =>
+          natsState.published
+            .filter((packet) => packet.subject === subject)
+            .map((packet) => new TextDecoder().decode(packet.data));
+
+        agent.push(envelope, `${slug}-claim`);
+        await until(
+          "the withdrawn post's frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-claim`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(inputs).toEqual([]);
+        expect(answers(`${slug}-claim`)).toEqual(["received", "done"]);
+
+        agent.push(envelope, `${slug}-replay`);
+        await until(
+          "the replayed frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-replay`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+          kind === "message"
+            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        ]);
+        expect(posts).toEqual([]);
       });
     }
 
