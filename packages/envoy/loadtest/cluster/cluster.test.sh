@@ -11059,6 +11059,37 @@ done
 pass "no profile by --profile-wait and a stop, with a setting or a reason alone, each end calibrate before its hour, deleting the instance; a stop is recorded in calibrate.json and shipped; a file that is no JSON object, one made from another run's trial, and one made from this one that holds neither a stop nor a database or names no minutes for its trial are each named with why, and the run waits on for the profile it can take; a file left from before the pause answers nothing"
 }
 
+part_calibrate_no_trial() {
+
+local cal_json
+calibrate_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-no-trial
+run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}" --no-trial
+{ ((RC != 0)) && grep -qF -- "--no-trial runs the hour at once, so no pause waits for a profile: give no --profile-wait" "$tmp/out"; } ||
+  fail "calibrate took --no-trial with --profile-wait: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate-no-trial-runs
+run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_core[@]}" --tier db-custom-32-212992 --neighbour-conns 1 --no-trial
+((RC == 0)) || fail "calibrate --no-trial exited $RC: $(cat "$tmp/out")"
+[ "$(grep -c '^calibrate-' "$fake/runner-starts")" = 1 ] &&
+  grep -A8 -- '^calibrate-whole ' "$fake/runner-starts" | grep -qE '^/work/loadgen neighbour-drive -dsn-file "\$f" -profile /work/steps/calibrate/neighbour-profile\.json -full-minute -warmup 1800s -duration 5580s -conns 1 -out /work/steps/calibrate/neighbour\.json( sh)?$' ||
+  fail "calibrate --no-trial did not drive the hour alone, on the profile given, on 1 connection: $(grep -A8 -- '^calibrate-' "$fake/runner-starts")"
+[ -z "$(kline '/work/steps/calibrate/paused')" ] || fail "calibrate --no-trial paused"
+grep -qE "^calibrate [^ ]+ instance\.json neighbour-seed\.json neighbour\.json calibrate\.json$" "$fake/job-files-runs" ||
+  fail "calibrate --no-trial does not ship the instance, the seed, the hour's record and calibrate.json: $(cat "$fake/job-files-runs")"
+cal_json=$fake/runner/work/steps/calibrate/calibrate.json
+jq -e --arg ps "$nprofile_sha" '[.steps[].step] == ["create", "up", "guard", "pg-stat-statements", "neighbour-seed", "drive-whole"]
+  and .trial_start_minute == null and .trial_minutes == null and .trial_duration_s == null and .profile_wait_s == null
+  and .trial_profiles_sha256 == [] and .whole_profile_sha256 == $ps and .conns == 1 and .stop == null' "$cal_json" >/dev/null ||
+  fail "calibrate.json of --no-trial names a trial or a pause, or not the hour's profile: $(cat "$cal_json" 2>/dev/null)"
+[ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create delete" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "calibrate --no-trial did not run down and delete the instance: $(scratch_verbs)"
+unset FAKE_FAST_SLEEP
+pass "calibrate --no-trial drives the hour alone on the profile given, with no pause, and ships its records"
+}
+
 part_calibrate_run_stops() {
 
 calibrate_setup

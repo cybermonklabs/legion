@@ -1324,7 +1324,7 @@
 #       gives, so a run-job Job of it ends Failed.
 #   cluster.sh calibrate --namespace NS --instance-part PART --delete-after TIME --tier TIER
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE --profile-wait D
+#                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE (--profile-wait D | --no-trial)
 #                  [--warmup D] [--neighbour-conns N] [--flag NAME=VALUE]... [--keep-instance]
 #                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
@@ -1363,13 +1363,15 @@
 #       profile.json. A stop is {"stop": "<reason>", "setting": <a profile's setting>}, or a reason
 #       alone, and ends the calibration there with no hour: the run prints the reason and, for each of
 #       setting.databases, its reads_cost, reads_calls and cpu_of_target, records reason and setting in
-#       calibrate.json's stop, ships it and exits 1. The hour is loadgen neighbour-drive on the last
+#       calibrate.json's stop, ships it and exits 1. --no-trial runs no trial and no pause: the hour
+#       starts after the seed, on --neighbour-profile. The hour is loadgen neighbour-drive on the last
 #       trial's profile with the same warm-up and connections, -full-minute, -duration that warm-up, a
 #       minute, the hour and 2 min, into neighbour.json, judged on its own minutes; loadgen
 #       job-files of neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
 #       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the last
 #       trial's first minute, minutes and duration, the hour's duration, the connections, --profile-wait, the
-#       sha256 of the profile each trial ran, in order, and of the hour's, null where no hour ran, stop, null but at a stop, and
+#       sha256 of the profile each trial ran, in order, and of the hour's, null where no hour ran, stop, null but at a stop,
+#       every figure of the trial and --profile-wait null with --no-trial, and
 #       each step's start and end); down; and the tool's delete of the instance unless --keep-instance,
 #       which names its delete command. Any exit after the create runs down and that delete. calibrate
 #       takes no other SHAPE flag and no --dispatch-env: it starts no Dispatch.

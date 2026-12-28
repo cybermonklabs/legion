@@ -1478,7 +1478,7 @@ cmd_calibrate() {
   done
   set -- ${args[@]+"${args[@]}"}
   parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns" \
-    "$UP_BOOLEAN_FLAGS keep-instance" "$@"
+    "$UP_BOOLEAN_FLAGS keep-instance no-trial" "$@"
   positional 0 "no positional arguments"
   part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} tier=${OPT[tier]:-}
   scratch_target_opts calibrate
@@ -1493,16 +1493,20 @@ cmd_calibrate() {
     die "calibrate: --instance-part PART is required: the part of the new scratch instance's name, which the tool completes as $SCRATCH_PREFIX<PART>-<6 random characters>"
   [ -n "$delete_after" ] ||
     die "calibrate: --delete-after <time> is required: when the deployment's sweeper deletes the instance (UTC YYYY-MM-DDTHH:MM:SSZ, at most $SCRATCH_DELETE_AFTER_MAX_HOURS hours ahead)"
-  [ -n "${OPT[profile-wait]:-}" ] ||
-    die "calibrate: --profile-wait D is required: the longest each pause after a trial waits for the profile, or the stop, that the issue pod hands in"
-  valid duration "${OPT[profile-wait]}" || die "calibrate: --profile-wait '${OPT[profile-wait]}' is not a whole number of s, m or h"
-  CALIBRATE_PROFILE_WAIT_S=$(duration_seconds "${OPT[profile-wait]}")
+  if [ -n "${OPT[no-trial]:-}" ]; then
+    [ -z "${OPT[profile-wait]:-}" ] || die "calibrate: --no-trial runs the hour at once, so no pause waits for a profile: give no --profile-wait"
+  else
+    [ -n "${OPT[profile-wait]:-}" ] ||
+      die "calibrate: --profile-wait D is required: the longest each pause after a trial waits for the profile, or the stop, that the issue pod hands in"
+    valid duration "${OPT[profile-wait]}" || die "calibrate: --profile-wait '${OPT[profile-wait]}' is not a whole number of s, m or h"
+    CALIBRATE_PROFILE_WAIT_S=$(duration_seconds "${OPT[profile-wait]}")
+  fi
   warmup=${OPT[warmup]:-${SHAPE_WARMUP_MIN_SECONDS}s}
   valid duration "$warmup" || die "calibrate: --warmup '$warmup' is not a whole number of s, m or h: each drive's warm-up before its measured minutes"
   CALIBRATE_WARMUP_S=$(duration_seconds "$warmup")
-  calibrate_trial_window "--neighbour-profile '${OPT[neighbour-profile]}'" "${OPT[neighbour-profile]}"
+  [ -n "${OPT[no-trial]:-}" ] || calibrate_trial_window "--neighbour-profile '${OPT[neighbour-profile]}'" "${OPT[neighbour-profile]}"
   CALIBRATE_DURATION_S=$((CALIBRATE_WARMUP_S + FULL_MINUTE_SECONDS + 3600 + NEIGHBOUR_AFTER_SECONDS))
-  CALIBRATE_TRIAL_PROFILES=() CALIBRATE_WHOLE_SHA256="" CALIBRATE_STOP=/dev/null
+  CALIBRATE_PROFILE=$CALIBRATE_DIR/neighbour-profile.json CALIBRATE_TRIAL_PROFILES=() CALIBRATE_WHOLE_SHA256="" CALIBRATE_STOP=/dev/null
   neighbour_conns_opt
   calibrate_disk
   CALIBRATE_SHAPE=(--tier "$tier" --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb "$CALIBRATE_STORAGE_GB" --flag track_io_timing=on ${flags[@]+"${flags[@]}"})
@@ -1549,7 +1553,7 @@ calibrate_disk() {
 }
 
 calibrate_run() {
-  local part=$1 delete_after=$2 tier=$3 name started
+  local part=$1 delete_after=$2 tier=$3 name started files=()
   SCRATCH_STEPS='[]'
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
@@ -1566,9 +1570,14 @@ calibrate_run() {
   runner_exec mkdir -p "$CALIBRATE_DIR" || die "calibrate: mkdir $CALIBRATE_DIR in the runner failed"
   neighbour_seed "$name" postgres "$CALIBRATE_DIR"
   runner_put "$RUN_DIR/instance.json" "$CALIBRATE_DIR/instance.json"
-  calibrate_trials "$name" "$tier"
+  if [ -n "${OPT[no-trial]:-}" ]; then
+    CALIBRATE_WHOLE_SHA256=$(calibrate_profile_text "${OPT[neighbour-profile]}" | sha256sum | cut -d' ' -f1)
+    files=(instance.json neighbour-seed.json)
+  else
+    calibrate_trials "$name" "$tier"
+  fi
   calibrate_drive whole "$CALIBRATE_PROFILE" neighbour.json "$CALIBRATE_DURATION_S"
-  calibrate_ship "$name" "$tier" neighbour.json
+  calibrate_ship "$name" "$tier" ${files[@]+"${files[@]}"} neighbour.json
   down_run
   RUN_TAKEN=""
   [ -z "${OPT[keep-instance]:-}" ] || return 0
@@ -1590,7 +1599,6 @@ calibrate_statements() {
 
 calibrate_trials() {
   local name=$1 tier=$2 n=1 kind=trial file=${OPT[neighbour-profile]} ran files=(instance.json neighbour-seed.json)
-  CALIBRATE_PROFILE=$CALIBRATE_DIR/neighbour-profile.json
   while [ -z "$CALIBRATE_WHOLE_SHA256" ]; do
     ran=$(calibrate_profile_text "$file" | sha256sum | cut -d' ' -f1)
     CALIBRATE_TRIAL_PROFILES+=("$ran")
@@ -1682,13 +1690,13 @@ calibrate_ship() {
   shift 2
   # shellcheck disable=SC2016
   jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" --argjson fl "$SCRATCH_FLAGS" \
-    --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "$CALIBRATE_TRIAL_START" --argjson tm "$CALIBRATE_TRIAL_MINUTES" --argjson td "$CALIBRATE_TRIAL_DURATION_S" --argjson d "$CALIBRATE_DURATION_S" \
-    --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "$CALIBRATE_PROFILE_WAIT_S" --slurpfile stop "$CALIBRATE_STOP" \
+    --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "${CALIBRATE_TRIAL_START:-null}" --argjson tm "${CALIBRATE_TRIAL_MINUTES:-null}" --argjson td "${CALIBRATE_TRIAL_DURATION_S:-null}" --argjson d "$CALIBRATE_DURATION_S" \
+    --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "${CALIBRATE_PROFILE_WAIT_S:-null}" --slurpfile stop "$CALIBRATE_STOP" \
     --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
     '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, flags: $fl, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
       profile_wait_s: $pw, trial_profiles_sha256: $ARGS.positional, whole_profile_sha256: (if $ws == "" then null else $ws end),
       stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps}' \
-    --args "${CALIBRATE_TRIAL_PROFILES[@]}" >"$RUN_DIR/calibrate.json" ||
+    --args ${CALIBRATE_TRIAL_PROFILES[@]+"${CALIBRATE_TRIAL_PROFILES[@]}"} >"$RUN_DIR/calibrate.json" ||
     die "calibrate: writing $RUN_DIR/calibrate.json failed"
   runner_put "$RUN_DIR/calibrate.json" "$CALIBRATE_DIR/calibrate.json"
   note "calibrate: writing ${*:+$* and }calibrate.json to the Job's log (loadgen job-files)"

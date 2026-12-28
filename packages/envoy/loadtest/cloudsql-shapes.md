@@ -40,6 +40,7 @@ It then waits at `/work/steps/calibrate/paused` until the issue pod copies in `/
 Where that is the profile that the trial ran, it drives the hour on it (`neighbour.json`), ships it with `calibrate.json`, and deletes the instance unless `--keep-instance`.
 Where it is another profile, which must name the trial, it drives the trial again on that one and waits again.
 A file with `stop`, a reason, in place of the profile ends the calibration there, with no hour: `neighbour-profile` writes one where no hour may run, and one of a reason alone can be written by hand.
+`--no-trial`, in place of `--profile-wait`, drives the hour at once on the profile as given: a control beside a calibration whose hour ran that profile.
 The Job's log prints the stop's reason and each database's figures, `calibrate.json` records and ships them (`stop`), and the instance is deleted as on any other end.
 The trial proves nothing: `neighbour-cpu` judges it against no target, and the hour is judged on its own minutes.
 `cluster.sh recall --deadline D --check-commit SHA` runs the recall check on a kept scratch instance in a Job of its own that holds only that instance's DSN, under `--check-dsn-env` (default `DATABASE_URL`), and deletes no instance.
