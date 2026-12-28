@@ -382,7 +382,7 @@ type budgetAccount struct {
 }
 
 type budgetCounts struct {
-	reads, queries, mints, lookups, redirects, drops, limits, mostInFlight int
+	reads, queries, mints, lookups, redirects, drops, limits, mostInFlight, rateLimits int
 }
 
 type budgetGitHub struct {
@@ -415,6 +415,7 @@ type budgetGitHub struct {
 	limitReady    chan struct{}
 	heldForLimit  sync.Once
 	refuse        func(http.ResponseWriter)
+	rateLimitFail bool
 }
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -635,6 +636,32 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-RateLimit-Remaining", strconv.Itoa(max(gitHubGraphQLLimit-used, 0)))
 		h.Set("X-RateLimit-Reset", strconv.FormatInt(a.reset.Unix(), 10))
 		fmt.Fprint(w, statusContextAnswer(query.Variables.Context))
+	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "rate_limit":
+		// GitHub's counts of the installation whose token asks, as GitHub answers them: the true
+		// counts, which no answer the client has taken need have named, at no cost to either.
+		token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ghs_")
+		id, _ := strconv.ParseInt(token, 10, 64)
+		g.mu.Lock()
+		a, ok := g.byID[id]
+		var core, graphQL int
+		if ok {
+			g.counts[a.name].rateLimits++
+			core, graphQL = a.used, a.graphQLUsed
+		}
+		fail := g.rateLimitFail
+		g.mu.Unlock()
+		if !ok {
+			g.t.Errorf("GET /rate_limit with a token of no installation: %q", r.Header.Get("Authorization"))
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
+		if fail {
+			http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
+			return
+		}
+		reset := a.reset.Unix()
+		fmt.Fprintf(w, `{"resources":{"core":{"limit":%d,"used":%d,"remaining":%d,"reset":%d},"graphql":{"limit":%d,"used":%d,"remaining":%d,"reset":%d}}}`,
+			gitHubLimit, core, max(gitHubLimit-core, 0), reset, gitHubGraphQLLimit, graphQL, max(gitHubGraphQLLimit-graphQL, 0), reset)
 	default:
 		g.t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL.Path)
 		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
@@ -2729,5 +2756,81 @@ func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	}
 	if owed := rig.owed(aardvark.name, 0); owed != aardvark.objects {
 		t.Errorf("aardvark owes %d receipts after its stalled pass, want all %d", owed, aardvark.objects)
+	}
+}
+
+// A status query goes out only under a GraphQL window the pass has read: with GitHub's GraphQL
+// count at 12,499 of 12,500 and no answer naming it, the pass asks GitHub the installation's counts
+// (GET /rate_limit, which costs no point) once, before its first query, finds the window past the
+// ceiling the repair stops at, and sends no query. The control: a permit that checks only a window
+// an earlier answer named sends the query.
+func TestAStatusQueryWaitsForAGraphQLWindowThePassRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, statuses: 1, used: 1, graphQLUsed: gitHubGraphQLLimit - 1,
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.seen(acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()[acme.name]
+	if got.queries != 0 || got.rateLimits != 1 {
+		t.Errorf("with GitHub's GraphQL count at %d of %d and none seen, the pass sent %d status queries and asked GET /rate_limit %d times, want none and once",
+			gitHubGraphQLLimit-1, gitHubGraphQLLimit, got.queries, got.rateLimits)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.statuses {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.statuses)
+	}
+}
+
+// An object read goes out only under a REST window the pass has read: with GitHub's REST count at
+// 9,000 of 15,000, the ceiling the repair stops at, and no answer naming it, the pass reads the
+// installation's counts once and sends no read. The control: a permit that sends while it knows no
+// window sends the first read, and learns the count only from its answer.
+func TestAnObjectReadWaitsForARESTWindowThePassRead(t *testing.T) {
+	t.Parallel()
+	acme := &budgetAccount{name: "acme", id: 101, objects: 3, used: usedCeiling(gitHubLimit),
+		reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
+	rig := newBudgetRig(t, budgetSetup{}, acme)
+	rig.step.ReadPace = time.Millisecond
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	got := rig.github.taken()[acme.name]
+	if got.reads != 0 || got.rateLimits != 1 {
+		t.Errorf("with GitHub's REST count at %d of %d and none seen, the pass sent %d object reads and asked GET /rate_limit %d times, want none and once",
+			usedCeiling(gitHubLimit), gitHubLimit, got.reads, got.rateLimits)
+	}
+	if owed := rig.owed(acme.name, 0); owed != acme.objects {
+		t.Errorf("acme owes %d receipts after the pass, want all %d", owed, acme.objects)
+	}
+}
+
+// Owner groups whose repositories one installation signs share that installation's requests in
+// flight. "acme" and "ACME" are two owner groups of the pass, both signed by installation 101,
+// whose REST count is 8,999, one under the 9,000 the repair stops at. acme's permit admits one
+// read, which is still in flight (its answer not in), when ACME's permit asks for another: ACME's
+// is refused at the ceiling. The control: an in-flight count kept per owner group admits ACME's
+// read too, the second into the full ceiling.
+func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	window := githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: usedCeiling(gitHubLimit) - 1,
+		Remaining: gitHubLimit - usedCeiling(gitHubLimit) + 1, Reset: now.Add(30 * time.Minute)}
+	ledger := &unsettledRequests{}
+	group := func(account string) *installationReads {
+		return &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: now.Add(time.Minute),
+			pace: time.Millisecond, unsettled: ledger, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
+			rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
+				return window, id == 101 && resource == githubrate.Core
+			}}
+	}
+	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
+	held := func() error { return nil }
+	done, err := group("acme").permit(t.Context(), attempt, held)
+	if err != nil {
+		t.Fatalf("acme's first read at %d of %d was refused: %v", window.Used, gitHubLimit, err)
+	}
+	defer done(false, githubrate.WindowSample{})
+	if _, err := group("ACME").permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
+		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
+			window.Used, gitHubLimit, err)
 	}
 }
