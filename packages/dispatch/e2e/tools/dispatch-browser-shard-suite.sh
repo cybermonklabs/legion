@@ -303,6 +303,7 @@ if [ "$ready_status" -ne 0 ]; then
   exit "$ready_status"
 fi
 fi
+busy=(); for _ in $(seq 12); do (while :; do :; done) & busy+=($!); done
 mkfifo "$RUNNER_TEMP/playwright.pipe"
 tee "$RUNNER_TEMP/playwright-log.txt" < "$RUNNER_TEMP/playwright.pipe" &
 reporter=$!
@@ -314,7 +315,7 @@ if [ -n "${XML_OUTPUT_FILE:-}" ]; then
   junit_env=(PLAYWRIGHT_JUNIT_OUTPUT_FILE="$XML_OUTPUT_FILE" PLAYWRIGHT_JUNIT_INCLUDE_PROJECT_IN_TEST_NAME=1 PLAYWRIGHT_JUNIT_INCLUDE_RETRIES=1)
 fi
 NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --workers "$workers" \
+  env --default-signal=INT,QUIT "${junit_env[@]}" setsid bun x playwright test --config e2e/playwright.config.ts "${project_args[@]}" "${specs[@]}" "${shard_args[@]}" --repeat-each=16 --max-failures=0 --grep "PROBE a request pressed" --workers "$workers" \
   --output "$RUNNER_TEMP/test-results" \
   --reporter="$reporters" > "$RUNNER_TEMP/playwright.pipe" 2>&1 &
 browser=$!
@@ -323,6 +324,7 @@ wait "$browser" || status=$?
 stop_browser
 stop_owned_group "$sampler" TERM 5 sampler
 sampler=
+kill -KILL "${busy[@]}" 2>/dev/null || true
 report_status=0
 wait "$reporter" || report_status=$?
 reporter=

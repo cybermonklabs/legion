@@ -30,6 +30,9 @@ import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbo
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
+test.beforeEach(() => {
+  test.skip(test.info().project.name !== "chromium", "scratch");
+});
 const REPLY = "Then I take it from six.";
 const PAGER = "Who holds the pager?";
 const RUNBOOK = "Is the runbook current?";
@@ -608,3 +611,59 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
     }
   });
 }
+
+test("PROBE a request pressed right after a hold is turned on", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await page.evaluate(() => {
+      const kept = window as unknown as { probe: number; answered: number };
+      kept.probe = -1;
+      kept.answered = -1;
+      const button = document.createElement("button");
+      button.id = "probe";
+      button.addEventListener("click", () => {
+        const at = kept.probe;
+        void fetch(`/api/v1/me/replies?state=inbox&limit=1&probe=${at}`).then(() => {
+          kept.answered = at;
+        });
+      });
+      document.body.append(button);
+    });
+    for (const variant of ["bare", "helper"] as const) {
+      let missed = 0;
+      const tries = 60;
+      for (let at = variant === "bare" ? 0 : 1000, left = tries; left > 0; at += 1, left -= 1) {
+        await page.evaluate((next) => {
+          (window as unknown as { probe: number }).probe = next;
+          document.getElementById("probe")?.focus();
+        }, at);
+        let held = false;
+        const url = new RegExp(`probe=${at}$`);
+        if (variant === "bare") {
+          await page.route(url, async (route: Route) => {
+            held = true;
+            await route.continue();
+          });
+        } else {
+          const { held: first } = await holdFirstRequest(page, url);
+          void first.then(async (route) => {
+            held = true;
+            await route.continue();
+          });
+        }
+        await page.keyboard.press("Enter");
+        await expect
+          .poll(() => page.evaluate(() => (window as unknown as { answered: number }).answered))
+          .toBe(at);
+        if (!held) missed += 1;
+        await page.unroute(url);
+      }
+      console.log(`PROBE1061 ${variant} tries ${tries} missed ${missed}`);
+    }
+  } finally {
+    await alice.close();
+  }
+});
