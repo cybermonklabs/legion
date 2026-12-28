@@ -8,10 +8,11 @@
 -- while read_claim is still its own, and clears read_owed_at only if read_marks did not move since
 -- its claim. settings_saves counts the saves in Settings: a read stores its result only while the
 -- count is the one its claim read, so a read of the settings a save replaced stores nothing, and the
--- save leaves the claim in place, so no other read starts beside it. answered_at is the now() of the latest read GitHub answered: the notes stored, the
--- notes refused for what they hold, or the App's access refused. A read GitHub did not answer (a
--- 5xx, a rate limit, a network failure, a deadline) leaves the source owed, adds 1 to
--- read_failures and sets read_retry_at, 1 minute after the first such read and doubling to an hour.
+-- save leaves the claim in place, so no other read starts beside it. answered_at is the now() of the
+-- latest read GitHub answered: the notes stored, the notes refused for what they hold, or the App's
+-- access refused. A read GitHub did not answer (a 5xx, a rate limit, a network failure, a deadline)
+-- leaves the source owed, adds 1 to read_failures and sets read_retry_at, 1 minute after the first
+-- such read and doubling to an hour.
 -- The backfill makes each enabled source with a null succeeded_at owed, as the release before
 -- marks a source due, and takes answered_at from last_sync_at where a read was recorded; the hourly
 -- mark also marks a source whose succeeded_at the release before set to null.

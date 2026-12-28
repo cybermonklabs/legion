@@ -982,9 +982,13 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 	}
 }
 
-// Two processes' syncs of one source serialize on the source's claim: while A's read holds the
-// claim and its projection holds the lock of the source rows, B's sync waits on the claim and never
-// reaches the projection; once A ends, B reads and projects, and the rows hold one projection.
+// Two processes' syncs of one source serialize: while A's read holds the source's claim and its
+// projection holds the lock of the source rows, B's sync waits on that lock, since its mark writes
+// the source's row, and never reaches the projection; once A's store commits and gives the claim
+// back, B marks, claims, reads and projects, and the rows hold one projection. No mark can land while
+// a store holds the row, so B's mark lands when A's store commits; the mark B writes before it
+// waits on a read that holds the claim alone is checked by
+// TestAPersonsSyncMarksTheSourceBeforeItWaitsOnAnotherReadsClaim.
 func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1011,37 +1015,37 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
-	held := make(chan struct{}, 1)
+	held := make(chan int64, 1)
 	release := make(chan struct{})
 	letGo := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(letGo)
 	var locks atomic.Int32
 	for _, process := range []*Importer{a, b} {
-		process.afterSourcesLocked = func(pgx.Tx) {
+		process.afterSourcesLocked = func(tx pgx.Tx) {
 			if locks.Add(1) == 1 {
-				held <- struct{}{}
+				var pid int64
+				if err := tx.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+					t.Errorf("read the backend of A's projection: %v", err)
+				}
+				held <- pid
 			}
 			<-release
 		}
 	}
-	waits := make(chan struct{}, 1)
-	b.afterClaimWaits = func() {
-		select {
-		case waits <- struct{}{}:
-		default:
-		}
-	}
 
 	answeredA := syncInBackground(a)
-	testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
+	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
 	answeredB := syncInBackground(b)
-	testwait.Receive(t, "process B's sync to wait on A's claim of the source", waits)
-	var marks int64
-	if err := database.Pool.QueryRow(ctx, `select read_marks from architecture_sources where project_key = 'CORE'`).Scan(&marks); err != nil || marks != 2 {
-		t.Fatalf("while B waits on A's claim the source holds %d marks (err %v); want 2: B writes its mark before it waits", marks, err)
-	}
+	testwait.Eventually(t, "process B's sync to wait on the source row A's projection holds", func() bool {
+		var waiting bool
+		err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_stat_activity
+			               where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))
+		`, holder).Scan(&waiting)
+		return err == nil && waiting
+	})
 	if got := locks.Load(); got != 1 {
-		t.Fatalf("%d projections reached the lock of the source rows while A held the source's claim; want 1, A's, with B waiting on the claim", got)
+		t.Fatalf("%d projections reached the lock of the source rows while A held the source's claim; want 1, A's, with B waiting on A's store", got)
 	}
 	letGo()
 	answerA := waitForSync(t, answeredA, "process A's sync")
@@ -1070,6 +1074,48 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
 		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
 	}
+}
+
+// A person's sync whose source another process's read holds writes its mark before it waits on
+// that read's claim. The held read holds the claim alone, no lock of the source rows, so nothing
+// holds the mark back: B's mark is on the row while B waits, and when A's read stores, the mark that
+// came after A's claim leaves the source owed. B then reads the head after A's read, and the rows
+// hold that head.
+func TestAPersonsSyncMarksTheSourceBeforeItWaitsOnAnotherReadsClaim(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
+	waits := make(chan struct{}, 1)
+	b.afterClaimWaits = func() {
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+	}
+
+	answeredA := syncInBackground(a)
+	branch.waitHeld(t)
+	answeredB := syncInBackground(b)
+	testwait.Receive(t, "process B's sync to wait on A's claim of the source", waits)
+	var marks int64
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select read_marks, read_owed_at is not null from architecture_sources where project_key = 'CORE'
+	`).Scan(&marks, &owed); err != nil || marks != 2 || !owed {
+		t.Fatalf("while B waits on A's claim the source holds %d marks, owed %v (err %v); want 2 and owed: B writes its mark before it waits",
+			marks, owed, err)
+	}
+	branch.moveHead(commitTwo)
+	branch.releaseHeld()
+
+	answerA := waitForSync(t, answeredA, "process A's sync")
+	if answerA.err != nil || answerA.source.LastCommit == nil || *answerA.source.LastCommit != commitOne {
+		t.Fatalf("process A answered %+v (err %v); want the row at %s with no error", answerA.source, answerA.err, commitOne)
+	}
+	requireSettledAtTheNewerHead(t, database, waitForSync(t, answeredB, "process B's sync"), false, commitTwo, infraComponents,
+		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
+	requireNothingOwed(t, database, "B's read of the head after A's read")
 }
 
 func TestSyncAbortsWhenTheSourceMovedMidFetch(t *testing.T) {
