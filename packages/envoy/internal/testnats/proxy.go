@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/natsstream"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -43,7 +44,6 @@ type Proxy struct {
 	keepServerEnds bool
 	pullRequests   []PullRequest
 	keptDeliveries []KeptDelivery
-	apiRequests    []APIRequest
 	changed        chan struct{}
 }
 
@@ -245,11 +245,7 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 type Traffic struct {
 	PullRequests   []PullRequest
 	KeptDeliveries []KeptDelivery
-	// APIRequests are the JetStream API requests clients sent through the proxy, in the order the
-	// proxy read them: each whole PUB or HPUB on a subject that begins with "$JS.API.", pull
-	// requests among them, read before the server judges it, so one its grant refuses is here too.
-	APIRequests []APIRequest
-	Changed     <-chan struct{}
+	Changed        <-chan struct{}
 }
 
 type PullRequest struct {
@@ -265,39 +261,15 @@ type KeptDelivery struct {
 	Reply string
 }
 
-// APIRequest is a JetStream API request a client sent through the proxy.
-type APIRequest struct {
-	Subject string
-	Reply   string
-	// At precedes forwarding the request's final bytes on the proxy's clock, so its answer
-	// and the client's line about that answer cannot precede it.
-	At time.Time
-	// Get is what a stored-message get, $JS.API.STREAM.MSG.GET.<stream>, asks for, as its body
-	// names it; nil for every other request.
-	Get *StoredMessageGet
-}
-
-// StoredMessageGet is the part of a stored-message get's body that says which message it asks
-// for, as nats-server reads the body (JSApiMsgGetRequest): a field the body does not name, or a body
-// that is no JSON, is zero.
-type StoredMessageGet struct {
-	Seq           uint64 `json:"seq"`
-	NextBySubject string `json:"next_by_subj"`
-	LastBySubject string `json:"last_by_subj"`
-}
-
 const (
-	pullRequestSubjects      = "$JS.API.CONSUMER.MSG.NEXT."
-	apiSubjects              = "$JS.API."
-	storedMessageGetSubjects = "$JS.API.STREAM.MSG.GET."
-	ackSubjects              = "$JS.ACK."
+	pullRequestSubjects = "$JS.API.CONSUMER.MSG.NEXT."
+	ackSubjects         = "$JS.ACK."
 )
 
 func (p *Proxy) Traffic() Traffic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries),
-		APIRequests: slices.Clone(p.apiRequests), Changed: p.changed}
+	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries), Changed: p.changed}
 }
 
 func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
@@ -306,28 +278,6 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 	defer p.mu.Unlock()
 	p.pullRequests = append(p.pullRequests, pull)
 	p.recorded()
-}
-
-func (p *Proxy) recordAPIRequest(request APIRequest) {
-	request.At = p.clock.Now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.apiRequests = append(p.apiRequests, request)
-	p.recorded()
-}
-
-func storedMessageGet(message []byte, hpub bool) *StoredMessageGet {
-	body := bytes.TrimSuffix(message, []byte("\r\n"))
-	if hpub {
-		if _, payload, ok := bytes.Cut(body, []byte("\r\n\r\n")); ok {
-			body = payload
-		}
-	}
-	var get StoredMessageGet
-	if json.Unmarshal(body, &get) != nil {
-		return &StoredMessageGet{}
-	}
-	return &get
 }
 
 func (p *Proxy) recordKept(c *proxyConn, line []byte) {
@@ -479,16 +429,15 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	var reader string
 	operations := &clientOperations{server: serverToClient}
-	var served *protocolStream
+	var served *natsstream.Stream
 	var keptLine func(line []byte)
 	if serverToClient {
-		served = &protocolStream{fromServer: true}
+		served = &natsstream.Stream{FromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
 		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
-		operations.requested = p.recordAPIRequest
 	}
 	go func() {
 		defer queue.close()
@@ -503,7 +452,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 					due = p.clock.Now().Add(delay)
 				}
 				if served != nil {
-					served.lines(buffer[:read], keptLine)
+					served.Lines(buffer[:read], keptLine)
 				}
 				data := operations.split(buffer[:read], withholds, queue, due)
 				if len(data) > 0 {
@@ -564,10 +513,6 @@ type clientOperations struct {
 	broken     bool
 	pulled     func(PullRequest)
 	pull       *PullRequest
-	requested  func(APIRequest)
-	request    *APIRequest
-	get        []byte
-	hpub       bool
 	sub        []byte
 	notSub     bool
 	subscribed func(sid, subject []byte)
@@ -595,21 +540,11 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		} else {
 			out = append(out, data[:taken]...)
 		}
-		if s.get != nil {
-			s.get = append(s.get, data[:taken]...)
-		}
 		s.payload -= taken
 		data = data[taken:]
 		if s.payload == 0 && s.pull != nil {
 			s.pulled(*s.pull)
 			s.pull = nil
-		}
-		if s.payload == 0 && s.request != nil {
-			if s.get != nil {
-				s.request.Get, s.get = storedMessageGet(s.get, s.hpub), nil
-			}
-			s.requested(*s.request)
-			s.request = nil
 		}
 		if s.payload == 0 && s.message != nil {
 			if len(out) > 0 {
@@ -636,13 +571,13 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		}
 		if message {
 			s.line = append(s.line, piece...)
-			s.broken = len(s.line) > maxControlLine
+			s.broken = len(s.line) > natsstream.MaxControlLine
 		} else {
 			s.skip = true
 		}
 	}
 	if !s.server && !s.notSub {
-		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
+		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= natsstream.MaxControlLine {
 			s.sub = append(s.sub, piece...)
 		} else {
 			s.sub, s.notSub = s.sub[:0], true
@@ -673,7 +608,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		if s.server {
 			subject, size, err = serverMessageLine(s.line)
 		} else {
-			subject, reply, size, err = messageLine(s.line)
+			subject, reply, size, err = natsstream.MessageLine(s.line)
 		}
 		if err != nil {
 			s.broken = true
@@ -685,12 +620,6 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
-		}
-		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
-			s.request = &APIRequest{Subject: string(name), Reply: string(s.line[reply[0]:reply[1]])}
-			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
-				s.get, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
-			}
 		}
 		switch {
 		case !kept:
@@ -746,84 +675,9 @@ func mayBeOperation(line []byte, name string) bool {
 	return len(line) <= len(name) || line[len(name)] == ' ' || line[len(name)] == '\t'
 }
 
-func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
-	end := len(line)
-	if end > 0 && line[end-1] == '\n' {
-		end--
-	}
-	var fields [5][2]int
-	count := 0
-	for i := 0; i < end; {
-		if blank(line[i]) {
-			i++
-			continue
-		}
-		if count == 1 && bytes.LastIndexByte(line[i+1:end], '\r') >= 0 {
-			end--
-		}
-		start := i
-		for i < end && !blank(line[i]) {
-			i++
-		}
-		if count < len(fields) {
-			fields[count] = [2]int{start, i}
-		}
-		count++
-	}
-	operation := line[fields[0][0]:fields[0][1]]
-	hpub := isOperation(operation, "HPUB")
-	switch {
-	case hpub:
-		if count != 4 && count != 5 {
-			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
-		}
-	case isOperation(operation, "PUB"):
-		if count != 3 && count != 4 {
-			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
-		}
-	default:
-		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
-	}
-	last := fields[count-1]
-	size, ok := messageSize(line[last[0]:last[1]])
-	if !ok {
-		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
-	}
-	if hpub {
-		field := fields[count-2]
-		headers, valid := messageSize(line[field[0]:field[1]])
-		if !valid {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
-		}
-		if headers > size {
-			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
-		}
-	}
-	if hpub && count == 5 || !hpub && count == 4 {
-		reply = fields[2]
-	}
-	return fields[1], reply, size, nil
-}
-
 func isOperation(field []byte, name string) bool {
 	return len(field) == len(name) && mayBeOperation(field, name)
 }
-
-func messageSize(field []byte) (int, bool) {
-	if len(field) > 9 {
-		return 0, false
-	}
-	size := 0
-	for _, digit := range field {
-		if digit < '0' || digit > '9' {
-			return 0, false
-		}
-		size = size*10 + int(digit-'0')
-	}
-	return size, true
-}
-
-func blank(b byte) bool { return b == ' ' || b == '\t' }
 
 func subscription(line []byte) (sid, subject []byte, ok bool) {
 	fields := bytes.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' })
@@ -893,7 +747,7 @@ func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
 	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
 		return subject, 0, fmt.Errorf("not a server message: %q", line)
 	}
-	size, ok := messageSize(fields[len(fields)-1])
+	size, ok := natsstream.MessageSize(fields[len(fields)-1])
 	if !ok {
 		return subject, 0, fmt.Errorf("not a server message size: %q", line)
 	}

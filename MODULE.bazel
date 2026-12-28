@@ -38,6 +38,7 @@ single_version_override(
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
+        "//bazel/patches:rules_go-control-patch-config.patch",
     ],
     version = "0.65.0",
 )
@@ -86,30 +87,22 @@ go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_mo
 
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = [
-        "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
-    ],
+    kind = "workspace",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_served",
-    srcs = [
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.mod",
-        "@@//bazel/tools:served-modules/36267ca7f326fe9dc622d65c27a76e24c028df27/go.sum",
-    ],
+    kind = "served",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
-    srcs = ["@@//tools:pinned_go_licenses"],
+    kind = "go_licenses",
 )
 
 go_module_proxy_repository(
     name = "go_module_proxy_graph",
-    srcs = ["@@//:go_work"],
-    graph = True,
+    kind = "graph",
 )
 
 pinned_go_module_proxy = use_repo_rule("//bazel/go:module_proxy.bzl", "pinned_go_module_proxy")
@@ -119,6 +112,14 @@ pinned_go_module_proxy(
     srcs = [
         "//tools:pinned/nats-server-config-reloader/go.mod",
         "//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
+pinned_go_module_proxy(
+    name = "go_jsonschema_proxy",
+    srcs = [
+        "//tools:pinned/go-jsonschema/go.mod",
+        "//tools:pinned/go-jsonschema/go.sum",
     ],
 )
 
@@ -185,6 +186,7 @@ use_repo(
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
     "com_github_docker_docker",
+    "com_github_docker_go_connections",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -249,6 +251,7 @@ use_repo(
     "io_k8s_api",
     "io_k8s_apimachinery",
     "io_k8s_client_go",
+    "io_k8s_streaming",
     "io_opentelemetry_go_otel",
     "io_opentelemetry_go_otel_exporters_otlp_otlptrace_otlptracehttp",
     "io_opentelemetry_go_otel_sdk",
@@ -490,6 +493,7 @@ change_base(
         "packages/envoy/internal/testwait/",
         "packages/envoy/internal/weborigin/",
         "packages/envoy/listenerwire/",
+        "packages/envoy/logtest/",
         "packages/envoy/testcheckout/",
         "packages/envoy/testwait/",
     ],
@@ -552,10 +556,7 @@ deb_package(
 
 dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build_pins")
 
-dispatch_build_pins(
-    name = "dispatch_build_pins",
-    pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
-)
+dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
@@ -608,6 +609,7 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
+    "dispatch_release_recipes",
     "dispatch_rank_first_release_source",
     "dispatch_retry_rollback_release_source",
     "dispatch_rollback_floor_release_source",
@@ -616,6 +618,10 @@ use_repo(
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")
+
+vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
+
+vet_tags_repository(name = "legion_vet_tags")
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
 

@@ -1,0 +1,15 @@
+# nats-census-drops-authorized-user: every connection comes back with no authorized user, though CONNZ reports one.
+# package: ./natscensus/
+# must fail: TestTheCensusDecodesTheCapturedConnzPage
+# must fail: TestTheCensusListsEveryConnectionOfEveryDeclaredServer
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -494,6 +494,6 @@
+ 		if account == "" {
+ 			account = globalAccount
+ 		}
+-		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, AuthorizedUser: c.AuthorizedUser, ClientName: c.Name})
++		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, ClientName: c.Name})
+ 	}
+ 	return p, nil
+ }

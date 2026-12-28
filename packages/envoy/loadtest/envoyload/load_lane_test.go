@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -263,6 +264,45 @@ func TestAStepShortOfItsScheduleIsNoLoadPoint(t *testing.T) {
 		if late := end + time.Second - (ramp + time.Duration(sent)*time.Second); *load.Lag["webhook"].MaxMS != float64(late/time.Millisecond) || *load.Lag["registration"].MaxMS != 0 {
 			t.Errorf("the lags are %s, want the first late webhook's %s and none for a registration", workloadRaw(load.Lag), late)
 		}
+	}
+}
+
+// An action counts as planned where it was due and as sent where it started, so one that started just
+// past an end of the steady window sets the two counts apart, and the step names it. One that started
+// in another minute can move the burst alone. An action that stays in its minute is not named.
+func TestAStepNamesEachActionThatStartedInAnotherMinuteThanItsOwn(t *testing.T) {
+	t.Parallel()
+	const ramp, end, late = 10 * time.Second, 130 * time.Second, 2 * time.Millisecond
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name          string
+		due           time.Duration
+		crosses       bool
+		planned, sent float64
+	}{
+		{"due before the window and started in it", ramp - time.Millisecond, true, 1, 2},
+		{"due in the window and started after it", end - time.Millisecond, true, 2, 1},
+		{"due in one minute and started in the next", ramp + time.Minute - time.Millisecond, true, 2, 2},
+		{"due and started in one minute", ramp + time.Second, false, 2, 2},
+		{"due and started before the window", ramp - time.Second, false, 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			axes := []axisLoad{{"question_map_per_s", 1}, {"burst", 1}, {"burst", 1}}
+			load := stepLoad(ScheduleKept{start: start,
+				actions: []loadAction{{at: ramp + 30*time.Second, kind: actionQuestionMap, axes: axes}, {at: row.due, kind: actionQuestionMap, axes: axes}},
+				timings: []loadTiming{{startedAt: start.Add(ramp + 30*time.Second)}, {startedAt: start.Add(row.due + late), lag: late}}}, ramp, end, nil, nil)
+			if got := load.Steady["question_map_per_s"]; got.Planned != row.planned || got.Sent != row.sent {
+				t.Errorf("the step planned %g and sent %g, want %g and %g", got.Planned, got.Sent, row.planned, row.sent)
+			}
+			var want []CrossedAction
+			if row.crosses {
+				want = []CrossedAction{{Action: actionQuestionMap, DueAt: start.Add(row.due), StartedAt: start.Add(row.due + late), Axes: map[string]float64{"question_map_per_s": 1, "burst": 2}}}
+			}
+			if !reflect.DeepEqual(load.Crossed, want) {
+				t.Errorf("the step names %s, want %s", workloadRaw(load.Crossed), workloadRaw(want))
+			}
+		})
 	}
 }
 

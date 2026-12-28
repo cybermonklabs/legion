@@ -3,7 +3,7 @@ package main
 import (
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -20,30 +20,30 @@ const (
 )
 
 const (
-	outcomeSent        = string(eventline.DeliverySent)
-	outcomeReceived    = string(eventline.DeliveryReceived)
-	outcomeDone        = string(eventline.DeliveryDone)
-	outcomeNak         = string(eventline.DeliveryNak)
-	outcomeRedelivered = string(eventline.DeliveryRedelivered)
-	outcomeRefused     = string(eventline.DeliveryRefused)
+	outcomeSent        = "sent"
+	outcomeReceived    = "received"
+	outcomeDone        = "done"
+	outcomeNak         = "nak"
+	outcomeRedelivered = "redelivered"
+	outcomeRefused     = "refused"
 	outcomeExpired     = "expired"
-	outcomeDeadLetter  = string(eventline.DeliveryDeadLetter)
-	outcomeGap         = string(eventline.DeliveryGap)
+	outcomeDeadLetter  = "dead_letter"
+	outcomeGap         = "gap"
 )
 
 var deliveryOutcomeValues = []string{outcomeSent, outcomeReceived, outcomeDone, outcomeNak, outcomeRedelivered, outcomeRefused, outcomeExpired, outcomeDeadLetter, outcomeGap}
 
 const refusalTooLarge = "too_large"
 
-var deliveryRefusalReasons = []string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread}
+var deliveryRefusalReasons = append([]string{refusalTooLarge, withheldNotInProject, withheldProjectNotHeld, withheldAmbiguousKey, withheldPrototypeKey, withheldDispatchProjectUnread, withheldAnswerUnknown, withheldPrivateProject, withheldFrameUnread, withheldAnotherSessionForm}, bus.LaneRefusals()...)
 
 const (
-	expiryKeptHour      = eventline.ExpiredKeptHour
-	expiryStreamRemoved = eventline.ExpiredStreamRemoved
-	expirySessionGone   = eventline.ExpiredSessionGone
+	expiryKeptHour      = "kept_hour"
+	expiryStreamRemoved = "stream_removed"
+	expirySessionGone   = "session_gone"
 )
 
-var deliveryExpiryReasons = []string{string(expiryKeptHour), string(expiryStreamRemoved), string(expirySessionGone)}
+var deliveryExpiryReasons = []string{expiryKeptHour, expiryStreamRemoved, expirySessionGone}
 
 const (
 	recipientLive         = "live"
@@ -67,13 +67,13 @@ func newDeliveryOutcomes(met *metrics.Registry) *deliveryOutcomes {
 			"Outcomes of the deliveries the listener's session relays made, each counted once by the relay that owns the frame: sent (each copy of a frame), received (the relay's first receipt of a message above its stream's boundary, the delivered count), done (its first completion), nak (a session's nak), redelivered (a repeated stored identity, a server delivery count above 1, or a sequence at or below the largest prior-delivered position read by the relay's starts on that stream; except the copy after a session nak), refused, expired, dead_letter, gap, other",
 			metrics.Label{Name: "outcome", Values: deliveryOutcomeValues}),
 		refusals: met.NewFixedCounter(deliveryRefusalsMetric,
-			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), or the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), other",
+			"Messages a session relay refused, once each, by the reason of the first refusal: too_large, the edge's verdict (not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, answer_unknown), the private-project rule's off the edge (private_project_not_named, frame_unread, or the edge's reason for a frame no read can place), a copy on another session's per-session form (another_session_form), or a message on the broker's or the notice lane that its writer did not store (lane_header_block, lane_direct_get, lane_message_id), other",
 			metrics.Label{Name: "reason", Values: deliveryRefusalReasons}),
 		expiries: met.NewFixedCounter(deliveryExpiriesMetric,
 			"Owed messages the delivery path dropped, by reason: kept_hour (a kept role copy past its keep window), stream_removed (a framed copy the stream removed before its completion), session_gone (the messages a deleted session consumer still owed), other",
 			metrics.Label{Name: "reason", Values: deliveryExpiryReasons}),
 		handovers: met.NewFixedCounter(handoverReceiptsMetric,
-			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last recreated its consumer there: messages an earlier relay may have framed and counted"),
+			"First receipts of a session relay for a message at or below its stream's boundary, the stream's last sequence when the relay first saw that stream or last had its consumer made again or its messages put back there: messages an earlier relay may have framed and counted"),
 		openTotals: met.NewFixedCounter(openReceiptsTotalMetric,
 			"Receipts a session relay took and saw no completion for, counted when the relay ends; a run that a new run of the same relay replaces adds nothing"),
 		moves: met.NewFixedCounter(relayMovesMetric,
@@ -101,85 +101,49 @@ func (o *deliveryOutcomes) follow(relays *sessionRelays) {
 	}
 }
 
-type countedDelivery struct {
-	streamSeq     uint64
-	subject       string
-	role          string
-	session       string
-	deliveryCount uint64
-}
-
-func (d countedDelivery) write(outcome eventline.DeliveryOutcome) {
-	kind, recipient := eventline.RecipientSession, d.session
-	if d.role != "" {
-		kind, recipient = eventline.RecipientRole, d.role
+func (o *deliveryOutcomes) count(outcome string) {
+	if o != nil {
+		o.outcomes.Inc(outcome)
 	}
-	eventline.NewDelivery(d.streamSeq, d.subject, kind, recipient, outcome, d.deliveryCount).Write()
 }
 
-func (o *deliveryOutcomes) count(outcome eventline.DeliveryOutcome, n uint64) {
+func (o *deliveryOutcomes) sent(redelivered bool) {
 	if o == nil {
 		return
 	}
-	switch outcome := outcome.(type) {
-	case eventline.ExpiryReason:
-		o.outcomes.Add(int64(n), outcomeExpired)
-		o.expiries.Add(int64(n), string(outcome))
-	case eventline.DeliveryResult:
-		o.outcomes.Add(int64(n), string(outcome))
-	}
-}
-
-func (o *deliveryOutcomes) one(d countedDelivery, outcome eventline.DeliveryOutcome) {
-	d.write(outcome)
-	o.count(outcome, 1)
-}
-
-func (o *deliveryOutcomes) many(session string, n uint64, outcome eventline.DeliveryOutcome) {
-	eventline.NewDeliveries(session, n, outcome).Write()
-	o.count(outcome, n)
-}
-
-func (o *deliveryOutcomes) sent(d countedDelivery, redelivered bool) {
-	o.one(d, eventline.DeliverySent)
+	o.outcomes.Inc(outcomeSent)
 	faultCountReceivedAtSend(o)
 	if redelivered {
-		o.one(d, eventline.DeliveryRedelivered)
+		o.outcomes.Inc(outcomeRedelivered)
 	}
 }
 
-func (o *deliveryOutcomes) received(d countedDelivery, handover bool) {
-	if !handover {
-		o.one(d, eventline.DeliveryReceived)
-	} else if o != nil {
+func (o *deliveryOutcomes) received(handover bool) {
+	if o == nil {
+		return
+	}
+	if handover {
 		o.handovers.Inc()
+		return
 	}
+	o.outcomes.Inc(outcomeReceived)
 }
 
-func (o *deliveryOutcomes) done(d countedDelivery) { o.one(d, eventline.DeliveryDone) }
-
-func (o *deliveryOutcomes) nak(d countedDelivery) { o.one(d, eventline.DeliveryNak) }
-
-func (o *deliveryOutcomes) nakOf(session string) { o.many(session, 1, eventline.DeliveryNak) }
-
-func (o *deliveryOutcomes) refused(d countedDelivery, reason string) {
-	o.one(d, eventline.DeliveryRefused)
-	if o != nil {
-		o.refusals.Inc(reason)
+func (o *deliveryOutcomes) refused(reason string) {
+	if o == nil {
+		return
 	}
+	o.outcomes.Inc(outcomeRefused)
+	o.refusals.Inc(reason)
 }
 
-func (o *deliveryOutcomes) expired(session string, reason eventline.ExpiryReason, n uint64) {
-	if n > 0 {
-		o.many(session, n, reason)
+func (o *deliveryOutcomes) expired(reason string, n uint64) {
+	if o == nil || n == 0 {
+		return
 	}
+	o.outcomes.Add(int64(n), outcomeExpired)
+	o.expiries.Add(int64(n), reason)
 }
-
-func (o *deliveryOutcomes) keptExpired(d countedDelivery) { o.one(d, expiryKeptHour) }
-
-func (o *deliveryOutcomes) deadLetter(d countedDelivery) { o.one(d, eventline.DeliveryDeadLetter) }
-
-func (o *deliveryOutcomes) gap(session string) { o.many(session, 1, eventline.DeliveryGap) }
 
 func (o *deliveryOutcomes) relayEnded(open int) {
 	if o != nil {

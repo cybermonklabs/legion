@@ -43,33 +43,6 @@ var Barriers = []string{
 	BarrierRegistrationAfterMarkBeforeEntryWrite,
 }
 
-// The census records' hooks of the listener's observation build, as the control server's
-// census-record-hooks routes name them (cmd/listener's census_record_hooks_control.go says where
-// each is): holds, which wait from a reach until their release, the two panics of a registration,
-// one registration served without the record wrapper, and the line each relay socket writes once
-// its handler has returned, which no test arms.
-const (
-	CensusHookBeforeWrapper        = "registration-before-wrapper"
-	CensusHookPanicBeforeStatus    = "registration-panic-before-status"
-	CensusHookPanicAfterCommit     = "registration-panic-after-commit"
-	CensusHookWithoutWrapper       = "registration-without-wrapper"
-	CensusHookSocketInUpgrade      = "socket-in-upgrade"
-	CensusHookSocketBeforeAttach   = "socket-before-attach"
-	CensusHookSocketLeft           = "socket-left"
-	CensusHookStoppingBeforeRecord = "stopping-before-record"
-	CensusHookExit                 = "exit"
-)
-
-// CensusHookLine is the message of the log line a census records' hook writes when a hold catches
-// a reach and when it releases it (step held, released) and when a relay socket's handler has
-// returned (step signalled, with the socket's pairing), its hook and step in their fields.
-const CensusHookLine = "census record hook"
-
-// EventLogWriterHold is the hold Options.Holds names to hold the listener's event Log's writer from
-// the Log's start, before any line or census record is queued, until ReleaseEventLog (cmd/listener's
-// event_log_hooks_control.go).
-const EventLogWriterHold = "event-log-writer"
-
 // The kinds of the control stream's events (Event.Kind).
 const (
 	// EventReached: a reach of a barrier a hold caught; it waits.
@@ -119,7 +92,7 @@ type Hold struct {
 
 // Boundary is what a relay's consumer start read, as relay-after-restart-before-pull's events
 // report it. LastSeq is the stream's last sequence the start read, the reading the relay's
-// boundary takes.
+// boundary takes, unless the start had messages put back and read a later delivered position.
 type Boundary struct {
 	LastSeq  uint64 `json:"last_seq"`
 	StartSeq uint64 `json:"start_seq"`
@@ -205,41 +178,6 @@ func (c *Control) Holds(t testing.TB) []Hold {
 func (c *Control) Release(t testing.TB, id string) {
 	t.Helper()
 	c.call(t, http.MethodPost, "/test/holds/"+url.PathEscape(id)+"/release", nil, http.StatusNoContent, nil)
-}
-
-// ArmCensusHook arms the census records' hook for its next reach (CensusHookBeforeWrapper and the
-// rest).
-func (c *Control) ArmCensusHook(t testing.TB, hook string) {
-	t.Helper()
-	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/arm", nil, http.StatusNoContent, nil)
-}
-
-// ReleaseCensusHook lets the reach the census records' hook holds go on, or disarms the hook where
-// no reach took it yet.
-func (c *Control) ReleaseCensusHook(t testing.TB, hook string) {
-	t.Helper()
-	c.call(t, http.MethodPost, "/test/census-record-hooks/"+url.PathEscape(hook)+"/release", nil, http.StatusNoContent, nil)
-}
-
-// HoldEventLog holds the listener's event Log's writer, and returns once the writer has written
-// what was queued before the hold and reached it.
-func (c *Control) HoldEventLog(t testing.TB) {
-	t.Helper()
-	c.call(t, http.MethodPost, "/test/event-log/hold", nil, http.StatusNoContent, nil)
-}
-
-// ReleaseEventLog releases the hold of the listener's event Log's writer, from HoldEventLog or
-// EventLogWriterHold.
-func (c *Control) ReleaseEventLog(t testing.TB) {
-	t.Helper()
-	c.call(t, http.MethodPost, "/test/event-log/release", nil, http.StatusNoContent, nil)
-}
-
-// CloseV1Socket closes the socket the listener serves /v1 on, so its HTTP server's Serve returns
-// that close's error and the listener comes to its ordered stop.
-func (c *Control) CloseV1Socket(t testing.TB) {
-	t.Helper()
-	c.call(t, http.MethodPost, "/test/v1-socket/close", nil, http.StatusNoContent, nil)
 }
 
 // Events is every event numbered after after, as the listener holds them now.

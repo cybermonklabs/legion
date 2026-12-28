@@ -52,6 +52,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Names } from "./shell-names";
 
 const declaredShelltree = "LEGION_TEST_SHELLTREE";
 const toolsDirectory = join(import.meta.dir, "..", "..", "..", "tools");
@@ -140,82 +141,6 @@ interface Func {
   self: Value;
 }
 
-/** What shells held when they were copied: each name's value, `undefined` where it was dropped. */
-interface Layer<V> {
-  readonly held: ReadonlyMap<string, V | undefined>;
-  readonly below: Layer<V> | undefined;
-  readonly depth: number;
-}
-
-/** The most layers a name is looked for in before a copy makes one of them all. */
-const mostLayers = 16;
-
-/** A shell's variables or functions by name. A copy shares what was held when it was made, so a
- *  branch costs what it changes, not what it holds. */
-class Names<V extends object> {
-  private own = new Map<string, V | undefined>();
-  private below: Layer<V> | undefined;
-
-  get(name: string): V | undefined {
-    if (this.own.has(name)) return this.own.get(name);
-    for (let layer = this.below; layer !== undefined; layer = layer.below)
-      if (layer.held.has(name)) return layer.held.get(name);
-    return undefined;
-  }
-
-  set(name: string, value: V | undefined): void {
-    this.own.set(name, value);
-  }
-
-  names(): string[] {
-    const names = new Set(this.own.keys());
-    for (let layer = this.below; layer !== undefined; layer = layer.below)
-      for (const name of layer.held.keys()) names.add(name);
-    return [...names].filter((name) => this.get(name) !== undefined);
-  }
-
-  copy(): Names<V> {
-    if (this.own.size > 0) {
-      const depth = (this.below?.depth ?? 0) + 1;
-      this.below =
-        depth > mostLayers
-          ? {
-              held: new Map(this.names().map((name) => [name, this.get(name)])),
-              below: undefined,
-              depth: 1,
-            }
-          : { held: this.own, below: this.below, depth };
-      this.own = new Map();
-    }
-    const copied = new Names<V>();
-    copied.below = this.below;
-    return copied;
-  }
-
-  /** The names that any of `all` changed since the last layer that all of them share: on every
-   *  other name they hold the same value. */
-  static changed<V extends object>(all: readonly Names<V>[]): Set<string> {
-    const holds = (names: Names<V>, wanted: Layer<V>): boolean => {
-      for (let layer = names.below; layer !== undefined; layer = layer.below)
-        if (layer === wanted) return true;
-      return false;
-    };
-    let shared = all[0]?.below;
-    while (shared !== undefined) {
-      const layer = shared;
-      if (all.every((names) => holds(names, layer))) break;
-      shared = shared.below;
-    }
-    const changed = new Set<string>();
-    for (const names of all) {
-      for (const name of names.own.keys()) changed.add(name);
-      for (let layer = names.below; layer !== shared && layer !== undefined; layer = layer.below)
-        for (const name of layer.held.keys()) changed.add(name);
-    }
-    return changed;
-  }
-}
-
 /** What the shell holds at a point of the walk. */
 interface Shell {
   /** Each variable the walk has bound; one it has not is unknown, inherited from outside. */
@@ -260,14 +185,15 @@ const json = (value: unknown): string => {
 const same = (a: Binding | undefined, b: Binding | undefined): boolean =>
   a === b || json(a ?? null) === json(b ?? null);
 
-/** What `read` answers for a syntax node, kept with the node, whose tree never changes. */
-function once<T>(read: (node: Node) => T): (node: Node) => T {
-  const known = new WeakMap<Node, { answer: T }>();
-  return (node) => {
-    let kept = known.get(node);
+/** What `read` answers for a syntax node, or for a unit that holds a tree, kept with it: no reader
+ *  changes a tree, and each asks for the same readings many times. */
+export function once<T, K extends object = Node>(read: (of: K) => T): (of: K) => T {
+  const known = new WeakMap<K, { answer: T }>();
+  return (of) => {
+    let kept = known.get(of);
     if (kept === undefined) {
-      kept = { answer: read(node) };
-      known.set(node, kept);
+      kept = { answer: read(of) };
+      known.set(of, kept);
     }
     return kept.answer;
   };
@@ -465,11 +391,16 @@ function parseTexts(texts: readonly string[]): void {
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
-  const answers = run.stdout?.split("\n").slice(0, -1) ?? [];
-  if (run.status !== 0 || answers.length !== unread.length)
+  const answers = run.stdout?.split("\n") ?? [];
+  const unfinished = answers.pop();
+  if (run.status !== 0 || unfinished || answers.length !== unread.length) {
+    const cut = unfinished ? ", and its output ends inside another answer" : "";
+    const failed = run.signal ?? (run.status ? `exit ${run.status}` : "");
+    const said = (run.stderr || (run.error ? String(run.error) : "")).trim();
     throw new Error(
-      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts: ${(run.stderr || String(run.error)).trim()}`
+      `the source scan cannot parse shell: shelltree answered ${answers.length} of ${unread.length} texts${cut}${failed && `, and ended with ${failed}`}${said && `: ${said}`}`
     );
+  }
   unread.forEach((text, at) => {
     const answer = JSON.parse(answers[at] as string) as { tree: Node } | { error: string };
     parsedTexts.set(
@@ -1630,7 +1561,7 @@ function runTrap(
   words: readonly Word[],
   shell: Shell
 ): void {
-  const rest = isText(words[0]) && words[0].text === "--" ? words.slice(1) : words;
+  const rest = words.slice(trapActionAt(isText(words[0]) ? words[0].text : undefined));
   const action = rest[0];
   if (action === undefined || (isText(action) && (action.text === "-p" || action.text === "-l")))
     return;
@@ -1670,12 +1601,16 @@ function runTrap(
   }
 }
 
+function trapActionAt(first: string | undefined): number {
+  return first === "--" ? 1 : 0;
+}
+
 /** Adds to `texts` those that the traps under `node` spell out, to be parsed in one run. */
 function trapTexts(node: Node, texts: string[]): void {
   if (node.Type === "CallExpr") {
     const words = list(node, "Args");
     if (literal(words[0]) === "trap") {
-      const text = literal(words[literal(words[1]) === "--" ? 2 : 1]);
+      const text = literal(words[1 + trapActionAt(literal(words[1]))]);
       if (text !== undefined) texts.push(text);
     }
   }
@@ -2186,10 +2121,11 @@ function evaluateSubstitution(
   return unknown("a command substitution this scan does not run");
 }
 
-/** Walks each script of `scripts`, read in the checkout `tree`. A script that is executable
+/** Walks each script of `scripts`, read in the checkout `tree`. A script whose text begins with `#!`
  *  runs: its `$0` and `${BASH_SOURCE[0]}` are itself, and nothing outside it is known but what
- *  `assumptions` says. A script that is not executable and that no source of the walk reaches is
- *  a library with a caller the scan cannot see, so nothing is known in it, its `$0` and working
+ *  `assumptions` says. Its mode is not read, since a remote build gives every file the executable
+ *  bit. A script without `#!` that no source of the walk reaches is a library with a caller the
+ *  scan cannot see, so nothing is known in it, its `$0` and working
  *  directory included. At the end of each script, each trap it set runs (`Trap`). A function is
  *  walked only where something calls it: by name, through a value the scan knows, or from a
  *  trap's text. */
@@ -2252,9 +2188,12 @@ export function scanSources(
       run(walk, trap.key, trap.text, list(trap.tree, "Stmts"), when);
     }
   };
-  const executable = (path: string): boolean => ((fileAt(walk, path)?.mode ?? 0) & 0o111) !== 0;
-  for (const path of scripts) if (executable(path)) start(path, true);
-  for (const path of scripts) if (!executable(path) && !walk.read.has(path)) start(path, false);
+  const runs = (path: string): boolean => {
+    const script = parse(path);
+    return "tree" in script && script.text.startsWith("#!");
+  };
+  for (const path of scripts) if (runs(path)) start(path, true);
+  for (const path of scripts) if (!walk.read.has(path)) start(path, false);
   return {
     read: [...walk.read],
     refused: [...walk.refused].map(([at, why]) => `${at}: ${why}`),

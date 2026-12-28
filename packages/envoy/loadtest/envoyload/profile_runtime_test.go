@@ -27,6 +27,7 @@ import (
 )
 
 func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
@@ -42,7 +43,7 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +190,11 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 	}
 }
 
+// The schedule's times are stretched by one factor, so that a claim which completes 2.1 s into the
+// schedule's 2.51 s has 24 s of the machine's time left and not 0.4 s. Its exchange only lies further
+// back: the test waits for none of it.
 func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	sched, err := buildRampedSchedule(resolveTestProfile(t, committedTestProfiles(t), "1", nil), 20261201, time.Minute, 5*time.Minute)
@@ -197,8 +202,9 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		t.Fatal(err)
 	}
 	scheduled := sched.resolved.profile.keeps[0]
-	window := scheduled.completedBy - scheduled.exchangeAt
-	claimOffset := scheduled.claimAt - scheduled.exchangeAt
+	const late, stretch = 2100 * time.Millisecond, 60
+	limit, claimOffset := scheduled.completedBy-scheduled.exchangeAt, scheduled.claimAt-scheduled.exchangeAt
+	window := stretch * limit
 
 	run := newWorkloadTestRun(ctx, t, nil)
 	program := run.effective.Run.Programs[0]
@@ -213,7 +219,7 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -234,13 +240,13 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		t.Fatal(err)
 	}
 	inTimeKeep := peakKeep{
-		role: 910, holder: 1, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		role: 910, holder: 1, sender: 0, exchangeAt: 0, claimAt: stretch * claimOffset, completedBy: window,
 		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), "notifications.load.unused"},
 		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(1)), contracts.RoleTopicPrefix + inTimeRole},
 	}
-	exchangeAt := time.Now().UTC().Add(-2100 * time.Millisecond)
+	exchangeAt := time.Now().UTC().Add(-stretch * late)
 	if err := p.claimKept(context.WithValue(ctx, scheduledAtKey{}, exchangeAt), sessions, inTimeKeep); err != nil {
-		t.Fatalf("completion 2.1s after exchange failed (window=%v): %v", window, err)
+		t.Fatalf("completion %v after exchange failed (window=%v): %v", stretch*late, window, err)
 	}
 	var foundExchange bool
 	for _, part := range w.oc.Recorder.eventParts {
@@ -266,7 +272,7 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 				if !line.Value.ExchangeAt.Equal(exchangeAt) {
 					t.Fatalf("profile_kept_completion exchange_at = %v, want %v", line.Value.ExchangeAt, exchangeAt)
 				}
-				if !line.Value.ObservedAt.After(line.Value.ExchangeAt.Add(2*time.Second)) || line.Value.ObservedAt.After(line.Value.Deadline) {
+				if deadline := exchangeAt.Add(window); !line.Value.Deadline.Equal(deadline) || line.Value.ObservedAt.Before(exchangeAt.Add(stretch*late)) || line.Value.ObservedAt.After(deadline) {
 					t.Fatalf("profile_kept_completion timings out of order: exchange=%v observed=%v deadline=%v", line.Value.ExchangeAt, line.Value.ObservedAt, line.Value.Deadline)
 				}
 				foundExchange = true
@@ -285,22 +291,23 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 		t.Fatal(err)
 	}
 	lateKeep := peakKeep{
-		role: 911, holder: 2, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: window,
+		role: 911, holder: 2, sender: 0, exchangeAt: 0, claimAt: claimOffset, completedBy: limit,
 		beforeTopics: []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), "notifications.load.unused"},
 		afterTopics:  []string{contracts.LegacyAgentSubject(scheduleSessionID(2)), contracts.RoleTopicPrefix + lateRole},
 	}
-	pastLimit := time.Now().UTC().Add(-(window + 50*time.Millisecond))
+	pastLimit := time.Now().UTC().Add(-(limit + 50*time.Millisecond))
 	err = p.claimKept(context.WithValue(ctx, scheduledAtKey{}, pastLimit), sessions, lateKeep)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded", err)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("completion past limit = %v, want context.DeadlineExceeded from the claim's own limit (the test's: %v)", err, ctx.Err())
 	}
 	var missed *deadlineError
-	if deadline := pastLimit.Add(window); !errors.As(err, &missed) || !missed.deadline.Equal(deadline) {
+	if deadline := pastLimit.Add(limit); !errors.As(err, &missed) || !missed.deadline.Equal(deadline) {
 		t.Fatalf("completion past limit = %#v, want it to carry the deadline it missed, %v", err, deadline)
 	}
 }
 
 func TestARoleReleaseTakesAnUnservedHolderEpochOnlyFromABuildBeforeTheCounters(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	lacks := func(names ...string) func(map[string]json.RawMessage) {
@@ -347,7 +354,7 @@ func TestARoleReleaseTakesAnUnservedHolderEpochOnlyFromABuildBeforeTheCounters(t
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)

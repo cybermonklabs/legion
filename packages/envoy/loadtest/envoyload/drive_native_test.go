@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/harnessdrop"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -45,6 +46,13 @@ func runTestDrive(ctx context.Context, w *loadWorkload, name string, bound time.
 	e := &EventContext{SettleBound: bound}
 	sessions := &workloadSessions{work: w, specs: map[string]SessionSpec{}, roles: map[string]string{}}
 	return RunEvent(WithDriveHooks(ctx, w.driveHooks(e, sessions)), e, ScheduledEvent{Name: name, Phase: "steady"})
+}
+
+func driveTestBound(failure string, bound time.Duration) time.Duration {
+	if failure == "" {
+		return 30 * time.Second
+	}
+	return bound
 }
 
 func driveTestIssues(t *testing.T, name string, record []byte, clauses ...string) []string {
@@ -119,7 +127,7 @@ func TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect(t *testing.T) {
 				}
 				return reload(ctx, auth)
 			}
-			record, err := runTestDrive(ctx, w, "role_lane_refused_revoked", 4*time.Second)
+			record, err := runTestDrive(ctx, w, "role_lane_refused_revoked", driveTestBound(row.want, 4*time.Second))
 			requireDrive(t, record, err, row.want, "drives.refused-role", "drives.revoked-role")
 		})
 	}
@@ -128,6 +136,12 @@ func TestTheRoleLaneDriveNeedsEachOfItsChangesToTakeEffect(t *testing.T) {
 type driveTestCluster struct {
 	run    *workloadTestRun
 	freeze atomic.Bool
+	late   atomic.Pointer[lateServer]
+}
+
+type lateServer struct {
+	name string
+	hold func()
 }
 
 func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
@@ -149,6 +163,7 @@ func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
 				return err
 			}
 			t.Cleanup(func() { _, _ = server.Shutdown(context.Background()) })
+			configured := c.run.options.Servers[i].Name
 			node := &workloadTestNode{dir: c.run.options.Servers[i].ControlDir, answer: func(command string) nodeAnswer {
 				answer := nodeAnswer{Command: command}
 				var err error
@@ -156,6 +171,13 @@ func newDriveTestCluster(ctx context.Context, t *testing.T) *driveTestCluster {
 				case command == "stop" && c.freeze.Load():
 					err = server.Stop()
 				case command == "continue":
+					if late := c.late.Load(); late != nil && late.name == configured {
+						go func() {
+							late.hold()
+							_ = server.Continue()
+						}()
+						break
+					}
 					err = server.Continue()
 				}
 				if err != nil {
@@ -271,10 +293,32 @@ func TestTheInProcessDrivesNeedAPublishInProcess(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			cluster.freeze.Store(row.frozen)
 			w.opts.HTTP = &http.Client{Transport: workloadTransport{row.transport, w}}
-			record, err := runTestDrive(ctx, w, row.drive, 3*time.Second)
+			record, err := runTestDrive(ctx, w, row.drive, driveTestBound(row.want, 3*time.Second))
 			requireDrive(t, record, err, row.want, row.clause)
 		})
 	}
+}
+
+func roleDrivesRun(ctx context.Context, t *testing.T) *workloadTestRun {
+	t.Helper()
+	run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
+		{Name: "role_holder_kill", Phase: "steady", At: 300 * time.Millisecond},
+		{Name: "undecodable_role_envelope", Phase: "steady", At: 400 * time.Millisecond},
+	})
+	run.effective.Settle = 10 * time.Second
+	run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		s := Schedule{Seed: seed, Duration: 9 * time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
+		for id := range 3 {
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
+			for at := 2 * time.Second; at < s.Duration; at += 2 * time.Second {
+				s.Registrations = append(s.Registrations, ProfileRegistration{At: at, Session: id, Topics: 1})
+			}
+		}
+		slices.SortStableFunc(s.Registrations, func(a, b ProfileRegistration) int { return int(a.At - b.At) })
+		return resolvePhysicalSchedule(s)
+	}
+	driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+	return run
 }
 
 // Two real listeners and a phase that goes on after each drive: the record of a killed role holder
@@ -283,6 +327,128 @@ func TestTheInProcessDrivesNeedAPublishInProcess(t *testing.T) {
 // holder is owed each message at least once, so its clause still passes; the frame that does not
 // decode reaches the role's holder once, so its clause fails. The killed holder is no session of
 // the schedule, so nothing registers it again.
+func TestADrivesFreezeEndsWhenEveryStreamHasALeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	cluster := newDriveTestCluster(ctx, t)
+	w := startDriveTestListener(ctx, t, cluster.run, "drive-late-leader")
+	if _, err := w.sampleConsumers(ctx, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	replica, _, err := w.driveListener()
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := w.connectionServer(ctx, replica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stopped []string
+	for _, server := range w.opts.Servers {
+		if server.Name != running.Name {
+			stopped = append(stopped, server.Name)
+		}
+	}
+	const stream = authKVStream + bus.SessionBucket
+	late := stopped[0]
+	leaveOneCopy(ctx, t, w, stream, late)
+	cluster.freeze.Store(true)
+
+	cluster.late.Store(&lateServer{late, func() { _ = workloadSleep(ctx, 8*time.Second) }})
+	record, err := runTestDrive(ctx, w, "webhook_replay_in_process", driveTestBound("", 0))
+	requireDrive(t, record, err, "")
+
+	for _, name := range stopped {
+		if _, err := w.node(ctx, name, "stop"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outageEnded := make(chan struct{})
+	cluster.late.Store(&lateServer{late, func() {
+		select {
+		case <-outageEnded:
+			_ = workloadSleep(ctx, time.Second)
+		case <-ctx.Done():
+		}
+	}})
+	freeze := &streamFreeze{w: w, bound: driveMinBound, back: func() { close(outageEnded) }, stopped: stopped}
+	if err := freeze.release(ctx); err != nil {
+		t.Fatalf("the freeze ended with %v, want its outage to end when the notification stream accepts, before every stream has a leader", err)
+	}
+	if info, err := w.clusterOf(ctx, stream); err != nil || info == nil || info.Leader == "" {
+		t.Errorf("after the freeze %s is led by %+v (%v), want a leader", stream, info, err)
+	}
+
+	const absent = authKVStream + "absent"
+	short, stop := context.WithTimeout(ctx, 3*time.Second)
+	defer stop()
+	if err := w.awaitLeaders(short, []string{stream, absent}, time.Now().Add(-time.Hour)); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), absent) {
+		t.Errorf("the wait for a stream that nothing leads ends with %v, want it to name %s", err, absent)
+	}
+}
+
+func TestAFreezeWaitsForALeaderThatHeardFromEachReplica(t *testing.T) {
+	t.Parallel()
+	heard := &nats.PeerInfo{Name: "nats-0", Current: true, Active: time.Second}
+	for _, row := range []struct {
+		name string
+		meta *nats.ClusterInfo
+		led  bool
+	}{
+		{"no meta group", nil, false},
+		{"no leader", &nats.ClusterInfo{Replicas: []*nats.PeerInfo{heard}}, false},
+		{"each replica heard since", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, heard}}, true},
+		{"a replica without lag, last heard before", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Current: true, Active: time.Hour}}}, false},
+		{"a replica that lags", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Active: time.Second, Lag: 1}}}, false},
+		{"a replica offline", &nats.ClusterInfo{Leader: "nats-1", Replicas: []*nats.PeerInfo{heard, {Name: "nats-2", Current: true, Offline: true, Active: time.Second}}}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			if !row.led {
+				short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+				defer stop()
+				ctx = short
+			}
+			w := &loadWorkload{}
+			w.opts.Servers = []WorkloadServer{{Name: "nats-0"}, {Name: "nats-1"}, {Name: "nats-2"}}
+			w.opts.HTTP = &http.Client{Transport: fixedAnswer(workloadRaw(map[string]any{"meta_cluster": row.meta}))}
+			err := w.awaitLeaders(ctx, nil, time.Now().Add(-2*time.Second))
+			if row.led && err != nil || !row.led && (!errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "the meta group")) {
+				t.Errorf("the wait ends with %v, want it to find a leader: %t", err, row.led)
+			}
+		})
+	}
+}
+
+func leaveOneCopy(ctx context.Context, t *testing.T, w *loadWorkload, stream, server string) {
+	t.Helper()
+	read := func(ctx context.Context) (*nats.ClusterInfo, error) {
+		ctx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		defer cancel()
+		return w.clusterOf(ctx, stream)
+	}
+	preferred := workloadRaw(map[string]any{"placement": map[string]string{"preferred": server}})
+	if err := w.moveLeader(ctx, driveMinBound, "stream "+stream, authJSAPI+"STREAM.LEADER.STEPDOWN."+stream, preferred, server, read); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the update of "+stream+" to one copy to be answered", func() (string, bool) {
+		ctx, cancel := context.WithTimeout(ctx, driveRequestWait)
+		defer cancel()
+		info, err := w.legacy.StreamInfo(stream, nats.Context(ctx))
+		if err == nil {
+			info.Config.Replicas = 1
+			_, err = w.legacy.UpdateStream(&info.Config, nats.Context(ctx))
+		}
+		return fmt.Sprint(err), err == nil
+	})
+	testwait.Until(t, server+" to hold the only copy of "+stream, func() (string, bool) {
+		info, err := read(ctx)
+		return fmt.Sprintf("%s (%v)", workloadRaw(info), err), err == nil && info != nil && info.Leader == server && len(info.Replicas) == 0
+	})
+}
+
 func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 	t.Parallel()
 	for _, second := range []bool{false, true} {
@@ -290,23 +456,7 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
-			run := newWorkloadTestRun(ctx, t, []ScheduledEvent{
-				{Name: "role_holder_kill", Phase: "steady", At: 300 * time.Millisecond},
-				{Name: "undecodable_role_envelope", Phase: "steady", At: 400 * time.Millisecond},
-			})
-			run.effective.Settle = 10 * time.Second
-			run.options.Schedule = func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
-				s := Schedule{Seed: seed, Duration: 9 * time.Second, Roles: []ProfileRole{{ID: 0, Session: 0}}}
-				for id := range 3 {
-					s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, RegistrationInterval: time.Hour})
-					for at := 2 * time.Second; at < s.Duration; at += 2 * time.Second {
-						s.Registrations = append(s.Registrations, ProfileRegistration{At: at, Session: id, Topics: 1})
-					}
-				}
-				slices.SortStableFunc(s.Registrations, func(a, b ProfileRegistration) int { return int(a.At - b.At) })
-				return resolvePhysicalSchedule(s)
-			}
-			driverTestUseRealListeners(t, run, listenertest.Binary(t, listenertest.Build{}))
+			run := roleDrivesRun(ctx, t)
 			if second {
 				run.options.EventBracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, maker func(context.Context) (EventRecord, error)) (EventRecord, error) {
 					record, err := maker(ctx)
@@ -342,11 +492,16 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 
 			var kill struct {
 				Read RoleHolderKillReads `json:"deliveries_to_next_holder"`
+				Kept KeptRoleMessage     `json:"kept_role_message"`
 			}
 			if err := json.Unmarshal(drives["role_holder_kill"][0], &kill); err != nil || len(kill.Read.Received) == 0 {
 				t.Fatalf("the kill reads %+v (%v), want copies at the next holder", kill.Read, err)
 			}
-			if strings.HasPrefix(kill.Read.FormerHolder, scheduleSessionPrefix) {
+			if kept := kill.Kept; len(kept.Stored) != 1 || kept.Stored[0].Subject != bus.KeptRoleSubject(kept.Role) || len(kept.Received) == 0 ||
+				kept.Received[0].Receiver != kill.Read.NextHolder || kept.Received[0].StreamSeq <= kept.Stored[0].StreamSeq {
+				t.Errorf("the message to a role that nobody held reads %+v, want one copy on the kept lane alone and its forward at %s", kept, kill.Read.NextHolder)
+			}
+			if strings.HasPrefix(kill.Read.FormerHolder, harnessdrop.SessionPrefix) {
 				t.Errorf("the killed holder %s is a session of the schedule", kill.Read.FormerHolder)
 			}
 			var phases []struct {
@@ -357,6 +512,9 @@ func TestTheRoleDrivesReadEveryCopyOfTheirPhase(t *testing.T) {
 			}
 			others := 0
 			for _, registration := range phases[0].Registrations {
+				if own := contracts.LegacyAgentSubject(registration.SessionID); !strings.HasPrefix(registration.SessionID, harnessdrop.SessionPrefix) && !slices.Contains(registration.Topics, own) {
+					t.Errorf("%s registered for %q at %s, without its own subject, which every client follows", registration.SessionID, registration.Topics, registration.SentAt)
+				}
 				switch {
 				case registration.SentAt.Before(kill.Read.Received[0].At):
 				case registration.SessionID == kill.Read.FormerHolder:
@@ -377,6 +535,7 @@ func driveCopiesRepeat(t *testing.T, record json.RawMessage) bool {
 	t.Helper()
 	var reads struct {
 		Kill   RoleHolderKillReads `json:"deliveries_to_next_holder"`
+		Kept   KeptRoleMessage     `json:"kept_role_message"`
 		Holder []DriveMessage      `json:"kept_lane_copy"`
 	}
 	if err := json.Unmarshal(record, &reads); err != nil {
@@ -384,7 +543,7 @@ func driveCopiesRepeat(t *testing.T, record json.RawMessage) bool {
 	}
 	type delivery struct{ event, receiver string }
 	seen := map[delivery]int{}
-	for _, copy := range append(reads.Kill.Received, reads.Holder...) {
+	for _, copy := range slices.Concat(reads.Kill.Received, reads.Kept.Received, reads.Holder) {
 		seen[delivery{copy.EventID, copy.Receiver}]++
 	}
 	return slices.ContainsFunc(slices.Collect(maps.Values(seen)), func(n int) bool { return n > 1 })

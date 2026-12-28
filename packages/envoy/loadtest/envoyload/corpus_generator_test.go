@@ -2,13 +2,13 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,8 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -194,14 +192,11 @@ func supplementGeneratorTestCorpus(t *testing.T, dir string, rows ...generatorTe
 // The replay reads the generator's corpus as the generator writes it: each line of
 // deliveries.jsonl is sent on its listener route with its headers and its body byte for byte,
 // signed again with the run's secrets and never with the manifest's test secret, and the real
-// handlers answer each one 2xx. The handlers also write an envoy.webhook line for each delivery,
-// naming the route, event, action and hook its deliveries.jsonl line gives, a GitHub action and a
-// Slack kind as each handler reads it from the body and not from that line, so a route that answers
-// 2xx and reads nothing writes a line the corpus does not name. The push, the Slack message and the
-// Slack mention of the captured mix are each in the corpus, and the handlers publish each one.
-//
-//nolint:paralleltest // eventlinetest.Install sets the process's one eventline Log, which every webhook handler in the test binary writes to.
+// handlers answer each one 2xx. The push, the Slack message and the Slack mention of the captured mix
+// are each in the corpus, and the publisher receives an envelope of each one by its own delivery id,
+// so a route that answers 2xx and reads nothing is seen.
 func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
+	t.Parallel()
 	lines := readGeneratorTestLines(t, generatorTestCorpus)
 	raw, err := os.ReadFile(filepath.Join(generatorTestCorpus, "manifest.json"))
 	if err != nil {
@@ -224,7 +219,6 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	githubSecret, slackSecret := "run-github-secret", "run-slack-secret"
 	sink := &replayTestSink{}
 	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
-	webhookLines := eventlinetest.Install(t, eventline.Listener, "corpus-replay", time.Hour)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook/github", webhook.GitHubHandler(githubSecret, "@legion", "", sink, sink, budget))
 	mux.HandleFunc("/webhook/slack", webhook.SlackHandler(slackSecret, sink, budget))
@@ -281,6 +275,8 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 	for _, header := range []string{"X-Hub-Signature-256", "X-GitHub-Delivery", "X-Slack-Request-Timestamp", "X-Slack-Signature"} {
 		replaced[http.CanonicalHeaderKey(header)] = true
 	}
+	type deliveryKind struct{ route, event string }
+	plain := map[deliveryKind][]string{}
 	taken := make([]bool, len(got))
 	for _, line := range lines {
 		body, err := os.ReadFile(filepath.Join(generatorTestCorpus, filepath.FromSlash(line.Body)))
@@ -311,6 +307,9 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 				t.Errorf("delivery %d: %s was sent as %q, and its line gives %q", line.Delivery, key, sent, value)
 			}
 		}
+		var slackEvent struct {
+			ID string `json:"event_id"`
+		}
 		switch line.Route {
 		case "github":
 			signature := request.headers.Get("X-Hub-Signature-256")
@@ -335,69 +334,32 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 			if !signed {
 				t.Errorf("delivery %d: Slack timestamp %q and signature %q are not the run's secret's at a signing time", line.Delivery, timestamp, signature)
 			}
+			if err := json.Unmarshal(body, &slackEvent); err != nil {
+				t.Fatalf("delivery %d: %v", line.Delivery, err)
+			}
+		}
+		if line.Action == "none" || line.Action == "" {
+			kind := deliveryKind{line.Route, line.Event}
+			plain[kind] = append(plain[kind], cmp.Or(slackEvent.ID, request.headers.Get("X-GitHub-Delivery")))
 		}
 	}
 
-	type handled struct{ route, event, action, hook, result string }
-	counts := map[handled]int{}
-	observed := 0
-	for _, entry := range webhookLines.Entries(t) {
-		if entry["event"] != "envoy.webhook" {
-			continue
-		}
-		field := func(key string) string {
-			value, _ := entry[key].(string)
-			return value
-		}
-		counts[handled{field("route"), field("webhook_event"), field("action"), field("hook"), field("result")}]++
-		if field("observation") != "" {
-			observed++
-		}
+	published := map[string]bool{}
+	for _, item := range sink.envelopes() {
+		published[item.SourceEventID] = true
 	}
-	want := map[handled]int{}
-	for _, line := range lines {
-		action, hook := line.Action, ""
-		if action == "none" {
-			action = ""
+	for _, kind := range []deliveryKind{{"github", "push"}, {"slack", "message"}, {"slack", "mention"}} {
+		if len(plain[kind]) == 0 {
+			t.Errorf("the corpus holds no %s %s without an action", kind.route, kind.event)
 		}
-		if line.Route == "github" {
-			hook = line.Headers["X-GitHub-Hook-ID"]
-		}
-		want[handled{route: line.Route, event: line.Event, action: action, hook: hook}]++
-	}
-	labelled, byResult := map[handled]int{}, map[string]int{}
-	for key, n := range counts {
-		byResult[key.result] += n
-		key.result = ""
-		labelled[key] += n
-	}
-	if !maps.Equal(labelled, want) {
-		t.Errorf("the handlers wrote deliveries by route, event, action and hook as %v, and the lines give %v", labelled, want)
-	}
-	stored := byResult[string(eventline.WebhookStored)]
-	if published, checks := sink.published.Load(), sink.checks.Load(); published+checks < int64(stored) || checks < int64(observed) {
-		t.Errorf("the handlers wrote %d deliveries stored and %d check runs observed, and the publisher took %d envelopes and the CI record %d observations",
-			stored, observed, published, checks)
-	}
-	for _, pair := range []handled{
-		{route: "github", event: "push"},
-		{route: "slack", event: "message"},
-		{route: "slack", event: "mention"},
-	} {
-		lined, published := 0, 0
-		for key, n := range want {
-			if key.route == pair.route && key.event == pair.event && key.action == pair.action {
-				lined += n
+		for _, id := range plain[kind] {
+			if !published[id] {
+				t.Errorf("the publisher received no envelope of the %s %s %s, which the real handler answered 2xx", kind.route, kind.event, id)
 			}
 		}
-		for key, n := range counts {
-			if key.route == pair.route && key.event == pair.event && key.action == pair.action && key.result == string(eventline.WebhookStored) {
-				published += n
-			}
-		}
-		if lined == 0 || published != lined {
-			t.Errorf("%s/%s with no action: %d lines, of which the real handler published %d; want at least one line, each published", pair.route, pair.event, lined, published)
-		}
+	}
+	if checks := sink.checks.Load(); checks == 0 {
+		t.Error("the CI record received no observation of the corpus's check runs")
 	}
 }
 

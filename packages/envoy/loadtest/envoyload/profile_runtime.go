@@ -43,8 +43,10 @@ type profileRuntime struct {
 }
 
 func (w *loadWorkload) prepareProfileRuntime(ctx context.Context, schedule Schedule) (*profileRuntime, error) {
-	if schedule.resolved.profile == nil {
-		return nil, nil
+	profile := schedule.resolved.profile
+	p := &profileRuntime{work: w, identity: uuid.NewString(), processStarted: time.Now().UTC().Truncate(time.Microsecond), kept: map[string]profileKeptCopy{}}
+	if profile.projects == 0 && profile.stateMessages == 0 {
+		return p, nil
 	}
 	if !w.oc.Run.Dispatch || w.dsn == "" || w.dispatchURL == "" {
 		return nil, errors.New("profile state: the causal profile requires the running Dispatch intake and its database")
@@ -53,7 +55,7 @@ func (w *loadWorkload) prepareProfileRuntime(ctx context.Context, schedule Sched
 	if err != nil {
 		return nil, err
 	}
-	for project := 1; project <= schedule.resolved.profile.projects; project++ {
+	for project := 1; project <= profile.projects; project++ {
 		key := fmt.Sprintf("PROFILE%d", project)
 		raw, status, err := w.call(ctx, http.MethodPost, base+"/api/v2/projects", map[string]string{"key": key, "name": "Load modeled project " + key})
 		var refusal struct {
@@ -68,10 +70,9 @@ func (w *loadWorkload) prepareProfileRuntime(ctx context.Context, schedule Sched
 			return nil, err
 		}
 	}
-	stateBase := w.profileState.committed()
-	return &profileRuntime{work: w, state: w.profileState, identity: uuid.NewString(), stateBase: stateBase,
-		terminal: stateBase + schedule.resolved.profile.stateMessages, processStarted: time.Now().UTC().Truncate(time.Microsecond),
-		kept: map[string]profileKeptCopy{}}, nil
+	p.state, p.stateBase = w.profileState, w.profileState.committed()
+	p.terminal = p.stateBase + profile.stateMessages
+	return p, nil
 }
 
 func (w *loadWorkload) startProfileState(ctx context.Context, base string) (*profileStateSource, error) {
@@ -103,7 +104,7 @@ func (p *profileRuntime) start(at time.Time, ramp, duration time.Duration) {
 }
 
 func (p *profileRuntime) publishState(ctx context.Context, publication resolvedPublication) error {
-	if p == nil || p.state == nil || p.until.IsZero() {
+	if p.state == nil || p.until.IsZero() {
 		return errors.New("profile state: publication has no initialized measured source")
 	}
 	p.sequence.Lock()
@@ -160,8 +161,10 @@ func (p *profileRuntime) publishRate(ctx context.Context, publication resolvedPu
 	}
 	answer := p.work.nativeAnswer(ctx, answerJetStream, envelope.Topic)
 	began := time.Now()
-	ack, err := p.work.js.PublishMsg(ctx, &nats.Msg{Subject: envelope.Topic, Header: headers, Data: workloadRaw(envelope)})
+	data := workloadRaw(envelope)
+	ack, err := p.work.js.PublishMsg(ctx, &nats.Msg{Subject: envelope.Topic, Header: headers, Data: data})
 	ended := time.Now()
+	answer.SourceSession = sourceSession(data)
 	answer.Status = answerPublishError
 	if err == nil {
 		answer.Status, answer.StreamSeq = answerPubAck, new(ack.Sequence)
@@ -170,7 +173,7 @@ func (p *profileRuntime) publishRate(ctx context.Context, publication resolvedPu
 	}
 	answer.answered(began, ended)
 	p.work.recordAnswer(answer)
-	return err
+	return namedRequest("publish "+envelope.Topic, err)
 }
 
 func (p *profileRuntime) roleRequest(ctx context.Context, sessions *workloadSessions, sender, role, identity string, keep, connected bool) (err error) {
@@ -209,7 +212,7 @@ func (p *profileRuntime) roleRequest(ctx context.Context, sessions *workloadSess
 		}
 		stored, err := p.work.legacy.GetLastMsg(bus.Stream, bus.KeptRoleSubject(role), nats.Context(ctx))
 		if err != nil {
-			return err
+			return namedRequest("read role "+role+"'s kept copy", err)
 		}
 		var envelope listenerwire.Envelope
 		if err := json.Unmarshal(stored.Data, &envelope); err != nil {
@@ -306,12 +309,9 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 	if len(removed) != 1 || bus.RoleLane(removed[0]) || bus.OverlapsPrivateStreamSubject(removed[0]) {
 		return fmt.Errorf("physical schedule: kept role %s must exchange one unused ordinary follow", role)
 	}
-	asked := time.Now().UTC()
-	if _, err := session.client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: holder, Topics: removed, ClientInstanceID: session.instance}); err != nil {
+	if err := sessions.ListenerSessions.unsubscribe(ctx, session, removed); err != nil {
 		return err
 	}
-	p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: slices.DeleteFunc(slices.Clone(current), func(topic string) bool { return topic == removed[0] }),
-		State: SessionLive, ValidRow: true, AskedAt: asked, Since: time.Now().UTC()})
 	if err := workloadSleep(ctx, due.Add(keep.claimAt-keep.exchangeAt).Sub(time.Now())); err != nil {
 		return err
 	}
@@ -321,17 +321,14 @@ func (p *profileRuntime) claimKept(ctx context.Context, sessions *workloadSessio
 	session.mu.Lock()
 	session.topics = slices.Clone(keep.afterTopics)
 	session.mu.Unlock()
-	asked = time.Now().UTC()
 	if err := sessions.ListenerSessions.register(ctx, session); err != nil {
 		return err
 	}
-	registered := time.Now().UTC()
 	sessions.mu.Lock()
 	spec := sessions.specs[holder]
 	spec.Topics = slices.Clone(keep.afterTopics)
 	sessions.specs[holder] = spec
 	sessions.mu.Unlock()
-	p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: keep.afterTopics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: registered})
 	for {
 		cursor, err := p.work.legacy.GetLastMsg(bus.Stream, bus.KeptRoleCursorSubject(role), nats.Context(bounded))
 		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
@@ -429,7 +426,7 @@ func (p *profileRuntime) releaseRoles(ctx context.Context, sessions *workloadSes
 		lines := make([]json.RawMessage, len(batch))
 		releaseErr := runBounded(ctx, len(batch), workloadSessionConcurrency, func(i int) error {
 			record, err := p.releaseRole(ctx, sessions, batch[i], action)
-			lines[i] = workloadRaw(workloadEventLine{time.Now().UTC(), "profile_role_release", record})
+			lines[i] = workloadRaw(workloadEventLine{time.Now().UTC(), roleReleaseRow, record})
 			p.work.progress.polled()
 			return err
 		})
@@ -486,7 +483,7 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 					delete(sessions.roles, role)
 				}
 				sessions.mu.Unlock()
-				p.work.ledger.PutRole(RoleRecord{Role: role, Since: time.Now().UTC(), KeptCopy: true})
+				p.work.ledger.roleAnswered(p.work.ledger.askRole(role, ChangeHandBack, holder, read.AnsweredAt), time.Now())
 				record["complete"] = true
 				return record, nil
 			}
@@ -521,6 +518,7 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 	}
 	asked := time.Now().UTC()
 	record["request"], record["sent_at"] = request, asked
+	call := p.work.ledger.askRole(role, ChangeHandBack, holder, asked)
 	raw, status, callErr := p.work.call(ctx, http.MethodPost, session.client.URL+"/v1/interests/unsubscribe", request)
 	answered := time.Now().UTC()
 	record["answered_at"], record["status"], record["response"] = answered, status, string(raw)
@@ -544,7 +542,7 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 		spec.Topics = slices.DeleteFunc(slices.Clone(spec.Topics), func(follow string) bool { return follow == topic })
 		sessions.specs[holder] = spec
 		sessions.mu.Unlock()
-		p.work.ledger.PutSession(SessionRecord{SessionID: holder, Topics: spec.Topics, State: SessionLive, ValidRow: true, AskedAt: asked, Since: answered})
+		p.work.ledger.unfollow(holder, []string{topic}, answered)
 	}
 	after, readErr := p.readRole(ctx, session.client.URL, role)
 	record["after"], record["vacancy_confirmed"] = after, after.Vacant
@@ -565,7 +563,7 @@ func (p *profileRuntime) releaseRole(ctx context.Context, sessions *workloadSess
 		delete(sessions.roles, role)
 	}
 	sessions.mu.Unlock()
-	p.work.ledger.PutRole(RoleRecord{Role: role, AskedAt: asked, Since: answered, KeptCopy: true})
+	p.work.ledger.roleAnswered(call, answered)
 	record["complete"] = releaseErr == nil
 	return record, releaseErr
 }

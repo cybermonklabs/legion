@@ -95,7 +95,7 @@ func TestFinalResultsRequireEveryOutputEOF(t *testing.T) {
 		store := newMemoryStore().at(AttemptPrefix("folder", "drain", "pod-1"))
 		rec := startedRecorder(t, store, "drain", "pod-1", time.Now().UTC(), ExecutorLoad)
 		holder := startHelperChild(t, rec, "holder", `printf 'holder done\n'`)
-		startHelperChild(t, rec, "follower", `trap 'printf "term\n"; exit 0' TERM
+		follower := startHelperChild(t, rec, "follower", `trap 'printf "term\n"; exit 0' TERM
 printf 'ready\n'
 while :; do sleep 0.05; done`)
 		third := startHelperChild(t, rec, "third", `trap 'sleep 0.3; printf "last words\n"; printf "err tail\n" >&2; exit 0' TERM
@@ -107,7 +107,9 @@ while :; do sleep 0.05; done`)
 		case <-time.After(30 * time.Second):
 			t.Fatal("the holder did not end")
 		}
-		testwait.Eventually(t, "the third child to start", func() bool { return third.Output().Streams[0].Bytes > 0 })
+		testwait.Eventually(t, "the follower and the third child to handle their stop", func() bool {
+			return follower.Output().Streams[0].Bytes > 0 && third.Output().Streams[0].Bytes > 0
+		})
 		select {
 		case <-third.Done():
 			t.Fatal("the third child ended before the finalization")
@@ -580,7 +582,9 @@ func loadTestSections(t *testing.T) LoadSections {
 		}),
 		Programs: json.RawMessage("[]"), ProgramsNotRun: json.RawMessage("[]"), Routes: json.RawMessage("[]"),
 		NotRun: json.RawMessage("[]"), Phases: json.RawMessage("[]"), Steps: json.RawMessage("[]"), Processes: json.RawMessage("[]"),
+		Recipients:    runTestJSON(t, NewRecipientLedger().changes()),
 		ConsumerReads: runTestJSON(t, R3ConsumerReads{IntervalS: 10, MaxGapS: new(float64(0)), Streams: map[string]R3StreamReads{}}),
+		StoredRows:    json.RawMessage("null"),
 		Events:        json.RawMessage("{}"), Faults: json.RawMessage("{}"), Drives: json.RawMessage("{}"),
 	}
 }

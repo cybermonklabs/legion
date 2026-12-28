@@ -290,7 +290,7 @@ var checkManifests = []CheckManifest{
 		Check: "h-v-drive-events",
 		Side:  SideA,
 		Clauses: append(clauseIDs(SideA, "drives", "registration", "first-delivery", "role-kill", "handback", "refused-role",
-			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists"), shared(SideA, "drives")...),
+			"revoked-role", "failed-requests", "resends", "replay-inflight", "bad-envelope", "unreadable-role", "event-exists", "no-loss"), shared(SideA, "drives")...),
 	},
 	{
 		Check: "h-v-counters",

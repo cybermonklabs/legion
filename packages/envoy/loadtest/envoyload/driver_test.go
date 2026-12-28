@@ -1789,9 +1789,9 @@ func TestTheLedgerSpansTheDriversRegistrationsStopsAndRoleClaims(t *testing.T) {
 }
 
 // The record holds each send to a role the run made, in the order sent, matching each publish to
-// a role's topic the stub listeners took: the schedule's own, with the run's bearer and no source
-// session, and a session's, naming it; each by the path publish and the caller class shared_token,
-// with the generation the stub stands for, answered once the stub took it.
+// a role's topic the stub listeners took: the schedule's, which names the session that sent it, and
+// an event's, with the run's bearer and no source session; each by the path publish and the caller
+// class shared_token, with the generation the stub stands for, answered once the stub took it.
 func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -1805,19 +1805,11 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 		})
 		return nil
 	}}
-	run := driverTestRun(ctx, t, "driver-role-sends", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run := driverTestRun(ctx, t, "driver-role-sends", []string{ObserverCore, driverTestObserver}, tc,
+		[]ScheduledEvent{{Name: "revoke_credential", Phase: "steady", At: 200 * time.Millisecond, Params: map[string]any{"sessions": 1}}})
 	run.options.Schedule = driverTestSchedule(Schedule{
-		Messages:  []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
-		RoleSends: []ProfileRoleSend{{At: 60 * time.Millisecond, Role: 0}},
+		Messages: []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
 	})
-	baseSchedule := run.options.Schedule
-	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-		schedule, err := baseSchedule(profile, seed, duration)
-		if err == nil {
-			schedule.resolved.messages[0].sender = ""
-		}
-		return schedule, err
-	}
 	driverTestComplete(t, run.run(ctx, t, "driver-role-sends"))
 	instances := map[string]string{}
 	for _, program := range run.effective.Run.Programs {
@@ -1826,8 +1818,8 @@ func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) 
 		}
 	}
 	published := run.rig.publishedToRoles()
-	if len(published) != 2 || published[0].sourceSession != "" || published[1].sourceSession != scheduleSessionID(1) {
-		t.Fatalf("the stubs took the role publishes %+v, want the harness's and then non-holder session 1's", published)
+	if len(published) < 3 || published[0].sourceSession != scheduleSessionID(1) || slices.ContainsFunc(published[1:], func(p workloadTestRolePublish) bool { return p.sourceSession != "" }) {
+		t.Fatalf("the stubs took the role publishes %+v, want non-holder session 1's and then the event's, from before the revocation until after it", published)
 	}
 	if len(rec.RoleSends) != len(published) {
 		t.Fatalf("the record holds the role sends %+v, want one for each of the stubs' %d", rec.RoleSends, len(published))
@@ -1852,6 +1844,7 @@ func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		run := driverTestRun(ctx, t, runID, observers, tc, nil)
+		run.rig.relayTopics(&run.options, func() *loadWorkload { return run.work })
 		run.options.Schedule = driverTestSchedule(Schedule{
 			Messages: []ProfileMessage{
 				{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
@@ -2063,20 +2056,6 @@ func (s driverTestPublisherJetStream) Publish(ctx context.Context, subject strin
 func driverTestUseRealListeners(t *testing.T, run *workloadTestRun, binary string) {
 	t.Helper()
 	run.bound = 30 * time.Second
-	schedule := run.options.Schedule
-	run.options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
-		s, err := schedule(profile, seed, duration)
-		if err != nil {
-			return Schedule{}, err
-		}
-		for i, message := range s.Messages {
-			switch message.Family {
-			case "github", "dispatch":
-				s.resolved.messages[i].sender = ""
-			}
-		}
-		return s, s.validatePhysical()
-	}
 	start := run.options.StartCluster
 	run.options.StartCluster = func(ctx context.Context, auth AuthClusterSpec, configs []string) error {
 		github, err := NewWebhookListenerGenerationUser("driver-github-publisher", "driver-github-publisher", run.work.secret)

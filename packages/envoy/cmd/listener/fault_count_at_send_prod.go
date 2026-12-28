@@ -2,6 +2,4 @@
 
 package main
 
-const faultCountAtSendEnabled = false
-
 func faultCountReceivedAtSend(*deliveryOutcomes) {}

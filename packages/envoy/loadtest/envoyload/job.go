@@ -109,7 +109,7 @@ const jobUsage = `usage: loadgen envoy-job render -run <run file> -results-folde
   -owner <owner> -project <project> -image <image>@sha256:<digest>
   -compute-class <class> -storage-class <class>
   (-repo <git url> | -bundle-object <object> -bundle-generation <n> -bundle-sha256 <sha256>)
-  [-observers <a,b>] [-run-id <id>] -out <file>`
+  [-merge-commit <commit>] [-observers <a,b>] [-run-id <id>] -out <file>`
 
 var (
 	runIDPattern        = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,38}[a-z0-9])?$`)
@@ -130,7 +130,8 @@ var (
 // is of, and StorageClass the class of each NATS server's store volume. Observers, where not nil,
 // overrides the run file's list. BaselineResolver resolves a build's `commit: baseline` for its
 // program; RunJobCommand sets it to ResolveBaselineCommit, and a run file that names baseline is
-// refused where it is nil.
+// refused where it is nil. MergeCommit is what a build's `commit: merge` names, required exactly
+// where the run file has such a build.
 type JobRenderOptions struct {
 	RunID            string
 	RunFile          string
@@ -139,6 +140,7 @@ type JobRenderOptions struct {
 	Bucket           string
 	LabelDomain      string
 	HarnessCommit    string
+	MergeCommit      string
 	HarnessRepo      string
 	BundleObject     string
 	BundleGeneration string
@@ -163,9 +165,10 @@ func planJob(data []byte, harnessCommit string, override []string) (*EffectiveRu
 	return ValidateRunFile(rf, override)
 }
 
-func resolveBuildCommits(data []byte, harnessCommit string, baseline func(program string) (string, error)) ([]byte, error) {
+func resolveBuildCommits(data []byte, harnessCommit string, baseline, merge func(program string) (string, error)) ([]byte, error) {
+	resolvers := map[string]func(string) (string, error){BaselineCommit: baseline, MergeCommit: merge}
 	rf, err := ParseRunFile(data)
-	if err != nil || !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { return b.Commit == headCommit || b.Commit == BaselineCommit }) {
+	if err != nil || !slices.ContainsFunc(rf.Builds, func(b RunBuild) bool { _, named := resolvers[b.Commit]; return named || b.Commit == headCommit }) {
 		return data, nil
 	}
 	var doc yaml.Node
@@ -185,18 +188,22 @@ func resolveBuildCommits(data []byte, harnessCommit string, baseline func(progra
 		switch b.Commit {
 		case headCommit:
 			commit.SetString(harnessCommit)
-		case BaselineCommit:
-			if baseline == nil {
-				return nil, fmt.Errorf("builds[%d] (%s): commit baseline is resolved by the render, which has no resolver", i, b.Program)
+		case BaselineCommit, MergeCommit:
+			resolve := resolvers[b.Commit]
+			if resolve == nil {
+				return nil, fmt.Errorf("builds[%d] (%s): commit %s is resolved by the render, which has no resolver", i, b.Program, b.Commit)
 			}
-			resolved, err := baseline(b.Program)
+			resolved, err := resolve(b.Program)
 			if err != nil {
-				return nil, fmt.Errorf("builds[%d] (%s): commit baseline: %w", i, b.Program, err)
+				return nil, fmt.Errorf("builds[%d] (%s): commit %s: %w", i, b.Program, b.Commit, err)
 			}
 			if !commitPattern.MatchString(resolved) {
-				return nil, fmt.Errorf("builds[%d] (%s): commit baseline resolved to %q, not a full commit", i, b.Program, resolved)
+				return nil, fmt.Errorf("builds[%d] (%s): commit %s resolved to %q, not a full commit", i, b.Program, b.Commit, resolved)
 			}
 			commit.SetString(resolved)
+			if b.Commit == MergeCommit {
+				continue
+			}
 			marked := mappingValue(entry, "baseline")
 			if marked == nil {
 				marked = &yaml.Node{}
@@ -314,6 +321,7 @@ func (o JobRenderOptions) validate() error {
 	check(o.LabelDomain == "" || labelDomainPattern.MatchString(o.LabelDomain), "-label-domain %q is not a domain", o.LabelDomain)
 	check(o.ResultsFolder == "" || folderPattern.MatchString(o.ResultsFolder), "-results-folder %q is not one plain folder name", o.ResultsFolder)
 	check(o.HarnessCommit == "" || commitPattern.MatchString(o.HarnessCommit), "-harness-commit %q is not a full commit", o.HarnessCommit)
+	check(o.MergeCommit == "" || commitPattern.MatchString(o.MergeCommit), "-merge-commit %q is not a full commit", o.MergeCommit)
 	check(o.RunID == "" || runIDPattern.MatchString(o.RunID), "-run-id %q must be lower-case letters, digits and '-', at most 40", o.RunID)
 	check(o.Image == "" || digestPattern.MatchString(o.Image), "-image %q is not pinned by its index digest (<image>@sha256:<digest>)", o.Image)
 	check(o.StorageClass == "" || storageClassPattern.MatchString(o.StorageClass), "-storage-class %q is not a storage class name", o.StorageClass)
@@ -355,10 +363,7 @@ func checkHarnessRepo(repo string) error {
 	return nil
 }
 
-var foreignSecretCount = regexp.MustCompile(`\bforeign_secret:[ \t]*[0-9]{1,6}\b`)
-
 func checkRunFileText(data []byte) error {
-	data = foreignSecretCount.ReplaceAll(data, nil)
 	for _, empty := range []string{`""`, "''"} {
 		data = bytes.ReplaceAll(data, []byte(empty), nil)
 	}
@@ -401,7 +406,6 @@ type jobTemplateData struct {
 	Observers           string
 	PodDeadlineSeconds  int64
 	JobDeadlineSeconds  int64
-	ReadyWaitSeconds    int64
 	ReserveSeconds      int64
 	FinalizationSeconds int64
 	Servers             []string
@@ -415,7 +419,7 @@ type jobTemplateData struct {
 
 // RenderJobManifest fills the Job of one run. It refuses an unset or malformed input, a run file
 // that breaks a rule the Job depends on, and a committed template that names a private value. The
-// Job stages the run file with each build's head and baseline commit resolved.
+// Job stages the run file with each build's head, baseline and merge commit resolved.
 func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := checkTemplateLiterals(jobTemplate); err != nil {
 		return "", err
@@ -423,9 +427,19 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 	if err := opts.validate(); err != nil {
 		return "", err
 	}
-	staged, err := resolveBuildCommits(opts.RunFileData, opts.HarnessCommit, opts.BaselineResolver)
+	merged := false
+	staged, err := resolveBuildCommits(opts.RunFileData, opts.HarnessCommit, opts.BaselineResolver, func(string) (string, error) {
+		merged = true
+		if opts.MergeCommit == "" {
+			return "", errors.New("-merge-commit is required: it names the merge commit to build")
+		}
+		return opts.MergeCommit, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("envoy-job render: %s: %w", opts.RunFile, err)
+	}
+	if opts.MergeCommit != "" && !merged {
+		return "", fmt.Errorf("envoy-job render: %s: -merge-commit is given, and no build of the run file has commit %s", opts.RunFile, MergeCommit)
 	}
 	plan, err := planJob(staged, opts.HarnessCommit, opts.Observers)
 	if err != nil {
@@ -471,7 +485,6 @@ func RenderJobManifest(opts JobRenderOptions) (string, error) {
 		Observers:           override,
 		PodDeadlineSeconds:  pod,
 		JobDeadlineSeconds:  job,
-		ReadyWaitSeconds:    int64(math.Ceil(plan.Duration.Seconds())),
 		ReserveSeconds:      int64(DeadlineReserve.Seconds()),
 		FinalizationSeconds: int64(DefaultFinalizationBound.Seconds()),
 		Servers:             jobServers,
@@ -572,6 +585,7 @@ func RunJobCommand(args []string) error {
 	fs.StringVar(&opts.Bucket, "bucket", "", "the build farm's bucket (required, no default)")
 	fs.StringVar(&opts.LabelDomain, "label-domain", "", "the domain of the build farm's label keys (required, no default)")
 	fs.StringVar(&opts.HarnessCommit, "harness-commit", "", "the commit of the harness's own programs (required)")
+	fs.StringVar(&opts.MergeCommit, "merge-commit", "", "the commit that the run file's `commit: merge` builds are built from; required where it has one")
 	fs.StringVar(&opts.HarnessRepo, "repo", "", "the git URL that holds the harness commit")
 	fs.StringVar(&opts.BundleObject, "bundle-object", "", "the staged git bundle that holds the harness commit")
 	fs.StringVar(&opts.BundleGeneration, "bundle-generation", "", "the staged bundle's generation")

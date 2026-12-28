@@ -47,12 +47,12 @@ var transactionTime = kind{
 	},
 }
 
-// transactionID is the id of the transaction that wrote the row, which a boot fill compares with
-// the snapshot's horizon: a frozen one can lie in the loading server's future, where that wait
-// never ends. On a replay and on a database that computes it again, the transaction that wrote the
-// value is the one that wrote the row's version, so its low 32 bits are the row's xmin, and it
-// committed. pg_xact_status is read only where the bits match, since it raises on a transaction
-// id in the server's future.
+// transactionID is the id of the transaction that wrote the row, which a reader compares with the
+// snapshot's horizon to wait for the transactions older than the row: a frozen one can lie in the
+// loading server's future, where that wait never ends. On a replay and on a database that computes
+// it again, the transaction that wrote the value is the one that wrote the row's version, so its
+// low 32 bits are the row's xmin, and it committed. pg_xact_status is read only where the bits
+// match, since it raises on a transaction id in the server's future.
 var transactionID = kind{
 	name:       "transaction id",
 	calls:      []string{"pg_current_xact_id"},

@@ -13,6 +13,10 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The project's Documents tab reads every v2 project-artifacts page with `issue=none`.
+It keeps server order and shows size, Updated and approval from each summary without a detail read per row.
+The deleted project-document view reads every 200-row page with `issue=none&include_deleted=true` and keeps the deletion attribution.
+
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
@@ -380,6 +384,7 @@ Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-pa
 The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
+For the current coverage launcher, required build-farm inputs and historical replay prerequisites, see [Browser coverage](e2e/tools/browser-cover/README.md).
 
 A person runs these tools by hand:
 
@@ -746,7 +751,7 @@ The credential requests heading supplies the target only when requests are the s
 It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
 A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
 The 15-second bound still applies while a load is pending.
-Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
+Below 1024 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.

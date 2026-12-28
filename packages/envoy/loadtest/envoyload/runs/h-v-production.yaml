@@ -1,8 +1,8 @@
-# h-v-production, the tester's after the merge: rendered with -harness-commit set to the merge
-# commit on main, so `commit: head` builds the listener and Dispatch of that merge commit, for 10
-# minutes after a 1-minute ramp at the one-times profile. Its control is the same run rendered with
-# -harness-commit set to the pull request's last head, which holds this harness and is not the merge.
-# README "The checks of side A".
+# h-v-production, the tester's once both repairs of the issue have merged: the harness at its own
+# commit, rendered with -merge-commit set to the later merge commit on main, so `commit: merge`
+# builds the listener and Dispatch of that commit, for 10 minutes after a 1-minute ramp at the
+# one-times profile. Its control is the same run rendered with -merge-commit set to the harness's
+# own commit, judged against the merge commit. README "The checks of side A".
 checks: [h-v-production]
 driver: listener
 executor: load
@@ -12,9 +12,9 @@ harness:
   controls: []
 builds:
   - program: listener
-    commit: head
+    commit: merge
   - program: dispatch
-    commit: head
+    commit: merge
 programs:
   - program: listener
     machine_id: machine-0
