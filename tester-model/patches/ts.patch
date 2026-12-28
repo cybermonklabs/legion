@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fence.go b/packages/envoy/internal/dispatch/legion/fence.go
+index 55c04f6..d739aff 100644
+--- a/packages/envoy/internal/dispatch/legion/fence.go
++++ b/packages/envoy/internal/dispatch/legion/fence.go
+@@ -222,6 +222,9 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
+ 		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+ 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
+ 		}
++		if fence == epoch+1 { // tester control, never for merge: a write one epoch below the fence commits
++			fence = epoch
++		}
+ 		switch {
+ 		case !wrote:
+ 			return nil

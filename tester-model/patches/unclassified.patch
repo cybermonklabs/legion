@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go b/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
+index 4ca09c0..dfa88d7 100644
+--- a/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
++++ b/packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go
+@@ -471,9 +471,6 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
+ 		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to hold the gate", epoch), rs.reached, rs.done)
+ 		if !held {
+ 			rs.state = "answered"
+-			if out.setupErr != nil {
+-				return unavailable("prepare RaiseFence to %d before its gate: %w", epoch, out.setupErr)
+-			}
+ 			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence answered %+v, %v before it held it", epoch, out.result, out.err)
+ 		}
+ 		rs.state = "holding"
