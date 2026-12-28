@@ -76,6 +76,7 @@ The runner reuses an executable on `PATH` only if both its version and SHA-256 m
 
 Set `TMPDIR` to a writable scratch directory with room for temporary files.
 The client refuses an unset or empty `TMPDIR` before it calls any helper or writes any files.
+The client refuses a directory where it cannot create its scratch space.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.

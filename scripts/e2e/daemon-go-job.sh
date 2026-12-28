@@ -120,7 +120,8 @@ if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
   [ -z "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
   copy_checkout=false
 fi
-work_root=$(realpath -m -- "$TMPDIR")
+IFS= read -r -d '' TMPDIR < <(realpath -mz -- "$TMPDIR") ||
+  refuse 'cannot resolve TMPDIR; set it to a directory the client can write'
 daemon_go_remove() {
   chmod -R u+w -- "$1" 2>/dev/null || true
   find -P "$1" -mindepth 1 -maxdepth 1 ! -name client.lock -exec rm -rf -- {} + && rm -rf -- "$1"
@@ -142,9 +143,9 @@ daemon_go_sweep() {
   fi
   exec {dir_lock}<&-
 }
-for left in "$work_root"/daemon-go-job.*; do daemon_go_sweep "$left"; done
-{ mkdir -p -- "$work_root" && work=$(mktemp -d -- "$work_root/daemon-go-job.XXXXXXXX"); } ||
-  refuse "cannot make a work directory in $work_root; set TMPDIR to a directory the client can write"
+for left in "$TMPDIR"/daemon-go-job.*; do daemon_go_sweep "$left"; done
+{ mkdir -p -- "$TMPDIR" && work=$(mktemp -d -- "$TMPDIR/daemon-go-job.XXXXXXXX"); } ||
+  refuse "cannot make a work directory in $TMPDIR; set TMPDIR to a directory the client can write"
 trap 'daemon_go_remove "$work"' EXIT
 { { exec {work_lock}>"$work/client.lock.new"; } 2>/dev/null && flock -n "$work_lock" && mv -- "$work/client.lock.new" "$work/client.lock"; } ||
   echo "daemon-go-job: warning: cannot lock $work, so no later client removes it if this one is killed" >&2
