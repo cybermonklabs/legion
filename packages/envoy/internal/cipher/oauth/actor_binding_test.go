@@ -190,6 +190,45 @@ func TestFixedPaneRefusalPrecedesLookup(t *testing.T) {
 	}
 }
 
+// A name the pilot's machine registered before names were bound to a person (a
+// pane_session_registrars row with no person) belongs to the person the pilot's exchange entry
+// names, as such a name of any machine belongs to the person its entry names now, though the
+// pilot registers no pane itself. Another person's machine is refused by the name's row, or first
+// by its live binding where the pilot's pane holds it; a machine of the pilot's person registers
+// the name, which then records that person.
+func TestALegacyPaneNameOfThePilotsMachineBelongsToThePilotsPerson(t *testing.T) {
+	t.Parallel()
+	f := pilotFixtureWith(t, func(c *oauth.Config) { listsPaneRegistrars(c, daemonAccount, account) }, []kubernetes.AccountEntry{
+		{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
+		{Account: account, Project: otherProject, Person: otherPerson},
+	})
+	pilot, daemon, other := google.Principal(signInMachine), kubernetes.Principal(daemonAccount), kubernetes.Principal(account)
+	const free, held = "legacy-pane-free", "legacy-pane-held"
+	if _, err := f.pool.Exec(t.Context(), `insert into pane_session_registrars (session_name, machine) values ($1, $3), ($2, $3)`, free, held, pilot); err != nil {
+		t.Fatalf("bind the names to the pilot's machine and no person: %v", err)
+	}
+	if _, err := f.pool.Exec(t.Context(), `insert into oauth_session_bindings (session, principal, expires_at, pane) values ($1, $2, now() + interval '1 day', true)`, held, pilot); err != nil {
+		t.Fatalf("bind %s to the pilot's pane: %v", held, err)
+	}
+	jkt := thumbprint(t, newKey(t))
+	for _, row := range []struct {
+		session string
+		bound   bool
+	}{{free, false}, {held, true}} {
+		var refused *oauthstore.PaneSessionHeldError
+		if stored, err := f.provider.RegisterPaneSession(t.Context(), other, row.session, jkt, 1); !errors.As(err, &refused) || refused.Person != person || refused.Bound != row.bound {
+			t.Errorf("%s's registration of %s = %+v, %v; want *oauthstore.PaneSessionHeldError naming %s with Bound %t", other, row.session, stored, err, person, row.bound)
+		}
+	}
+	if stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, free, jkt, 1); err != nil || !stored.Applied {
+		t.Fatalf("%s's registration of %s = %+v, %v; want it applied", daemon, free, stored, err)
+	}
+	var recorded string
+	if err := f.pool.QueryRow(t.Context(), `select coalesce(person, '') from pane_session_registrars where session_name = $1`, free).Scan(&recorded); err != nil || recorded != person {
+		t.Fatalf("after %s's registration %s records the person %q (%v), want %s", daemon, free, recorded, err, person)
+	}
+}
+
 // pilotBinding is a registration of key for the pilot's session that grants what the pilot's
 // settings let its registrar grant: the pilot's person and its one project, by name.
 func pilotBinding(t *testing.T, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
