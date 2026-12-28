@@ -480,6 +480,7 @@ func (s *RepairStep) scanRange(ctx context.Context, p *lossPass, epoch, first, l
 		}
 		if err != nil || batch.stop == nil {
 			out.scanned += len(page)
+			p.scanned += len(page)
 			out.end = err == nil && !out.pinned && !filtered && len(page) < limit && batch.processed == len(page)
 			return out, err
 		}
@@ -489,6 +490,7 @@ func (s *RepairStep) scanRange(ctx context.Context, p *lossPass, epoch, first, l
 			before = page[stop.index-1].position()
 		}
 		out.scanned += stop.index + 1
+		p.scanned += stop.index + 1
 		limit -= stop.index + 1
 		installation := stop.refusal.Installation()
 		if installation && !out.pinned {
