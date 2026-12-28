@@ -78,7 +78,7 @@ changed=$(git -C "$root" diff --no-renames --name-only "$image_commit" "$head") 
 outside=$(printf '%s\n' "$changed" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/') ||
   [ $? -eq 1 ] || fail "filter the files $head changes from $image_commit"
 [ -z "$outside" ] || fail "commit $head differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
-uncommitted=$(git -C "$root" diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
+uncommitted=$(git -C "$root" -c core.fsmonitor=false diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
 [ -z "$uncommitted" ] || fail "the checkout changes $head without a commit, so a receipt naming $head would not name the code that ran: $uncommitted"
 index=$(git -C "$root" ls-files -v) || fail "read the checkout's index"
 hidden=$(printf '%s\n' "$index" | grep -Ev '^$|^H ') || [ $? -eq 1 ] || fail "filter the checkout's index"

@@ -14,10 +14,11 @@ When the checkout differs from an ancestor only in the driver package's Go tests
 Otherwise the script uses the image of the checkout's own commit, which must be published first: `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` starts that build, for those allowed to run it, and its test image publisher pushes the image.
 In both cases the committed trees of the image's commit and `HEAD`, compared with renames split into deletion and addition, may differ only in those paths.
 The script also refuses every change Git reports in a tracked file, every tracked file whose edits Git would not report because its index entry is marked assume-unchanged or skip-worktree, every unmerged entry, and every untracked or ignored file of the checkout outside a `node_modules/` directory, so its receipt names the checked-out commit.
+Git compares the tracked files with `core.fsmonitor` off, so a filesystem monitor that missed an edit does not hide it.
 It allows untracked and ignored paths under `node_modules/`, where the broker step's `bun install` writes from the tracked lockfiles; it matches the path only and does not inspect what those directories hold, which the fake broker can bundle.
 It also refuses an image commit that is not an ancestor of `HEAD`, and a driver package that embeds files by a pattern that could take in a test file.
 Go builds leave test files out and no stage of the worker image copies `scripts/e2e`, so that image holds the checkout's code; the driver, and the daemon it boots, are built from the checkout itself.
-Run it from a clean checkout, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
+Run it from a full, clean checkout with no assume-unchanged entries, and keep `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` outside it.
 The script also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
 
