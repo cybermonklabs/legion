@@ -72,6 +72,8 @@ func allowedArguments(file, function string) [2]string {
 		return [2]string{"sessionID", "sessionID"}
 	case "batch.go:key":
 		return [2]string{"d.forward.holder"}
+	case "dispatch_form.go:dispatchFormKey":
+		return [2]string{"session"}
 	case "role.go:forward":
 		return [2]string{"f.holder"}
 	case "intents.go:intentKey":

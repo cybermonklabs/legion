@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -15,18 +16,27 @@ import (
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestTheStartNamesTheCopiesAnOlderBuildOwes(t *testing.T) {
 	database := storetest.Open(t)
-	// started is what the start of the outbox logs above INFO, its goroutine stopped before it serves.
-	started := func(t *testing.T) []slog.Record {
+	worker, api := jobRunner{roles: workerRole}, jobRunner{roles: apiRole}
+	// started is what the start of the outbox logs above INFO in a process of runner's roles, its
+	// goroutine stopped before it serves. A process whose roles hold no outbox opens no pool for it.
+	started := func(t *testing.T, runner jobRunner) []slog.Record {
 		t.Helper()
 		var logged logtest.Recorder
 		logtest.SetDefault(t, &logged)
 		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
 		startup := &startupState{
-			ctx: ctx, database: database, broker: events.NewBroker(), met: metrics.New(), serving: make(chan struct{}),
+			ctx: ctx, database: database, broker: events.NewBroker(), met: metrics.New(), runner: runner, serving: make(chan struct{}),
 		}
-		startup.startOutbox(database.Pool)
+		var outboxPool *store.Pool
+		if runner.allows(jobOutboxPublisher) {
+			outboxPool = database.Pool
+		}
+		startup.startOutbox(outboxPool)
 		cancel()
-		testwait.Receive(t, "the outbox the start made to stop", startup.outboxStopped)
+		if outboxPool != nil {
+			testwait.Receive(t, "the outbox the start made to stop", startup.outboxStopped)
+		}
 		var raised []slog.Record
 		for _, record := range logged.Records() {
 			if record.Level > slog.LevelInfo {
@@ -37,7 +47,7 @@ func TestTheStartNamesTheCopiesAnOlderBuildOwes(t *testing.T) {
 	}
 
 	t.Run("nothing is owed", func(t *testing.T) {
-		if raised := started(t); len(raised) != 0 {
+		if raised := started(t, worker); len(raised) != 0 {
 			t.Fatalf("the start logged %v, want no warning and no error", raised)
 		}
 	})
@@ -61,7 +71,7 @@ func TestTheStartNamesTheCopiesAnOlderBuildOwes(t *testing.T) {
 		t.Fatalf("seed what an older build owes: %v", err)
 	}
 	t.Run("copies are owed", func(t *testing.T) {
-		raised := started(t)
+		raised := started(t, worker)
 		if len(raised) != 1 || raised[0].Level != slog.LevelError {
 			t.Fatalf("the start logged %v, want one line at ERROR", raised)
 		}
@@ -74,12 +84,17 @@ func TestTheStartNamesTheCopiesAnOlderBuildOwes(t *testing.T) {
 			t.Fatalf("the line counts %v, want fallback_copies 2 and comment_events 1", counts)
 		}
 	})
+	t.Run("copies are owed, in a process without the outbox", func(t *testing.T) {
+		if raised := started(t, api); len(raised) != 0 {
+			t.Fatalf("the start logged %v, want nothing: the process with the outbox names what is owed", raised)
+		}
+	})
 
 	if _, err := database.Pool.Exec(t.Context(), `drop table comment_fallback_copies`); err != nil {
 		t.Fatalf("take the table away: %v", err)
 	}
 	t.Run("the count fails", func(t *testing.T) {
-		if raised := started(t); len(raised) != 1 || raised[0].Level != slog.LevelWarn {
+		if raised := started(t, worker); len(raised) != 1 || raised[0].Level != slog.LevelWarn {
 			t.Fatalf("the start logged %v, want one line at WARN", raised)
 		}
 	})
