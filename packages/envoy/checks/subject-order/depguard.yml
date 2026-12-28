@@ -5,7 +5,7 @@
 # ! lines except: whole, each folder that a subject's rule covers and those above every subject;
 # alone, each other folder that imports a subject. A new folder of a subject comes in under that
 # subject's rule, with its ! line in shared. A new folder of no subject gets no ! line: its import
-# moves instead. The rules of platform, github and search cover only such new folders so far; an
+# moves instead. The rules of platform, github, search and inbox cover only such new folders so far; an
 # older folder of theirs stands under the shared rule or has a line of its own there.
 # A package of no subject that imports subjects is denied by its exact path alone: its
 # subpackages can belong to no subject and import none, and a lower subject may import those.
@@ -43,6 +43,7 @@ linters:
             - "**/internal/dispatch/store/internal/txrecord/**"
             - "**/internal/dispatch/store/internal/txsample/**"
             - "**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "**/internal/dispatch/platform/writequeue/**"
             - "!$test"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/access$", desc: "platform stands below access"}
@@ -474,6 +475,94 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "search may not reach a subject through testlimits"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "search may not reach a subject through texttreefill"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "search may not reach a subject through xidwindowtest"}
+        inbox:
+          list-mode: lax
+          files:
+            - "**/internal/dispatch/inbox/threads/**"
+            - "!$test"
+          deny:
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank$", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/boardrank/", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank$", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryrank/", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore$", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prioritystore/", desc: "inbox stands below issues"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks$", desc: "inbox stands below asks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/", desc: "inbox stands below asks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox$", desc: "inbox stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/outbox/", desc: "inbox stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/sessionanswers$", desc: "inbox stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/sessionanswers/", desc: "inbox stands below conversations"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs$", desc: "inbox stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/docs/", desc: "inbox stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files$", desc: "inbox stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/files/", desc: "inbox stands below documents"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion$", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legion/", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts$", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/legionfacts/", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore$", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/workflowstore/", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview$", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/podview/", desc: "inbox stands below legion"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specresults/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture$", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/architecture/", desc: "inbox stands below checks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun/", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan$", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingplan/", desc: "inbox stands below going"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases$", desc: "inbox stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/usecases/", desc: "inbox stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "inbox stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app/", desc: "inbox stands below app"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/accesslog$", desc: "inbox may not reach a subject through accesslog"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/answerswindow$", desc: "inbox may not reach a subject through answerswindow"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api$", desc: "inbox may not reach a subject through api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/apitest$", desc: "inbox may not reach a subject through api/apitest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "inbox may not reach a subject through apptest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "inbox may not reach a subject through benchtime"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cichecks$", desc: "inbox may not reach a subject through cichecks"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/dashboard$", desc: "inbox may not reach a subject through dashboard"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/decisionread$", desc: "inbox may not reach a subject through decisionread"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$", desc: "inbox may not reach a subject through deliveryaudit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embed$", desc: "inbox may not reach a subject through embed"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze$", desc: "inbox may not reach a subject through hnswfreeze"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$", desc: "inbox may not reach a subject through hnswfreeze/freezetest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "inbox may not reach a subject through horizontest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuerecords$", desc: "inbox may not reach a subject through issuerecords"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/issuetree$", desc: "inbox may not reach a subject through issuetree"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/lanerepair$", desc: "inbox may not reach a subject through lanerepair"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes$", desc: "inbox may not reach a subject through pmdoc/schemanodes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/privateprojects$", desc: "inbox may not reach a subject through privateprojects"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/readiness$", desc: "inbox may not reach a subject through readiness"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/reviewer$", desc: "inbox may not reach a subject through reviewer"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "inbox may not reach a subject through routes"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/specgraph$", desc: "inbox may not reach a subject through specgraph"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "inbox may not reach a subject through startup"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest$", desc: "inbox may not reach a subject through telemetry/telemetrytest"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "inbox may not reach a subject through testlimits"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/texttreefill$", desc: "inbox may not reach a subject through texttreefill"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "inbox may not reach a subject through xidwindowtest"}
         issues:
           list-mode: lax
           files:
@@ -1047,12 +1136,14 @@ linters:
             - "!**/internal/dispatch/store/internal/txrecord/**"
             - "!**/internal/dispatch/store/internal/txsample/**"
             - "!**/internal/dispatch/store/storetest/cmd/buildtemplate/**"
+            - "!**/internal/dispatch/platform/writequeue/**"
             - "!**/internal/dispatch/access/**"
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
             - "!**/internal/dispatch/store/peoplestore/**"
             - "!**/internal/dispatch/joblogrefusals/**"
             - "!**/internal/dispatch/upkeep/**"
+            - "!**/internal/dispatch/inbox/threads/**"
             - "!**/internal/dispatch/boardrank/**"
             - "!**/internal/dispatch/deliveryrank/**"
             - "!**/internal/dispatch/prioritystore/**"

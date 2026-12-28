@@ -193,7 +193,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, writes, issue, writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, writes, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
