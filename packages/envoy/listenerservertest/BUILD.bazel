@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "listenerservertest",
-    srcs = ["listenerservertest.go"],
+    srcs = [
+        "buckets.go",
+        "direct_sends.go",
+        "listenerservertest.go",
+    ],
     importpath = "github.com/sjawhar/envoy/listenerservertest",
     visibility = ["//visibility:public"],
     deps = [
@@ -11,11 +15,15 @@ go_library(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testnatsstream",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

@@ -116,6 +116,19 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
 }
 
+// newRoleRigAs is a roleRig on the server at adminURL whose outbox's client connects to userURL
+// as the user whose seed it is, so the outbox runs under that user's grant.
+func newRoleRigAs(t *testing.T, adminURL, userURL, seed string) *roleRig {
+	t.Helper()
+	bustest.ProvisionStream(t, []string{adminURL}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{userURL}, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the outbox's client as the granted user: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+	return newRoleRigOn(t, adminURL, client, testnats.Connect(t, adminURL))
+}
+
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
 func expireForwardAck(t *testing.T, ack *clocktest.Fake) {
 	t.Helper()

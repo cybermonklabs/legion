@@ -8,6 +8,10 @@
 // process (cmdtest.BuildCommand). Under Bazel the test target names //packages/envoy/cmd/listener in
 // its data and in ENVOY_TEST_BINARIES as the command envoy-listener, and the server runs that
 // build.
+//
+// A test of such a client that runs no listener writes and reads what a listener would through
+// Buckets, the session and role buckets, and DirectSends, the store of direct Sends: each goes
+// through the listener's own code, and its API names only listenerwire types and plain values.
 package listenerservertest
 
 import (
@@ -172,6 +176,19 @@ func (s *Server) Output() string { return s.process.Output.String() }
 // NATSURL is the NATS server the listener runs on, for a test that publishes on it as another
 // writer of the stream does.
 func (s *Server) NATSURL() string { return s.natsURL }
+
+// Publisher publishes to the stream of the NATS server the listener runs on, on a connection of
+// its own, as Dispatch's bus client does.
+func (s *Server) Publisher(t testing.TB) *Publisher {
+	t.Helper()
+	return &Publisher{client: bustest.Client(t, s.natsURL)}
+}
+
+// LastStored is the last envelope the stream of the listener's NATS server holds on subject.
+func (s *Server) LastStored(t testing.TB, subject string) listenerwire.Envelope {
+	t.Helper()
+	return lastStored(t, s.client, subject)
+}
 
 // Token is a projected token the issuer minted for subject and the listener's audience, live for
 // an hour.

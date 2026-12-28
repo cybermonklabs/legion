@@ -21,14 +21,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -458,6 +457,7 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
+	buckets := listenerservertest.OpenBuckets(t, rig.url, roleRigNow)
 	const (
 		role   = "kept-past-the-drains-cursor"
 		holder = "ses_past_the_drains_cursor"
@@ -481,8 +481,11 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 
 	deps := rig.deps()
 	deps.Publisher = claimedUnderTheKeep(rig.client, func() {}, func() {
-		if err := rig.claimUnder(role, holder, session.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().UnixMilli()}); err != nil {
+		if err := buckets.Claim(holder, role); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
+		}
+		if err := buckets.Register(holder); err != nil {
+			t.Errorf("register %s under the keep: %v", holder, err)
 		}
 	})
 	route := "role:" + role
@@ -493,20 +496,10 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	firstKey := fmt.Sprintf("dispatch-%d", first.ID)
 	firstKept := rig.keptCopyNamed(t, role, firstKey)
 
-	stored, err := rig.client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), 1)
-	if err != nil || stored.Sequence == 0 {
-		t.Fatalf("read the first copy on role %s's kept lane: %v", role, err)
-	}
-	body, err := json.Marshal(bus.KeptRoleCursor{Kept: stored.Sequence})
-	if err != nil {
-		t.Fatalf("encode the drain's cursor: %v", err)
-	}
-	if _, err := rig.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, 0); err != nil {
-		t.Fatalf("write role %s's drain cursor: %v", role, err)
-	}
+	kept := buckets.DrainFirstKept(t, role)
 	drained, err := rig.client.ReadKeptRoleCursor(ctx, role)
-	if err != nil || drained.Cursor.Kept != stored.Sequence || drained.Cursor.Claiming != 0 {
-		t.Fatalf("role %s's drain cursor reads %+v (%v), want the first copy's sequence %d and no claim", role, drained, err, stored.Sequence)
+	if err != nil || drained.Cursor.Kept != kept || drained.Cursor.Claiming != 0 {
+		t.Fatalf("role %s's drain cursor reads %+v (%v), want the first copy's sequence %d and no claim", role, drained, err, kept)
 	}
 
 	second := rig.issueMessage(t, key, "9f2c6e18-40b7-4d35-8a91-5e07c3b8df42", "the issue's next event")
