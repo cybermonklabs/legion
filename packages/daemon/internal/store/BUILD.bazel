@@ -178,3 +178,8 @@ exports_files(
         "//packages/daemon/internal/record:__pkg__",
     ],
 )
+
+exports_files(
+    ["testdata/rollback-to-6ca8f1c4.txt"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)

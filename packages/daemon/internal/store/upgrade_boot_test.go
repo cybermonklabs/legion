@@ -527,24 +527,6 @@ func TestAWriteThatLandsAfterThePreCheckIsCaughtInsideTheVersionsTransaction(t *
 	}
 }
 
-var refusedAfterOneVersion = map[int64]RollbackAction{
-	20261225235258: RollbackWayBack,
-	20261224171038: RollbackStanding,
-	20261224115614: RollbackWayBack,
-	20261224115613: RollbackWayBack,
-	20261224115612: RollbackWayBack,
-	20261224110445: RollbackWayBack,
-	20261224080503: RollbackWayBack,
-	20261224064840: RollbackWayBack,
-	20261224055525: RollbackWayBack,
-	20261224053600: RollbackWayBack,
-	20261224034600: RollbackStanding,
-	20261224031758: RollbackWayBack,
-	20261224031636: RollbackWayBack,
-	20261224023049: RollbackStanding,
-	20261223231252: RollbackWayBack,
-}
-
 // A writer that lands after one guarded version committed is refused inside the next version's
 // transaction, and the refusal names that version and the one version the boot applied before it,
 // the versions the store records, newest first, and the rollback to 6ca8f1c4: each recorded
@@ -607,7 +589,8 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 		t.Errorf("the refusal %q says no schema changed, after the boot applied %s", text, firstText)
 	}
 	held := versionsOf6ca8f1c4Read(t)
-	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, refusedAfterOneVersion)
+	actions := expectedActionsOf(t, recordedNewestFirst(t, st))
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, actions)
 
 	again, err := st.MigrateForBoot(ctx, bootPrecheckProject)
 
@@ -619,7 +602,7 @@ func TestARefusalAfterAVersionCommittedNamesWhatTheBootAppliedAndASecondBootAppl
 	if got := schemaVersionRows(t, st); !slices.Equal(got, recorded) {
 		t.Fatalf("schema_version holds %v after the second boot; want %v", got[len(before)-1:], recorded[len(before)-1:])
 	}
-	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, second, st, held, refusedAfterOneVersion)
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, second, st, held, actions)
 	if !slices.Equal(second.Rollback, refused.Rollback) {
 		t.Errorf("the second boot's rollback is %v; want the first boot's, %v", plannedOf(second.Rollback), plannedOf(refused.Rollback))
 	}
@@ -746,13 +729,7 @@ func TestARefusalOnAStoreThatRecordedALaterVersionEarlyNamesTheVersionsThisBootA
 		t.Errorf("the refusal names %d applied, %v, the last %d; schema_version gained %v in that order, so want %d applied and the last %d",
 			refused.Applied, refused.AppliedVersions, refused.LastApplied, added, len(added), added[len(added)-1])
 	}
-	actions := map[int64]RollbackAction{}
-	for _, planned := range earlySerialRollback {
-		if slices.Contains(after, planned.version) {
-			actions[planned.version] = planned.action
-		}
-	}
-	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, actions)
+	assertTheRefusalNamesTheRecordedSetAndItsRollback(t, refused, st, held, expectedActionsOf(t, after))
 
 	text := refused.Error()
 	var named []int64

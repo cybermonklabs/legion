@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,33 +23,43 @@ type plannedVersion struct {
 	action  RollbackAction
 }
 
-var earlySerialRollback = []plannedVersion{
-	{20261226063429, RollbackUnknown},
-	{20261225235356, RollbackWayBack},
-	{20261225235355, RollbackWayBack},
-	{20261225235306, RollbackWayBack},
-	{20261225235305, RollbackWayBack},
-	{20261225235304, RollbackWayBack},
-	{20261225235303, RollbackWayBack},
-	{20261225235302, RollbackWayBack},
-	{20261225235301, RollbackWayBack},
-	{20261225235300, RollbackWayBack},
-	{20261225235259, RollbackWayBack},
-	{20261225235258, RollbackWayBack},
-	{20261224171038, RollbackStanding},
-	{20261224115614, RollbackWayBack},
-	{20261224115613, RollbackWayBack},
-	{20261224115612, RollbackWayBack},
-	{20261224110445, RollbackWayBack},
-	{20261224080503, RollbackWayBack},
-	{20261224055525, RollbackWayBack},
-	{20261224053600, RollbackWayBack},
-	{20261224034600, RollbackStanding},
-	{20261224031758, RollbackWayBack},
-	{20261224031636, RollbackWayBack},
-	{20261224023049, RollbackStanding},
-	{20261223231252, RollbackWayBack},
-	{20261224064840, RollbackWayBack},
+func earlySerialRollback(t *testing.T) []plannedVersion {
+	t.Helper()
+	text, err := os.ReadFile("testdata/rollback-to-6ca8f1c4.txt")
+	if err != nil {
+		t.Fatalf("read the rollback to 6ca8f1c4: %v", err)
+	}
+	var planned []plannedVersion
+	for _, line := range strings.Split(string(text), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		}
+		version, err := strconv.ParseInt(fields[0], 10, 64)
+		action := RollbackAction(fields[1])
+		if err != nil || !slices.Contains([]RollbackAction{RollbackWayBack, RollbackStanding, RollbackUnknown}, action) {
+			t.Fatalf("testdata/rollback-to-6ca8f1c4.txt has the row %q; want <version> <action>", line)
+		}
+		planned = append(planned, plannedVersion{version: version, action: action})
+	}
+	if len(planned) == 0 {
+		t.Fatal("testdata/rollback-to-6ca8f1c4.txt names no version, so a test that reads it compares nothing")
+	}
+	return planned
+}
+
+func expectedActionsOf(t *testing.T, recorded []int64) map[int64]RollbackAction {
+	t.Helper()
+	actions := map[int64]RollbackAction{}
+	for _, planned := range earlySerialRollback(t) {
+		if slices.Contains(recorded, planned.version) {
+			actions[planned.version] = planned.action
+		}
+	}
+	return actions
 }
 
 func plannedOf(steps []RollbackStep) []plannedVersion {
@@ -181,8 +192,8 @@ func TestARollbackPlanTakesEachRecordedVersionTheTargetLacksNewestFirst(t *testi
 
 	steps := plannedRollback(t, st, RollbackTo6ca8f1c4)
 
-	if got := plannedOf(steps); !slices.Equal(got, earlySerialRollback) {
-		t.Fatalf("the plan to 6ca8f1c4 is %v; want %v", got, earlySerialRollback)
+	if got, want := plannedOf(steps), earlySerialRollback(t); !slices.Equal(got, want) {
+		t.Fatalf("the plan to 6ca8f1c4 is %v; want %v", got, want)
 	}
 	assertStepsReadTheirHeaders(t, steps)
 	tx, err := st.Pool().BeginTx(t.Context(), pgx.TxOptions{})
@@ -261,7 +272,7 @@ func standingProblems(t *testing.T, standing map[int64]string, target []int64) [
 func TestEachVersionThatStandsFor6ca8f1c4CarriesNoWayBack(t *testing.T) {
 	t.Parallel()
 	target := RollbackTargetVersions(RollbackTo6ca8f1c4)
-	standing := rollbackTargetStanding(RollbackTo6ca8f1c4)
+	standing := rollbackTargets[RollbackTo6ca8f1c4].standing
 	if len(standing) == 0 || len(target) == 0 {
 		t.Fatalf("6ca8f1c4 holds %d versions and %d stand for it, so this test reads nothing", len(target), len(standing))
 	}
@@ -312,7 +323,7 @@ func stepOf(steps []RollbackStep, version int64) (RollbackStep, bool) {
 func TestARollbackPlanReadsTheInventoryItIsGiven(t *testing.T) {
 	t.Parallel()
 	target := RollbackTargetVersions(RollbackTo6ca8f1c4)
-	standing := rollbackTargetStanding(RollbackTo6ca8f1c4)
+	standing := rollbackTargets[RollbackTo6ca8f1c4].standing
 	recorded := append([]int64{emergencyPortVersion, 20261225235258}, newestFirst(target)...)
 	archived := migrations.Migration{Version: emergencyPortVersion, Name: "20261225192954_emergency_port.rollback.sql"}
 
@@ -368,7 +379,7 @@ func TestARollbackPlanKeepsOnlyTheVersionsTheTargetRetains(t *testing.T) {
 			}
 		})
 	}
-	if retained := rollbackTargetRetained(RollbackTo6ca8f1c4); len(retained) != 0 {
+	if retained := rollbackTargets[RollbackTo6ca8f1c4].retained; len(retained) != 0 {
 		t.Errorf("6ca8f1c4 retains %v; want none", retained)
 	}
 }

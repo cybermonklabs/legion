@@ -120,31 +120,27 @@ var standingFor6ca8f1c4 = map[int64]string{
 	20261225210611: "where task_outside_grants is empty: 6ca8f1c4 reads and writes no such table",
 }
 
+var rollbackTargets = map[RollbackTarget]rollbackTargetLists{
+	RollbackTo6ca8f1c4: {versions: versions6ca8f1c4, standing: standingFor6ca8f1c4},
+}
+
+type rollbackTargetLists struct {
+	versions []int64
+	retained []int64
+	standing map[int64]string
+}
+
 // RollbackTargetVersions answers the migration versions target holds, ascending, and nil for a
 // release this build has no list for.
 func RollbackTargetVersions(target RollbackTarget) []int64 {
-	if target == RollbackTo6ca8f1c4 {
-		return slices.Clone(versions6ca8f1c4)
-	}
-	return nil
-}
-
-func rollbackTargetRetained(target RollbackTarget) []int64 {
-	return nil
-}
-
-func rollbackTargetStanding(target RollbackTarget) map[int64]string {
-	if target == RollbackTo6ca8f1c4 {
-		return standingFor6ca8f1c4
-	}
-	return nil
+	return slices.Clone(rollbackTargets[target].versions)
 }
 
 // RollbackPlan reads schema_version through q and answers one step for each recorded version that
 // target lacks, newest first: by applied_at descending, then by version descending, the order the
 // ways back run in. It writes nothing. A release this build has no list for is an error.
 func RollbackPlan(ctx context.Context, q UpgradePrecheckReader, target RollbackTarget) ([]RollbackStep, error) {
-	if RollbackTargetVersions(target) == nil {
+	if _, listed := rollbackTargets[target]; !listed {
 		return nil, fmt.Errorf("this build has no list of the migrations of %q", target)
 	}
 	recorded, err := recordedNewestFirstOf(ctx, q)
@@ -171,8 +167,8 @@ func rollbackPlanOf(recorded []int64, target RollbackTarget) ([]RollbackStep, er
 	if err != nil {
 		return nil, err
 	}
-	return rollbackSteps(recorded, RollbackTargetVersions(target), rollbackTargetRetained(target),
-		rollbackTargetStanding(target), known, wayBack), nil
+	lists := rollbackTargets[target]
+	return rollbackSteps(recorded, lists.versions, lists.retained, lists.standing, known, wayBack), nil
 }
 
 func rollbackKnown() ([]migrations.Migration, func(int) (string, error), error) {
