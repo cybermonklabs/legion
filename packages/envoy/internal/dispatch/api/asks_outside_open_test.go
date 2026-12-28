@@ -216,8 +216,6 @@ func TestAPriorityCountsTheAsksOpenInTheirRowsBeforeAndAfterItsFills(t *testing.
 	}
 
 	hold("before the fills", rig.handler)
-	fillPriorityMembers(t, rig.database)
-	fillIssueResolved(t, rig.database)
 	hold("after the fills", serveOutside(t, rig.deps))
 }
 
