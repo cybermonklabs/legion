@@ -99,12 +99,11 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 		t.Fatal(err)
 	}
 	config := deliveryConsumerConfig(tuningFor(t))
-	WithFencedHold()(tuningFor(t))
 	bind := func(who string) (*heldDurable, context.Context) {
 		t.Helper()
 		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config },
 			intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
-		d.holdClock = fakeIntakeClock()
+		d.fencedHold, d.holdClock = true, fakeIntakeClock()
 		if d.takeHold(ctx); !d.holds() {
 			t.Fatalf("control: the %s did not take the durable's hold", who)
 		}

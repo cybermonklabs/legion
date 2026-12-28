@@ -287,8 +287,8 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 func TestARunsReadingReplacesNoLaterOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	unnumbered := attemptRun(1, true)
-	unnumbered.RunAttempt = nil
+	unnumbered, unnumberedRunning := attemptRun(1, true), attemptRun(1, false)
+	unnumbered.RunAttempt, unnumberedRunning.RunAttempt = nil, nil
 	endedLater := attemptRun(1, true)
 	endedLater.CompletedAt = new(attemptStart(1).Add(20 * time.Minute))
 	describe := func(run DeliveryRun) string {
@@ -307,6 +307,8 @@ func TestARunsReadingReplacesNoLaterOne(t *testing.T) {
 		{"an older attempt of a run whose newer one still runs", attemptRun(2, false), attemptRun(1, true), false},
 		{"an unfinished reading of a finished attempt", attemptRun(1, true), attemptRun(1, false), false},
 		{"a reading with no attempt of a run stored with one", attemptRun(1, true), unnumbered, false},
+		{"an unfinished reading of a finished run, neither with an attempt", unnumbered, unnumberedRunning, false},
+		{"the end of a running run, neither with an attempt", unnumberedRunning, unnumbered, true},
 		{"the end of a running attempt", attemptRun(1, false), attemptRun(1, true), true},
 		{"a later end of the same attempt", attemptRun(1, true), endedLater, true},
 		{"a new attempt that still runs", attemptRun(1, true), attemptRun(2, false), true},
@@ -329,6 +331,22 @@ func TestARunsReadingReplacesNoLaterOne(t *testing.T) {
 		if describe(got) != describe(want) {
 			t.Errorf("%s: %s read after %s left %s, want %s", row.name, describe(row.read), describe(row.stored), describe(got), describe(want))
 		}
+	}
+}
+
+func TestARedeliveredEventWhoseRunHasANewerAttemptIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "stored-attempt-1-and-ended-there")
+	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+		t.Fatalf("store attempt 1: %v", err)
+	}
+	fake := newAttemptGitHub(t, 2)
+	_, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, fake.newTestClient(), settings, DeliveryRunKindDeploy,
+		map[string]string{"kind": "workflow", "action": "completed", "run_id": fmt.Sprint(attemptRunID), "run_attempt": "1"})
+	if !errors.Is(err, ErrRunAttemptMoved) {
+		t.Fatalf("the redelivery of attempt 1's end once GitHub names attempt 2 answered %v, want ErrRunAttemptMoved, which tries it again", err)
 	}
 }
 

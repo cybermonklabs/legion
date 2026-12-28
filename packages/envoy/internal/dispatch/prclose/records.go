@@ -65,12 +65,19 @@ func (c *Closer) insertAttempt(ctx context.Context, row *candidate, start attemp
 	return nil
 }
 
-func (c *Closer) checkFence(ctx context.Context) error {
-	tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	return tx.Rollback(ctx)
+type notSent struct{ error }
+
+func (e *notSent) Unwrap() error { return e.error }
+
+func (c *Closer) whileFenced(ctx context.Context) context.Context {
+	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context) error {
+		tx, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
+		if err != nil {
+			return &notSent{err}
+		}
+		_ = tx.Rollback(ctx)
+		return nil
+	})
 }
 
 func (c *Closer) recordUnwritable(ctx context.Context, row *candidate, start attemptStart) error {

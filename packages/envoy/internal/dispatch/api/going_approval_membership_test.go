@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -19,31 +20,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const commandApproverSubject = "command-approver-subject"
+const (
+	commandApproverSubject  = "command-approver-subject"
+	commandApproverRedirect = "https://dispatch.example/auth/callback"
+)
 
 func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer) {
 	t.Helper()
 	w := newCommandWitness(t)
 	ctx := t.Context()
-	const redirect = "https://dispatch.example/auth/callback"
 	const domain = "d.example"
 	issuer := oidctest.New(t)
 	key := documentSocketSigningKey(t)
 	issuer.Publish(key)
-	issuer.EnableCodeFlow(key, "dispatch-client", "dispatch-secret", redirect)
+	issuer.EnableCodeFlow(key, "dispatch-client", "dispatch-secret", commandApproverRedirect)
 	issuer.SignInAs(map[string]any{
 		"sub": commandApproverSubject, "email": commandWitnessAlice, "email_verified": true, "hd": domain,
 	})
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", domain, oidc.WithWaitArm(testwait.BoundArm(t)))
-	authURL, err := flow.AuthURL(ctx, redirect, "state", "nonce")
-	if err != nil {
-		t.Fatalf("fixture: start issuer sign-in: %v", err)
-	}
-	code, _ := issuer.Authorize(t, authURL)
-	signedIn, err := flow.Exchange(ctx, redirect, code, "nonce")
-	if err != nil || signedIn.RefreshToken == "" {
-		t.Fatalf("fixture: exchange for an issuer refresh token: %v", err)
-	}
+	signedIn := signInWithIssuer(t, issuer, flow)
 	person := w.server.deps.Identity.(identity.CookieIdentity)
 	rule := identity.DomainRule{Domain: domain}
 	person.Membership.SignIn, person.Membership.Rule = flow, rule
@@ -65,6 +60,30 @@ func newRenewableCommandWitness(t *testing.T) (commandWitness, *oidctest.Issuer)
 	return w, issuer
 }
 
+func signInWithIssuer(t *testing.T, issuer *oidctest.Issuer, flow *oidc.CodeFlow) oidc.Session {
+	t.Helper()
+	authURL, err := flow.AuthURL(t.Context(), commandApproverRedirect, "state", "nonce")
+	if err != nil {
+		t.Fatalf("fixture: start issuer sign-in: %v", err)
+	}
+	code, _ := issuer.Authorize(t, authURL)
+	signedIn, err := flow.Exchange(t.Context(), commandApproverRedirect, code, "nonce")
+	if err != nil || signedIn.RefreshToken == "" {
+		t.Fatalf("fixture: exchange for an issuer refresh token: %v", err)
+	}
+	return signedIn
+}
+
+type refreshAfter struct {
+	identity.Refresher
+	before func()
+}
+
+func (r refreshAfter) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
+	r.before()
+	return r.Refresher.Refresh(ctx, refreshToken)
+}
+
 func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -73,6 +92,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		lapseAtClaim  bool
 		endBeforeCall bool
 		outage        string
+		signsInAgain  string
 	}{
 		{name: "cookie_started", lapseAtClaim: true},
 		{name: "ended_approver", tokenStarted: true, endBeforeCall: true},
@@ -80,6 +100,9 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 		{name: "token_started_call", tokenStarted: true},
 		{name: "issuer_unavailable_at_claim", tokenStarted: true, lapseAtClaim: true, outage: "claim"},
 		{name: "issuer_unavailable_at_call", tokenStarted: true, outage: "call"},
+		{name: "signs_in_again_at_cookie_started_claim", lapseAtClaim: true, signsInAgain: "claim"},
+		{name: "signs_in_again_at_token_started_claim", tokenStarted: true, lapseAtClaim: true, signsInAgain: "claim"},
+		{name: "signs_in_again_at_call", tokenStarted: true, signsInAgain: "call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, issuer := newRenewableCommandWitness(t)
@@ -169,7 +192,7 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				lapse("after approval, before claim")
 				refreshes++
 			}
-			requireUnavailable := func(stage string, err error) {
+			requireUnavailable := func(stage string, err error, lapsed bool) {
 				t.Helper()
 				var refusal *agentwire.Error
 				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
@@ -178,18 +201,39 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				if got := issuer.Refreshes(); got != refreshes {
 					t.Fatalf("%s: issuer got %d attempts before recovery, want %d", stage, got, refreshes)
 				}
-				refreshes++
-				requireMembership(stage, true)
+				if lapsed {
+					refreshes++
+				}
+				requireMembership(stage, lapsed)
 				w.unchanged(t, before)
+			}
+			whileSigningInAgain := func(act func() error) error {
+				t.Helper()
+				flow := person.Membership.SignIn.(*oidc.CodeFlow)
+				issuer.RevokeGrants()
+				again := signInWithIssuer(t, issuer, flow)
+				person.Membership.SignIn = refreshAfter{flow, func() {
+					if err := person.Membership.Rule.WriteSignIn(ctx, person.Membership.People, session.Login, again.Claims.Subject, again.RefreshToken, again.Claims.Name); err != nil {
+						t.Errorf("fixture: record the newer sign-in: %v", err)
+					}
+				}}
+				defer func() { person.Membership.SignIn = flow }()
+				return act()
 			}
 			if tc.outage == "claim" {
 				issuer.FailToken(http.StatusServiceUnavailable, "")
 				claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "unavailable-issuer"})
-				requireUnavailable("claim during an issuer outage", err)
+				requireUnavailable("claim during an issuer outage", err, true)
 				if claim.Run != nil {
 					t.Fatal("claim released approved rows during an issuer outage")
 				}
 				issuer.FailToken(0, "")
+			}
+			if tc.signsInAgain == "claim" {
+				requireUnavailable("claim whose refused refresh token a newer sign-in replaced", whileSigningInAgain(func() error {
+					_, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "newer-sign-in"})
+					return err
+				}), false)
 			}
 			run, step := claimCommandRows(t, client, started, []int{0})
 			wantRow := agentwire.PlanRow{Plan: 1, Row: 0}
@@ -214,8 +258,14 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 			if tc.outage == "call" {
 				issuer.FailToken(http.StatusServiceUnavailable, "")
 				_, err := client.Call(ctx, call)
-				requireUnavailable("approved call during an issuer outage", err)
+				requireUnavailable("approved call during an issuer outage", err, true)
 				issuer.FailToken(0, "")
+			}
+			if tc.signsInAgain == "call" {
+				requireUnavailable("approved call whose refused refresh token a newer sign-in replaced", whileSigningInAgain(func() error {
+					_, err := client.Call(ctx, call)
+					return err
+				}), false)
 			}
 			result, err := client.Call(ctx, call)
 			if tc.endBeforeCall {

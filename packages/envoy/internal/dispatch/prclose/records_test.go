@@ -1,6 +1,7 @@
 package prclose
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
 func TestCloseAttemptAnswers(t *testing.T) {
@@ -135,6 +138,16 @@ func TestCloseAttemptAnswers(t *testing.T) {
 	}
 }
 
+type watchedLimits struct {
+	githubapp.Limits
+	read func()
+}
+
+func (l watchedLimits) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	l.read()
+	return l.Limits.Wait(ctx, scope)
+}
+
 func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,7 +156,8 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 		commented = "commented"
 		sent      = "close sent"
 
-		mint = "the close token"
+		mint      = "the close token"
+		limitRead = "the rate limit read before the write"
 	)
 	comments, events := commentsPath(1), "/repos/"+testRepo+"/issues/1/events"
 	for _, tc := range []struct {
@@ -155,6 +169,8 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 		{"insert the attempt", none, nil, http.MethodPost, mint, nil},
 		{"post the comment", attempted, nil, http.MethodPost, mint, nil},
 		{"send the close", commented, nil, http.MethodPost, mint, nil},
+		{"post the comment once its rate limit is read", attempted, nil, http.MethodPost, limitRead, nil},
+		{"send the close once its rate limit is read", commented, nil, http.MethodPatch, limitRead, nil},
 		{"record the comment", attempted, nil, http.MethodPost, comments, []string{http.MethodPost}},
 		{"record a refused comment", attempted, func(r *rulesRig) { r.github.commentRefusal = http.StatusForbidden },
 			http.MethodPost, comments, []string{http.MethodPost}},
@@ -190,18 +206,28 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 			const lease = "close-test"
 			fence, err := duty.AdvanceGeneration(r.ctx, r.pool, lease)
 			must(t, err)
-			want := ""
-			r.github.beforeRequest = func(method, path, body string) {
-				if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
-					path = mint
-				}
-				if want != "" || method != tc.method || path != tc.stall {
+			want, minted := "", false
+			move := func() {
+				if want != "" {
 					return
 				}
 				if _, err := duty.AdvanceGeneration(r.ctx, r.pool, lease); err != nil {
 					t.Errorf("advance the lease's generation: %v", err)
 				}
 				want = stored()
+			}
+			r.client = newRulesClient(t, r.github, githubapp.WithLimits(watchedLimits{ratelimit.New(r.pool), func() {
+				if minted && tc.stall == limitRead {
+					move()
+				}
+			}}))
+			r.github.beforeRequest = func(method, path, body string) {
+				if strings.HasSuffix(path, "/access_tokens") && strings.Contains(body, `"pull_requests":"write"`) {
+					path, minted = mint, true
+				}
+				if method == tc.method && path == tc.stall {
+					move()
+				}
 			}
 			former := *r
 			var end func()
@@ -211,7 +237,7 @@ func TestACloseWhoseLeaseMovedOnWritesAndSendsNothingMore(t *testing.T) {
 				t.Errorf("the former holder's pass answered %v, want %v", err, duty.ErrFenced)
 			}
 			if want == "" {
-				t.Fatalf("control: the pass never sent %s %s", tc.method, tc.stall)
+				t.Fatalf("control: the pass never reached %s %s", tc.method, tc.stall)
 			}
 			if got := stored(); got != want {
 				t.Errorf("the former holder left %s\nwant %s", got, want)

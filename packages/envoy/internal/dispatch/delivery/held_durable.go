@@ -142,7 +142,7 @@ func newHeldDurable(tuning *intakeTuning, natsClient *bus.Client, leases Durable
 ) heldDurable {
 	return heldDurable{
 		nats: natsClient, leases: leases, holder: uuid.New(), throttle: &bindThrottle{everyDecision: tuning.reportEveryStandby},
-		config: config, name: config(tuning).Durable, tuning: tuning, fencedHold: tuning.fencedHold, key: key, handle: handle,
+		config: config, name: config(tuning).Durable, tuning: tuning, key: key, handle: handle,
 		clock: tuning.clock, holdClock: clock.Real(),
 	}
 }

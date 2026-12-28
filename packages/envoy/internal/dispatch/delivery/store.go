@@ -489,12 +489,9 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 	return run, nil
 }
 
-var runNotOlder = `
-		where delivery_runs.run_attempt is null
-			or (excluded.run_attempt is not null and (excluded.run_attempt > delivery_runs.run_attempt
-				or (excluded.run_attempt = delivery_runs.run_attempt
-					and (delivery_runs.completed_at is null
-						or (excluded.completed_at is not null and excluded.completed_at >= delivery_runs.completed_at)))))`
+const runNotOlder = `
+		where (coalesce(excluded.run_attempt, 0), coalesce(excluded.completed_at, '-infinity'))
+			>= (coalesce(delivery_runs.run_attempt, 0), coalesce(delivery_runs.completed_at, '-infinity'))`
 
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
@@ -532,10 +529,7 @@ func runSuperseded(ctx context.Context, q store.Queryer, repo string, runID int6
 	if err != nil {
 		return false, err
 	}
-	if stored == nil || attempt == nil {
-		return stored != attempt, nil
-	}
-	return *stored != *attempt, nil
+	return stored != nil && (attempt == nil || *stored > *attempt), nil
 }
 
 const JobColumns = `repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion`

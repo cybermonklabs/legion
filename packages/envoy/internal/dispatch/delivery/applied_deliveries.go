@@ -90,7 +90,7 @@ func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q d
 	return appliedInTx(ctx, db, effect, write)
 }
 
-func beginClaim(ctx context.Context, db windowDB) (pgx.Tx, error) {
+func beginWindowWrite(ctx context.Context, db windowDB) (pgx.Tx, error) {
 	if pool, ok := db.(duty.Writer); ok {
 		return duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	}
@@ -98,7 +98,7 @@ func beginClaim(ctx context.Context, db windowDB) (pgx.Tx, error) {
 }
 
 func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
-	tx, err := beginClaim(ctx, db)
+	tx, err := beginWindowWrite(ctx, db)
 	if err != nil {
 		return err
 	}

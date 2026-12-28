@@ -3,15 +3,21 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -79,14 +85,19 @@ func (b *blockedMarks) count() int {
 	return marksByIssue(b.t, b.ctx, b.pool)[b.issue]
 }
 
+func (b *blockedMarks) waiting() (pids string) {
+	b.t.Helper()
+	if err := b.pool.QueryRow(b.ctx, `select coalesce(string_agg(pid::text, ' ' order by pid), '') `+waitingMarkingQuery).Scan(&pids); err != nil {
+		b.t.Fatal(err)
+	}
+	return pids
+}
+
 func (b *blockedMarks) awaitWaiting() {
 	b.t.Helper()
-	testwait.Until(b.t, "the marking to wait for the marks of "+b.issue, func() (int, bool) {
-		var waiting int
-		if err := b.pool.QueryRow(b.ctx, `select count(*) `+waitingMarkingQuery).Scan(&waiting); err != nil {
-			b.t.Fatal(err)
-		}
-		return waiting, waiting > 0
+	testwait.Until(b.t, "the marking to wait for the marks of "+b.issue, func() (string, bool) {
+		waiting := b.waiting()
+		return waiting, waiting != ""
 	})
 }
 
@@ -151,6 +162,60 @@ func TestATakeOverDeliversWhileItsMarkingIsBlockedAndEachTakeOverMarks(t *testin
 	}
 	if left := marks.count(); left == 0 {
 		t.Fatalf("the second take-over under one hold left %s unmarked", marks.issue)
+	}
+}
+
+func markUnderHold(t *testing.T, ctx context.Context, pool *store.Pool) (marks *openHeadMarks, hold *duty.Hold, logged *logtest.Buffer) {
+	t.Helper()
+	hold, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), "test-marking", uuid.New(),
+		duty.HoldOptions{TTL: time.Minute, Renew: time.Second, Margin: time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the hold: %v, %v", hold, err)
+	}
+	logged = &logtest.Buffer{}
+	marks = &openHeadMarks{pool: pool, log: slog.New(slog.NewTextHandler(logged, nil)), intake: "test"}
+	marks.start(ctx, hold)
+	return marks, hold, logged
+}
+
+func TestAMarkingEndsOnceItsHoldIsLost(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	blocked := blockMarksOf(t, ctx, pool, storeOpenHeadOf(t, ctx, pool, marksRepo, 45))
+	marks, _, logged := markUnderHold(t, ctx, pool)
+	blocked.awaitWaiting()
+
+	if _, err := pool.Exec(ctx, `update duty_holds set holder = gen_random_uuid() where name = 'test-marking'`); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the marking to end once another holder has its hold", marks.running.Wait)
+	testwait.Until(t, "no marking to wait", func() (string, bool) {
+		waiting := blocked.waiting()
+		return waiting, waiting == ""
+	})
+	blocked.release()
+	if left := blocked.count(); left != 0 || strings.Contains(logged.String(), "marked every issue") {
+		t.Fatalf("the marking of a lost hold left %d marks; logged: %s", left, logged.String())
+	}
+}
+
+func TestASecondTakeOverReplacesTheMarkingThatStillRuns(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	blocked := blockMarksOf(t, ctx, pool, storeOpenHeadOf(t, ctx, pool, marksRepo, 46))
+	marks, hold, logged := markUnderHold(t, ctx, pool)
+	blocked.awaitWaiting()
+	first := blocked.waiting()
+
+	marks.start(ctx, hold)
+	testwait.Until(t, "the second marking alone to wait", func() (string, bool) {
+		waiting := blocked.waiting()
+		return waiting, waiting != "" && !slices.Contains(strings.Fields(waiting), first)
+	})
+	blocked.release()
+	testwait.Returns(t, "both markings to end", marks.running.Wait)
+	if left, said := blocked.count(), strings.Count(logged.String(), "marked every issue"); left != 1 || said != 1 {
+		t.Fatalf("two take-overs left %d marks and said %d times that they marked, want 1 and 1; logged: %s", left, said, logged.String())
 	}
 }
 
