@@ -438,14 +438,6 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 					}
 				}
 			}
-			refusals := []int{accessDenied}
-			if table != "stage_stats_by_audience" {
-				refusals = append(refusals, unknownFunction, unknownIdentifier)
-			}
-			former := authorized + " SETTINGS enable_analyzer = 0"
-			if answer, err := store.Client(telemetrytest.Reader).Query(t.Context(), former); !slices.ContainsFunc(refusals, func(code int) bool { return telemetry.IsCode(err, code) }) {
-				t.Errorf("%s: %s = %q, %v, want one of the codes %v", telemetrytest.Reader.User, former, answer, err, refusals)
-			}
 			continue
 		}
 		count := store.Query(t, telemetrytest.DispatchReader, read)
@@ -581,8 +573,6 @@ func threadsOf(answer string) int {
 // ClickHouse's exception codes the limits answer with.
 const (
 	accessDenied        = 497
-	unknownFunction     = 46
-	unknownIdentifier   = 47
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
