@@ -66,6 +66,8 @@ type Payload struct {
 	// held the claim.
 	PreviousClaimant string
 	Quiet            bool
+	// Pending is an unsubscribe request's pending, which only an older build's half-done one sets.
+	Pending bool
 	// Mentions is whether mentions names any mention.
 	Mentions bool
 }
@@ -90,6 +92,7 @@ func DecodePayload(raw []byte) (Payload, error) {
 		Target:           stringOf(fields["target"]),
 		AnchorArtifactID: stringOf(objectOf(fields["anchor"])["artifact_id"]),
 		Quiet:            string(fields["quiet"]) == "true",
+		Pending:          string(fields["pending"]) == "true",
 		Mentions:         len(listOf(fields["mentions"])) > 0,
 	}
 	for _, target := range listOf(fields["named_targets"]) {
@@ -134,7 +137,7 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 }
 
 // Arm is one arm of the write's statement: a row of the route table. Order is its place among the
-// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7", "8"), and Select a
+// arms, Route its number in the table ("1", "2", "3", "4a" … "4f", "5", "6", "7", "8", "9"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
 // and has not left it.
@@ -149,7 +152,7 @@ type Arm struct {
 // admit, in the table's order, each value an arm reads bound through bind, which answers the
 // statement's placeholder for it. A controller feed takes arm 8 alone, its project's controller
 // role, whether it notifies or not. Of every other event, arms 1 to 4f apply only to one that
-// notifies and is not a targeted message, and arms 5 to 7 to any, as selectEventDestinations
+// notifies and is not a targeted message, and arms 5 to 7 and 9 to any, as selectEventDestinations
 // (internal/dispatch/outbox) applies them. The route, claimant and unrouted gates are SQL over
 // owner, so they read the routing at the commit, as arm 8 reads the event's project there, and
 // the leave, claim and mention rules are SQL inside each Select. A payload id that an arm reads as
@@ -171,6 +174,7 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 		a.primaryCredits()
 		a.authors()
 	}
+	a.requestedSession()
 	a.followers()
 	a.answerParties()
 	a.previousClaimant()
@@ -179,8 +183,8 @@ func Arms(event Event, rules Rules, bind func(value any) string) ([]Arm, error) 
 
 // MayAdmitArm reports whether an event of eventType that notifies where notify can admit an arm
 // whatever its payload holds: arms 1 to 4f need it to notify, arms 5 to 7 apply only to the types
-// of an ask, a comment and a claim change, and arm 8 to a controller feed. Arms admits no arm for
-// any other event, so its writer need not decode its payload.
+// of an ask, a comment and a claim change, arm 8 to a controller feed and arm 9 to an unsubscribe
+// request. Arms admits no arm for any other event, so its writer need not decode its payload.
 func MayAdmitArm(eventType string, notify bool) bool {
 	if notify {
 		return true
@@ -188,7 +192,7 @@ func MayAdmitArm(eventType string, notify bool) bool {
 	switch eventType {
 	case "ask.edited", "ask.resolved", "ask.answered", "ask.handed_back",
 		"comment.created", "comment.resolved", "comment.reopened", "comment.edited", "comment.deleted",
-		"issue.claimed", "issue.released", controllerFeed:
+		"issue.claimed", "issue.released", unsubscribeRequest, controllerFeed:
 		return true
 	}
 	return false
@@ -429,6 +433,17 @@ func (a *armBuilder) editedDocument() {
 		where(a.notActor(nil, credit)))
 }
 
+// requestedSession is the session an unsubscribe request asks to stop following, whoever made the
+// request and whether it notifies or not: the session's own program acts on it.
+func (a *armBuilder) requestedSession() {
+	session := a.event.Payload.SessionID
+	if a.event.Type != unsubscribeRequest || a.event.Payload.Pending || session == "" {
+		return
+	}
+	a.add(10, "9", `
+select 'author' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
+}
+
 func (a *armBuilder) followers() {
 	p := a.event.Payload
 	var ask string
@@ -450,7 +465,7 @@ func (a *armBuilder) followers() {
 		return
 	}
 	const follower = "followed.session_id"
-	a.add(10, "5", `
+	a.add(11, "5", `
 	select 'follower' as reason, 'session' as kind, `+follower+` as addressee, followed.rank
 	from `+numbered(Followers("array["+id+"]"), "ask_id, session_id")+` as followed`+
 		where(a.notActor(nil, follower)))
@@ -460,7 +475,7 @@ func (a *armBuilder) answerParties() {
 	if a.event.Type != "ask.answered" || len(a.event.Payload.NamedTargets) == 0 {
 		return
 	}
-	a.add(11, "6", `
+	a.add(12, "6", `
 	select 'answer-party' as reason, party.kind, party.addressee, named.rank
 	from unnest(`+a.bind(a.event.Payload.NamedTargets)+`::text[]) with ordinality as named (target, rank)
 	cross join lateral `+a.parsed("named.target")+` as party (kind, addressee)
@@ -472,15 +487,17 @@ func (a *armBuilder) previousClaimant() {
 	if (a.event.Type != "issue.claimed" && a.event.Type != "issue.released") || session == "" || a.isActor(session) {
 		return
 	}
-	a.add(12, "7", `
+	a.add(13, "7", `
 	select 'previous-claimant' as reason, 'session' as kind, `+a.text(session)+` as addressee, 0 as rank`)
 }
 
 const controllerFeed = "controller.feed"
 
+const unsubscribeRequest = "subscription.remove_requested"
+
 func (a *armBuilder) controller() {
 	prefix, suffix, _ := strings.Cut(contracts.ControllerRoleToken("\x00"), "\x00")
-	a.add(13, "8", `
+	a.add(14, "8", `
 	select 'controller' as reason, 'role' as kind,
 	       `+a.text(prefix)+` || lower(owner.project collate "C") || `+a.text(suffix)+` as addressee, 0 as rank
 	from owner`)

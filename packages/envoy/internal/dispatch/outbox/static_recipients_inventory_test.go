@@ -79,17 +79,19 @@ func staticAddressee(dest destination) (kind, addressee string, ok bool) {
 	return model.RecipientKindSession, session, ok
 }
 
-// labelArms is the arms of the route table each label of the lookup path names. One label names
-// the six author arms, of which recipients.Arms admits at most one for an event.
+// labelArms is the arms of the route table each label of the lookup path names. The author label
+// names the six author arms and, for an unsubscribe request that notifies, the request's own arm;
+// recipients.Arms admits at most one of these for an event.
 var labelArms = map[string][]string{
 	"publish route":                            {"1"},
 	"publish claimant route to":                {"2"},
 	"publish primary document author route to": {"3"},
-	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f"},
+	"publish author route to":                  {"4a", "4b", "4c", "4d", "4e", "4f", "9"},
 	"publish follower route to":                {"5"},
 	"publish answer party route to":            {"6"},
 	"publish claim change to":                  {"7"},
 	"controller feed":                          {"8"},
+	"publish unsubscribe request to":           {"9"},
 }
 
 // armOf is the arm of the route table that chose dest: its label's arm, or, for the author label,
@@ -202,7 +204,8 @@ func walkThePairs(t *testing.T) {
 					event.Notify = broker.Notify(event)
 					admitted := admittedArms(t, event)
 					walked := fmt.Sprintf("%s %s with %s, %s", actor.name, eventType, variant.name, routed.name)
-					item := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routed.routing}, delivered: map[string]struct{}{}}
+					item := &batchEvent{pendingEvent: pendingEvent{routing: routed.routing}, delivered: map[string]struct{}{}}
+					item.event, item.asksUnfollow = asPublished(event)
 					selected, err := selectEventDestinations(item, probeLookup{})
 					if err != nil {
 						t.Fatalf("%s: select its destinations: %v", walked, err)
@@ -284,7 +287,8 @@ func walkTheArms(t *testing.T) {
 				admitted := admittedArms(t, event)
 				taken := map[string]bool{}
 				for _, routed := range pairRoutings {
-					item := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routed.routing}, delivered: map[string]struct{}{}}
+					item := &batchEvent{pendingEvent: pendingEvent{routing: routed.routing}, delivered: map[string]struct{}{}}
+					item.event, item.asksUnfollow = asPublished(event)
 					selected, err := selectEventDestinations(item, probeLookup{})
 					if err != nil {
 						t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
@@ -434,7 +438,7 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		return []namedPayload{{"the ask and a session", map[string]any{"id": w.ask, "session_id": worldNamed}}}
 	case "thread.follower_added", "thread.follower_removed":
 		return []namedPayload{{"the thread and a session", map[string]any{"id": w.root, "session_id": worldNamed}}}
-	case "subscription.removed":
+	case "subscription.removed", "subscription.remove_requested":
 		return []namedPayload{{"a session", map[string]any{"session_id": worldNamed}}}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
 		return []namedPayload{{"a reply to the message", map[string]any{"in_reply_to": w.message}}}
@@ -645,6 +649,7 @@ func readLookupPathEvents(t *testing.T, database *store.Store, ids []int64) []*b
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			t.Fatalf("decode the payload of event %d: %v", item.event.ID, err)
 		}
+		item.event, item.asksUnfollow = asPublished(item.event)
 		if item.item, err = envelope(item.event, item.slug, nil); err != nil {
 			t.Fatalf("the envelope of event %d: %v", item.event.ID, err)
 		}
