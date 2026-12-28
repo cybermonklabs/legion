@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -525,6 +526,74 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit {
 					t.Errorf("Read error = %v, want *ResponseTooLargeError at %d", err, responseLimit)
 				}
+			}
+		})
+	}
+}
+
+// A read GitHub refuses with a rate limit whose body it cut off is the *RateLimitError with no
+// partial response, as every cut-off read has none, and the client holds the token's installation
+// for the refusal's wait: a 429 with a Retry-After, and a 403 with no requests remaining. The
+// controls: the whole 429 is GitHub's status and body to the read, with the same hold, and a
+// cut-off 403 whose status and headers name no limit stays the read error, with no hold.
+func TestACutOffRateLimitRefusalIsTheLimitWithNoPartialResponse(t *testing.T) {
+	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+	for _, tc := range []struct {
+		name    string
+		status  int
+		header  map[string]string
+		body    string
+		cut     bool
+		limited bool
+	}{
+		{"a 429 with a wait, cut off", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":`, true, true},
+		{"a 403 with no requests remaining, cut off", http.StatusForbidden,
+			map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, `{"message":"API rate limit`, true, true},
+		{"a 429 with a wait, whole", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, `{"message":"Too Many Requests"}`, false, true},
+		{"a 403 naming no limit, cut off", http.StatusForbidden, nil, `{"message":"Resource not`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+				for key, value := range tc.header {
+					w.Header().Set(key, value)
+				}
+				if tc.cut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(tc.body)+100))
+				}
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}})
+			_, pemText := githubtest.Key(t)
+			limits := &holdingLimits{}
+			client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, WithLimits(limits))
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			client.RegisterInstallationToken("installation-token", 7, time.Now().Add(time.Hour))
+			body, status, header, err := client.Read(t.Context(), "installation-token", "/repos/acme/web/check-runs/97")
+			var wantHolds []string
+			if tc.limited {
+				wantHolds = []string{InstallationScope(7)}
+			}
+			if holds := limits.recordedScopes(); !slices.Equal(holds, wantHolds) {
+				t.Errorf("the client held %v, want %v", holds, wantHolds)
+			}
+			if !tc.cut {
+				if err != nil || status != tc.status || string(body) != tc.body {
+					t.Fatalf("Read = %d %q, %v; want GitHub's %d and its body", status, body, err, tc.status)
+				}
+				return
+			}
+			if body != nil || status != 0 || header != nil {
+				t.Errorf("Read: body=%q status=%d header=%v, want no partial response", body, status, header)
+			}
+			limited, isLimit := AsRateLimit(err)
+			var incomplete *ResponseReadError
+			switch {
+			case tc.limited && (!isLimit || limited.Held):
+				t.Errorf("Read error = %v, want GitHub's rate limit", err)
+			case !tc.limited && (isLimit || !errors.As(err, &incomplete) || incomplete.Status != tc.status):
+				t.Errorf("Read error = %v, want the read error with GitHub's status %d", err, tc.status)
 			}
 		})
 	}
