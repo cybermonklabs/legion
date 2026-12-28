@@ -70,6 +70,44 @@ export type CodexTranscriptEvent =
       readonly output: string
       readonly at: number
     }
+  | {
+      readonly kind: "subagent"
+      readonly item: CodexSubagentItem
+      readonly startedAt: number | undefined
+      readonly endedAt: number | undefined
+      readonly at: number
+    }
+
+export type CodexAgentStatus =
+  | "pending_init"
+  | "running"
+  | "interrupted"
+  | "shutdown"
+  | "not_found"
+  | "completed"
+  | "errored"
+
+export interface CodexSpawnedAgent {
+  readonly id: string
+  readonly nickname: string | undefined
+  readonly role: string | undefined
+}
+
+export type CodexSubagentItem =
+  | {
+      readonly type: "tool-call"
+      readonly tool: string | undefined
+      readonly failed: boolean
+      readonly prompt: string | undefined
+      readonly receivers: readonly CodexSpawnedAgent[]
+      readonly states: readonly { readonly id: string; readonly status: CodexAgentStatus }[]
+    }
+  | {
+      readonly type: "activity"
+      readonly id: string
+      readonly path: string | undefined
+      readonly activity: string | undefined
+    }
 
 export interface CodexLocalAttachment {
   readonly media: "image" | "audio"
@@ -120,7 +158,7 @@ function outputText(output: unknown): string {
   return contentText(output)
 }
 
-const UNDATED_LINE_AT = 0
+export const UNDATED_LINE_AT = 0
 
 function lineTime(line: Json): number {
   const stamp = text(line["timestamp"])
@@ -573,6 +611,57 @@ function contextEvents(
   return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
 }
 
+const UNIT_AGENT_STATUSES: readonly CodexAgentStatus[] = [
+  "pending_init",
+  "running",
+  "interrupted",
+  "shutdown",
+  "not_found",
+]
+
+export function codexAgentStatus(value: unknown): CodexAgentStatus | undefined {
+  if (typeof value === "string") return UNIT_AGENT_STATUSES.find((status) => status === value)
+  const ended = record(value)
+  if (ended === undefined) return undefined
+  if ("completed" in ended) return "completed"
+  if ("errored" in ended) return "errored"
+  return undefined
+}
+
+function agentId(value: unknown): string | undefined {
+  const id = text(value)
+  return id === undefined || id.trim() === "" ? undefined : id
+}
+
+function subagentItem(item: Json): CodexSubagentItem | undefined {
+  if (item["type"] === "SubAgentActivity") {
+    const id = agentId(item["agent_thread_id"])
+    if (id === undefined) return undefined
+    return { activity: text(item["kind"]), id, path: text(item["agent_path"]), type: "activity" }
+  }
+  const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
+  return {
+    failed: item["status"] === "failed",
+    prompt: text(item["prompt"]),
+    receivers: receivers.flatMap((value): CodexSpawnedAgent[] => {
+      const agent = record(value)
+      const id = agentId(agent?.["thread_id"])
+      if (id === undefined) return []
+      return [{ id, nickname: text(agent?.["agent_nickname"]), role: text(agent?.["agent_role"]) }]
+    }),
+    states: Object.entries(record(item["agents_states"]) ?? {}).flatMap(([id, value]) => {
+      const status = codexAgentStatus(value)
+      return status === undefined ? [] : [{ id, status }]
+    }),
+    tool: text(item["tool"]),
+    type: "tool-call",
+  }
+}
+
+function millis(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+}
+
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string) => CodexTranscriptEvent[] {
@@ -613,6 +702,13 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
       }
       if (kind === "item_completed") {
         const item = record(payload["item"])
+        if (item?.["type"] === "CollabAgentToolCall" || item?.["type"] === "SubAgentActivity") {
+          const decoded = subagentItem(item)
+          if (decoded === undefined) return []
+          const startedAt = millis(payload["started_at_ms"])
+          const endedAt = millis(payload["completed_at_ms"])
+          return [{ at, endedAt, item: decoded, kind: "subagent", startedAt }]
+        }
         if (item?.["type"] !== "UserMessage") return []
         const itemId = text(item["id"]) ?? id()
         const words = contentText(item["content"])
