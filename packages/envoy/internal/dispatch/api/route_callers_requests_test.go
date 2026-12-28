@@ -152,6 +152,19 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		name := http.MethodPut + " " + version + projectPrivacyAckPattern
+		if build, ok := requests[name]; ok {
+			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+				made := build(t, w, m)
+				return func(t *testing.T) callerBuilt {
+					built := made(t)
+					w.reopenPrivacyPreparation(t, built.target.project)
+					return built
+				}
+			}
+		}
+	}
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -222,6 +235,14 @@ func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("replace the architect holder of %s: %v", parent, err)
+	}
+}
+
+func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
+	t.Helper()
+	reopened, err := w.database.Pool.Exec(context.Background(), `update project_privacy_preparations set state = 'preparing' where project_key = $1`, project)
+	if err != nil || reopened.RowsAffected() != 1 {
+		t.Fatalf("open again the one preparation of %s that its switch to private committed: %d rows, %v", project, reopened.RowsAffected(), err)
 	}
 }
 

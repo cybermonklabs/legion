@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -424,12 +425,19 @@ func TestARefusedKeyKeepsNoOtherKeyOnTheList(t *testing.T) {
 	writer := r.restarted(t)
 	writer.pass(t.Context())
 	r.requireKeys(t, "ZED")
+	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, kv.Delete(bus.PrivateProjectsSyncedKey))
 	r.takeNoNewKey(t)
 	r.setVisibility(t, "ONE", "private")
 	r.setVisibility(t, "ZED", "public")
 	writer.pass(t.Context())
 	require.Contains(t, r.logs.String(), "write ONE in KV bucket", "control: the full bucket takes no key of ONE")
 	r.requireKeys(t)
+	_, err = kv.Get(bus.PrivateProjectsSyncedKey)
+	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the list is marked complete without the key of a private project, so a listener that starts reads it as public")
+	_, err = kv.Put(bus.PrivateProjectsSyncedKey, []byte("by hand"))
+	require.NoError(t, err, "control: the full bucket takes the marker")
 }
 
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {
@@ -446,6 +454,7 @@ func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	writer.pass(t.Context())
 	require.Equal(t, failed, writer.state, "control: the full bucket takes no key of PUB")
 	require.Len(t, compared, 1, "the pass read both stores and stored its repair, so the start's wait ends")
+	require.NoError(t, <-compared, "the start warns that the list was not compared")
 	r.requireKeys(t, "ONE")
 	require.Equal(t, "private", r.visibility(t, "ONE"))
 	require.Equal(t, []string{"project.access_changed private"}, r.dispatchEvents(t, "ONE"))
@@ -604,6 +613,7 @@ func TestAProjectTheRestoredDatabaseDoesNotHaveIsMadeAgainPrivate(t *testing.T) 
 	writer := r.restarted(t)
 	writer.pass(t.Context())
 	r.requireMadeAgainOnce(t, firstAdmin)
+	require.Contains(t, r.logs.String(), `"project":"LOST","found":"no project"`)
 	require.Equal(t, named, r.newestRow(t, "LOST"), "the key names the row the new project has")
 	r.requireFivePassesChangeNothing(t, writer)
 	r.requireMadeAgainOnce(t, firstAdmin)
@@ -774,4 +784,40 @@ func TestAKeyWrittenByHandOfAPrivateProjectTakesItsRow(t *testing.T) {
 	require.Empty(t, r.alerts(t))
 	require.Empty(t, r.dispatchEvents(t, "ONE"))
 	r.requireFivePassesChangeNothing(t, writer)
+}
+
+func TestAPassThatCannotReadEndsNoStart(t *testing.T) {
+	r := newPublicRig(t)
+	r.putByHand(t, "ONE")
+	writer := r.restarted(t)
+	compared := make(chan error, 1)
+	writer.Compared = compared
+	r.exec(t, `alter table project_privacy_preparations rename to project_privacy_preparations_away`)
+	writer.pass(t.Context())
+	require.Equal(t, failed, writer.state, "control: the pass cannot read the switches")
+	require.Empty(t, compared, "a start serves although the list was not compared and time is left")
+	r.exec(t, `alter table project_privacy_preparations_away rename to project_privacy_preparations`)
+	writer.pass(t.Context())
+	require.Len(t, compared, 1)
+	require.NoError(t, <-compared)
+	require.Equal(t, "private", r.visibility(t, "ONE"))
+}
+
+func TestManyHeldProjectsShareOneWait(t *testing.T) {
+	r := newPublicRig(t)
+	held := r.hold(t)
+	for i := range 8 {
+		key := fmt.Sprintf("HELD%c", 'A'+i)
+		r.create(t, key, owner)
+		r.putByHand(t, key)
+	}
+	_, err := held.tx.Exec(t.Context(), `select 1 from projects where key like 'HELD%' for update`)
+	require.NoError(t, err)
+	writer := r.restarted(t)
+	writer.lockWait = 2 * time.Second
+	began := time.Now()
+	writer.pass(t.Context())
+	require.True(t, writer.locked, "control: the projects stayed held")
+	require.Less(t, time.Since(began), 8*time.Second, "each held project takes the whole wait, so a later one passes the ten seconds of a repair")
+	held.release(t)
 }
