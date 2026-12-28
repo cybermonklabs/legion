@@ -1005,12 +1005,16 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 			sched[m] = s.BaseCalls[m] * scale.Factor[m]
 		}
 		s.Calls, s.BaseCalls = roundMinutes(sched.scaled(multiple)), roundMinutes(s.BaseCalls)
+		var production neighbourMinutes
 		if mixDB == db {
 			measuredCalls, measuredExec := calls, exec.scaled(1e-3)
 			s.MeasuredCalls, s.MeasuredExecMs, s.Share = &measuredCalls, &measuredExec, ratio(work[hash].sum(), scale.WorkUs.sum())
+			production = roundMinutes(calls.scaled(multiple))
 		} else {
 			s.Share = ratio(work[hash].sum(), scale.MixWorkUs.sum())
+			production = scale.borrowedCalls(s.BaseCalls, multiple)
 		}
+		s.ProductionCalls = &production
 		out = append(out, s)
 	}
 	return scale, out
@@ -1166,6 +1170,12 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 			}
 			minutes(fmt.Sprintf("%s's statement %s's base calls", want.Name, s.Hash), g.BaseCalls, s.BaseCalls)
 			minutes(fmt.Sprintf("%s's statement %s's calls", want.Name, s.Hash), g.Calls, s.Calls)
+			production, err := got.productionCalls(g, stored.Multiple)
+			if err != nil {
+				diffs = append(diffs, err.Error())
+				continue
+			}
+			minutes(fmt.Sprintf("%s's statement %s's production calls", want.Name, s.Hash), production, *s.ProductionCalls)
 		}
 		if len(got.Statements) != len(want.Statements) {
 			diffs = append(diffs, fmt.Sprintf("%s holds %d statements, recomputed %d", want.Name, len(got.Statements), len(want.Statements)))

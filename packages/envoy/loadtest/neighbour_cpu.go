@@ -140,7 +140,9 @@ the issue pod), the run's instance in each selected minute of neighbour.json's m
 I/O − lock, the profile's measure) and each database's blocks read by source (blocks_read_count).
 It writes each database's work in each minute (µs at the run's multiple: databases, work_us) and,
 from neighbour.json's own server figures, the time its reads took there and the time its writes and
-unnamed calls took (reads_server_ms, writes_server_ms: server_calls times server_mean_ms), the calls the run sent of it a
+unnamed calls took (reads_server_ms, writes_server_ms: server_calls times server_mean_ms, and added_calls
+times added_mean_ms of the reads run inside an explain, which Query Insights counts and
+pg_stat_statements holds under the explain's text alone), the calls the run sent of it a
 second, its writes too (calls_sent_per_s, of calls_scheduled_per_s), and,
 for each group and each database, its test databases' CPU in each minute (their share of the work
 times the instance's CPU) and block accesses by source beside the targets neighbour.json carries
@@ -154,7 +156,8 @@ measured window cpu_p95_minute_at and in the replayed hour cpu_p95_replayed_at, 
 and in the minute its selected target is highest (cpu_peak_minute, cpu_peak_minute_at,
 cpu_peak_replayed_at, cpu_peak_of_target), each beside the target in that minute; and each database's
 blocks for each call within 25% of production's (call_blocks). A database's blocks for each call are
-those of its read statements that ran, ours (run_per_call: server_mean_blocks) and production's
+those of its read statements that ran, ours (run_per_call: server_mean_blocks, and added_mean_blocks of
+the calls run inside an explain, weighted by each form's calls) and production's
 (production_per_call: production_mean_blocks), each statement weighted in both by the calls the run
 sent of it (calls), so that the two differ by what a call reads and never by the mix. A statement
 whose blocks production's series or the run's server do not give stays out of both, and
@@ -164,7 +167,7 @@ beside their target (blocks_hour_of_target) are posted and not judged: a read's 
 changes how many calls run. meets is true only where every group and database holds, and each miss is
 named. A miss is reported and the command
 ends 0. Where Query Insights holds no series of the run's instance, the work and shares come from
-neighbour.json's pg_stat_statements minutes of the neighbour databases alone, and the file says so.
+neighbour.json's own server figures of the neighbour databases alone, and the file says so.
 Beside the JSON it writes the comparison with production's figures, to post: -out's name with .md
 in place of .json. It gives the calibration's verdict with both judged minutes and their starts,
 each source's share of the work, each database's blocks for each call, each database's reads' factor
@@ -604,8 +607,9 @@ func neighbourServerMs(d neighbourDatabaseRun, first, n int) (reads, writes neig
 		if s.Origin == neighbourOriginWrites || s.Origin == neighbourOriginUnnamed {
 			into = &writes
 		}
+		calls, mean := s.answered()
 		for m := first; m < first+n; m++ {
-			into[m] += s.ServerCalls[m] * s.ServerMeanMs[m]
+			into[m] += calls[m] * mean[m]
 		}
 	}
 	return reads, writes

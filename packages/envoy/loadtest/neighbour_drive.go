@@ -108,7 +108,14 @@ too (the schedule's, those its calls asked for and those the server wrote); and 
 operation's statements and tuples in each minute at the multiple, every table's together, beside
 the statements sent and the tuples the server wrote (writes: operation, production_statements,
 production_tuples, synthetic_statements, sent, tuples_written). Synthetic statements are the
-additional tuple-only calls, at table and operation levels, not measured production statements.`)
+additional tuple-only calls, at table and operation levels, not measured production statements.
+A read that the profile has
+serialize runs above production's own calls (production_calls) as explain (analyze, serialize binary,
+buffers), whose rows the server makes and does not send: each minute's added_calls, their mean time,
+the I/O in it and the planning beside it (added_mean_ms, added_io_mean_ms, added_plan_mean_ms), their
+blocks, rows and output bytes (added_blocks, added_plan_blocks, added_rows, added_bytes) come from the
+explains' answers, and server_calls and the other server figures are the plain calls' alone. The
+warmup_ figures are the same of the warm-up.`)
 	dsnFile := fs.String("dsn-file", "", "file holding the run instance's login as a Postgres DSN (required)")
 	profilePath := fs.String("profile", "", "the profile loadgen neighbour-profile wrote, the calibrated one in a run (required)")
 	duration := fs.Duration("duration", 0, "how long the schedule runs, including warm-up, the measured window and any time after (required)")
@@ -182,22 +189,28 @@ type neighbourDriven struct {
 	db         neighbourDatabase
 	test       string
 	pool       *pgxpool.Pool
+	ioTiming   bool
 	busy       atomic.Int64
 	statements []*neighbourDrivenStatement
 	run        neighbourDatabaseRun
 }
 
 // neighbourDrivenStatement sends s as often as calls says in each minute, or, of the unnamed calls, as
-// many units.
+// many units. Of those calls, the server runs as many as added says as addedText, and sends none of their
+// rows.
 type neighbourDrivenStatement struct {
-	s       neighbourStatement
-	draw    neighbourDraw
-	write   *neighbourWrite
-	unnamed *neighbourUnnamed
-	calls   neighbourMinutes
-	mu      sync.Mutex
-	run     neighbourStatementRun
-	latency neighbourMinutes
+	s           neighbourStatement
+	draw        neighbourDraw
+	write       *neighbourWrite
+	unnamed     *neighbourUnnamed
+	calls       neighbourMinutes
+	added       neighbourMinutes
+	addedText   string
+	mu          sync.Mutex
+	run         neighbourStatementRun
+	latency     neighbourMinutes
+	addedReads  [60]neighbourAddedReads
+	addedWarmup neighbourAddedReads
 }
 
 func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourFile, error) {
@@ -244,6 +257,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 		if err != nil {
 			return neighbourFile{}, fmt.Errorf("%s: %w", neighbourTestDatabase(db.Name), err)
 		}
+		d.ioTiming = file.IOTiming
 		driven = append(driven, d)
 		opt.logger.Printf("%s: %s, %d statements run on its schema, %d do not (%.3f of its time), %d writes cannot be made",
 			d.test, db.Source, len(d.statements), len(d.run.NotRun), d.run.NotRunShare, len(d.run.WritesNotRun))
@@ -256,10 +270,11 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	var sideWG sync.WaitGroup
 	sideWG.Go(func() { warm.watch(sideCtx) })
 	readings := make([]neighbourReadings, opt.minutes+1)
+	var atStart neighbourReadings
 	var serverNote string
 	if opt.readings == nil {
 		serverNote = "no pg_stat_statements reader"
-	} else if _, err := opt.readings(ctx, admin); err != nil {
+	} else if atStart, err = opt.readings(ctx, admin); err != nil {
 		serverNote = err.Error()
 	}
 	opt.logger.Printf("driving %d databases, the warm-up from %s", len(driven), begin.UTC().Format(time.RFC3339Nano))
@@ -296,6 +311,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 					s.run.RunMeanMs[m] = s.latency[m] / float64(sent)
 				}
 			}
+			s.recordAdded()
 			d.run.Statements = append(d.run.Statements, s.run)
 			if s.write != nil {
 				d.run.countWrite(s.write.op, s.run)
@@ -307,6 +323,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	if serverNote == "" {
 		file.ServerStatements = true
 		serverMinutes(file.Databases, readings, opt.startMinute)
+		serverWarmup(file.Databases, atStart, readings[0])
 	}
 	file.ScheduleMinutes, file.ScheduleLowestMinuteShare, file.ScheduleSentShare = scheduleMinutes(file.Databases, opt.startMinute, opt.minutes)
 	return file, nil
@@ -364,7 +381,7 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	needs := map[string][]string{}
 	for _, s := range statements {
 		ds := &neighbourDrivenStatement{s: s, calls: s.Calls}
-		ds.run = neighbourStatementRun{Hash: s.Hash, Text: s.Text, Origin: s.Origin, Share: s.Share,
+		ds.run = neighbourStatementRun{Hash: s.Hash, Text: s.Text, Origin: s.Origin, Serialize: s.Serialize, Share: s.Share,
 			ProfileCalls: s.Calls, ProductionMeanMs: productionMeanMs(s)}
 		text, desc, err := prepareNeighbourStatement(ctx, conn.Conn(), s.Text)
 		if err != nil {
@@ -372,7 +389,10 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 			d.run.NotRunShare += s.Share
 			continue
 		}
-		ds.s.Text, ds.run.Text = text, text
+		if ds.added, err = neighbourAddedCalls(db, s, opt.profile.Multiple); err != nil {
+			return d, err
+		}
+		ds.s.Text, ds.run.Text, ds.addedText = text, text, neighbourAddedPrefix+text
 		ds.run.Params = inferNeighbourParams(text, desc.ParamOIDs, cols)
 		for _, p := range ds.run.Params {
 			if p.Kind == paramColumn {
@@ -521,12 +541,14 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 			stream++
 			r := mrand.New(mrand.NewPCG(opt.seed, stream))
 			phase := r.Float64()
-			mean := s.calls.sum() / 60
-			var hour [60]int
+			mean, addedMean := s.calls.sum()/60, s.added.sum()/60
+			var hour, hourAdded [60]int
 			carry := 0.0
+			var addedCarry neighbourCarry
 			for m := range hour {
 				hour[m] = int(math.Floor(carry + s.calls[m]))
 				carry += s.calls[m] - float64(hour[m])
+				hourAdded[m] = addedCarry.take(s.added[m], hour[m])
 				hour[m] += int(s.run.SyntheticStatements[m])
 				mean += float64(s.run.SyntheticStatements[m]) / 60
 				if m >= opt.startMinute && m < opt.startMinute+opt.minutes {
@@ -539,7 +561,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 			spread := func(slot time.Time, i, n int) time.Time {
 				return slot.Add(time.Duration((float64(i) + phase) / float64(n) * float64(opt.minute)))
 			}
-			send := func(measured bool, m, i int) {
+			send := func(measured bool, m, i int, added bool, into *neighbourAddedReads) {
 				statements, transaction, calls := s.unit(measured, m, i)
 				if d.busy.Load() >= opt.inFlight {
 					s.count(measured, m, func(run *neighbourStatementRun) { run.Dropped[m] += calls })
@@ -558,7 +580,16 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 				sent.Go(func() {
 					defer d.busy.Add(-1)
 					started := time.Now()
-					tag, err := sendNeighbourUnit(callCtx, d.pool, s.s.Text, args, transaction)
+					var tag pgconn.CommandTag
+					var err error
+					if added {
+						var read neighbourAddedRead
+						if read, err = explainNeighbourRead(callCtx, d.pool, s.addedText, args[0], d.ioTiming); err == nil {
+							s.countAdded(into, read)
+						}
+					} else {
+						tag, err = sendNeighbourUnit(callCtx, d.pool, s.s.Text, args, transaction)
+					}
 					took := float64(time.Since(started).Microseconds()) / 1e3
 					s.count(measured, m, func(run *neighbourStatementRun) {
 						s.latency[m] += took
@@ -582,6 +613,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 			}
 			schedules.Go(func() {
 				warmCarry := 0.0
+				var warmAdded neighbourCarry
 			warmup:
 				for slot := warm.start; ; slot = slot.Add(opt.minute) {
 					if !slot.Before(end) {
@@ -592,6 +624,7 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 					}
 					n := int(math.Floor(warmCarry + mean))
 					warmCarry += mean - float64(n)
+					added := warmAdded.take(addedMean, n)
 					for i := range n {
 						at := spread(slot, i, n)
 						if !at.Before(end) {
@@ -600,32 +633,34 @@ func runNeighbourSchedule(ctx context.Context, opt neighbourDriveOptions, driven
 						if !warm.waitBefore(ctx, at) {
 							break warmup
 						}
-						send(false, 0, i)
+						send(false, 0, i, neighbourAddedAt(i, n, added), &s.addedWarmup)
 					}
 				}
 				windowStart, ok := warm.wait(ctx)
 				if !ok {
 					return
 				}
+				var after neighbourAddedReads
 				for k := 0; ; k++ {
 					slot := windowStart.Add(time.Duration(k) * opt.minute)
 					if !slot.Before(end) {
 						return
 					}
-					measured, n, m := k < opt.minutes, 0, 0
+					measured, n, m, added, into := k < opt.minutes, 0, 0, 0, &after
 					if measured {
 						m = opt.startMinute + k
-						n = hour[m]
+						n, added, into = hour[m], hourAdded[m], &s.addedReads[m]
 					} else {
 						n = int(math.Floor(carry + mean))
 						carry += mean - float64(n)
+						added = addedCarry.take(addedMean, n)
 					}
 					for i := range n {
 						at := spread(slot, i, n)
 						if !at.Before(end) || !sleepUntil(ctx, at) {
 							return
 						}
-						send(measured, m, i)
+						send(measured, m, i, neighbourAddedAt(i, n, added), into)
 					}
 				}
 			})

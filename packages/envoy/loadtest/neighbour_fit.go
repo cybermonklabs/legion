@@ -71,16 +71,17 @@ func neighbourSlowMinutes(run neighbourFile, cpu neighbourMinutes) []neighbourSl
 			if s.ServerCalls == nil || s.ServerMeanMs == nil {
 				continue
 			}
+			calls, mean := s.answered()
 			for m := first; m < first+n; m++ {
 				var others []float64
 				for o := first; o < first+n; o++ {
-					if o != m && s.ServerCalls[o] > 0 {
-						others = append(others, s.ServerMeanMs[o])
+					if o != m && calls[o] > 0 {
+						others = append(others, mean[o])
 					}
 				}
 				slices.Sort(others)
-				if s.ServerCalls[m] > 0 && len(others) > 0 && median(others) > 0 {
-					times[m] = append(times[m], s.ServerMeanMs[m]/median(others))
+				if calls[m] > 0 && len(others) > 0 && median(others) > 0 {
+					times[m] = append(times[m], mean[m]/median(others))
 				}
 			}
 		}

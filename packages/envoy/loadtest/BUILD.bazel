@@ -216,6 +216,7 @@ go_library(
         "mix_target_pool.go",
         "mix_targets.go",
         "neighbour.go",
+        "neighbour_added.go",
         "neighbour_compare.go",
         "neighbour_cpu.go",
         "neighbour_drive.go",
@@ -2347,6 +2348,29 @@ go_test(
         "catalog_fixture_test.go",
         "neighbour_drive_fixture_test.go",
         "neighbour_drive_window_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude neighbour_added_test.go
+# keep
+go_test(
+    name = "loadtest_shape_drive_added_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_added_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_profile_fixture_test.go",
         "neighbour_seed_fixture_test.go",
         "shape_fixture_test.go",
     ],

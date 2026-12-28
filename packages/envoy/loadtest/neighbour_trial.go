@@ -243,10 +243,8 @@ func (f *neighbourCPUFile) spareBorrowers(run neighbourFile) {
 		if lender, ok := strings.CutPrefix(d.Source, neighbourSourceBorrowed+":"); ok && b != nil {
 			var blocks, calls float64
 			for _, s := range d.Statements {
-				if s.ServerCalls != nil {
-					n := s.ServerCalls.sum()
-					blocks, calls = blocks+n*s.ServerMeanBlocks, calls+n
-				}
+				n, touched := s.touched()
+				blocks, calls = blocks+touched, calls+n
 			}
 			b.AllPerCall, b.Stat = ratio(blocks, calls), d.StatBlocks
 			b.NotJudged = fmt.Sprintf("it runs %s's statements, since production's records hold too few of its own, and what a call of them touches there says nothing of it; the databases that do so hold %s of the neighbours' work, at most %s",
@@ -276,20 +274,21 @@ func neighbourCallBlocksOf(d neighbourDatabaseRun) *neighbourCallBlocks {
 			continue
 		}
 		ran += s.Share
-		if s.ProductionBlocks == 0 || s.ServerCalls == nil || s.ServerCalls.sum() == 0 {
+		calls, blocks := s.touched()
+		if s.ProductionBlocks == 0 || calls == 0 {
 			leftOut += s.Share
 			continue
 		}
 		b.Calls += sent
-		run += float64(sent) * s.ServerMeanBlocks
+		run += float64(sent) * blocks / calls
 		production += float64(sent) * s.ProductionBlocks
 		if s.ServerBlocks == nil {
 			continue
 		}
 		for m := range 15 {
 			for i, at := range []int{m, 45 + m} {
-				quarterRun[i] += s.ServerBlocks[at]
-				quarterProduction[i] += s.ServerCalls[at] * s.ProductionBlocks
+				quarterRun[i] += s.ServerBlocks[at] + s.AddedBlocks[at]
+				quarterProduction[i] += (s.ServerCalls[at] + s.AddedCalls[at]) * s.ProductionBlocks
 			}
 		}
 	}

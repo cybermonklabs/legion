@@ -359,10 +359,18 @@ func (t neighbourDatabaseTarget) workMs() neighbourMinutes {
 }
 
 type neighbourStatement struct {
-	Hash       string           `json:"hash"`
-	Text       string           `json:"text"`
-	Origin     string           `json:"origin"`
-	Calls      neighbourMinutes `json:"calls"`
+	Hash   string           `json:"hash"`
+	Text   string           `json:"text"`
+	Origin string           `json:"origin"`
+	Calls  neighbourMinutes `json:"calls"`
+	// ProductionCalls is what production itself makes of Calls: the series' calls at the multiple, before
+	// the mix's factor, reads_scale and a trial's factors. Production's records name no call of a borrowed
+	// mix, so there it is the calls that bring the lender's mix to the borrower's work.
+	ProductionCalls *neighbourMinutes `json:"production_calls,omitempty"`
+	// Serialize has the calls above ProductionCalls run on the server without sending their rows. It is for
+	// a read whose rows, sent as often as Calls, are more than the server's network carries. Every other
+	// call is sent as production sends it, since Postgres plans a read inside an explain at each call.
+	Serialize  bool             `json:"serialize,omitempty"`
 	BaseCalls  neighbourMinutes `json:"base_calls"`
 	MeanExecMs float64          `json:"mean_exec_ms"`
 	MeanBlocks float64          `json:"mean_blocks"`

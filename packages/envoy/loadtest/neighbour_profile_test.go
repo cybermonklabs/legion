@@ -668,6 +668,16 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		i := slices.IndexFunc(p.Trial.Databases, func(d neighbourTrialDatabase) bool { return d.Name == name })
 		return &p.Trial.Databases[i]
 	}
+	older := func(p *neighbourProfile) {
+		for i := range p.Databases {
+			for j := range p.Databases[i].Statements {
+				p.Databases[i].Statements[j].ProductionCalls = nil
+			}
+		}
+	}
+	if err := check(rewrite(older)); err != nil {
+		t.Errorf("the check of a profile made before production_calls answered %v, want it to hold by the figures they come from", err)
+	}
 	for _, c := range []struct {
 		what string
 		edit func(p *neighbourProfile)
@@ -685,6 +695,16 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 				s.Calls = s.MeasuredCalls.scaled(10)
 			}
 		}, "legion_infra's statement s1's calls"},
+		{"every call of a read taken as production's own", func(p *neighbourProfile) {
+			for j := range database(p, "legion_infra").Statements {
+				s := &database(p, "legion_infra").Statements[j]
+				s.ProductionCalls = &s.Calls
+			}
+		}, "legion_infra's statement s1's production calls"},
+		{"a profile that cannot tell production's own calls", func(p *neighbourProfile) {
+			older(p)
+			database(p, "legion_infra").Statements[0].MeasuredCalls = nil
+		}, "production_calls"},
 		{"a factor of another minute's work", func(p *neighbourProfile) { database(p, "legion_infra").Mix.Factor[3] = 1.8 / 1.5 }, "legion_infra's factor"},
 		{"a changed reads' factor", func(p *neighbourProfile) { measured(p, "legion_infra").Factor = 1.5 }, "legion_infra's reads' factor"},
 		{"the writes' work left out of a reads' factor", func(p *neighbourProfile) { measured(p, "legion_infra").WritesWork = 0 }, "legion_infra's reads' factor"},
@@ -1051,5 +1071,53 @@ func TestAnIdleSourceOverrideDoesNotReleaseUnreadableLoad(t *testing.T) {
 	bet := profileDatabase(t, p, "legion_bet_v2")
 	if bet.SizeSource != neighbourSizeUnreadable || !strings.Contains(bet.Held, "not idle") {
 		t.Errorf("an idle source override gives unreadable legion_bet_v2 sizes %s, held %q; want it still held for its replayed load", bet.SizeSource, bet.Held)
+	}
+}
+
+// TestEachReadKeepsProductionsOwnCalls: production_calls is ten times the series' calls of the minute, a
+// sparse minute's own handful too, and of a borrowed mix the lender's calls scaled to the borrower's work
+// alone; neither the minute's CPU nor a trial's factor moves it. A profile made before it gives the same from
+// measured_calls, or a borrowed mix's base calls and work, and one with neither is refused by name.
+func TestEachReadKeepsProductionsOwnCalls(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	given, _, err := runNeighbourTestProfile(t, dir, storedTestHour)
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	for _, c := range []struct {
+		db, hash string
+		minute   int
+		want     float64
+	}{
+		{"legion_infra", "s1", 3, 2000}, {"legion_infra", "s1", 4, 0}, {"legion_infra", "s1", 6, 20}, {"legion_infra", "s1", 7, 2000}, {"broker", "b1", 7, 500},
+		{"legion_linux_k8s", "s1", 3, 200 * 10 / 1.5}, {"legion_linux_k8s", "s1", 7, 200 * 10 / 1.5}, {"legion_linux_k8s", "s1", 4, 10 * 193.367 * 1e6 / 1450500}, {"legion_bet_v2", "s2", 3, 100 * 10 * 2 / 1.5},
+	} {
+		s := profileStatement(t, profileDatabase(t, given, c.db), c.hash)
+		if s.ProductionCalls == nil || math.Abs(s.ProductionCalls[c.minute]-c.want) > 1e-3 {
+			t.Errorf("production's own calls of %s's %s in minute %d are %v, want %g", c.db, c.hash, c.minute, s.ProductionCalls, c.want)
+		}
+	}
+	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-trial", neighbourTestTrial(t, given, nil))
+	if err != nil {
+		t.Fatalf("neighbour-profile -trial: %v", err)
+	}
+	for _, d := range p.Databases {
+		before := profileDatabase(t, given, d.Name)
+		for i, s := range d.Statements {
+			if s.ProductionCalls == nil || *s.ProductionCalls != *before.Statements[i].ProductionCalls || s.Calls == before.Statements[i].Calls {
+				t.Errorf("a trial's factor leaves %s's %s at %g calls in minute 3, production's %v; want its calls moved and production's as they were", d.Name, s.Hash, s.Calls[3], s.ProductionCalls)
+				continue
+			}
+			older := s
+			older.ProductionCalls = nil
+			if got, err := d.productionCalls(older, p.Multiple); err != nil || got != *s.ProductionCalls {
+				t.Errorf("a profile without production_calls gives %s's %s %g in minute 3 (%v), want the same as with them, %g", d.Name, s.Hash, got[3], err, s.ProductionCalls[3])
+			}
+			older.MeasuredCalls, d.Mix = nil, nil
+			if _, err := d.productionCalls(older, p.Multiple); err == nil || !strings.Contains(err.Error(), "production_calls") || !strings.Contains(err.Error(), d.Name) || !strings.Contains(err.Error(), s.Hash) {
+				t.Errorf("a profile that cannot tell %s's %s gave %v, want a refusal that names both and production_calls", d.Name, s.Hash, err)
+			}
+			d.Mix = before.Mix
+		}
 	}
 }

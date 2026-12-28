@@ -253,11 +253,20 @@ type neighbourRelationRun struct {
 
 // neighbourStatementRun counts calls. Where the calls run inside transactions, Scheduled, Sent, Errors
 // and Dropped hold each start and end too, and Transactions how many transactions the calls sent made, a
-// read alone one of its own.
+// read alone one of its own. Those four and RunMeanMs hold both forms of a read that the profile has
+// serialize: the plain calls, which are production's own, and the added ones above them, which the server
+// runs whole and sends no row of. The Server figures are the plain calls' alone, as pg_stat_statements
+// counts a read inside an explain under the explain's text and not its own; the Added ones come from each
+// explain's answer, by the minute each was sent in. AddedMeanMs holds AddedIOMeanMs, as
+// pg_stat_statements' time does, and not AddedPlanMeanMs, nor AddedBlocks AddedPlanBlocks: Postgres plans
+// an added read at each call, and a plain one only at a connection's first few. AddedIOMeanMs is known
+// only where the file's IOTiming is true. AddedBytes rounds each read up to a whole kilobyte, as the
+// answer does. The Warmup figures are for a statement whose calls fall in no measured minute.
 type neighbourStatementRun struct {
 	Hash                string            `json:"hash"`
 	Text                string            `json:"text"`
 	Origin              string            `json:"origin"`
+	Serialize           bool              `json:"serialize,omitempty"`
 	Share               float64           `json:"share"`
 	Params              []neighbourParam  `json:"params"`
 	ListValues          int               `json:"list_values,omitempty"`
@@ -282,6 +291,22 @@ type neighbourStatementRun struct {
 	Tuples              *[60]int64        `json:"tuples,omitempty"`
 	TuplesWritten       *[60]int64        `json:"tuples_written,omitempty"`
 	FirstError          string            `json:"first_error,omitempty"`
+
+	AddedCalls            neighbourMinutes `json:"added_calls,omitzero"`
+	AddedMeanMs           neighbourMinutes `json:"added_mean_ms,omitzero"`
+	AddedIOMeanMs         neighbourMinutes `json:"added_io_mean_ms,omitzero"`
+	AddedPlanMeanMs       neighbourMinutes `json:"added_plan_mean_ms,omitzero"`
+	AddedMeanBlocks       float64          `json:"added_mean_blocks,omitempty"`
+	AddedBlocks           neighbourMinutes `json:"added_blocks,omitzero"`
+	AddedPlanBlocks       neighbourMinutes `json:"added_plan_blocks,omitzero"`
+	AddedRows             neighbourMinutes `json:"added_rows,omitzero"`
+	AddedBytes            neighbourMinutes `json:"added_bytes,omitzero"`
+	WarmupCalls           float64          `json:"warmup_calls,omitempty"`
+	WarmupMeanMs          float64          `json:"warmup_mean_ms,omitempty"`
+	WarmupAddedCalls      float64          `json:"warmup_added_calls,omitempty"`
+	WarmupAddedMeanMs     float64          `json:"warmup_added_mean_ms,omitempty"`
+	WarmupAddedIOMeanMs   float64          `json:"warmup_added_io_mean_ms,omitempty"`
+	WarmupAddedPlanMeanMs float64          `json:"warmup_added_plan_mean_ms,omitempty"`
 }
 
 type neighbourNotRun struct {

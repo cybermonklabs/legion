@@ -312,6 +312,13 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 		runMean = "the server's (pg_stat_statements)"
 	}
 	md.line("Each statement's calls in each minute, those the profile schedules (production's %s scaled to its database's work, times the reads' factor where the profile carries one) beside those sent that returned, and its mean time a call, production's beside %s, in ms.\n", x, runMean)
+	var added float64
+	for _, s := range statements {
+		added += s.AddedCalls.sum()
+	}
+	if added > 0 {
+		md.line("Of the calls sent, %.0f are above production's own and ran inside an explain: the server read and wrote their rows and sent none. Their time and blocks are from the explains' answers, since pg_stat_statements counts none of them as a call of its statement.\n", added)
+	}
 	md.header("Statement", "Hash", "Origin", "Share of the mix's work", "Calls over "+span, "Sent over "+span, "Text")
 	for i, s := range statements {
 		var sent int64
@@ -335,8 +342,9 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 			cells := []string{fmt.Sprint(m)}
 			for _, s := range part {
 				mean := s.RunMeanMs[m]
-				if run.ServerStatements && s.ServerMeanMs != nil {
-					mean = s.ServerMeanMs[m]
+				if run.ServerStatements && s.ServerCalls != nil && s.ServerMeanMs != nil {
+					_, both := s.answered()
+					mean = both[m]
 				}
 				cells = append(cells, fmt.Sprintf("%.0f", s.ProfileCalls[m]), fmt.Sprint(s.Sent[m]), fmt.Sprintf("%.3f", s.ProductionMeanMs[m]), fmt.Sprintf("%.3f", mean))
 			}

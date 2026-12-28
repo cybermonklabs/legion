@@ -863,3 +863,107 @@ func TestNeighbourCPUJudgesOnlySelectedTargetPercentilesAndSums(t *testing.T) {
 		t.Errorf("selected window: %+v, misses %v; want minute 59 at window minute 14 and both sums at target", g, misses)
 	}
 }
+
+// TestTheReadersOfARunCountItsAddedReads: a read of 100 plain calls of 4 ms and 90 blocks and 60 added ones
+// of 9 ms and 130 blocks a minute, which touch 65 in the last 15 minutes and take 60 ms in minute 7, is 160
+// calls to each reader of the run's own server figures. A minute's slowness is the median of the read's and
+// that of a write whose time never moves. The same run with the added calls left out is the
+// control: every reader then gives the plain calls' figures.
+func TestTheReadersOfARunCountItsAddedReads(t *testing.T) {
+	type figures struct {
+		readsMs, writesMs, execUs, blocks, ofFirstQuarter, all float64
+		slow                                                   int
+		slowTimes                                              float64
+		post                                                   string
+	}
+	for _, c := range []struct {
+		what  string
+		added bool
+		want  figures
+	}{
+		{"with its added calls", true, figures{readsMs: 940, writesMs: 80, execUs: 1.02e6, blocks: 98.90625, ofFirstQuarter: 0.80625 / 1.05, all: 79.925, slow: 1, slowTimes: (1 + 4000.0/940) / 2, post: "| 3 | 170 | 160 | 8.000 | 5.875 |"}},
+		{"with them left out", false, figures{readsMs: 400, writesMs: 80, execUs: 480e3, blocks: 90, ofFirstQuarter: 1, all: (90*6000 + 4*2400) / 8400.0, post: "| 3 | 170 | 100 | 8.000 | 4.000 |"}},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			plain, mean, blocks, writes, writesMean := everyNeighbourMinute(100), everyNeighbourMinute(4), everyNeighbourMinute(9000), everyNeighbourMinute(40), everyNeighbourMinute(2)
+			read := neighbourStatementRun{Hash: "s1", Origin: neighbourSourceOwn, Share: 1, ProductionBlocks: 100, ProfileCalls: everyNeighbourMinute(170), ProductionMeanMs: everyNeighbourMinute(8),
+				ServerCalls: &plain, ServerMeanMs: &mean, ServerBlocks: &blocks, ServerMeanBlocks: 90}
+			sent := int64(100)
+			if c.added {
+				sent, read.AddedCalls, read.AddedMeanMs, read.AddedBlocks = 160, everyNeighbourMinute(60), everyNeighbourMinute(9), everyNeighbourMinute(7800)
+				read.AddedMeanMs[7] = 60
+				for m := 45; m < 60; m++ {
+					read.AddedBlocks[m] = 3900
+				}
+			}
+			write := neighbourStatementRun{Hash: "INSERT claims", Origin: neighbourOriginWrites, ServerCalls: &writes, ServerMeanMs: &writesMean, ServerMeanBlocks: 4}
+			for m := range read.Sent {
+				read.Scheduled[m], read.Sent[m], write.Scheduled[m], write.Sent[m] = sent, sent, 40, 40
+			}
+			run := neighbourFile{ServerStatements: true, Multiple: 10, Sources: []neighbourSourceShare{{Source: neighbourSourceBorrowed, WorkShare: 0.01}},
+				Databases: []neighbourDatabaseRun{{Name: "legion_infra", TestDatabase: "loadtest_neighbour_legion_infra", Source: neighbourSourceBorrowed + ":legion_vlx", Statements: []neighbourStatementRun{read, write}}}}
+			d := run.Databases[0]
+
+			var got figures
+			reads, writesMs := neighbourServerMs(d, 0, 60)
+			exec, total := neighbourServerExec(run)
+			got.readsMs, got.writesMs, got.execUs = reads[3], writesMs[3], exec[d.TestDatabase][3]
+			if total[3] != got.execUs {
+				t.Errorf("the databases together took %g µs in minute 3, want the one's %g", total[3], got.execUs)
+			}
+			f := neighbourCPUFile{Databases: []neighbourCPUDatabase{{Name: d.Name, CallBlocks: neighbourCallBlocksOf(d)}}}
+			f.spareBorrowers(run)
+			b := f.Databases[0].CallBlocks
+			got.blocks, got.ofFirstQuarter, got.all = b.Run, b.Drift, b.AllPerCall
+			f.SlowMinutes = neighbourSlowMinutes(run, neighbourMinutes{})
+			if got.slow = len(f.SlowMinutes); got.slow == 1 {
+				got.slowTimes = f.SlowMinutes[0].OfOthers
+			}
+			for _, v := range []struct {
+				what      string
+				got, want float64
+			}{{"its reads' server time", got.readsMs, c.want.readsMs}, {"its writes' server time", got.writesMs, c.want.writesMs}, {"its work without Query Insights", got.execUs, c.want.execUs},
+				{"the blocks of a read", got.blocks, c.want.blocks}, {"the last quarter's blocks over the first's", got.ofFirstQuarter, c.want.ofFirstQuarter}, {"the blocks of any call", got.all, c.want.all},
+				{"the slow minutes", float64(got.slow), float64(c.want.slow)}, {"the slow minute's time over the others'", got.slowTimes, c.want.slowTimes}} {
+				if !nearRel(v.got, v.want) {
+					t.Errorf("%s: %g, want %g", v.what, v.got, v.want)
+				}
+			}
+			if section := neighbourPostSection(t, renderNeighbourComparison(run, f), "legion_infra"); !strings.Contains(section, c.want.post) {
+				t.Errorf("the post lacks minute 3's calls and mean time, %q:\n%s", c.want.post, section)
+			}
+		})
+	}
+	added := neighbourStatementRun{Origin: neighbourSourceOwn, Share: 1, Scheduled: [60]int64{3: 50}, Sent: [60]int64{3: 50}, ProductionBlocks: 100, ServerCalls: &neighbourMinutes{}, ServerMeanMs: &neighbourMinutes{},
+		AddedCalls: neighbourMinutes{3: 50}, AddedBlocks: neighbourMinutes{3: 5500}}
+	if b := neighbourCallBlocksOf(neighbourDatabaseRun{Statements: []neighbourStatementRun{added}}); b == nil || b.Calls != 50 || !nearRel(b.Run, 110) || b.LeftOutWorkShare != 0 {
+		t.Errorf("a read whose every call was an added one gives %+v, want its 50 calls of 110 blocks", b)
+	}
+}
+
+// TestTheAddedReadsCountOnceInADatabasesWork: Query Insights counts the read inside an explain, so a
+// database's work from there takes nothing from the run's record; without its series, the work comes from the
+// record, both forms of it.
+func TestTheAddedReadsCountOnceInADatabasesWork(t *testing.T) {
+	for _, c := range []struct {
+		insights bool
+		workUs   float64
+	}{{true, 1e6}, {false, 300e3 + 200e3}} {
+		srv := httptest.NewServer(neighbourCPUTestFake(c.insights, 32))
+		t.Cleanup(srv.Close)
+		path := neighbourCPUTestRun(t, func(run *neighbourFile) {
+			b1 := &run.Databases[0].Statements[0]
+			b1.AddedCalls, b1.AddedMeanMs = everyNeighbourMinute(20), everyNeighbourMinute(10)
+		})
+		if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
+			t.Fatalf("neighbour-cpu: %v", err)
+		}
+		f, _, err := readStepFile[neighbourCPUFile](filepath.Join(filepath.Dir(path), neighbourCPUFileName), "CPU file", "a "+neighbourCPUFileName, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := f.Databases[0]; !nearRel(got.WorkUs[3], c.workUs) || !nearRel(got.ReadsServerMs[3], 500) {
+			t.Errorf("with Query Insights %t, broker's work in minute 3 is %g µs and its reads' server time %g ms, want %g and both forms' 500", c.insights, got.WorkUs[3], got.ReadsServerMs[3], c.workUs)
+		}
+	}
+}
