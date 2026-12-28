@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -194,9 +193,6 @@ func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	issueKey := r.PathValue("key")
 	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
 }
-
-// issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
-const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 
 // refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
 // answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
@@ -2775,10 +2771,6 @@ func documentRoleOf(artifact model.Artifact) string {
 func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
-
-var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
-
-var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
 func decisionsAreNodes(target artifactTarget, name string) error {
 	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {
