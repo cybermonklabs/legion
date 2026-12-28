@@ -28,7 +28,7 @@ const takeTransactionLease = `select pg_try_advisory_xact_lock($1, hashtext($2))
 // them in store.LeasePoolSize's comment.
 func TryTransactionLease(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
 	var took bool
-	if err := tx.QueryRow(ctx, takeTransactionLease, leaseNamespace, name).Scan(&took); err != nil {
+	if err := tx.QueryRow(ctx, takeTransactionLease, LeaseNamespace, name).Scan(&took); err != nil {
 		return false, fmt.Errorf("try for the lease %s for a transaction: %w", name, err)
 	}
 	return took, nil

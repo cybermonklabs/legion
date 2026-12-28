@@ -67,9 +67,9 @@ const searchItemsWorkerLease = "search-items-worker"
 // (TryDrainSearchItemsQueue). A process that freezes there (stopped, starved, or cut off without its
 // socket closing) would otherwise keep the worker's lease and the search items lock, and every
 // process's worker would be refused or wait until it came back. It covers only those idle gaps: a
-// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch behind a
-// batch of the BM25 counts fill is not ended. It is far above the longest gap a batch leaves, the time the client takes
-// to name the items a batch read and to build its write, which
+// backend that sends a read to a frozen client, or waits on a lock, is not idle, so a batch that
+// waits behind another writer of search_items is not ended. It is far above the longest gap a batch
+// leaves, the time the client takes to name the items a batch read and to build its write, which
 // api's TestTwoSearchWorkersLockWaitsUnderLoad logs.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
