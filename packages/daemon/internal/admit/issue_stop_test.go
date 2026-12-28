@@ -281,16 +281,28 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
 				}
 				rig.personMove(stopped, "backlog", stopped == ownerRoot)
+				// The grandchild closed here is an inactive intermediate above the open issue beneath it, also
+				// when a person reopened it to icebox: the stop passes through it and leaves it unmarked (R36).
 				want := map[string]string{beneathClosed: stopped, ownerGrandchild: "", closedLeaf: "", unshownOpen: stopped, unshownDone: "",
 					mirrorReopened: stopped, mirrorClosed: "", mirrorOlder: stopped}
-				if reopened {
-					want[ownerGrandchild] = stopped
-				}
 				mirrored = mirrorOf(t, rig.pool, slices.Sorted(maps.Keys(want))...)
 				for _, key := range slices.Sorted(maps.Keys(want)) {
 					if got := issue(t, rig.pool, key); got.StoppedBy != want[key] {
 						t.Errorf("%s, at %s here, %q in Dispatch at %d and %q in the mirror at %d, is stopped by %q after the person's backlog of %s; want %q",
 							key, got.Status, got.DispatchStatus, got.LastDispatchSeq, mirrored[key].Status, mirrored[key].Seq, got.StoppedBy, stopped, want[key])
+					}
+				}
+				if reopened {
+					var seen map[string]record.StopSeen
+					inTx(t, rig.pool, func(tx pgx.Tx) {
+						var err error
+						if seen, err = record.NewStore().StopsSeen(t.Context(), tx, ownerGrandchild); err != nil {
+							t.Fatalf("read the receipts of %s: %v", ownerGrandchild, err)
+						}
+					})
+					if got := issue(t, rig.pool, ownerGrandchild); got.Status != record.DoneStatus || got.DispatchStatus != "icebox" || len(seen) != 0 {
+						t.Errorf("the intermediate %s reopened to icebox after the stop of %s stands at %s, Dispatch's %s, with receipts %+v; want it done here, icebox in Dispatch, no receipt",
+							ownerGrandchild, stopped, got.Status, got.DispatchStatus, seen)
 					}
 				}
 			})

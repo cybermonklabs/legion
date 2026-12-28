@@ -1015,9 +1015,17 @@ func (e *Engine) stopReaches(ctx context.Context, tx pgx.Tx, issues ...record.Is
 }
 
 // parkedHere says whether this daemon records the issue parked out of the workflow (backlog, icebox
-// or triage) after its run ended, and not closed.
+// or triage) after its run ended: parked here, or closed here and reopened by a person to a parked
+// status, which this daemon records as Dispatch's status while its own stays done (dispatchIssue,
+// ClosedHere). Neither has a run under way.
 func parkedHere(issue record.Issue) bool {
-	return issue.Phase == phase.Done && issue.Status != record.DoneStatus && record.OutOfWorkflow(issue.Status)
+	if issue.Phase != phase.Done {
+		return false
+	}
+	if issue.Status != record.DoneStatus {
+		return record.OutOfWorkflow(issue.Status)
+	}
+	return issue.DispatchStatus != "" && issue.DispatchStatus != record.DoneStatus && record.OutOfWorkflow(issue.DispatchStatus)
 }
 
 // parkedIntermediate says whether a parked issue stands between a stop and recorded issues beneath
