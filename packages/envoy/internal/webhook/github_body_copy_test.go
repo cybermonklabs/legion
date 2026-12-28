@@ -2,14 +2,17 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -208,6 +211,199 @@ func TestOnlyAReviewThatMentionsTheTriggerLogsAMention(t *testing.T) {
 			}
 			if lines := linesStarting(logged.String(), "github mention detected "); len(lines) != row.mentions {
 				t.Errorf("logged %d github mention detected lines, want %d:\n%s", len(lines), row.mentions, logged.String())
+			}
+		})
+	}
+}
+
+// refusingStoredRead is the listener's bus whose read of what the stream holds fails, as
+// bus.Client's stored-message get does when it times out or is refused: a publish the stream
+// already held (a duplicate) answers an error, after its publish line.
+type refusingStoredRead struct {
+	*bus.Client
+	reads int
+}
+
+func (b *refusingStoredRead) PublishHeldWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) (contracts.Envelope, error) {
+	duplicate := false
+	if err := b.Client.PublishEachWithin(ctx, item, func(topic string, held, resent bool) {
+		duplicate = duplicate || held
+		if published != nil {
+			published(topic, held, resent)
+		}
+	}); err != nil || !duplicate {
+		return item, err
+	}
+	b.reads++
+	return contracts.Envelope{}, errors.New("the stream's stored message cannot be read")
+}
+
+// A retry of a delivery that owes no body copy completes on the stream's duplicate verdict, as it
+// did before the body copy: the webhook reads what the stream holds only for the delivery's own
+// envelope, and only where a body copy must carry that envelope's identity, so a read that fails
+// cannot refuse any other delivery. The rows are a pull request with bodies off and a comment that
+// mentions @legion with bodies on (a comment carries no body, so it has no copy). The control is a
+// pull request whose body copy failed: its retry needs the read, and the failed read answers 503.
+func TestARetryThatOwesNoBodyCopyReadsNothingTheStreamHolds(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	refusing := &refusingStoredRead{Client: rig.client}
+	handler := func(publisher Publisher, bodies bool) http.Handler {
+		return GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, budget, WithBodies(bodies))
+	}
+	production := func() *ghrename.Publisher {
+		return ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test"))
+	}
+	retrying := func() *ghrename.Publisher {
+		return ghrename.Publishing(refusing, ghrename.Renames{}, logging.New("test"))
+	}
+	pullRequest := githubFixtureBody(t, "recorded/pull_request-opened.json")
+	comment := bodyVariant(t, githubFixtureBody(t, "recorded/issue_comment-created.json"), func(body map[string]any) {
+		body["comment"].(map[string]any)["body"] = "@legion please look"
+	})
+	for _, row := range []struct {
+		name, event string
+		body        []byte
+		bodies      bool
+	}{
+		{"a pull request with bodies off", "pull_request", pullRequest, false},
+		{"a comment that mentions @legion, with bodies on", "issue_comment", comment, true},
+	} {
+		delivery := uuid.NewString()
+		if rec := serveSigned(handler(production(), row.bodies), row.event, delivery, row.body, "", ""); rec.Code != http.StatusOK {
+			t.Fatalf("%s: the first attempt: HTTP %d %q, want 200", row.name, rec.Code, rec.Body.String())
+		}
+		reads := refusing.reads
+		if rec := serveSigned(handler(retrying(), row.bodies), row.event, delivery, row.body, "", ""); rec.Code != http.StatusOK {
+			t.Errorf("%s: GitHub's retry, with the stream's read refused: HTTP %d %q, want 200", row.name, rec.Code, rec.Body.String())
+		}
+		if n := refusing.reads - reads; n != 0 {
+			t.Errorf("%s: GitHub's retry read what the stream holds %d times, want none", row.name, n)
+		}
+	}
+
+	delivery := uuid.NewString()
+	if rec := serveSigned(handler(&refusingBodyCopy{Publisher: production()}, true), "pull_request", delivery, pullRequest, "", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("control: the attempt whose body copy is refused: HTTP %d %q, want 503", rec.Code, rec.Body.String())
+	}
+	reads := refusing.reads
+	if rec := serveSigned(handler(retrying(), true), "pull_request", delivery, pullRequest, "", ""); rec.Code != http.StatusServiceUnavailable || refusing.reads-reads != 1 {
+		t.Errorf("control: the retry that owes the body copy, with the stream's read refused: HTTP %d %q after %d reads, want 503 after 1",
+			rec.Code, rec.Body.String(), refusing.reads-reads)
+	}
+}
+
+// loweredPayload is the listener's publisher with a lower max payload than its hub's: an envelope
+// within 8 KiB of it goes as the omitted marker, and the hub still stores the envelope whole.
+type loweredPayload struct {
+	*ghrename.Publisher
+	max int64
+}
+
+func (p loweredPayload) MaxPayload(context.Context) (int64, bool) {
+	return p.max, true
+}
+
+// bodyState is how an envelope carries GitHub's body: whole, as the omitted marker, or not at all.
+func bodyState(item contracts.Envelope) string {
+	switch {
+	case item.GithubBody != "" && item.GithubBodyOmitted == nil:
+		return "whole"
+	case item.GithubBody == "" && item.GithubBodyOmitted != nil:
+		return "marker"
+	case item.GithubBody == "" && item.GithubBodyOmitted == nil:
+		return "none"
+	}
+	return "whole and marker"
+}
+
+// On a retry the body copy repeats the envelope the stream holds for the delivery, its body or its
+// omitted marker included, and not the retry's own: under a lower max payload than the attempt
+// that stored the delivery, the retry would take the marker for the copy of a body stored whole,
+// and under a higher one the body for the copy of a stored marker. An original stored with no body
+// (bodies were off) has no copy. A copy the stream already holds is no omission again, so the
+// retry logs no "github body copy omitted" for it; a copy that goes as the marker now logs one.
+// The controls are each row's stored original, whose body state the first attempt sets.
+//
+//nolint:paralleltest // captureLog changes the process-wide logger.
+func TestARetrysBodyCopyRepeatsTheBodyTheStreamHolds(t *testing.T) {
+	logged := captureLog(t)
+	rig := newCILaneRig(t, nil)
+	budget := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
+	production := func() *ghrename.Publisher {
+		return ghrename.Publishing(rig.client, ghrename.Renames{}, logging.New("test"))
+	}
+	serve := func(publisher Publisher, bodies bool, delivery string) int {
+		t.Helper()
+		rec := serveSigned(GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, budget, WithBodies(bodies)), "pull_request", delivery, body, "", "")
+		return rec.Code
+	}
+	probe := uuid.NewString()
+	if code := serve(production(), true, probe); code != http.StatusOK {
+		t.Fatalf("the probe: HTTP %d, want 200", code)
+	}
+	stored := storedOn(t, rig, openedPullRequestSubject, probe)
+	if len(stored) != 1 || bodyState(stored[0]) != "whole" {
+		t.Fatalf("the probe: the stream holds %d envelopes on %s, want 1 with the body whole", len(stored), openedPullRequestSubject)
+	}
+	encoded, err := json.Marshal(stored[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lower := int64(len(encoded)) + contracts.GithubBodyHeadroom/2
+	if limit, known := rig.client.MaxPayload(t.Context()); !known || limit < lower+contracts.GithubBodyHeadroom {
+		t.Fatalf("the hub's max payload is %d (known %t), want at least %d", limit, known, lower+contracts.GithubBodyHeadroom)
+	}
+	publisherUnder := func(max int64) Publisher {
+		if max == 0 {
+			return production()
+		}
+		return loweredPayload{Publisher: production(), max: max}
+	}
+	for _, row := range []struct {
+		name                string
+		firstMax, retryMax  int64
+		firstBodies, refuse bool
+		original            string
+		copies, omissions   int
+	}{
+		{"a body stored whole, the retry under a lower max payload", 0, lower, true, true, "whole", 1, 0},
+		{"a marker stored, the retry under the hub's max payload", lower, 0, true, true, "marker", 1, 1},
+		{"the copy stored whole, the retry under a lower max payload", 0, lower, true, false, "whole", 1, 0},
+		{"bodies off when stored, on for the retry", 0, 0, false, false, "none", 0, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			delivery := uuid.NewString()
+			first, want := publisherUnder(row.firstMax), http.StatusOK
+			if row.refuse {
+				first, want = &refusingBodyCopy{Publisher: first}, http.StatusServiceUnavailable
+			}
+			if code := serve(first, row.firstBodies, delivery); code != want {
+				t.Fatalf("the first attempt: HTTP %d, want %d", code, want)
+			}
+			logged.Reset()
+			if code := serve(publisherUnder(row.retryMax), true, delivery); code != http.StatusOK {
+				t.Fatalf("GitHub's retry: HTTP %d, want 200", code)
+			}
+			own, copies := storedOn(t, rig, openedPullRequestSubject, delivery), storedOn(t, rig, openedPullRequestBody, delivery)
+			if len(own) != 1 || bodyState(own[0]) != row.original {
+				t.Fatalf("control: the stream holds %d envelopes on %s, want 1 with the body %s", len(own), openedPullRequestSubject, row.original)
+			}
+			if len(copies) != row.copies {
+				t.Fatalf("the stream holds %d body copies, want %d", len(copies), row.copies)
+			}
+			if row.copies == 1 {
+				copied := copies[0]
+				copied.Topic = own[0].Topic
+				if !reflect.DeepEqual(copied, own[0]) {
+					t.Errorf("the body copy (body %s) is not the envelope the stream holds for the delivery (body %s) but for its subject:\ncopy     %+v\noriginal %+v",
+						bodyState(copies[0]), bodyState(own[0]), copied, own[0])
+				}
+			}
+			if lines := linesStarting(logged.String(), "github body copy omitted "); len(lines) != row.omissions {
+				t.Errorf("the retry logged %d github body copy omitted lines, want %d:\n%s", len(lines), row.omissions, logged.String())
 			}
 		})
 	}
