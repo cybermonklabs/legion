@@ -93,6 +93,8 @@ func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)
 	switch {
 	case deps.delivery.edge != nil:
 		return "an edge listener takes no role send from the role service"
+	case deps.consumers.configuredNoGrant():
+		return bus.NoSessionConsumerGrantEnvVar + " says that this listener connects as Dispatch's NATS user, whose grant holds no hand-over"
 	case !tokenFile && !googleAudience:
 		return "this listener connects to NATS with no service credential of its own, so no auth service says who may publish a hand-over"
 	case !deps.client.Connection().AuthRequired():

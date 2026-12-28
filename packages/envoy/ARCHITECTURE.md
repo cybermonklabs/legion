@@ -392,7 +392,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No program reads this object yet, and the role service of `cmd/role-service` needs no such step.
 
 - A hand-over from the role service speaks for another caller, so a listener believes one only where the auth callout guards its subject: where the listener connects with a service credential of its own, to a hub that asks each client for one.
-  On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener, which holds narrower rights, takes none anywhere.
+  On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener and the listener beside Dispatch, which hold narrower rights, take none anywhere.
   The grants are not enough alone, because a consumer of a stream can deliver a stored message onto a subject that its owner may not publish: the listener also ignores a hand-over whose reply address is not in the role service's own inbox.
   A hand-over that names no complete caller, or a kind of caller that the listener does not know, is refused, and never read as a caller with no limits.
 

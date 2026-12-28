@@ -22,7 +22,8 @@ The service stores nothing.
 Its settings, answers, metrics and stop are in `cmd/role-service/README.md`.
 
 A listener takes such sends only where it connects to NATS with a service credential of its own, on a server that asks for one.
-An edge listener takes none, and a listener that receives webhooks takes them like any other.
+An edge listener takes none, and neither does the listener beside Dispatch (`ENVOY_NO_SESSION_CONSUMER_GRANT`), whose NATS user the auth service gives no such grant.
+A listener that receives webhooks takes them like any other.
 Where the auth service does not give the grant, the listener stays ready, serves everything else and logs `role pass refused`.
 It takes role sends within 15 minutes of an upgrade of the auth service, when it signs in to NATS again, or at once after a restart.
 It loses them within the same time after the auth service goes back a release.
