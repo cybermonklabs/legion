@@ -122,6 +122,9 @@ func TestAnUnprovenTodoChildIsReadAgainAndEntersOnTheMoveItsLogProves(t *testing
 			if err := w.reconcileTaskAdmission(ctx, []dispatch.IssueSummary{summaryOf(row)}, tc.boot); err != nil {
 				t.Fatalf("the issue reconcile's read of %s: %v", writeChild, err)
 			}
+			if _, err := w.applyOwedAdmissionPass(ctx, "unproven-todo-"+tc.name, intake.OwedPass{Since: time.Now()}); err != nil {
+				t.Fatalf("the admission pass after the listing of %s: %v", writeChild, err)
+			}
 			got := readIssue(t, w.pool, writeChild)
 			if !tc.readmits {
 				if got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 || got.Generation != tc.child.Generation {

@@ -1210,7 +1210,15 @@ func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bo
 		return false
 	}
 	return stored.Status != summary.Status || stored.RepoChange != nil ||
-		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != ""
+		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != "" ||
+		listingMovesTodoChild(*stored, summary)
+}
+
+func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bool {
+	if summary.Status != "todo" || summary.TodoMove() == 0 || stored.StoppedBy != "" || claim.IsTreeRoot(stored.Key, stored.Tree) {
+		return false
+	}
+	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
 func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, error) {
