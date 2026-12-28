@@ -255,7 +255,7 @@ var (
 	IDAmbiguous = both(contracts.IDAmbiguous, http.StatusConflict)
 	//carry:part identity_codes.go
 	// AsOfNotServed is an as_of sent to a row that holds no history (asOfGate): a /api/v1 route
-	// that does not answer as_of, and a row marked OfINFRA979 at either path, whose query the
+	// that does not answer as_of, and a row of the INFRA-979 tree at either path, whose query the
 	// decoder does not read. Another /api/v2 row refuses as_of as it refuses any key it does
 	// not declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
@@ -328,8 +328,9 @@ var (
 
 // The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them
 // at the /api/v1 path of a row served in both versions that the decoder reads
-// (apiRoute.decoded), which it reads as it reads the row's /api/v2 path, since a new row is
-// served in both versions by one declaration; another /api/v1 route ignores a key it does not read, as it always did.
+// (apiRoute.decoded), which it reads as it reads the row's /api/v2
+// path (R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one
+// declaration); another /api/v1 route ignores a key it does not read, as it always did.
 var (
 	// QueryKeyUnknown refuses a query key a decoded route does not declare, before its
 	// handler reads or writes anything. The body has code, error, key (the offending key)
@@ -386,28 +387,6 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
-
-	// The refusals of the lists of issues' continuations (GET /api/v2/issues and GET
-	// /api/v2/projects/{key}/issues): a later page read by its
-	// page_token, and an offset beside it or beside a first page's continuation=true.
-	//
-	// PageTokenInvalid is a page_token that does not decode, names no continuation, names another
-	// route or project path, or names a place outside its list.
-	PageTokenInvalid = v2Only("PAGE_TOKEN_INVALID", http.StatusBadRequest)
-	// PageTokenFilters is a page_token another filter set made: the request's filters or its
-	// options moved and include are not those its first page read the list with.
-	PageTokenFilters = v2Only("PAGE_TOKEN_FILTERS", http.StatusBadRequest)
-	// PageTokenCaller is a page_token another caller made: another key owner's continuation.
-	PageTokenCaller = v2Only("PAGE_TOKEN_CALLER", http.StatusBadRequest)
-	// PageTokenOffset is a query that holds the key offset, whatever its value, beside page_token
-	// or beside continuation=true: the token's place is the page's offset.
-	PageTokenOffset = v2Only("PAGE_TOKEN_OFFSET", http.StatusBadRequest)
-	// PageTokenExpired is a page_token whose list is past its expiry, 15 minutes after its first
-	// page, whether or not the server still holds it, whose first page's reader saw a project the
-	// caller does not see now, or whose list holds an issue the caller may no longer read: the list
-	// is gone for the caller, as a 410 says, and the reader starts again from the first page.
-	PageTokenExpired = v2Only("PAGE_TOKEN_EXPIRED", http.StatusGone)
-
 	//carry:part legion_codes.go
 )
 
@@ -422,10 +401,11 @@ var (
 	//carry:part documents_codes.go
 
 	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and the
-	// one /api/v2 row that answers it, GET /api/v2/me/inbox; the rest of /api/v2 stands at main's
-	// freeze. InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut
-	// later than the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut
-	// that the keyword table's fill has not reached (writeSearchNotFilled).
+	// one /api/v2 row that answers it, GET /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md,
+	// decision 18); the rest of /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2).
+	// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the
+	// keyword table's fill has not reached (writeSearchNotFilled).
 	InvalidAsOf = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	//carry:part search_codes.go
 

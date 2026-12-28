@@ -87,9 +87,9 @@ var (
 
 var (
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
-	// the 404 of a path whose object does not exist. The broker's ids answer the broker's own 404
-	// as one of these. AskNotFound also answers an ask its caller cannot see ([IssueNotFound]
-	// says which routes and how).
+	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
+	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
+	// cannot see ([IssueNotFound] says which routes and how).
 	AskNotFound = v2Only("ASK_NOT_FOUND", http.StatusNotFound)
 )
 

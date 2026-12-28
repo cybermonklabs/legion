@@ -178,7 +178,7 @@ var (
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
 // call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
 // members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2, refusalPair). /api/v1 names none of them:
+// (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
 // it relays the broker's bytes, its code among them, as it always did.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
@@ -260,7 +260,8 @@ var (
 	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
 	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
 	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
-	// wait, so the caller would ask again sooner than the broker asked.
+	// wait, so the caller would ask again sooner than the broker asked
+	// (dispatch://INFRA-6421/spec R2).
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the
