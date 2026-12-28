@@ -340,12 +340,17 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "lastMovedAt": "2126-10-06T17:12:11Z",
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     }
   },
   "pendingStatusWrites": [],

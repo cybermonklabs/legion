@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A root architect gets the approved goal, the open plan tasks with their state, and the last goal check on its first request after a compaction, a restart or a hand-off. An ordinary wake does not repeat the context. The context lists the `read_goal_context` calls that recover any omitted lines.
+time: 2026-12-22T07:35:06Z
+custom:
+    Issue: INFRA-9410

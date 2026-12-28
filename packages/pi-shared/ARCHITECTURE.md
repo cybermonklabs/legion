@@ -12,6 +12,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
   pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
+  The goal context reader joins the daemon's selected plans and task states with Dispatch's approved spec and last goal-check document.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 

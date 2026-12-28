@@ -22,6 +22,8 @@ import {
   LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
+  type LegionGoalState,
+  LegionGoalStateResponse,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -111,6 +113,7 @@ export interface StateReader {
 
 export interface LegionDaemonClient {
   readonly state: (reader: StateReader) => Promise<LegionState>;
+  readonly goalState: (reader: StateReader) => Promise<LegionGoalState>;
   readonly record: (
     issue: string,
     options: {
@@ -691,6 +694,8 @@ export function createLegionDaemonClient(
   return {
     state: (reader) =>
       read("GET", "/legion/v1/state", LegionStateResponse, undefined, undefined, reader),
+    goalState: (reader) =>
+      read("GET", "/legion/v1/state", LegionGoalStateResponse, undefined, undefined, reader),
     record: async (issue, reading) => {
       const query =
         reading?.claim === undefined ? "" : `?claim=${encodeURIComponent(reading.claim)}`;
