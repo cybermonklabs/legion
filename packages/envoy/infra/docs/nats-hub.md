@@ -1207,7 +1207,9 @@ this test decides is checked by a reviewer.
   `TestTheStampValueIsTheReplacedCommit` (`packages/envoy/internal/testnats`) refuses a `replace` in only some of the three files, or one at another commit than the stamp's.
   `TestTheHubImageAnnouncesTheReplacedRelease`
   (`packages/envoy/internal/testnats`) holds `testnats.HubImage` to the release and commit the
-  module links. No test holds `testnats.Image` to the module's release, so the moving pull
+  module links, and `//bazel/images/nats-hub:nats_hub_image_test` holds the image that this
+  repository builds to the release and commit that all three modules link. No test holds
+  `testnats.Image` to the module's release, so the moving pull
   request's reviewer checks that one. The fault cases need no edit for the release: their backstop
   holds the first build's servers to the release the head's files link, the cut's `VERSION` under a
   `replace` and otherwise the release `go.mod` requires, so a raise that no file names fails there.

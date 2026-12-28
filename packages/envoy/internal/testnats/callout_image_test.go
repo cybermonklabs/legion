@@ -40,7 +40,7 @@ func TestImageCalloutLogsTheTestedCheckout(t *testing.T) {
 			t.Setenv("TESTED_SHA", tt.tested)
 			t.Setenv("GITHUB_SHA", tt.github)
 			t.Setenv("TEST_SRCDIR", "image-callout-test")
-			t.Setenv("LEGION_TEST_NATS_IMAGE_2_15_4", "")
+			t.Setenv("LEGION_TEST_NATS_HUB_IMAGE", "")
 			recorder := &imageCalloutRecorder{TB: t}
 			func() {
 				defer func() {
@@ -50,7 +50,7 @@ func TestImageCalloutLogsTheTestedCheckout(t *testing.T) {
 						}
 					}
 				}()
-				testnats.StartImageWithCallout(recorder, testnats.CalloutKeys{})
+				testnats.StartHubImage(recorder, testnats.CalloutConfig(testnats.CalloutKeys{}))
 			}()
 			if !recorder.stopped {
 				t.Fatal("image helper did not refuse the missing Bazel image setting")

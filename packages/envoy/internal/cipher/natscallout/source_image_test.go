@@ -17,6 +17,6 @@ import (
 func TestNoNonOperatorGrantCanSourceTheNotificationStream(t *testing.T) {
 	t.Parallel()
 	requireNoGrantSourcesTheNotificationStream(t, func(keys testnats.CalloutKeys, static ...testnats.StaticUser) string {
-		return testnats.StartImageWithCallout(t, keys, static...)
+		return testnats.StartHubImage(t, testnats.CalloutConfig(keys, static...))
 	})
 }

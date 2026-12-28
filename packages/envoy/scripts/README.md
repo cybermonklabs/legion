@@ -1130,7 +1130,8 @@ directory, is refused.
 Replacements whose targets are module versions remain in the copied workspace.
 The workspace and sum copies are writable inside the build, even when Bazel stages the original files read-only.
 `-prepare <dir>` requires an empty existing directory and refuses it before writing if it already holds files or links.
-It reads go's JSON with `jq`. The copy of 2.10.29 also exports
+A nats-server that `go.mod` replaces with a module version, as Envoy's does with its fork, is
+hooked as that version. It reads go's JSON with `jq`. The copy of 2.10.29 also exports
 `server.SubjectMatchesFilter` and `conf.ParseWithChecks`, which 2.15.4 exports and that release does
 not: `infra/core` and `natslayout/verify` call them, and the writer hold's tests build both. Nothing
 else of nats-server changes, the repository's own files are never written, and no other build sees

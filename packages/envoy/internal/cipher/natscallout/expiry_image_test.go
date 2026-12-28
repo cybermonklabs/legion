@@ -15,7 +15,7 @@ func TestTheHubHoldsTheAdmittedUsersCappedExpiry(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartImageWithCallout(t, keys, wire.static)
+	url := testnats.StartHubImage(t, testnats.CalloutConfig(keys, wire.static))
 	wire.listen(t, url)
 
 	anchor := time.Now().Truncate(time.Second)

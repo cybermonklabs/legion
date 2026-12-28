@@ -8,10 +8,10 @@ A `go_test_part` with `deadline = 0` loads none, so it is refused images, its ba
 The target runs `bazel/tools/with-tools.sh`, which runs each loader (a `docker load`) before the test, so the image's bytes are inputs of the test's key: the test runs in the sandbox with `requires-network` and no `external`, and Bazel reuses its result until a digest or another input changes.
 The test starts each image by its tag, which its target passes in `env` from `IMAGE_TAGS` (`LEGION_TEST_CANARY_IMAGE` for `//packages/envoy/internal/dockercanary:dockercanary_test`), never by its digest: a loaded tarball records no registry digest, so a digest makes Docker pull.
 Testcontainers' reaper is off (`TESTCONTAINERS_RYUK_DISABLED=true`), since its own image would be one more pull.
-`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test` declares `//bazel/images:ci_nats_hub`, the pull of `testnats.HubImage`'s digest, and passes its `IMAGE_TAGS` tag in `LEGION_TEST_NATS_IMAGE_2_15_4` to `testnats.StartImageWithCallout`.
-Both the capped-expiry and notification-source refusal image tests use this helper, preserving their callout keys and static users.
-The helper logs `candidate_revision=<revision>` before starting the image, using trimmed `TESTED_SHA`, then trimmed `GITHUB_SHA`, then the build version; the target inherits both revision variables.
-It refuses a missing Bazel image setting; outside Bazel it keeps `testnats.HubImage`, the deployment digest, as its default.
+`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test` and `//packages/envoy/internal/testnats:testnats_natslive_test` each declare `//bazel/images:ci_nats_hub`, the pull of `testnats.HubImage`'s digest, and pass its `IMAGE_TAGS` tag in `LEGION_TEST_NATS_HUB_IMAGE` to `testnats.StartHubImage`.
+The capped-expiry, notification-source refusal and announced-release tests start the image with this helper, each on a configuration of its own.
+The helper logs `candidate_revision=<revision>` before starting the image, using trimmed `TESTED_SHA`, then trimmed `GITHUB_SHA`, then the build version; `natscallout_natslive_test` inherits both revision variables.
+It refuses a missing Bazel image setting, and a tag that does not name the start of `testnats.HubImage`'s digest; outside Bazel it keeps `testnats.HubImage`, the deployment digest, as its default.
 It requires the reaper to be off, disables all host-port publishing with `testbridge.NoPublish()` and returns the NATS URL at port 4222 on the container's default bridge address.
 The test process must reach that bridge directly; a remote daemon, rootless Docker or Docker Desktop does not provide that route.
 A file the test gives a container goes in by `docker cp` (Testcontainers' copy to a container), not by a bind mount: the daemon reads a mount's source on its own host, where the sandbox's `/tmp` is not.
