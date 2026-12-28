@@ -28,6 +28,7 @@ type drivenStatement struct {
 	sql      string
 	writes   []string
 	readable bool
+	parsed   bool
 	marked   bool
 	oracle   bool
 }
@@ -42,11 +43,13 @@ type poolStatements struct {
 	checkGaps  bool
 }
 
+// record keeps the statement's text alone. Its writes are read when a window or an audit reads the
+// statement (since): most statements of a case no window reads, and reading every statement's writes
+// as it ran cost a stored-text walk half its CPU (INFRA-9347).
 func (p *poolStatements) record(ctx context.Context, sql string) {
-	writes, readable := driveWritesOf(sql)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.statements = append(p.statements, drivenStatement{sql: sql, writes: writes, readable: readable, marked: ctx.Value(countedRead{}) != nil, oracle: ctx.Value(writingOracle{}) != nil})
+	p.statements = append(p.statements, drivenStatement{sql: sql, marked: ctx.Value(countedRead{}) != nil, oracle: ctx.Value(writingOracle{}) != nil})
 }
 
 func (p *poolStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -82,6 +85,12 @@ func (p *poolStatements) count() int {
 func (p *poolStatements) since(from int) []drivenStatement {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	for at := from; at < len(p.statements); at++ {
+		if statement := &p.statements[at]; !statement.parsed {
+			statement.writes, statement.readable = driveWritesOf(statement.sql)
+			statement.parsed = true
+		}
+	}
 	return slices.Clone(p.statements[from:])
 }
 
