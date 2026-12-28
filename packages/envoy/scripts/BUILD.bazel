@@ -852,6 +852,7 @@ tool_harness_test(
         "release-install-tar.sh",
         "release-source.sh",
         "//bazel/bun:check-optional-packages.mjs",
+        "//bazel/bun:testdata/registry.mjs",
         "//bazel/sh:test-lib.sh",
     ],
     tags = ["block-network"],
