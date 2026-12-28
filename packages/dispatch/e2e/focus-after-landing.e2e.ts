@@ -889,6 +889,42 @@ async function movedBackUnderThread(page: Page, change: ThreadChange): Promise<T
   return { ...change, movesTo: change.thread };
 }
 
+for (const way of ["Ask back instead", "`b` in More actions"] as const) {
+  // SLOW(>=2s): seed two questions, send one back and wait for the read that takes it away.
+  test(`below 1280 px, ${way} in Blocked on you moves the view to the next question and hands the focus to its scroller`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1024 });
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "CORE", name: "Core" });
+    const next = await createIssue({ project: "CORE", title: "Replay mirror" });
+    await createAsk(next.key, { question: "Which mirror?" }, asSession());
+    const { key } = await createIssue({ project: "CORE", title: "Lease handover" });
+    const ask = await createAsk(key, { question: "Ship the lease handover?" }, asSession());
+    await page.goto("/?section=needs-you");
+    const card = await askCard(page, ask.id);
+    await card.locator("[data-ask-answer]").fill("Which lease moves first?");
+    if (way === "Ask back instead") {
+      await card.locator("[data-ask-action]").focus();
+      await page.keyboard.press("Enter");
+      await card.getByRole("button", { exact: true, name: way }).focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await card.getByRole("button", { exact: true, name: "More actions" }).focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator('[data-ask-menu-item="ask-back"]')).toBeVisible();
+      await page.keyboard.press("b");
+    }
+    await expect.poll(async () => (await getAsk(ask.id)).ask.waiting_on).toBe("agent");
+    await expect(card).toHaveCount(0);
+    await expect(readingView(page).getByText("Which mirror?").first()).toBeVisible();
+    await expectFocus(paneScroller(page), {
+      message: "focus goes to the next question's scroller",
+      timeout: 1000,
+    });
+  });
+}
+
 test("Cancel of Change answer pressed from the keyboard in a row the column keeps after the list dropped it hands the focus on", async ({
   page,
 }) => {

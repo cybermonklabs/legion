@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -33,9 +33,18 @@ import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
+import { heldLanding } from "../inbox/held-landing-fixture";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { issue, specArtifact } from "../margin/margin-fixture";
+import {
+  errorControlOf,
+  focusAt,
+  openWholePage,
+  pressFromKeys,
+  projectDocument,
+} from "../margin/whole-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -2633,3 +2642,71 @@ test("a reader who tabs on from the approval while the issue's own read is out s
     restore();
   }
 });
+
+const AWAITING: ArtifactApproval = {
+  ask_id: "ask-1",
+  carries_version: null,
+  latest_version: 3,
+  state: "awaiting",
+};
+
+const REVIEW_PRESSES = {
+  Approve: async (user) => {
+    await pressFromKeys(user, await screen.findByRole("button", { name: /^Approve\b/ }));
+  },
+  "Request changes": async (user) => {
+    const dialog = await openChangeRequest(user);
+    await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+    await pressFromKeys(user, dialog.getByRole("button", { name: "Request changes" }));
+  },
+  "Request changes, sent from its box": async (user) => {
+    const dialog = await openChangeRequest(user);
+    await user.type(dialog.getByLabelText("Reason"), "Name the tests.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+} satisfies Record<string, (user: UserEvent) => Promise<void>>;
+
+async function openChangeRequest(user: UserEvent) {
+  await pressFromKeys(user, await screen.findByRole("button", { name: /^Request changes\b/ }));
+  return within(await screen.findByRole("dialog", { name: "Request changes" }));
+}
+
+test.each(
+  (Object.keys(REVIEW_PRESSES) as (keyof typeof REVIEW_PRESSES)[]).flatMap((control) =>
+    (
+      [
+        ["the old issue page", 404],
+        ["the new issue page", 404],
+        ["a project document", 403],
+        ["a project document", 404],
+      ] as const
+    ).map(([page, status]) => [control, page, status] as const)
+  )
+)(
+  "%s on %s hands the focus to the error's control when Dispatch answers the page's read after it with %i",
+  async (control, page, status) => {
+    const user = userEvent.setup();
+    const reviewed = { ...specArtifact, approval: AWAITING };
+    const whole = openWholePage(page, {
+      document: { ...projectDocument, approval: AWAITING },
+      of: { ...issue, artifacts: [reviewed] },
+    });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const review = answerArtifactReviews().mockImplementation(() =>
+      landing.answer({} as ArtifactReview)
+    );
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await REVIEW_PRESSES[control](user);
+      await landing.land();
+      await whole.refuseRereads(status);
+      const error = await errorControlOf(page, "page", status);
+      await afterFrameAndTasks();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      review.mockRestore();
+    }
+  }
+);

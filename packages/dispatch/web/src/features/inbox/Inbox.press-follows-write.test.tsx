@@ -14,6 +14,7 @@ import {
   answerAskDeclines,
   answerAskHandOns,
   answerAskSnoozes,
+  answerAskUnsnoozes,
   answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
@@ -25,6 +26,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
+import { heldLanding, SAVED_BEFORE } from "./held-landing-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
   address,
@@ -608,6 +610,248 @@ test("a Priority pick hands the focus to the Inbox error's Retry when Dispatch r
     getInbox.mockRestore();
   }
 });
+
+type Landed = <T>(answer: T) => Promise<T>;
+
+interface RereadWrite {
+  readonly stored?: Partial<InboxRow>;
+  readonly press: (user: UserEvent, host: HTMLElement) => Promise<void>;
+  readonly write: (landed: Landed, ask: InboxRow) => { readonly mockRestore: () => void };
+}
+
+const SHIP_OR_HOLD = { options: [{ label: "Ship" }, { label: "Hold" }] };
+
+async function pressFromKeys(user: UserEvent, control: HTMLElement): Promise<void> {
+  act(() => control.focus());
+  await user.keyboard("{Enter}");
+}
+
+const answers = (landed: Landed, ask: InboxRow) =>
+  answerAskAnswers().mockImplementation(() =>
+    landed({
+      ...ask,
+      answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: null, user: "alice" },
+      state: "answered",
+    })
+  );
+
+const questionsBack = (landed: Landed, ask: InboxRow) =>
+  answerIssueComments().mockImplementation((key, { body }) =>
+    landed(postedComment(key, ask.id, body))
+  );
+
+const snoozes = (landed: Landed) =>
+  answerAskSnoozes().mockImplementation((_id, { snoozed_until }) => landed({ snoozed_until }));
+
+const REREAD_WRITES = {
+  Answer: {
+    press: async (user, host) => {
+      await user.click(await within(host).findByRole("radio", { name: /^Ship/ }));
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Answer" }));
+    },
+    stored: SHIP_OR_HOLD,
+    write: answers,
+  },
+  "Answer, sent from its box": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByRole("radio", { name: /^Ship/ }));
+      await writeAnswer(user, host, "After the freeze.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    stored: SHIP_OR_HOLD,
+    write: answers,
+  },
+  "Ask back": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByLabelText("Ask a question back"));
+      await user.paste("Which freeze?");
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Ask back" }));
+    },
+    stored: SHIP_OR_HOLD,
+    write: questionsBack,
+  },
+  "Ask back, sent from its box": {
+    press: async (user, host) => {
+      await user.click(await within(host).findByLabelText("Ask a question back"));
+      await user.paste("Which freeze?");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    stored: SHIP_OR_HOLD,
+    write: questionsBack,
+  },
+  "Ask back instead": {
+    press: async (user, host) => {
+      await writeAnswer(user, host, "Ship what, exactly?");
+      await user.click(within(host).getByRole("button", { name: "Answer" }));
+      await pressFromKeys(
+        user,
+        await within(host).findByRole("button", { name: "Ask back instead" })
+      );
+    },
+    write: questionsBack,
+  },
+  Snooze: {
+    press: async (user, host) => {
+      await pressFromKeys(user, within(host).getByLabelText("Snooze CORE-1: Which approach?"));
+      await user.keyboard("tom{Enter}");
+    },
+    write: snoozes,
+  },
+  "Save answer": {
+    press: async (user, host) => {
+      await pressFromKeys(user, await within(host).findByRole("button", { name: "Change answer" }));
+      await user.click(await within(host).findByLabelText("Your answer"));
+      await user.keyboard("{End} Hold the rest.");
+      await pressFromKeys(user, within(host).getByRole("button", { name: "Save answer" }));
+    },
+    stored: {
+      answer: { at: "2026-09-11T02:00:00Z", selected: [], text: "Ship it.", user: "alice" },
+      state: "answered",
+    },
+    write: answers,
+  },
+  "Un-snooze": {
+    press: (user, host) =>
+      pressFromKeys(
+        user,
+        within(host).getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+      ),
+    stored: { snoozed_until: soon() },
+    write: (landed) => answerAskUnsnoozes().mockImplementation(() => landed(undefined)),
+  },
+  "the bar's Snooze": {
+    press: async (user) => {
+      act(() => shortRow("ask-a").focus());
+      await user.keyboard("x");
+      await screen.findByText("1 selected");
+      await pressFromKeys(user, screen.getByLabelText("Snooze selected asks"));
+      await user.keyboard("tom{Enter}");
+    },
+    write: snoozes,
+  },
+  Decline: {
+    press: async (user, host) => {
+      await menuItemFromKeys(user, host, "Decline to answer");
+      const dialog = await screen.findByRole("dialog", { name: "Decline to answer" });
+      await pressFromKeys(user, within(dialog).getByRole("button", { name: "Decline to answer" }));
+    },
+    write: (landed, ask) =>
+      answerAskDeclines().mockImplementation(() => landed({ ...ask, state: "resolved" })),
+  },
+  "Hand this question to": {
+    press: async (user, host) => {
+      await menuItemFromKeys(user, host, "Hand this question to…");
+      const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+      await pressFromKeys(user, await within(picker).findByRole("button", { name: /^bob\b/ }));
+    },
+    write: (landed, ask) =>
+      answerAskHandOns().mockImplementation((_id, { asked_of }) => landed({ ...ask, asked_of })),
+  },
+  "Assign to me": {
+    press: (user, host) =>
+      pressFromKeys(user, within(host).getByRole("button", { name: "Assign CORE-1 to me" })),
+    stored: { issue: { assignee: null, key: "CORE-1", title: "Nobody's issue" } },
+    write: (landed, ask) =>
+      answerIssuePatches().mockImplementation(() => landed(narrowIssueOf(ask, "alice"))),
+  },
+} satisfies Record<string, RereadWrite>;
+
+const INBOX_LAYOUTS = {
+  "a card of the drawer's list": 1024,
+  "the reading column": 1440,
+  "the reading view": 1024,
+} as const;
+
+test.each([
+  ["Answer", "the reading column", "answered"],
+  ["Answer", "the reading column", "saved before"],
+  ["Answer", "the reading view", "answered"],
+  ["Answer", "a card of the drawer's list", "answered"],
+  ["Answer, sent from its box", "the reading column", "answered"],
+  ["Answer, sent from its box", "the reading view", "answered"],
+  ["Answer, sent from its box", "a card of the drawer's list", "answered"],
+  ["Ask back", "the reading column", "answered"],
+  ["Ask back", "the reading column", "saved before"],
+  ["Ask back", "the reading view", "answered"],
+  ["Ask back", "a card of the drawer's list", "answered"],
+  ["Ask back, sent from its box", "the reading column", "answered"],
+  ["Ask back, sent from its box", "the reading view", "answered"],
+  ["Ask back, sent from its box", "a card of the drawer's list", "answered"],
+  ["Ask back instead", "the reading column", "answered"],
+  ["Ask back instead", "the reading view", "answered"],
+  ["Ask back instead", "a card of the drawer's list", "answered"],
+  ["Snooze", "the reading column", "answered"],
+  ["Snooze", "the reading column", "saved before"],
+  ["Snooze", "the reading view", "answered"],
+  ["Snooze", "a card of the drawer's list", "answered"],
+  ["Un-snooze", "the reading column", "answered"],
+  ["Un-snooze", "the reading view", "answered"],
+  ["Save answer", "the reading column", "answered"],
+  ["Save answer", "the reading view", "answered"],
+  ["the bar's Snooze", "the reading column", "answered"],
+  ["the bar's Snooze", "the reading view", "answered"],
+  ["the bar's Snooze", "a card of the drawer's list", "answered"],
+  ["Decline", "the reading column", "answered"],
+  ["Decline", "the reading view", "answered"],
+  ["Hand this question to", "the reading column", "answered"],
+  ["Hand this question to", "the reading view", "answered"],
+  ["Assign to me", "the reading column", "answered"],
+  ["Assign to me", "the reading view", "answered"],
+] as const)(
+  "%s in %s, %s, hands the focus to the Inbox error's Retry when Dispatch refuses the read after it",
+  async (control, layout, end) => {
+    const user = userEvent.setup();
+    const restoreWidth = setInboxViewport({ width: INBOX_LAYOUTS[layout] });
+    const { press, stored, write }: RereadWrite = REREAD_WRITES[control];
+    const x = issueAsk(stored, null);
+    const y = inboxIssue("ask-b", "CORE-2", "Which format?");
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([x, y]);
+    const getAsk = mockAskReads([x, y]);
+    const getIssue = mockIssueReads();
+    const people = spyOn(api, "listUsers").mockResolvedValue([
+      { login: "alice" },
+      { login: "bob" },
+    ]);
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const landing = heldLanding(
+      () => getInbox.mockReturnValue(reread.promise),
+      end === "saved before" ? SAVED_BEFORE : undefined
+    );
+    const sent = write(landing.answer, x);
+    const stopFixup = emulateChromiumFocusFixup();
+    const drawer = layout === "a card of the drawer's list";
+    const { unmount } = renderInbox(drawer ? "/" : "/?item=ask-a&assignee=everyone", {
+      client: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      main: true,
+      pane: !drawer,
+    });
+    try {
+      if (layout === "the reading view") await screen.findByTestId("inbox-reading-view");
+      const host = drawer
+        ? (await screen.findByTestId("ask-ask-a")).closest<HTMLElement>("[data-inbox-row]")
+        : await screen.findByTestId("inbox-pane");
+      if (host === null) throw new Error("ask-a stands in no row");
+      await press(user, host);
+      await landing.land();
+      await act(async () => {
+        reread.reject(refusal());
+        await reread.promise.catch(() => undefined);
+      });
+      await screen.findByText("Could not load your inbox.");
+      await afterFrameAndTasks();
+      expectReplaced("Could not load your inbox.");
+    } finally {
+      unmount();
+      stopFixup();
+      restoreWidth();
+      sent.mockRestore();
+      people.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);
 
 test("a question back that lands keeps its press through the read it starts, so that read's removal of its row hands the focus on", async () => {
   const user = userEvent.setup();

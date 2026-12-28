@@ -1,8 +1,8 @@
 /**
- * @stack real each row sends a box's text to Dispatch with Enter, and reads where the focus is once
+ * @stack real each row writes to Dispatch from the keyboard, and reads where the focus is once
  * Dispatch refuses the read that follows and the page gives way to its error
  */
-import { createIssue, createPriority, createProject } from "./api";
+import { createIssue, createPriority, createProject, mintAgentToken } from "./api";
 import { expectFocus } from "./held-press";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -16,13 +16,14 @@ const TITLE = "Hang the lanterns";
 
 async function refuseReadsAfterWrite(
   page: Page,
-  path: string,
-  { reads = path, savedBefore = false }: { reads?: string; savedBefore?: boolean } = {}
+  path: string | RegExp,
+  { reads, savedBefore = false }: { reads?: string; savedBefore?: boolean } = {}
 ) {
   let written = 0;
   let refused = 0;
   await page.route(
-    ({ pathname }) => pathname === path || pathname === reads,
+    ({ pathname }) =>
+      pathname === reads || (typeof path === "string" ? pathname === path : path.test(pathname)),
     async (route) => {
       if (route.request().method() === "GET") {
         if (written === 0) return route.fallback();
@@ -143,6 +144,83 @@ for (const which of ["new", "old"] as const) {
     });
   }
 }
+
+for (const [name, option, savedBefore] of [
+  ["Add a priority to", TITLE, false],
+  ["Add a label to", "urgent", true],
+] as const) {
+  // SLOW(>=2s): Open the issue page and its Details, then wait for the real write and the refused read.
+  test(`"${name}" an issue, saved as its list closes, hands the focus to the error's Back to inbox when Dispatch refuses the read after it`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await createPriority({ title: TITLE });
+    await createIssue({ labels: ["urgent"], project: "CORE", title: "Buy the lanterns" });
+    const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: "Light them" });
+    await withIssuePage(page.context(), "alice");
+    const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, { savedBefore });
+    await page.goto(`/issues/${key}`);
+    await expect(page.getByRole("button", { exact: true, name: "Edit title" })).toBeVisible();
+    await openDetails(page);
+    await page.getByRole("button", { exact: true, name: `${name} ${key}` }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("option", { name: option })).toBeVisible();
+    await page.keyboard.type(option);
+    await page.keyboard.press("Enter");
+    expect(reads.written(), "a pick in the open list writes nothing").toBe(0);
+    await page.keyboard.press("Escape");
+    const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+    await expect(back).toBeVisible();
+    expect(reads.written(), "the closed list sends one write").toBe(1);
+    await expectFocus(back, { message: "focus goes to Back to inbox, not BODY", timeout: 1000 });
+  });
+}
+
+// SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
+test("a picked Status hands the focus to the error's Back to inbox when Dispatch refuses the read after it", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
+  await withIssuePage(page.context(), "alice");
+  const reads = await refuseReadsAfterWrite(page, `/api/v1/issues/${key}`, { savedBefore: true });
+  await page.goto(`/issues/${key}`);
+  const status = page.getByRole("combobox", { exact: true, name: "Status" });
+  await status.focus();
+  await status.selectOption("in_progress");
+  const back = page.getByRole("link", { exact: true, name: "Back to inbox" });
+  await expect(back).toBeVisible();
+  expect(reads.written(), "the pick sends one write").toBe(1);
+  await expectFocus(back, { message: "focus goes to Back to inbox, not BODY", timeout: 1000 });
+});
+
+// SLOW(>=2s): Open Settings and the token's dialog, then wait for the real write and the refused read.
+test("Save in an agent token's Edit dialog hands the focus to the error's Retry when Dispatch refuses the read after it", async ({
+  page,
+}) => {
+  await mintAgentToken("Lantern bot", "alice");
+  await page.goto("/settings");
+  const edit = page.getByRole("button", { exact: true, name: "Edit Lantern bot" });
+  await expect(edit).toBeVisible();
+  const reads = await refuseReadsAfterWrite(page, /^\/api\/v1\/me\/agent-tokens(\/|$)/, {
+    savedBefore: true,
+  });
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Edit Lantern bot" });
+  await dialog.getByRole("checkbox").first().focus();
+  await page.keyboard.press("Space");
+  await dialog.getByRole("button", { exact: true, name: "Save" }).focus();
+  await page.keyboard.press("Enter");
+  const error = page.getByRole("alert").filter({ hasText: "Couldn't load agent tokens." });
+  await expect(error).toBeVisible();
+  await expect(edit).toHaveCount(0);
+  expect(reads.written(), "Save sends one write").toBe(1);
+  await expectFocus(error.getByRole("button", { exact: true, name: "Retry" }), {
+    message: "focus goes to Retry, not BODY",
+    timeout: 1000,
+  });
+});
 
 // SLOW(>=2s): Open the priority, then wait for the real write and the refused read.
 test("a priority's title, sent with Enter, hands the focus to the error's Retry when Dispatch refuses the read after it", async ({

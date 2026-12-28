@@ -9,7 +9,7 @@ import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { expectKept, noAnswer } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -507,6 +507,28 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
       saved.resolve();
       read.resolve([]);
     });
+    stopFixup();
+    page.restore();
+  }
+});
+
+test("Unsubscribe hands the focus to the error's Retry when Dispatch refuses the subscribers' read after it", async () => {
+  const saved = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<Subscriber[]>();
+  const stopFixup = emulateChromiumFocusFixup();
+  const page = await unsubscribing(() => saved.promise);
+  page.getSubscribers.mockReturnValue(read.promise);
+  try {
+    act(() => page.confirm.focus());
+    await page.user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    await act(async () => saved.resolve());
+    await afterFrameAndTasks();
+    await act(async () => read.reject(refusal()));
+    await screen.findByText("Subscribed agents unavailable — Envoy listener unreachable.");
+    await afterFrameAndTasks();
+    expectReplaced("Subscribed agents unavailable — Envoy listener unreachable.");
+  } finally {
     stopFixup();
     page.restore();
   }

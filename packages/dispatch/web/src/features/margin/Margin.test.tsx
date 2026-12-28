@@ -22,7 +22,12 @@ import { noAnswer } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
-import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerCommentBodies,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { sentRequest, stopSend, stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
@@ -34,6 +39,7 @@ import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
+import { heldLanding } from "../inbox/held-landing-fixture";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
@@ -61,6 +67,7 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { issueMarginCommentsKey } from "./useMarginItems";
+import { errorControlOf, focusAt, openWholePage, pressFromKeys } from "./whole-page-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -3536,6 +3543,226 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
       stopFixup();
       viewport();
       for (const request of reads) request.mockRestore();
+    }
+  }
+);
+
+interface MarginWrite {
+  readonly root?: Partial<Comment>;
+  readonly press: (user: UserEvent, card: () => Promise<HTMLElement>) => Promise<void>;
+  readonly write: (landed: <T>(answer: T) => Promise<T>, root: Comment) => (() => void)[];
+}
+
+const SUGGESTED = { suggestion: { accepted: null, replace_with: "New words" } };
+
+const editSaves = (landed: <T>(answer: T) => Promise<T>) => {
+  const saves = answerCommentBodies().mockImplementation((id, { body }) =>
+    landed({ blocks: null, body, id, indexed: false })
+  );
+  return [() => saves.mockRestore()];
+};
+
+const replies = (landed: <T>(answer: T) => Promise<T>, root: Comment) =>
+  [
+    spyOn(api, "createComment").mockImplementation(() =>
+      landed({ ...root, anchor: null, body: "Because.", id: "reply-1", reply_to: root.id })
+    ),
+    spyOn(api, "createArtifactComment").mockImplementation(() =>
+      landed({ ...root, anchor: null, body: "Because.", id: "reply-1", reply_to: root.id })
+    ),
+  ].map((sent) => () => sent.mockRestore());
+
+const MARGIN_WRITES = {
+  Accept: {
+    press: async (user, card) =>
+      pressFromKeys(user, within(await card()).getByRole("button", { name: "Accept suggestion" })),
+    root: SUGGESTED,
+    write: (landed, root) => {
+      const accept = spyOn(api, "acceptComment").mockImplementation(() =>
+        landed({ ...root, lost: false, resolved: true })
+      );
+      return [() => accept.mockRestore()];
+    },
+  },
+  Reject: {
+    press: async (user, card) =>
+      pressFromKeys(user, within(await card()).getByRole("button", { name: "Reject suggestion" })),
+    root: SUGGESTED,
+    write: (landed, root) => {
+      const reject = spyOn(api, "rejectComment").mockImplementation(() =>
+        landed({ ...root, resolved: true })
+      );
+      return [() => reject.mockRestore()];
+    },
+  },
+  Reopen: {
+    press: async (user, card) => {
+      await user.click(await screen.findByRole("button", { name: "Resolved (1)" }));
+      await expandThreadCard(user, await card());
+      await pressFromKeys(user, within(await card()).getByRole("button", { name: "Reopen" }));
+    },
+    root: { resolved: true },
+    write: (landed, root) => {
+      const reopen = spyOn(api, "reopenComment").mockImplementation(() =>
+        landed({ ...root, resolved: false })
+      );
+      return [() => reopen.mockRestore()];
+    },
+  },
+  "Reply's Send": {
+    press: async (user, card) => {
+      await expandThreadCard(user, await card());
+      await user.type(within(await card()).getByRole("textbox", { name: "Reply" }), "Because.");
+      await pressFromKeys(user, within(await card()).getByRole("button", { name: "Send" }));
+    },
+    write: replies,
+  },
+  "Reply, sent from its box": {
+    press: async (user, card) => {
+      await expandThreadCard(user, await card());
+      await user.type(within(await card()).getByRole("textbox", { name: "Reply" }), "Because.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    write: replies,
+  },
+  Resolve: {
+    press: async (user, card) => {
+      await expandThreadCard(user, await card());
+      await pressFromKeys(user, within(await card()).getByRole("button", { name: "Resolve" }));
+    },
+    write: (landed, root) => {
+      const resolve = spyOn(api, "resolveComment").mockImplementation(() =>
+        landed({ ...root, resolved: true })
+      );
+      return [() => resolve.mockRestore()];
+    },
+  },
+  "the edit's Save": {
+    press: async (user, card) => {
+      await expandThreadCard(user, await card());
+      await pressFromKeys(user, within(await card()).getByRole("button", { name: "Edit" }));
+      await user.type(await screen.findByLabelText("Edit comment"), " Again.");
+      await pressFromKeys(user, screen.getByRole("button", { name: "Save" }));
+    },
+    write: editSaves,
+  },
+  "the edit, saved from its box": {
+    press: async (user, card) => {
+      await expandThreadCard(user, await card());
+      await pressFromKeys(user, within(await card()).getByRole("button", { name: "Edit" }));
+      await user.type(await screen.findByLabelText("Edit comment"), " Again.");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+    },
+    write: editSaves,
+  },
+} satisfies Record<string, MarginWrite>;
+
+test.each(
+  (Object.keys(MARGIN_WRITES) as (keyof typeof MARGIN_WRITES)[]).flatMap((control) =>
+    (
+      [
+        ["the old issue page", "page", 404],
+        ["the old issue page", "page and comments", 404],
+        ["the old issue page", "comments", 404],
+        ["the new issue page", "page", 404],
+        ["the new issue page", "page and comments", 404],
+        ["the new issue page", "comments", 404],
+        ["a project document", "page", 403],
+        ["a project document", "page and comments", 403],
+        ["a project document", "page", 404],
+        ["a project document", "comments", 404],
+      ] as const
+    ).map(([page, of, status]) => [control, page, of, status] as const)
+  )
+)(
+  "%s in the margin of %s hands the focus to the error's control when Dispatch refuses the read of the %s after it with %i",
+  async (control, page, of, status) => {
+    const user = userEvent.setup();
+    const { press, root: own, write }: MarginWrite = MARGIN_WRITES[control];
+    const root: Comment =
+      page === "a project document"
+        ? { ...documentComment("comment-1", "why?"), ...own }
+        : { ...comment, ...own };
+    const whole = openWholePage(page, { comments: [root] });
+    const landing = heldLanding(() => whole.holdRereads(of));
+    const restoreWrites = write(landing.answer, root);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await press(user, () => screen.findByTestId(`margin-comment-${root.id}`));
+      await landing.land();
+      await whole.refuseRereads(status);
+      const error = await errorControlOf(page, of, status);
+      await afterFrameAndTasks();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      for (const restore of restoreWrites) restore();
+    }
+  }
+);
+
+const ASK_PRESSES = {
+  Answer: async (user, card) => {
+    await user.click(await within(card).findByRole("radio", { name: /^Ship/ }));
+    await pressFromKeys(user, within(card).getByRole("button", { name: "Answer" }));
+  },
+  "Answer, sent from its box": async (user, card) => {
+    await user.click(await within(card).findByRole("radio", { name: /^Ship/ }));
+    await user.type(within(card).getByLabelText("Your answer"), "After the freeze.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+  },
+  "Ask back": async (user, card) => {
+    await user.type(await within(card).findByLabelText("Ask a question back"), "Which freeze?");
+    await pressFromKeys(user, within(card).getByRole("button", { name: "Ask back" }));
+  },
+} satisfies Record<string, (user: UserEvent, card: HTMLElement) => Promise<void>>;
+
+test.each(
+  (Object.keys(ASK_PRESSES) as (keyof typeof ASK_PRESSES)[]).flatMap((control) =>
+    (
+      [
+        ["the old issue page", 404],
+        ["the new issue page", 404],
+        ["a project document", 403],
+        ["a project document", 404],
+      ] as const
+    ).map(([page, status]) => [control, page, status] as const)
+  )
+)(
+  "a question's %s in the margin of %s hands the focus to the error's control when Dispatch answers the page's read after it with %i",
+  async (control, page, status) => {
+    const user = userEvent.setup();
+    const ask: Ask =
+      page === "a project document"
+        ? { ...anchoredAsk, artifact_id: specArtifact.id, issue_key: null }
+        : anchoredAsk;
+    const whole = openWholePage(page, { asks: [ask] });
+    const landing = heldLanding(() => whole.holdRereads("page"));
+    const question = { ...comment, anchor: null, ask_id: ask.id, issue_key: ask.issue_key };
+    const writes = [
+      answerAskAnswers().mockImplementation(() =>
+        landing.answer({
+          ...ask,
+          answer: { at: "2026-09-10T00:00:00Z", selected: ["Ship"], text: null, user: "alice" },
+          state: "answered",
+        })
+      ),
+      answerIssueComments().mockImplementation(() => landing.answer(question)),
+      answerArtifactComments().mockImplementation(() => landing.answer(question)),
+    ];
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await ASK_PRESSES[control](user, await marginAskCard(ask.id, "needs-you"));
+      await landing.land();
+      await whole.refuseRereads(status);
+      const error = await errorControlOf(page, "page", status);
+      await afterFrameAndTasks();
+      expect(focusAt(error, "the error's control")).toBe("the error's control");
+    } finally {
+      whole.restore();
+      stopFocusFixup();
+      for (const write of writes) write.mockRestore();
     }
   }
 );
