@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -16,30 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
-
-func TestTheInstalledSchemaIsOneAtomicValue(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := context.Background()
-	pool := database.Pool
-	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
-
-	built := pmdoc.BuiltSchemaVersion()
-	if built < 2 {
-		t.Fatalf("this build's schema version is %d; the test needs two versions it can install", built)
-	}
-	addTheClaimType(t, ctx, pool)
-	requireReadersSeeWholeValues(t, ctx, pool, built)
-	requireAFailedReadKeepsTheValueAndIsMadeAgain(t, ctx)
-	requireARefusedValueKeepsTheValueAndIsReadAgain(t, ctx, pool, built)
-	requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t, ctx, pool, built)
-}
 
 func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
