@@ -220,6 +220,12 @@ body: |-
   records out for reading, or deletes them once each attempt claim they name has a published
   deletion, and `recall-dispose` on a restored state collects an attempt's private files again from
   its own claim, held to its collection receipt.
+  After its run `shape` measures the most bytes the instance sends one pod (`loadgen server-network`, *network-limit.json*), and the
+  campaign's result sets the hour's highest minute over it. Two runs' drivers share no machine.
+  A campaign deletes the instance of a run that failed before it shipped its name or whose pod died, makes a delete that failed again, goes on past a copy's move that
+  failed, buys no run again for a report that failed, asks the API server and Cloud Monitoring again where they give no answer, and
+  refuses a calibration that missed a limit. A shared run with no neighbour.json is void, and `neighbour-drive` refuses a load whose
+  test database the seed did not make.
   `loadgen graph-walkable` and `pg-statements -meaning-graphs` read every usable HNSW graph per `meaning_vectors` partition by access method and `graph_oid`, match each graph's predicate or key column against `meaning-bounds -out`'s required `-graph-kinds` record (`unknown` when unmatched, `all` for a partition's lone unfiltered graph), and carry one entry per graph with its kind and bound through the judge, prewarm report and shapes report.
 time: 2026-12-22T13:30:00Z
 custom:

@@ -297,6 +297,7 @@ type fakeCampaignCluster struct {
 	records          *fakeCampaignRecords
 	loseAt           func(j *campaignJob, before bool) bool
 	loseResume       bool
+	deleteFails      int
 }
 
 func (f *fakeCampaignCluster) loses(j *campaignJob, before bool) bool {
@@ -374,7 +375,7 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 		key = append(key, args[k])
 	}
 	run := strings.Join(key, " ")
-	if other, ok := f.runs[run]; ok && rec.Role != campaignRoleRecall {
+	if other, ok := f.runs[run]; ok && rec.Role != campaignRoleRecall && (rec.Role != campaignRoleDelete || f.jobs[other].outcome != "job-fails") {
 		f.t.Errorf("the run of the Job %s was made again as the Job %s", other, name)
 	}
 	f.runs[run] = name
@@ -456,7 +457,11 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	default:
 		j.ended, j.endedAt = true, f.clock.now()
 	}
-	if j.outcome == "job-fails" || j.outcome == "ends-paused" || j.outcome == "late-at-start" || strings.HasSuffix(j.outcome, "ends-after-measured") || strings.HasPrefix(j.outcome, "recall-limit") {
+	if j.role == campaignRoleDelete && f.deleteFails > 0 {
+		f.deleteFails--
+		j.outcome = "job-fails"
+	}
+	if j.outcome == "job-fails" || j.outcome == "pod-dies" || j.outcome == "ends-paused" || j.outcome == "late-at-start" || strings.HasSuffix(j.outcome, "ends-after-measured") || strings.HasPrefix(j.outcome, "recall-limit") {
 		return campaignJobStatus{State: jobFailed, Reason: "BackoffLimitExceeded: Job has reached the specified backoff limit"}, nil
 	}
 	return campaignJobStatus{State: jobSucceeded}, nil
@@ -585,7 +590,7 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 
 func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Time, dir string) error {
 	j := f.jobs[name]
-	if j.outcome == "job-fails" || j.role == campaignRoleDelete || (j.role == campaignRoleShape && !j.ended && !j.measured()) {
+	if j.outcome == "job-fails" || j.outcome == "pod-dies" || j.role == campaignRoleDelete || (j.role == campaignRoleShape && !j.ended && !j.measured()) {
 		return nil
 	}
 	write := func(file string, v any) {
@@ -763,7 +768,7 @@ func (j *fakeCampaignJob) claim() (float64, int) {
 }
 
 func (j *fakeCampaignJob) measured() bool {
-	return j.reads >= map[bool]int{true: 8, false: 1}[j.outcome == "measures-late"] && j.outcome != "slow" && j.outcome != "job-fails" && j.outcome != "late-at-start"
+	return j.reads >= map[bool]int{true: 8, false: 1}[j.outcome == "measures-late"] && j.outcome != "slow" && j.outcome != "job-fails" && j.outcome != "pod-dies" && j.outcome != "late-at-start"
 }
 
 func argAfter(args []string, flag string) string {
@@ -966,6 +971,8 @@ type fakeCampaignTools struct {
 	carryErr    map[string]string
 	schemas     [][]string
 	timesFail   bool
+	loadFails   bool
+	reportFails bool
 	imageTags   []string
 	images      map[string]fakeCampaignImage
 }
@@ -1089,6 +1096,9 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		}
 		return 0, os.WriteFile(filepath.Join(step, searchTimesFile), []byte("time,route\n"), 0o644)
 	case "neighbour-cpu":
+		if f.loadFails {
+			return 1, nil
+		}
 		return write(argAfter(args, "-out"), neighbourCPUFile{Meets: true})
 	case "shape-price":
 		st, err := readCampaignState(f.cluster.state)
@@ -1135,6 +1145,9 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		return write(argAfter(args, "-out"), map[string]any{"monthly_usd": map[string]any{
 			"zonal": map[string]any{"total": price / 2}, "regional": map[string]any{"total": price}}})
 	case "shapes-report":
+		if f.reportFails {
+			return 1, nil
+		}
 		f.reports = append(f.reports, slices.Clone(args))
 	case "campaign-plan":
 		f.plans = append(f.plans, slices.Clone(args))
@@ -1196,13 +1209,13 @@ func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) (
 	names := []string{prefix + "left-behind"}
 	deleted := map[string]bool{}
 	for _, j := range f.cluster.jobs {
-		if j.role == campaignRoleDelete {
+		if j.role == campaignRoleDelete && j.ended && j.outcome != "job-fails" {
 			deleted[j.args[len(j.args)-1]] = true
 		}
 	}
 	for _, j := range f.cluster.jobs {
 		name := prefix + argAfter(j.args, "--instance-part") + "-a1b2c3"
-		stays := j.role == campaignRolePrepare || j.role == campaignRoleDerive || slices.Contains(j.args, "--keep-instance")
+		stays := j.role == campaignRolePrepare || j.role == campaignRoleDerive || slices.Contains(j.args, "--keep-instance") || j.outcome == "pod-dies"
 		life, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
 		if stays && !deleted[name] && err == nil && f.cluster.clock.now().Before(life) {
 			names = append(names, name)

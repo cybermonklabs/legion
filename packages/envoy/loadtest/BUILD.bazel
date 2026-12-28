@@ -318,6 +318,7 @@ go_library(
         "seedfinish.go",
         "sender_transport.go",
         "server_latency.go",
+        "server_network.go",
         "server_speed.go",
         "sessions.go",
         "shapeprice.go",
@@ -641,6 +642,7 @@ go_test(
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
     },  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -2277,6 +2279,7 @@ go_test(
 # gazelle:exclude graph_walkable_test.go
 # gazelle:exclude hnsw_test.go
 # gazelle:exclude pgstats_db_test.go
+# gazelle:exclude server_network_test.go
 # gazelle:exclude server_speed_test.go
 # keep
 go_test(
@@ -2289,6 +2292,7 @@ go_test(
         "hnsw_test.go",
         "judge_fixture_test.go",
         "pgstats_db_test.go",
+        "server_network_test.go",
         "server_speed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",

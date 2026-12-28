@@ -254,3 +254,19 @@ func TestTheNeighbourDriveRefusesInvalidDirectWindowsBeforeConnecting(t *testing
 		}
 	}
 }
+
+func TestTheNeighbourDriveRefusesALoadWithNoDatabase(t *testing.T) {
+	name := neighbourTestNames(t)
+	profile := neighbourTestProfile(name)
+	_, admin, _ := seedNeighbourTestDatabases(t, profile, name)
+	absent := profile.Databases[0]
+	absent.Name = name("absent")
+	profile.Databases = append(profile.Databases, absent)
+	_, err := driveNeighbours(t.Context(), neighbourDriveOptions{
+		dsn: admin, profile: profile, startMinute: 44, minutes: 1, warmup: neighbourTestMinute, minute: neighbourTestMinute,
+		duration: 3 * neighbourTestMinute, conns: 2, inFlight: neighbourTestNoDrop, seed: 7, logger: log.New(io.Discard, "", 0),
+	})
+	if err == nil || !strings.Contains(err.Error(), neighbourTestDatabase(absent.Name)) {
+		t.Errorf("a load whose test database the seed did not make gives %v, want a refusal naming it", err)
+	}
+}

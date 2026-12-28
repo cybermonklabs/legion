@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 )
@@ -147,7 +148,7 @@ func cloudsqlFilter(metric, databaseID string) string {
 func cloudsqlBearer(tokens oauth2.TokenSource) (string, error) {
 	token, err := tokens.Token()
 	if err != nil {
-		return "", fmt.Errorf("this process's Google identity gave no access token: %w", err)
+		return "", fmt.Errorf("%w: %w", errNoAccessToken, err)
 	}
 	if token.AccessToken == "" {
 		return "", errors.New("this process's Google identity gave a token that carries no access token")
@@ -185,12 +186,12 @@ func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string,
 		req.Header.Set("Authorization", bearer)
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("the read of %s for %s failed: %w", metric, databaseID, err)
+			return nil, fmt.Errorf("%w: the read of %s for %s failed: %w", errMonitoringDown, metric, databaseID, err)
 		}
 		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<22))
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("the read of %s for %s failed: %w", metric, databaseID, readErr)
+			return nil, fmt.Errorf("%w: the read of %s for %s failed: %w", errMonitoringDown, metric, databaseID, readErr)
 		}
 		switch resp.StatusCode {
 		case http.StatusOK:
@@ -201,8 +202,8 @@ func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string,
 			return nil, fmt.Errorf("the read of %s for %s was answered 404 by Cloud Monitoring: project %s or the timeSeries route is not there: %s",
 				metric, databaseID, project, trunc(b))
 		default:
-			return nil, fmt.Errorf("the read of %s for %s was answered %d by Cloud Monitoring: %s",
-				metric, databaseID, resp.StatusCode, trunc(b))
+			return nil, monitoringStatus(resp.StatusCode, fmt.Errorf("the read of %s for %s was answered %d by Cloud Monitoring: %s",
+				metric, databaseID, resp.StatusCode, trunc(b)))
 		}
 		var answer cloudsqlTimeSeriesAnswer
 		if err := json.Unmarshal(b, &answer); err != nil {
@@ -235,9 +236,44 @@ func readCloudSQLSeriesBy(ctx context.Context, client *http.Client, base string,
 	return points, nil
 }
 
+// errMonitoringLate is a read of a window that Cloud Monitoring holds in part: a sample of Query Insights
+// ends some seconds past the full minute, and Google holds each sample some minutes later.
+// errMonitoringDown is a read that Cloud Monitoring did not answer, and may answer when asked again.
+var (
+	errMonitoringLate = errors.New("Cloud Monitoring holds the window in part")
+	errMonitoringDown = errors.New("Cloud Monitoring did not answer")
+	errNoAccessToken  = errors.New("this process's Google identity gave no access token")
+)
+
+const (
+	monitoringPoll = 20 * time.Second
+	monitoringWait = 10 * time.Minute
+)
+
+func monitoringStatus(status int, err error) error {
+	if status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
+		return fmt.Errorf("%w: %w", errMonitoringDown, err)
+	}
+	return err
+}
+
+// readMonitoring reads again while the read is late, until monitoringWait past the window's end, and
+// while Cloud Monitoring or the identity does not answer, until monitoringWait past the first try.
+func readMonitoring(ctx context.Context, c clock.Clock, windowEnd time.Time, read func() error) error {
+	late, down := windowEnd.Add(monitoringWait), c.Now().Add(monitoringWait)
+	for {
+		err := read()
+		again := errors.Is(err, errMonitoringLate) && c.Now().Before(late) ||
+			(errors.Is(err, errMonitoringDown) || errors.Is(err, errNoAccessToken)) && c.Now().Before(down)
+		if !again || !sleepUntilOn(ctx, c, c.Now().Add(monitoringPoll)) {
+			return err
+		}
+	}
+}
+
 func errNoCloudSQLSample(metric, databaseID string, ws, we time.Time) error {
-	return fmt.Errorf("Cloud Monitoring holds no sample of %s for %s from %s to %s: a window with no sample is not 0",
-		metric, databaseID, ws.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339))
+	return fmt.Errorf("%w: no sample of %s for %s from %s to %s: a window with no sample is not 0",
+		errMonitoringLate, metric, databaseID, ws.UTC().Format(time.RFC3339), we.UTC().Format(time.RFC3339))
 }
 
 func summarizeCloudSQLCPU(project, instance string, ws, we time.Time, vcpus float64, points, memory, quota []cloudsqlPoint) cloudsqlCPUFile {

@@ -116,6 +116,7 @@ var loadgenCommands = []struct {
 	{"neighbour-drive", "Run each neighbour database's statements at the multiple of their calls in each minute and write neighbour.json", runNeighbourDrive},
 	{"neighbour-cpu", "Read the run's instance for each neighbour group's CPU and block accesses by minute beside its targets, and judge a calibration", runNeighbourCPU},
 	{"server-speed", "Time one fixed computation on the server, over no table, to compare two instances' processors or an idle one with a busy one", runServerSpeed},
+	{"server-network", "Take rows that the server makes itself on every connection at once, to measure the most bytes an idle instance sends", runServerNetwork},
 	{"trigger-sql", "Print the commit-time trigger SQL", runTriggerSQL},
 	{"box-busy", "Print the box's busy CPU fraction over " + boxBusyBeforeWindow.String(), runBoxBusy},
 	{"replay-fetch", "Capture a project's state and writes as a replay bundle", runReplayFetch},

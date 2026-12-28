@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,7 +144,7 @@ func (lr *loggingReader) once(ctx context.Context, req entriesListRequest, field
 	}
 	bearer, err := cloudsqlBearer(lr.tokens)
 	if err != nil {
-		return page, false, fmt.Errorf("the read of %s: %w", req.Filter, err)
+		return page, errors.Is(err, errNoAccessToken) && ctx.Err() == nil, fmt.Errorf("the read of %s: %w", req.Filter, err)
 	}
 	httpReq.Header.Set("Authorization", bearer)
 	httpReq.Header.Set("Content-Type", "application/json")

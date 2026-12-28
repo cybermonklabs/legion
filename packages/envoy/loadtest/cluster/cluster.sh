@@ -1065,7 +1065,9 @@
 #       holds, the build listing DISPATCH_INDEX_UPKEEP_TABLES, loadgen upkeep-lines' summary of every
 #       step's Dispatch pod logs (final-metrics-, after- and swap-<pod>.log) with tables_set,
 #       gauge_set and, where no DISPATCH_DATABASE_GAUGE was set, gauge_not_set and why; else
-#       {in_build: false, why}), run.json and related-checks.json to the Job's log;
+#       {in_build: false, why}), run.json and related-checks.json to the Job's log; then the most
+#       bytes the instance sends, which loadgen server-network takes in the runner once nothing else
+#       runs, as network-limit.json (none after a void or late step; a failure is said, not fatal);
 #       down; and the tool's delete of the clone unless --keep-instance. Any exit after the clone
 #       runs down and that delete (or, with --keep-instance, names the clone and its delete
 #       command). The measured replay's warm-up at the ten-times rate is --warmup, which shape
@@ -2166,6 +2168,7 @@ UPKEEP_LINES_FILE=index-upkeep.json
 SHAPE_SEARCH_P95_MAX_S=1
 SHAPE_WARMUP_MIN_SECONDS=1800
 SHAPE_CACHE_WARMUP_SECONDS=7200
+SHAPE_NETWORK_SECONDS=300
 SHAPE_WARMUP_END_FILE=/work/steps/shape/warmup-done
 NEIGHBOUR_CONNS_DEFAULT=64
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '

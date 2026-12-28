@@ -76,6 +76,74 @@ func TestCampaignRecordsAFailedJobRunsItAgainAndStopsItsShapeAfterTwo(t *testing
 	}
 }
 
+// A run that fails before its measured step ends ships no instance.json, and one whose pod dies deletes
+// nothing itself: the campaign finds each one's instance by the name its Job gave it, and deletes it.
+func TestCampaignDeletesTheInstanceOfARunThatFailed(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"pod-dies"}, "n4-48/first": {"pod-dies"}})
+	tc.cluster.deleteFails = 1
+	if err := tc.run(append(tc.start, "-one-recall-check", "-no-controls")...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	for shape, kept := range map[string]bool{"prod-32": true, "n4-48": false} {
+		failed := jobOfState(st, shape, shapeKindFirst)
+		if failed == nil || failed.State != jobFailed || slices.Contains(failed.Args, "--keep-instance") != kept {
+			t.Fatalf("%s's first Job is %+v, want failed, and started with --keep-instance: %t", shape, failed, kept)
+		}
+		want := "example-scratch-" + failed.Name + "-a1b2c3"
+		var states []string
+		for _, j := range st.Jobs {
+			if j.Role == campaignRoleDelete && j.Copy == want {
+				states = append(states, j.State)
+			}
+		}
+		if n := len(states); n == 0 || states[n-1] != jobSucceeded || slices.Contains(states[:n-1], jobSucceeded) {
+			t.Errorf("the Jobs that delete %s, the instance %s's failed run left, ended %v, want one that succeeded after those that failed; the campaign printed:\n%s", want, shape, states, &tc.out)
+		}
+	}
+}
+
+// The report of a judged run is owed until it is written: a campaign taken up after its report failed
+// writes it first, and makes no run again for want of it.
+func TestCampaignTakenUpAfterItsReportFailedReportsBeforeItDecides(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.tools.reportFails = true
+	if err := tc.run(testDryRunStart(tc.start)...); err == nil || !strings.Contains(err.Error(), "shapes-report exited 1") {
+		t.Fatalf("the campaign whose report failed ended with %v", err)
+	}
+	if st := tc.stateNow(); len(st.Reports) != 0 || !st.ReportDue {
+		t.Fatalf("the state holds the reports %v and one due: %t", st.Reports, st.ReportDue)
+	}
+	tc.tools.reportFails = false
+	if err := tc.run("-state", tc.state, "-resume"); err != nil {
+		t.Fatalf("the campaign taken up again ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	for _, s := range shapeJobs(tc.stateNow(), 0) {
+		if strings.HasSuffix(s, "/"+string(shapeKindRerun)) {
+			t.Errorf("the campaign ran %s, whose first run was judged before the report failed", s)
+		}
+	}
+}
+
+// A copy's move that failed wrote no derive.json: the reports go on without it, and the shapes on the
+// other copies are read.
+func TestCampaignReportsPastAMoveThatFailed(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"derive-1": {"job-fails"}})
+	err := tc.run(testDryRunStart(tc.start)...)
+	st := tc.stateNow()
+	if len(st.Reports) == 0 || !jobOfState(st, "prod-32", shapeKindFirst).Judged {
+		t.Fatalf("the campaign whose move failed ended with %v and the reports %v; it printed:\n%s", err, st.Reports, &tc.out)
+	}
+	for _, args := range tc.tools.reports {
+		if slices.Contains(args, "-derived") {
+			t.Errorf("a report is given the derive.json of a move that failed: %v", args)
+		}
+	}
+}
+
 func TestCampaignRunsAShapeVoidForAServersCPUAgainOnTheLargerFleetInAWaveOfItsPlaces(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})

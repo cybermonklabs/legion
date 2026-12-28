@@ -664,12 +664,18 @@ func TestShapePriceRefusesANeighboursTierItCannotPrice(t *testing.T) {
 	noSizes := tierOf(neighbourDecidedTier)
 	noSizes[1], noSizes[3] = neighbourTierFiles(t, neighbourDecidedTier, `{"multiple": 10, "databases": [{"name": "ledger", "relations": []}]}`)
 	instance := priceTestFile(t, "instance.json", specShapes()[0].instance)
+	met, err := os.ReadFile(decided[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	missed := []string{"-neighbour-tier", priceTestFile(t, "missed.json", strings.Replace(string(met), `"meets": true`, `"meets": false`, 1)), "-neighbour-profile", decided[3]}
 	for _, c := range []struct {
 		name  string
 		args  []string
 		names []string
 	}{
 		{"no tier", tierOf(`null`), []string{"posts no tier"}},
+		{"a calibration that missed", missed, []string{"missed a limit"}},
 		{"no tier yet", tierOf(`{"why": "no run of the load alone on 48 vCPUs measured it yet: run it there", "next_run_vcpus": 48, "target_p95_s_per_s": 20, "target_peak_s_per_s": 26}`),
 			[]string{"no tier yet", "run it there"}},
 		{"a tier of other vCPUs", tierOf(`{"tier": "db-custom-48-319488", "vcpus": 64, "memory_mib": 319488, "why": "w"}`), []string{"db-custom-48-319488", "64"}},

@@ -1345,6 +1345,11 @@ case $verb in
         graph_walkable_fake "$c"
         exit $?
         ;;
+      # loadgen server-network on the instance's own database.
+      "sh -c # server-network"*)
+        [ -z "${FAKE_NETWORK_FAIL:-}" ] || { echo 'loadgen server-network: take the instance rows: connection refused' >&2; exit 1; }
+        echo '{"at":"2026-10-28T12:00:00Z","seconds":60,"conns":32,"bytes_per_s":4000000000}' | tee "$FAKE_DIR/runner/work/steps/shape/network-limit.json"
+        ;;
       # loadgen neighbour-seed on the DSN the runner composes, each call's script into neighbour-runs.
       *"/work/loadgen neighbour-seed "*)
         printf '%s\n' "$c" >>"$FAKE_DIR/neighbour-runs"
@@ -3254,7 +3259,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -9712,8 +9717,11 @@ for k in "1.2 12 1.2" "1.5 15 1.5"; do
     fail "the headroom step $f did not wait for the graphs on its stall log with no -deadline: $(cat "$fake/graph-runs" 2>/dev/null)"
   in_order "graphs-warm=$(kline "-out /work/steps/headroom-$f/graphs-warm-headroom-$f.json")" "replay=$(kline "run -source mix -allow-foreign -name headroom-$f ")"
 done
-grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" ||
-  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json: $(cat "$fake/job-files-runs")"
+{ grep -qE "^shape [^ ]+ verbs.json shape.json run.json related-checks.json$" "$fake/job-files-runs" && grep -qE "^shape [^ ]+ network-limit.json$" "$fake/job-files-runs"; } ||
+  fail "job-files did not ship verbs.json, shape.json, run.json and related-checks.json, and then network-limit.json: $(cat "$fake/job-files-runs")"
+grep -qF 'the instance sent this pod at most 32 Gbit/s on 32 connections' "$tmp/out" || fail "shape does not say the most its instance sent: $(grep -i 'network' "$tmp/out")"
+in_order "replay=$(kline 'run -source mix -allow-foreign -name headroom-1.5 ')" "records=$(awk '/job-files -step/ && /related-checks.json/ { print NR; exit }' "$fake/kubectl.log")" "network=$(kline 'loadgen server-network -dsn-file')" \
+  "job-files=$(awk '/job-files -step/ && /network-limit.json/ { print NR; exit }' "$fake/kubectl.log")" "down=$(kline 'delete jobs -l dispatch-loadtest/run=' last)"
 jq -e '.columns == ["id", "created_at", "project_key", "outcome", "cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"]
   and [.rows[][0]] == ["5f0c-in-1", "5f0c-in-2"] and .rows[0] == ["5f0c-in-1", "2026-10-28T10:00:00+00:00", "LGA", "none", null, true, "slot_wait"]' \
   "$fake/runner/work/steps/shape/related-checks.json" >/dev/null ||
@@ -10345,9 +10353,12 @@ jq -n --arg s "$snap" --arg r "$fready" '{schema: 1, copy_id: "copy-20261219T030
   source: {kind: "dump", snapshot_time: $s, build_started_at: $s}, ready_at: $r}' >"$reuse"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-after-hour-lost
-run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --headroom 1.2 --headroom-duration 1m \
+FAKE_NETWORK_FAIL=1 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$fda" --headroom 1.2 --headroom-duration 1m \
   --after-hour-bound 20m
-((RC == 0)) || fail "shape whose restarted pods were never ready exited $RC, not 0: $(cat "$tmp/out")"
+((RC == 0)) || fail "shape whose restarted pods were never ready and whose network could not be measured exited $RC, not 0: $(cat "$tmp/out")"
+grep -qF 'the run ships no network-limit.json: loadgen server-network: take the instance rows: connection refused' "$tmp/out" &&
+  ! grep -q network-limit.json "$fake/job-files-runs" ||
+  fail "a network that could not be measured was not said with its cause, or its file was shipped: $(cat "$fake/job-files-runs")"
 jq -e '.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound, 900 s from the scale-up at ")' \
   "$fake/runner/work/steps/shape/after-ready.json" >/dev/null &&
   jq -e '.bound_s == 1200 and (.lost | startswith("no restarted Dispatch pod was ready within the start'"'"'s own bound"))' "$fake/runner/work/steps/shape/after-hour.json" >/dev/null &&

@@ -201,6 +201,7 @@ type campaignState struct {
 	Jobs            []*campaignJob           `json:"jobs"`
 	Waves           []*campaignWaveState     `json:"waves"`
 	Reports         []string                 `json:"reports"`
+	ReportDue       bool                     `json:"report_due,omitempty"`
 	SecondRun       []string                 `json:"second_run"`
 	Taken           string                   `json:"taken,omitempty"`
 	FailureStops    map[string]string        `json:"failure_stops"`
@@ -945,6 +946,7 @@ type campaignJob struct {
 	Settings         []campaignSetting         `json:"production_settings,omitempty"`
 	PausedAt         *time.Time                `json:"paused_at,omitempty"`
 	Swap             *campaignSwap             `json:"swap,omitempty"`
+	NoInstance       bool                      `json:"no_instance,omitempty"`
 	RecallClaimBytes int64                     `json:"recall_claim_bytes,omitempty"`
 }
 
@@ -3892,25 +3894,67 @@ func (c *campaign) deleteName(j *campaignJob) string {
 	return c.followName(j.Name, "del")
 }
 
+const campaignDeleteTries = 10
+
+// deletion is the newest Job that deletes the run's instance, and how many the campaign made: Cloud SQL
+// refuses a delete while another operation of the instance runs.
+func (c *campaign) deletion(run *campaignJob) (last *campaignJob, tries int) {
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleDelete && j.Host == run.Name {
+			last, tries = j, tries+1
+		}
+	}
+	return last, tries
+}
+
 func (c *campaign) deleteInstanceArgs(name string) []string {
 	return append(append([]string{"instance", "--namespace", c.st.Config.Namespace}, c.scratchToolArgs()...), "delete", name)
 }
 
+// releaseInstances deletes the instance of each ended run that no check waits on. A run that failed
+// can have shipped no instance.json, and one whose pod died deleted nothing itself, so the instance of
+// such a run is found among those the Admin API lists.
 func (c *campaign) releaseInstances(ctx context.Context) ([]*campaignJob, error) {
 	var made []*campaignJob
+	var listed []string
 	for _, j := range slices.Clone(c.st.Jobs) {
-		if j.Role != campaignRoleShape || !j.Fetched || !slices.Contains(j.Args, "--keep-instance") || c.job(c.deleteName(j)) != nil || c.keptForFix(j) {
+		kept := slices.Contains(j.Args, "--keep-instance")
+		if j.Role != campaignRoleShape || !j.Fetched || j.NoInstance || (!kept && j.State != jobFailed) || c.keptForFix(j) {
 			continue
 		}
-		inst, err := readCampaignInstance(j.Dir)
-		if err != nil {
+		last, tries := c.deletion(j)
+		if last != nil && (last.State != jobFailed || tries == campaignDeleteTries) {
 			continue
 		}
-		del, err := c.record(&campaignJob{Name: c.deleteName(j), Role: campaignRoleDelete, Dump: j.Dump, Copy: inst.Name, Host: j.Name, Dir: c.path("runs", c.deleteName(j)), Args: c.deleteInstanceArgs(inst.Name)})
+		name, why := "", "kept its instance %s for its copy's check, which no fix runs on now"
+		if inst, err := readCampaignInstance(j.Dir); err == nil && kept && last == nil {
+			name = inst.Name
+		} else {
+			if listed == nil {
+				if _, listed, err = c.scratchInstances(ctx); err != nil {
+					c.say("dump %d: the instance of the run %s is not deleted yet: listing the scratch instances: %v", j.Dump, j.Name, err)
+					return made, nil
+				}
+			}
+			i := slices.IndexFunc(listed, func(name string) bool { return c.madeInstance(j, name) })
+			if i < 0 {
+				j.NoInstance = true
+				if err := c.save(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			name, why = listed[i], "failed and left its instance %s"
+		}
+		job := c.deleteName(j)
+		if last != nil {
+			job, why = fmt.Sprintf("%s%d", job, tries+1), "left its instance %s, whose delete "+last.Name+" failed"
+		}
+		del, err := c.record(&campaignJob{Name: job, Role: campaignRoleDelete, Dump: j.Dump, Copy: name, Host: j.Name, Dir: c.path("runs", job), Args: c.deleteInstanceArgs(name)})
 		if err != nil {
 			return nil, err
 		}
-		c.say("dump %d: the run %s kept its instance %s for its copy's check, which no fix runs on now: it is deleted", j.Dump, j.Name, inst.Name)
+		c.say("dump %d: the run %s "+why+": it is deleted", j.Dump, j.Name, name)
 		if err := c.create(ctx, del); err != nil {
 			return nil, err
 		}
@@ -4336,13 +4380,10 @@ func (c *campaign) followName(host, suffix string) string {
 	return c.st.ID + "-" + hex.EncodeToString(sum[:4]) + "-" + suffix
 }
 
-func (c *campaign) instancesAfter(ctx context.Context) error {
-	if c.st.InstancesAfter != "" {
-		return nil
-	}
+func (c *campaign) scratchInstances(ctx context.Context) ([]json.RawMessage, []string, error) {
 	items, err := c.tools.ListInstances(ctx, c.st.Config.Project, c.st.Config.InstancePrefix)
 	if err != nil {
-		return fmt.Errorf("listing the scratch instances after the campaign: %w", err)
+		return nil, nil, err
 	}
 	names := []string{}
 	for _, item := range items {
@@ -4350,9 +4391,29 @@ func (c *campaign) instancesAfter(ctx context.Context) error {
 			Name string `json:"name"`
 		}
 		if err := json.Unmarshal(item, &inst); err != nil {
-			return fmt.Errorf("an instance the Admin API listed: %w", err)
+			return nil, nil, fmt.Errorf("an instance the Admin API listed: %w", err)
 		}
 		names = append(names, inst.Name)
+	}
+	return items, names, nil
+}
+
+// madeInstance is whether the scratch-instance tool gave an instance this name for the Job's
+// --instance-part, which the tool ends with random characters of its own.
+func (c *campaign) madeInstance(j *campaignJob, name string) bool {
+	const randomChars = 6
+	part := argAfterFlag(j.Args, "--instance-part")
+	random, ok := strings.CutPrefix(name, c.st.Config.InstancePrefix+part+"-")
+	return part != "" && ok && len(random) == randomChars
+}
+
+func (c *campaign) instancesAfter(ctx context.Context) error {
+	if c.st.InstancesAfter != "" {
+		return nil
+	}
+	items, names, err := c.scratchInstances(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the scratch instances after the campaign: %w", err)
 	}
 	left := c.instancesLeft(names)
 	out := c.path("instances-after.json")
@@ -4368,20 +4429,18 @@ func (c *campaign) instancesAfter(ctx context.Context) error {
 }
 
 func (c *campaign) instancesLeft(names []string) []campaignLeft {
-	const randomChars = 6
 	var left []campaignLeft
 	for _, name := range names {
-		i := slices.IndexFunc(c.st.Jobs, func(j *campaignJob) bool {
-			part := argAfterFlag(j.Args, "--instance-part")
-			random, ok := strings.CutPrefix(name, c.st.Config.InstancePrefix+part+"-")
-			return part != "" && ok && len(random) == randomChars
-		})
+		i := slices.IndexFunc(c.st.Jobs, func(j *campaignJob) bool { return c.madeInstance(j, name) })
 		if i < 0 {
 			continue
 		}
 		j := c.st.Jobs[i]
 		why := fmt.Sprintf("it is dump %d's copy %s, and the campaign deletes no copy", j.Dump, j.Copy)
+		last, tries := c.deletion(j)
 		switch {
+		case j.Role == campaignRoleShape && last != nil && last.State == jobFailed:
+			why = fmt.Sprintf("the run %s left it, and %d Jobs failed to delete it, the last %s: %s", j.Name, tries, last.Name, cmp.Or(last.Failure, "no reason given"))
 		case j.Role == campaignRoleShape && !c.keptForFix(j):
 			continue
 		case j.Role == campaignRoleShape:
@@ -4485,7 +4544,6 @@ func (c *campaign) stopOnMiss(ctx context.Context, d *campaignDump) error {
 }
 
 func (c *campaign) settle(ctx context.Context) error {
-	settled := false
 	for _, j := range c.st.Jobs {
 		if !c.settles(j) {
 			continue
@@ -4504,12 +4562,12 @@ func (c *campaign) settle(ctx context.Context) error {
 				}
 			}
 		}
-		j.Decided, settled = true, true
+		j.Decided, c.st.ReportDue = true, true
 		if err := c.save(); err != nil {
 			return err
 		}
 	}
-	if !settled {
+	if !c.st.ReportDue {
 		return nil
 	}
 	out, err := c.report(ctx)
@@ -4519,6 +4577,7 @@ func (c *campaign) settle(ctx context.Context) error {
 	if out != "" {
 		c.st.Reports = append(c.st.Reports, out)
 	}
+	c.st.ReportDue = false
 	if err := c.writeResults(); err != nil {
 		return err
 	}
@@ -4569,7 +4628,10 @@ func (c *campaign) postGrowth(j *campaignJob) error {
 		err = hub.normalize(file)
 	}
 	if err != nil {
-		return fmt.Errorf("the dry run's run %s measured no hub store growth by stream: %w", j.Name, err)
+		fault := fmt.Errorf("the dry run's run %s measured no hub store growth by stream: %w", j.Name, err)
+		c.st.CheckFault = cmp.Or(c.st.CheckFault, fault.Error())
+		c.say("%s; the dry run goes on for its other readings and fails at its end", fault)
+		return nil
 	}
 	out := c.path(campaignHubGrowthFile)
 	posted, _, err := readStepFile[campaignHubFile](out, "hub growth", "a hub-growth.json", true)
@@ -4702,8 +4764,34 @@ func queueCountShipped(dir string) (pgQueueCountThrough, string) {
 	return pgQueueCountThrough{pgQueueCount: *in.QueueCount}, ""
 }
 
+// networkText sets the hour's highest minute of bytes sent over the most the instance sent one pod after
+// the run, which the run ships at its end, after the judge read its hour.
+func networkText(dir string) string {
+	limit, found, err := readStepFile[networkLimit](filepath.Join(dir, networkLimitFile), "network limit", "a "+networkLimitFile, true)
+	switch {
+	case err != nil:
+		return "network lost: " + err.Error()
+	case !found:
+		return "network lost: the run shipped no " + networkLimitFile
+	}
+	const gbit = 8 / 1e9
+	s := fmt.Sprintf("network: after the run the instance sent one pod at most %.1f Gbit/s on %d connections", limit.BytesPerS*gbit, limit.Conns)
+	rep, _, err := readStepFile[struct {
+		Measures []campaignLine `json:"measures"`
+	}](filepath.Join(dir, reportFile), "report", "the judge's report.json", true)
+	if err != nil {
+		return s + "; the hour's own bytes are lost: " + err.Error()
+	}
+	for _, m := range rep.Measures {
+		if m.ID == measureSentBytes+".max_1m" && m.Value != nil {
+			return s + fmt.Sprintf("; the hour's highest minute sent %.1f, %.2f of that", *m.Value*gbit, *m.Value/limit.BytesPerS)
+		}
+	}
+	return s + "; the judge read no bytes of the hour"
+}
+
 func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
-	var lines []string
+	lines := []string{networkText(j.Dir)}
 	count, unread := queueCountShipped(j.Dir)
 	switch {
 	case unread != "":
@@ -5041,10 +5129,11 @@ func (c *campaign) judge(ctx context.Context, j *campaignJob) error {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(j.Dir, shapeNeighbourFile)); err == nil {
-		code, err := c.tools.Loadgen(ctx, []string{"neighbour-cpu", "-neighbour", filepath.Join(j.Dir, shapeNeighbourFile), "-project", cfg.Project,
-			"-instance", inst.Name, "-out", filepath.Join(j.Dir, neighbourCPUFileName)})
+		read := []string{"neighbour-cpu", "-neighbour", filepath.Join(j.Dir, shapeNeighbourFile), "-project", cfg.Project,
+			"-instance", inst.Name, "-out", filepath.Join(j.Dir, neighbourCPUFileName)}
+		code, err := c.tools.Loadgen(ctx, read)
 		if err := commandFailed("neighbour-cpu of "+j.Name, code, err); err != nil {
-			return err
+			c.say("the run %s has no %s, which no verdict reads: %v. Cloud Monitoring keeps the window for 6 weeks: loadgen %s", j.Name, neighbourCPUFileName, err, strings.Join(read, " "))
 		}
 	}
 	code, err := c.tools.Loadgen(ctx, append([]string{"shape-price", "-catalog", c.st.Catalog.File, "-instance", filepath.Join(j.Dir, shapeInstanceFile)},
@@ -5342,7 +5431,7 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 			}
 		}
 		for _, j := range c.st.Jobs {
-			if (j.Role == campaignRolePrepare && j.Copy == tableCopyPrepared || j.Role == campaignRoleDerive) && j.Fetched {
+			if (j.Role == campaignRolePrepare && j.Copy == tableCopyPrepared || j.Role == campaignRoleDerive) && j.Fetched && j.State == jobSucceeded {
 				args = append(args, "-"+map[string]string{campaignRolePrepare: "prepared", campaignRoleDerive: "derived"}[j.Role], filepath.Join(j.Dir, campaignLastFile[j.Role]))
 			}
 		}
@@ -8450,17 +8539,14 @@ func (k kubeCampaignCluster) Status(ctx context.Context, name string) (campaignJ
 }
 
 func (k kubeCampaignCluster) jobStatus(ctx context.Context, name string) (campaignJobStatus, error) {
-	cmd := exec.CommandContext(ctx, "kubectl", "-n", k.cfg.Namespace, "get", "job", name, "-o", "json")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := k.kubectl(ctx, "get", "job", name, "-o", "json")
 	if err != nil {
-		if strings.Contains(stderr.String(), "NotFound") {
+		if strings.Contains(err.Error(), "NotFound") {
 			return campaignJobStatus{State: jobAbsent}, nil
 		}
-		return campaignJobStatus{}, fmt.Errorf("kubectl get job %s: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+		return campaignJobStatus{}, err
 	}
-	return campaignJobStatusOf(out)
+	return campaignJobStatusOf([]byte(out))
 }
 
 func campaignJobStatusOf(b []byte) (campaignJobStatus, error) {
@@ -8523,15 +8609,35 @@ func (k kubeCampaignCluster) fetchRecall(name, dir string) error {
 	return nil
 }
 
+// kubectlTransient is what kubectl prints where the API server or the network between them failed, and
+// not the request.
+var kubectlTransient = regexp.MustCompile(`(?m)^(Unable to connect to the server: |The connection to the server .* was refused|Error from server: (error dialing backend|etcdserver): |` +
+	`Error from server \((InternalError|ServiceUnavailable|Timeout|ServerTimeout|TooManyRequests)\): |error: .*(connection refused|connection reset by peer|TLS handshake timeout|i/o timeout))`)
+
+const (
+	kubectlTries = 30
+	// kubectlMost is past the longest wait a campaign gives kubectl.
+	kubectlMost = time.Hour
+)
+
+var kubectlRetryWait = 10 * time.Second
+
+// kubectl asks again where kubectlTransient matches: every request of a campaign can be made twice.
 func (k kubeCampaignCluster) kubectl(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "kubectl", append([]string{"-n", k.cfg.Namespace}, args...)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	for try := 1; ; try++ {
+		bound, stop := context.WithTimeout(ctx, kubectlMost)
+		cmd := exec.CommandContext(bound, "kubectl", append([]string{"-n", k.cfg.Namespace}, args...)...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		stop()
+		if err == nil {
+			return strings.TrimSpace(string(out)), nil
+		}
+		if try == kubectlTries || !kubectlTransient.Match(stderr.Bytes()) || !sleepUntil(ctx, time.Now().Add(kubectlRetryWait)) {
+			return "", fmt.Errorf("kubectl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		}
 	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignRoom, error) {
@@ -8627,8 +8733,18 @@ func campaignClaimRun(claim string, runs []string) string {
 	return owner
 }
 
+var errCampaignNoRunner = errors.New("the run has no runner pod")
+
 func (k kubeCampaignCluster) runner(ctx context.Context, name string) (string, error) {
-	return k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "-o", "jsonpath={.items[0].metadata.name}")
+	pods, err := k.kubectl(ctx, "get", "pods", "-l", "job-name="+name+"-runner", "-o", "jsonpath={.items[*].metadata.name}")
+	if err != nil {
+		return "", err
+	}
+	pod, _, _ := strings.Cut(pods, " ")
+	if pod == "" {
+		return "", fmt.Errorf("%w: %s", errCampaignNoRunner, name)
+	}
+	return pod, nil
 }
 
 // Yield touches the yield file of the prewarm step run name's runner is in, as /work/steps/current
@@ -8644,6 +8760,9 @@ func (k kubeCampaignCluster) FixRoom(ctx context.Context, name string) (string, 
 
 func (k kubeCampaignCluster) touchStep(ctx context.Context, name, file string) (string, error) {
 	pod, err := k.runner(ctx, name)
+	if errors.Is(err, errCampaignNoRunner) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -8657,6 +8776,9 @@ func (k kubeCampaignCluster) touchStep(ctx context.Context, name, file string) (
 
 func (k kubeCampaignCluster) Paused(ctx context.Context, name string) (bool, error) {
 	pod, err := k.runner(ctx, name)
+	if errors.Is(err, errCampaignNoRunner) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -8677,6 +8799,9 @@ func (k kubeCampaignCluster) Resume(ctx context.Context, name string) error {
 // no answer yet.
 func (k kubeCampaignCluster) SwapAsked(ctx context.Context, name string) (bool, error) {
 	pod, err := k.runner(ctx, name)
+	if errors.Is(err, errCampaignNoRunner) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

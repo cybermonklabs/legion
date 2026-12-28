@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/oauth2"
 )
 
@@ -193,18 +194,29 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		if !sleepUntil(ctx, run2.Window.To.Add(campaignMonitoringSettle)) {
 			return ctx.Err()
 		}
-		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
-		if err != nil {
+		var cpu cloudsqlCPUFile
+		var cio cloudsqlIOFile
+		var partCPU error
+		err := readMonitoring(ctx, clock.Real(), run2.Window.To, func() (err error) {
+			if cpu, err = readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To); err != nil {
+				return err
+			}
+			if cio, err = readCloudSQLIOForWindow(ctx, *monitoringAPI, tokens, *project, *instance, run2.Window.From, run2.Window.To, cpu); err != nil {
+				return err
+			}
+			if cpu.Samples < in.CPUMinutesExpected {
+				partCPU = fmt.Errorf("%w: %d of the CPU's %d minutes", errMonitoringLate, cpu.Samples, in.CPUMinutesExpected)
+				return partCPU
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, partCPU) {
 			return err
 		}
 		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
 			return err
 		}
 		in.CPU, in.CPUFile = &cpu, cloudsqlCPUFileName
-		cio, err := readCloudSQLIOForWindow(ctx, *monitoringAPI, tokens, *project, *instance, run2.Window.From, run2.Window.To, cpu)
-		if err != nil {
-			return err
-		}
 		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlIOFileName), cio); err != nil {
 			return err
 		}

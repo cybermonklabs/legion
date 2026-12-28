@@ -393,6 +393,25 @@ func TestCampaignRecordsEachRunsProductionSettingsAndTheirRules(t *testing.T) {
 	}
 }
 
+// No verdict reads the neighbours' own CPU, so a run whose load Cloud Monitoring holds in part is judged
+// without it, and the campaign says how to read it later.
+func TestCampaignGoesOnWithoutARunsNeighbourCPU(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.tools.loadFails = true
+	if err := tc.run(tc.start...); err != nil {
+		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	shared := jobOfState(st, "prod-32", shapeKindFirst)
+	if st.Outcome == nil || st.Outcome.Named == "" || !shared.Judged {
+		t.Fatalf("the campaign named %+v, prod-32's first run judged: %t", st.Outcome, shared.Judged)
+	}
+	if !strings.Contains(tc.out.String(), "loadgen neighbour-cpu -neighbour "+filepath.Join(shared.Dir, shapeNeighbourFile)) {
+		t.Errorf("the campaign does not say how to read prod-32's neighbour CPU again; it printed:\n%s", &tc.out)
+	}
+}
+
 func TestCampaignKeepsEachRunsSearchTimesAndGoesOnWithoutThem(t *testing.T) {
 	t.Parallel()
 	for _, fail := range []bool{false, true} {

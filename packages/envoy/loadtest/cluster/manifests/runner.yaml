@@ -24,6 +24,15 @@ spec:
     spec:
       nodeSelector:
         cloud.google.com/compute-class: __RUNNER_COMPUTE_CLASS__
+      # Two runs' drivers on one machine would share its network, which one instance can fill.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/part-of: dispatch-loadtest
+                  dispatch-loadtest/role: runner
       automountServiceAccountToken: false
       enableServiceLinks: false
       restartPolicy: Never

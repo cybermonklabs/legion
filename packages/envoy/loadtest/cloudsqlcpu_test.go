@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"golang.org/x/oauth2"
 )
 
@@ -305,5 +306,63 @@ func TestCloudSQLCPUGivesTheP95OfMinuteMeansAndTheHighestMinute(t *testing.T) {
 	}
 	if math.Abs(f.UtilizationMax-wantMax) > 1e-12 {
 		t.Errorf("utilization_max is %g, want %g (the highest minute)", f.UtilizationMax, wantMax)
+	}
+}
+
+func TestMonitoringIsReadAgainWhileItIsLateOrDown(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	forbidden := errors.New("403")
+	for name, c := range map[string]struct {
+		ended   time.Duration
+		answers []error
+		want    error
+		reads   int
+	}{
+		"held in part, then whole":          {3 * time.Minute, []error{errMonitoringLate, errMonitoringLate, nil}, nil, 3},
+		"no answer, then an answer":         {time.Hour, []error{errMonitoringDown, nil}, nil, 2},
+		"a refusal":                         {3 * time.Minute, []error{forbidden}, forbidden, 1},
+		"held in part an hour after":        {time.Hour, []error{errMonitoringLate}, errMonitoringLate, 1},
+		"in part until 10 min past the end": {9 * time.Minute, []error{errMonitoringLate}, errMonitoringLate, 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			fake.MoveAtEachArm(t)
+			reads := 0
+			err := readMonitoring(t.Context(), fake, start.Add(-c.ended), func() error {
+				reads++
+				return c.answers[min(reads, len(c.answers))-1]
+			})
+			if !errors.Is(err, c.want) || reads != c.reads {
+				t.Errorf("%d reads ended with %v, want %d and %v", reads, err, c.reads, c.want)
+			}
+		})
+	}
+}
+
+// Cloud Monitoring's 429 and 5xx, and a connection it drops, pass: only those are read again.
+func TestEachReadOfMonitoringTellsAnOutageFromARefusal(t *testing.T) {
+	t.Parallel()
+	tokens, err := cloudsqlTestTokens(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	for status, down := range map[int]bool{http.StatusServiceUnavailable: true, http.StatusTooManyRequests: true, 0: true, http.StatusBadRequest: false, http.StatusForbidden: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if status == 0 {
+				panic(http.ErrAbortHandler)
+			}
+			w.WriteHeader(status)
+		}))
+		t.Cleanup(srv.Close)
+		_, instance := readCloudSQLSeries(t.Context(), shortClient, srv.URL, tokens, cloudsqlTestProject, cloudsqlCPUMetric, cloudsqlAlignMean, "example", at, at.Add(time.Hour))
+		_, grouped := readGroupedSeries(t.Context(), shortClient, srv.URL, tokens, cloudsqlTestProject, cloudsqlCPUMetric, "", cloudsqlAlignMean, nil, time.Minute, at, at.Add(time.Hour))
+		for name, err := range map[string]error{"readCloudSQLSeries": instance, "readGroupedSeries": grouped} {
+			if err == nil || errors.Is(err, errMonitoringDown) != down {
+				t.Errorf("%s given %d (0: a dropped connection) answers %v, want an outage: %t", name, status, err, down)
+			}
+		}
 	}
 }

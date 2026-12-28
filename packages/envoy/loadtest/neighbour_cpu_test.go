@@ -540,7 +540,7 @@ func TestNeighbourCPUReadsNoWindowThatMonitoringHoldsInPart(t *testing.T) {
 				}
 			}))
 			t.Cleanup(srv.Close)
-			if _, err := runNeighbourCPUAgainst(t, srv.URL); !errors.Is(err, errNeighbourLate) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.metric) {
+			if _, err := runNeighbourCPUAgainst(t, srv.URL); !errors.Is(err, errMonitoringLate) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), c.metric) {
 				t.Errorf("a window with %s answered %v, want a refusal naming %s and %s", c.what, err, c.metric, c.want)
 			}
 		})

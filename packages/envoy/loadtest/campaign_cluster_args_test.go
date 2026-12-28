@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -136,18 +137,17 @@ if [ "$2" = resourcequota ]; then echo '{"items": []}'; exit; fi
 labels=",app.kubernetes.io/part-of=dispatch-loadtest,dispatch-loadtest/run=lt-20261222t010101-ab12,"
 if [ "$1 $2" = "get pods" ]; then
   labels+="dispatch-loadtest/role=runner,job-name=c1-d1-c1-runner,"
-  found=c1-d1-c1-runner-x7k2p none="" missing=1
+  found=c1-d1-c1-runner-x7k2p none=""
 else
   claim() { printf '{"metadata": {"name": "%s"}, "spec": {"resources": {"requests": {"storage": "%s"}}}}' "$1" "$2"; }
   found="{\"items\": [$(claim c1-d1-c1-nats-js-c1-d1-c1-nats-0 10Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-0 20Gi), $(claim c1-d1-c1-r2-nats-js-c1-d1-c1-r2-nats-1 20Gi), $(claim other-nats-js-other-nats-0 40Gi)]}"
-  none='{"items": []}' missing=0
+  none='{"items": []}'
 fi
 IFS=, read -ra terms <<<"$4"
 for term in "${terms[@]}"; do
   [[ $labels == *",$term,"* ]] && continue
-  [ "$missing" = 0 ] || echo 'error: error executing jsonpath: array index out of bounds: index 0, length 0' >&2
   printf '%s\n' "$none"
-  exit "$missing"
+  exit
 done
 printf '%s\n' "$found"
 `
@@ -164,8 +164,17 @@ func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
 	if pod, err := k.runner(t.Context(), "c1-d1-c1"); err != nil || pod != "c1-d1-c1-runner-x7k2p" {
 		t.Errorf("the runner of c1-d1-c1 is %q with %v, want c1-d1-c1-runner-x7k2p", pod, err)
 	}
-	if pod, err := k.runner(t.Context(), "c1-d1-c2"); err == nil {
-		t.Errorf("a run with no runner answered the pod %q, want the error kubectl gives", pod)
+	if pod, err := k.runner(t.Context(), "c1-d1-c2"); !errors.Is(err, errCampaignNoRunner) {
+		t.Errorf("a run with no runner answered the pod %q with %v, want no runner", pod, err)
+	}
+	if paused, err := k.Paused(t.Context(), "c1-d1-c2"); paused || err != nil {
+		t.Errorf("a run that went down answered paused %t with %v, want not paused", paused, err)
+	}
+	if step, err := k.Yield(t.Context(), "c1-d1-c2"); step != "" || err != nil {
+		t.Errorf("a run with no runner answered a yield with the step %q and %v, want none", step, err)
+	}
+	if asked, err := k.SwapAsked(t.Context(), "c1-d1-c2"); asked || err != nil {
+		t.Errorf("a run with no runner answered that it asked for its swap %t with %v, want not", asked, err)
 	}
 	room, err := k.Room(t.Context(), []string{"c1-d1-c1", "c1-d1-c1-r2", "c1-d1-c2"})
 	want := map[string]campaignClaims{"c1-d1-c1": {Bytes: 10 << 30, Count: 1}, "c1-d1-c1-r2": {Bytes: 40 << 30, Count: 2}}
@@ -198,6 +207,45 @@ func TestCampaignKeepsAProfileItsJobsCanCarry(t *testing.T) {
 		c.st.Config.NeighbourProfile = path
 		if err := c.refuseUncarriedRunFiles(); (err == nil) != carried {
 			t.Errorf("the profile %s ended the check with %v, want it carried: %t", filepath.Base(path), err, carried)
+		}
+	}
+}
+
+// A read of the namespace asks again while the API server does not answer, and at once gives an answer
+// that is no fault of the network's.
+func TestCampaignAsksTheAPIServerAgainWhereItDidNotAnswer(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/usr/bin/env bash\necho x >>" + filepath.Join(bin, "calls") + "\nread -r fault <" + filepath.Join(bin, "fault") + `
+[ "$(wc -l <"${0%/*}/calls")" -gt 2 ] && [[ $fault != *NotFound* ]] && { echo '{"status": {"conditions": [{"type": "Complete", "status": "True"}]}}'; exit; }
+echo "$fault" >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	wait := kubectlRetryWait
+	kubectlRetryWait = time.Millisecond
+	defer func() { kubectlRetryWait = wait }()
+	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
+	for fault, want := range map[string]struct {
+		state string
+		calls int
+	}{
+		"Unable to connect to the server: net/http: TLS handshake timeout":                            {jobSucceeded, 3},
+		"The connection to the server 10.0.0.1 was refused - did you specify the right host or port?": {jobSucceeded, 3},
+		"Error from server (InternalError): an error on the server":                                   {jobSucceeded, 3},
+		`Error from server (NotFound): jobs.batch "c1-d1-c1" not found`:                               {jobAbsent, 1},
+	} {
+		for file, text := range map[string]string{"fault": fault + "\n", "calls": ""} {
+			if err := os.WriteFile(filepath.Join(bin, file), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, err := k.Status(t.Context(), "c1-d1-c1")
+		calls, readErr := os.ReadFile(filepath.Join(bin, "calls"))
+		if err != nil || readErr != nil || got.State != want.state || bytes.Count(calls, []byte("x")) != want.calls {
+			t.Errorf("after %q the Job is %+v with %v on %d calls, want %s on %d", fault, got, err, bytes.Count(calls, []byte("x")), want.state, want.calls)
 		}
 	}
 }

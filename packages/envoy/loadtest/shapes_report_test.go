@@ -118,12 +118,16 @@ func TestShapesReportHoldsEachCaseToItsNeighbourLoad(t *testing.T) {
 	sum, _ := runShapesReportOn(t,
 		testRun{shape: "shared-without", c: shapeShared, regional: 1000, measures: passingLines()},
 		testRun{shape: "alone-with", c: shapeAlone, regional: 1100, measures: passingLines(), neighbours: true},
+		testRun{shape: "shared-with", c: shapeShared, regional: 1200, measures: passingLines(), neighbours: true},
 	)
-	for _, name := range []string{"shared-without", "alone-with"} {
-		r := shapeNamed(t, sum, name).Runs[0]
-		if r.Passes || !strings.Contains(strings.Join(r.Reasons, ";"), shapeNeighbourFile) {
-			t.Fatalf("%s: passes=%v reasons=%q, want refused naming %s", name, r.Passes, r.Reasons, shapeNeighbourFile)
-		}
+	if r := shapeNamed(t, sum, "alone-with").Runs[0]; r.Passes || !strings.Contains(strings.Join(r.Reasons, ";"), shapeNeighbourFile) {
+		t.Fatalf("alone-with: passes=%v reasons=%q, want refused naming %s", r.Passes, r.Reasons, shapeNeighbourFile)
+	}
+	if r := shapeNamed(t, sum, "shared-with").Runs[0]; !r.Passes || len(r.Neighbour) != 0 {
+		t.Errorf("shared-with: passes=%v and the neighbour rows %+v, want a pass and no row for the neighbour CPU that no file gives", r.Passes, r.Neighbour)
+	}
+	if s := shapeNamed(t, sum, "shared-without"); !s.Runs[0].Void || s.Runs[0].VoidClass != voidNoReading || s.CountedFails != 0 {
+		t.Errorf("shared-without: %+v, want a void run: a lost neighbour load says nothing of the shape", s.Runs[0])
 	}
 }
 

@@ -252,6 +252,9 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 		if err := admin.QueryRow(ctx, "select exists (select 1 from pg_database where datname = $1)", neighbourTestDatabase(db.Name)).Scan(&exists); err != nil {
 			return neighbourFile{}, err
 		}
+		if !exists && (len(db.Statements) > 0 || db.Fitted != nil || db.Writes != nil) {
+			return neighbourFile{}, fmt.Errorf("the profile gives %s a load and the instance holds no test database %s: neighbour-seed made none", db.Name, neighbourTestDatabase(db.Name))
+		}
 		if !exists {
 			run := neighbourDatabaseRunOf(db, opt.profile.Instance)
 			run.Gaps = append(slices.Clone(db.Gaps), "no test database: the seed made none, so it carries no load")

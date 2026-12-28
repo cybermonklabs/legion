@@ -84,3 +84,25 @@ func TestCampaignDryRunPostsAMarkAtItemTwosBoundAndGoesOn(t *testing.T) {
 		t.Errorf("%s does not give the marked queue on its run's row (%v):\n%s", campaignResultFile, err, b)
 	}
 }
+
+// A run ships network-limit.json at its end, after its judge read the hour, so the result sets the two
+// beside each other.
+func TestTheResultSetsARunsBytesOverItsInstancesNetworkLimit(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if s := networkText(dir); !strings.Contains(s, "shipped no "+networkLimitFile) {
+		t.Errorf("a run without the file reads %q, want it lost by name", s)
+	}
+	if err := writeIndentedJSON(filepath.Join(dir, networkLimitFile), networkLimit{Seconds: 60, Conns: 32, BytesPerS: 4e9}); err != nil {
+		t.Fatal(err)
+	}
+	if s := networkText(dir); !strings.Contains(s, "at most 32.0 Gbit/s on 32 connections; the judge read no bytes") {
+		t.Errorf("a run whose judge read no bytes reads %q", s)
+	}
+	if err := writeIndentedJSON(filepath.Join(dir, reportFile), map[string]any{"measures": []any{map[string]any{"id": "db.network.sent_bytes.max_1m", "value": 3e9}}}); err != nil {
+		t.Fatal(err)
+	}
+	if s := networkText(dir); !strings.Contains(s, "the hour's highest minute sent 24.0, 0.75 of that") {
+		t.Errorf("a run that sent 3e9 bytes a second of 4e9 reads %q", s)
+	}
+}

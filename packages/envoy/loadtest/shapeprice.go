@@ -277,6 +277,7 @@ type shapeNeighbourTier struct {
 
 type neighbourCPUTier struct {
 	ProfileSHA256 string `json:"profile_sha256"`
+	Meets         bool   `json:"meets"`
 	Tier          *struct {
 		Tier      string `json:"tier"`
 		VCPUs     int    `json:"vcpus"`
@@ -572,6 +573,8 @@ func pricedNeighbourInstance(tierPath, profilePath, name string) (cloudSQLDescri
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts no tier: it is not of a calibration's whole hour", tierPath)
 	case t.Tier == "":
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s decides no tier yet: %s", tierPath, t.Why)
+	case !f.Meets:
+		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s is of a calibration that missed a limit (its misses), so the load is not production's", tierPath)
 	}
 	if m := customTier.FindStringSubmatch(t.Tier); m == nil || m[1] != "" || m[2] != strconv.Itoa(t.VCPUs) || m[3] != strconv.Itoa(t.MemoryMiB) {
 		return cloudSQLDescribe{}, nil, fmt.Errorf("-neighbour-tier %s posts tier %q with %d vCPUs and %d MiB, which is no Enterprise db-custom tier of those", tierPath, t.Tier, t.VCPUs, t.MemoryMiB)

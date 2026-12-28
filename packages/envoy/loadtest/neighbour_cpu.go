@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/oauth2"
 )
 
@@ -288,11 +289,11 @@ shape-price prices the neighbours' own instance at tier.`)
 	if !sleepUntil(ctx, run.WindowEnd.Add(campaignMonitoringSettle)) {
 		return ctx.Err()
 	}
-	f, err := readNeighbourCPU(ctx, *api, tokens, *project, *instance, run, earlier)
-	for errors.Is(err, errNeighbourLate) && time.Now().Before(run.WindowEnd.Add(neighbourLateMost)) && sleepUntil(ctx, time.Now().Add(neighbourLatePoll)) {
+	var f neighbourCPUFile
+	if err := readMonitoring(ctx, clock.Real(), run.WindowEnd, func() (err error) {
 		f, err = readNeighbourCPU(ctx, *api, tokens, *project, *instance, run, earlier)
-	}
-	if err != nil {
+		return err
+	}); err != nil {
 		return err
 	}
 	if err := writeIndentedJSON(*out, f); err != nil {
@@ -328,17 +329,8 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample of Query Insights
-// ends some seconds past the full minute, and Google holds each sample some minutes later.
-var errNeighbourLate = errors.New("Cloud Monitoring holds the window in part")
-
-const (
-	neighbourLatePoll = 20 * time.Second
-	neighbourLateMost = 10 * time.Minute
-)
-
 func neighbourLateError(end time.Time, metric string) error {
-	return fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errNeighbourLate, end.UTC().Format(time.RFC3339), metric)
+	return fmt.Errorf("%w: the window ends at %s, and no sample of %s ends after it", errMonitoringLate, end.UTC().Format(time.RFC3339), metric)
 }
 
 func neighbourWholeWindow(metric string, first, n int, held func(m int) bool) error {
@@ -351,7 +343,7 @@ func neighbourWholeWindow(metric string, first, n int, held func(m int) bool) er
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: %s holds nothing of %s", errNeighbourLate, metric, strings.Join(missing, ", "))
+	return fmt.Errorf("%w: %s holds nothing of %s", errMonitoringLate, metric, strings.Join(missing, ", "))
 }
 
 func minuteIndex(start, end time.Time) (int, bool) {
@@ -784,15 +776,15 @@ func readGroupedSeries(ctx context.Context, client *http.Client, base string, to
 		req.Header.Set("Authorization", bearer)
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("the read of %s failed: %w", metric, err)
+			return nil, fmt.Errorf("%w: the read of %s failed: %w", errMonitoringDown, metric, err)
 		}
 		b, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<24))
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("the read of %s failed: %w", metric, readErr)
+			return nil, fmt.Errorf("%w: the read of %s failed: %w", errMonitoringDown, metric, readErr)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("the read of %s for project %s was answered %d by Cloud Monitoring: %s", metric, project, resp.StatusCode, trunc(b))
+			return nil, monitoringStatus(resp.StatusCode, fmt.Errorf("the read of %s for project %s was answered %d by Cloud Monitoring: %s", metric, project, resp.StatusCode, trunc(b)))
 		}
 		var answer groupedAnswerJSON
 		if err := json.Unmarshal(b, &answer); err != nil {

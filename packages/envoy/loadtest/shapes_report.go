@@ -1273,6 +1273,9 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		run.Search = false
 		missing = append(missing, "the report holds no gated search line")
 	}
+	if arg.Case == shapeShared && !neighbours {
+		missing = append(missing, "a shared shape's run recorded no neighbour load ("+shapeNeighbourFile+")")
+	}
 	if missed {
 		run.Reasons = append(append(run.Reasons, missing...), short...)
 	} else {
@@ -1283,13 +1286,8 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 			void(voidNoReading, m)
 		}
 	}
-	caseHolds := true
-	switch {
-	case arg.Case == shapeShared && !neighbours:
-		caseHolds = false
-		run.Reasons = append(run.Reasons, "a shared shape's run recorded no neighbour load ("+shapeNeighbourFile+")")
-	case arg.Case == shapeAlone && neighbours:
-		caseHolds = false
+	caseHolds := neighbours == (arg.Case == shapeShared)
+	if arg.Case == shapeAlone && neighbours {
 		run.Reasons = append(run.Reasons, "a shape alone holds a neighbour load ("+shapeNeighbourFile+")")
 	}
 	run.Void = len(run.VoidReasons) > 0
@@ -1398,11 +1396,15 @@ func readShapePrice(path string) (shapePrice, error) {
 }
 
 func readRunRows(dir string, run *shapeRun) error {
-	cpu, _, err := readWrittenFile[neighbourCPUFile](filepath.Join(dir, neighbourCPUFileName), "a neighbour-cpu output")
+	cpu, read, err := readWrittenFile[neighbourCPUFile](filepath.Join(dir, neighbourCPUFileName), "a neighbour-cpu output")
 	if err != nil {
 		return err
 	}
-	for i, g := range append([]neighbourCPUGroup{cpu.Load}, cpu.Groups...) {
+	var groups []neighbourCPUGroup
+	if read {
+		groups = append([]neighbourCPUGroup{cpu.Load}, cpu.Groups...)
+	}
+	for i, g := range groups {
 		run.Neighbour = append(run.Neighbour, shapeNeighbourReached{Group: g.Name, Judged: i == 0, CPUHourOfTarget: g.CPUHourOfTarget, CPUHourWithin: g.CPUHourWithin,
 			CPUP95MinuteAt: g.CPUP95MinuteAt, CPUP95ReplayedAt: g.CPUP95ReplayedAt, CPUP95OfTarget: g.CPUP95OfTarget, CPUP95Within: g.CPUP95Within,
 			CPUPeakMinuteAt: g.CPUPeakMinuteAt, CPUPeakReplayedAt: g.CPUPeakReplayedAt, CPUPeakOfTarget: g.CPUPeakOfTarget, CPUPeakWithin: g.CPUPeakWithin,
@@ -3007,7 +3009,9 @@ A run is void, and counts for nothing, when:
     (neighbour.json's schedule_lowest_minute_share, a file that holds no such field read as 0), or
     any minute of its replay's schedule (summary.json's mix.schedule minutes, by source minute)
     sent under 0.95 of what that minute offered; a short run that already misses a CPU or search
-    limit fails instead.
+    limit fails instead;
+  - it lacks a deciding reading: a gated database CPU or search line, or, for a shared shape,
+    neighbour.json; one that already misses a CPU or search limit fails instead.
 A counted run passes when both database CPU lines pass, every gated search line passes (the search
 family's lines and the route lines of search routes) and its case holds: a shared shape's run
 recorded its neighbour load and a shape alone's recorded none. An unmeasured line never passes.
