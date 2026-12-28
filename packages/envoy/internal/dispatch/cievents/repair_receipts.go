@@ -610,7 +610,7 @@ func storedAnswerOf(m bus.StoredMessage, o lanerepair.Object, epoch, boundary in
 	return err == nil && r.IsRead() && r.Need == receiptNeed && r.BoundaryEpoch == epoch && r.Boundary == uint64(boundary) &&
 		r.Kind == o.Kind && strings.EqualFold(r.Repo, o.Repo) && r.HeadSHA == o.HeadSHA && r.ObjectName == o.Name &&
 		r.Attempt == o.Attempt && (o.Kind == contracts.GithubStatusKind || r.ObjectID == o.ID) &&
-		r.Status < http.StatusInternalServerError
+		r.Status < 600
 }
 
 func unreadReceiptResult(status int, err error) string {
