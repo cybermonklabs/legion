@@ -24,7 +24,9 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
 const storedMessageWait = 10 * time.Second
 
-const leaderReadTry = time.Second
+const leaderReadTry = 100 * time.Millisecond
+
+type controlFirstTry struct{}
 
 type StoredMessage struct {
 	Sequence      uint64
@@ -498,7 +500,7 @@ func (c *Client) requestRead(ctx context.Context, subject string, data []byte) (
 	}
 	for wait := leaderReadTry; ; wait *= 2 {
 		try, cancel := clock.WithShownTimeout(c.ownClock(), ctx, wait)
-		reply, err := c.requestConfirmed(try, subject, data)
+		reply, err := c.requestConfirmed(context.WithValue(try, controlFirstTry{}, wait == leaderReadTry), subject, data)
 		unanswered := err != nil && windowSpent(try) != nil && windowSpent(ctx) == nil
 		cancel()
 		if !unanswered {
