@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -212,6 +215,21 @@ func TestRoleInitIsHiddenAndRefusesToRunOutsideARolesNamespaces(t *testing.T) {
 	code = run(context.Background(), []string{"legion", "launcher", "role-init", "--roles-dir", t.TempDir(), "--role", "a", "--generation", "1", "--microvm", "--status-fd", "3", "--", "/bin/true"}, &stdout, &stderr)
 	if code != launcher.RoleInitSetupFailedExit || !strings.Contains(stderr.String(), "role-init: runs only under the launcher") {
 		t.Fatalf("role-init --microvm outside a role's namespaces: exit %d, %q; want a refusal naming the launcher with exit %d", code, stderr.String(), launcher.RoleInitSetupFailedExit)
+	}
+}
+
+func TestRoleInitExitsZeroOnlyWhenItHasSeenItsRoleEnd(t *testing.T) {
+	t.Parallel()
+	for want, ended := range map[int]error{
+		0:                                nil,
+		launcher.RoleLeftExit:            fmt.Errorf("%w: a look failed", launcher.ErrRoleLeft),
+		launcher.RoleInitSetupFailedExit: errors.New("its setup failed"),
+	} {
+		var stdout, stderr bytes.Buffer
+		cmd := newRoleInitCommandRunning(&stdout, &stderr, func(context.Context, launcher.RoleInitConfig) error { return ended })
+		if code := clicmd.Execute(context.Background(), cmd, []string{"--roles-dir", "/r", "--role", "a", "--generation", "1", "--status-fd", "3", "--", "/bin/true"}); code != want {
+			t.Errorf("role-init that ended with %v: exit %d, %q; want %d", ended, code, stderr.String(), want)
+		}
 	}
 }
 

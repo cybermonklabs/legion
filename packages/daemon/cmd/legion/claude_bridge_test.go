@@ -54,6 +54,25 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	}
 }
 
+func TestClaudeBridgeHoldsTheModelRouteOfARoleWithAKeyInItsEnvironment(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{"the-deployments-key": "1", "": ""} {
+		t.Run("key="+key, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(t.TempDir(), "seen")
+			startClaudeBridge(t, "printf %s \"$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST\" > \"$SEEN\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+				stdout, "SEEN="+seen, "ANTHROPIC_API_KEY="+key, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=")
+			if got, err := os.ReadFile(seen); err != nil || string(got) != want {
+				t.Errorf("Claude Code started with CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=%q (%v), want %q", got, err, want)
+			}
+		})
+	}
+}
+
 func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	t.Parallel()
 	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
