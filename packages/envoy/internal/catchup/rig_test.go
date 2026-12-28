@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -142,6 +144,8 @@ type waits struct {
 	*clocktest.Fake
 	limits atomic.Pointer[clock.Timeouts]
 	waves  atomic.Pointer[chan func()]
+	turn   atomic.Pointer[time.Time]
+	turns  atomic.Int64
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -149,16 +153,26 @@ type waits struct {
 
 type wait struct {
 	clock.Timer
-	of *waits
+	of      *waits
+	lasts   time.Duration
+	forNote bool
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	due := w.Fake.Now().Add(d)
-	begun := &wait{w.Fake.NewTimer(d), w}
+	begun := &wait{w.Fake.NewTimer(d), w, d, strings.Contains(string(debug.Stack()), ").keepNoting(")}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.open[begun] = due
 	return begun
+}
+
+// NewTimerAt keeps for when it was armed last, since a replica arms only its next turn in the queue so.
+func (w *waits) NewTimerAt(at time.Time) clock.Timer {
+	timer := w.Fake.NewTimerAt(at)
+	w.turn.Store(&at)
+	w.turns.Add(1)
+	return timer
 }
 
 // AfterFunc ends a wave of writes in real time, or hands its end to the test that holds the waves.
@@ -287,9 +301,14 @@ func (r *replica) step(t *testing.T, by time.Duration) {
 		left := r.waits.count(func(begun *wait, _ time.Time) bool { return due[begun] })
 		return left, left == 0
 	})
-	testwait.Until(t, "the replica to note its clock", func() (time.Duration, bool) {
-		since := r.service.SinceNote()
-		return since, since < noteEvery
+	r.awaitNextNote(t)
+}
+
+func (r *replica) awaitNextNote(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the replica to wait until it notes its clock again", func() (int, bool) {
+		ahead := r.waits.count(func(begun *wait, due time.Time) bool { return begun.forNote && due.After(r.clock.Now()) })
+		return ahead, ahead > 0
 	})
 }
 
@@ -335,6 +354,34 @@ func (r *replica) awaitUnderWay(t *testing.T, writes int) {
 	testwait.Until(t, fmt.Sprintf("%d writes to be under way", writes), func() (float64, bool) {
 		under := r.metric(t, "envoy_catchup_writes_under_way")
 		return under, under == float64(writes)
+	})
+}
+
+func awaitInWave(t *testing.T, heartbeats int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
+		for _, trace := range goroutinetest.Traces() {
+			header, frames, _ := strings.Cut(trace, "\n")
+			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
+				waiting++
+			}
+		}
+		return waiting, waiting == heartbeats
+	})
+}
+
+var waitsForAnEvent = regexp.MustCompile(`^goroutine \d+ \[(select|chan receive|sync\.WaitGroup\.Wait)`)
+
+func awaitIdle(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "each goroutine of the replicas to wait for an event", func() (busy []string, none bool) {
+		for _, trace := range goroutinetest.Traces() {
+			header, frames, _ := strings.Cut(trace, "\n")
+			if strings.Contains(frames, "github.com/sjawhar/envoy/internal/catchup.") && !waitsForAnEvent.MatchString(header) {
+				busy = append(busy, header)
+			}
+		}
+		return busy, len(busy) == 0
 	})
 }
 
@@ -424,6 +471,7 @@ func (r *replica) awaitOutcomes(t *testing.T, outcome string, want float64) {
 type client struct {
 	sid     sessionID
 	conn    *natsgo.Conn
+	inbox   *natsgo.Subscription
 	replies string
 
 	mu       sync.Mutex
@@ -442,7 +490,7 @@ func signIn(t *testing.T, url string, sid sessionID) *client {
 				t.Errorf("%s: %v", sid, err)
 			}
 		}))
-	_, err = c.conn.Subscribe(c.replies+"*", c.receive)
+	c.inbox, err = c.conn.Subscribe(c.replies+"*", c.receive)
 	require.NoError(t, err)
 	require.NoError(t, c.conn.FlushWithContext(testnats.Context(t)))
 	return c
@@ -459,6 +507,21 @@ func (c *client) receive(msg *natsgo.Msg) {
 	}
 }
 
+func (c *client) heard(t *testing.T) (answers int) {
+	t.Helper()
+	require.NoError(t, c.conn.FlushWithContext(testnats.Context(t)))
+	testwait.Until(t, "the session to read each answer that has reached it", func() (int, bool) {
+		unread, _, err := c.inbox.Pending()
+		return unread, err == nil && unread == 0
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, times := range c.answered {
+		answers += times
+	}
+	return answers
+}
+
 func (c *client) post(t *testing.T, id string, body []byte) (<-chan *natsgo.Msg, error) {
 	answer := make(chan *natsgo.Msg, 1)
 	c.mu.Lock()
@@ -469,7 +532,12 @@ func (c *client) post(t *testing.T, id string, body []byte) (<-chan *natsgo.Msg,
 
 func (h *hub) signIn(t *testing.T, sid sessionID) *client {
 	t.Helper()
-	c := signIn(t, h.url, sid)
+	return signInKnown(t, h.url, sid)
+}
+
+func signInKnown(t *testing.T, url string, sid sessionID) *client {
+	t.Helper()
+	c := signIn(t, url, sid)
 	testwait.Until(t, "the session's server to know of the replica", func() (error, bool) {
 		id := newRequestID()
 		answer, err := c.post(t, id, fmt.Appendf(nil, `{"request_id":%q}`, id))
@@ -520,14 +588,22 @@ func (c *client) beat(t *testing.T, instance string) native.HeartbeatAnswer {
 	return c.ask(t, native.HeartbeatRequest{Presence: &record})
 }
 
-func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (native.HeartbeatAnswer, error) {
+func (c *client) postBeat(t *testing.T, instance string) (id string, answer <-chan *natsgo.Msg, err error) {
 	t.Helper()
-	record, id := presenceOf(c.sid, instance), newRequestID()
+	record := presenceOf(c.sid, instance)
+	id = newRequestID()
+	record.Title = id
 	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
 	if err != nil {
-		return native.HeartbeatAnswer{}, err
+		return id, nil, err
 	}
-	answer, err := c.post(t, id, body)
+	answer, err = c.post(t, id, body)
+	return id, answer, err
+}
+
+func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (native.HeartbeatAnswer, error) {
+	t.Helper()
+	id, answer, err := c.postBeat(t, instance)
 	if err != nil {
 		return native.HeartbeatAnswer{}, err
 	}
@@ -535,7 +611,7 @@ func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (na
 	case msg := <-answer:
 		return native.DecodeHeartbeatAnswer(msg.Data)
 	case <-ctx.Done():
-		return native.HeartbeatAnswer{}, ctx.Err()
+		return native.HeartbeatAnswer{}, fmt.Errorf("no answer to the request %s: %w", id, ctx.Err())
 	}
 }
 
