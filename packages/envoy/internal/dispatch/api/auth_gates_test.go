@@ -225,7 +225,7 @@ func statementSender() string {
 	for {
 		frame, more := frames.Next()
 		_, name, ours := strings.Cut(frame.Function, "/internal/dispatch/")
-		if ours && !strings.HasPrefix(name, "store.") && !strings.HasPrefix(name, "store/") && !strings.HasSuffix(frame.File, "/auth_gates_test.go") {
+		if ours && !strings.HasPrefix(name, "store.") && !strings.HasPrefix(name, "store/") && !strings.HasPrefix(name, "asof.") && !strings.HasSuffix(frame.File, "/auth_gates_test.go") {
 			sender := closureSuffix.ReplaceAllString(name[strings.LastIndex(name, "/")+1:], "")
 			if !slices.Contains(namedByTheirCaller, sender) {
 				return sender
@@ -407,7 +407,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	return []gateRow{
 		{"a person's read of an issue", "api.(*server).sightOf", http.StatusOK, asPerson(http.MethodGet, issue, nil)},
 		{"a person's read of an issue's subscribers", "api.issueProject", http.StatusOK, asPerson(http.MethodGet, issue+"/subscribers", nil)},
-		{"a person's read of an issue's references", "api.seenReferences", http.StatusOK, asPerson(http.MethodGet, issue+"/references", nil)},
+		{"a person's read of an issue's references", "api.(*server).sightOf", http.StatusOK, asPerson(http.MethodGet, issue+"/references", nil)},
 		{"a person's read of an issue's events", "api.(*server).eventSeesUnknownReplySource", http.StatusOK, asPerson(http.MethodGet, issue+"/events", nil)},
 		{"a person's read of what an issue waits on", "api.askSeen", http.StatusOK, asPerson(http.MethodGet, issue+"/legion", nil)},
 		{"a person's read of an ask", "api.readAskSeen", http.StatusOK, asPerson(http.MethodGet, "/api/v1/asks/"+own.ask, nil)},
@@ -467,15 +467,16 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a person's read of the children of an issue, behind blockers", "api.visibleTreeBlockers", http.StatusOK, asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},
 		{"a person's order of issues to deliver", "deliveryrank.loadAcross", http.StatusOK, asPerson(http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{own.issue}})},
 		{"a write on a node no issue holds", "api.findWrittenNode", http.StatusNotFound, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			_, _, err := findWrittenNode(ctx, rig.served.deps.Store.Pool, model.Actor{Kind: "user", ID: person}, own.issue, "comment/"+uuid.NewString())
+			caller := model.BrowserActor(person)
+			ctx = withRequestViewer(ctx, caller)
+			reader, err := rig.served.graphReader(ctx, caller)
+			if err == nil {
+				_, _, err = findWrittenNode(ctx, rig.served.deps.Store.Pool, reader.Reader(), own.issue, "comment/"+uuid.NewString())
+			}
 			return err
 		})},
 		{"a definition of an ask's words", "api.readAskSeen", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			_, err := rig.served.defineSubject(ctx, defineInput{AskID: own.ask}, person, []string{"way"})
-			return err
-		})},
-		{"a pointer to another issue's block", "api.farEndUnseen", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
-			_, err := farEndUnseen(ctx, rig.served.deps.Store.Pool, refs.BlockNodeKind, own.issue+"/verification-md#k1")
 			return err
 		})},
 		{"a spec form's finding in another document", "api.specFormHeldFrom", http.StatusOK, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {

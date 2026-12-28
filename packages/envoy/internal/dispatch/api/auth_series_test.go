@@ -828,7 +828,7 @@ func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 // timer, so its observation is the time they took together and never their sum. Four reads wait at
 // once on the table their sight gates read, for as long as the test holds it, and a request cannot
 // have spent longer on access than it took. A private project of another person's is there so that
-// the caller's gates read the store at all (viewerSeesEveryRow).
+// the caller's gates read the store at all (access.SeesEveryRow).
 //
 // Control: a stop that adds each span's own time observes four times the hold, longer than the
 // request took.
