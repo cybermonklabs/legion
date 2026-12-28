@@ -88,6 +88,9 @@
 // request pool sent as store.RequestRole to the index search of the tables' owner once the tests end
 // (checkRequestIndexes), and end the binary with 1 where one is lost or could not be judged. A test
 // judges its own statements with WithOwnRequestStatements and RequestStatements.LostIndexes.
+//
+// They hold each statement that a request sent as the tables' owner as well: one that calls a function whose answer rests on
+// the role of the transaction ends the binary with 1, unless everyRowReasons says where the rows are judged (checkOwnerSteps).
 package storetest
 
 import (
@@ -1617,6 +1620,7 @@ func RunEagerBuilt(run func() int, built ...Built) int {
 func runPackage(most, fewest int, run func(processes int) int, eager bool, from []From, filled []Filled, built []Built) int {
 	shared.main = true
 	observeRequests()
+	observeOwnerSteps()
 	processes := most
 	if raw, ok := eagerServer(); ok {
 		slots, ok := testdb.MainSlots(raw, most, fewest)
@@ -1636,6 +1640,9 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 	clones.print(os.Stderr, time.Since(started))
 	bound := testdb.TeardownDeadline(started)
 	if !checkRequestIndexes(bound, os.Stderr) {
+		code = max(code, 1)
+	}
+	if !checkOwnerSteps(os.Stderr) {
 		code = max(code, 1)
 	}
 	ended := true

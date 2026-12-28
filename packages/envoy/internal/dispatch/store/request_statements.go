@@ -11,6 +11,7 @@ import (
 var (
 	observeRequestStatement func(ctx context.Context, sql string, args []any)
 	observeMountedRoute     func(route string)
+	observeOwnerStatement   func(ctx context.Context, rule OwnerRule, sql string)
 )
 
 // ObserveRequestStatementsForTest gives observe each statement that a request pool opened after this call sends as
@@ -20,6 +21,18 @@ var (
 // A test process calls it once, before it opens a pool. With no observer a pool sends its statements unwrapped.
 func ObserveRequestStatementsForTest(observe func(ctx context.Context, sql string, args []any)) {
 	observeRequestStatement = observe
+}
+
+// ObserveOwnerStatementsForTest gives observe each statement that a request sends as the tables' owner, with the rule that lets
+// it. The server's own work is no owner operation and is left out. A test process calls it once, before it opens a pool.
+func ObserveOwnerStatementsForTest(observe func(ctx context.Context, rule OwnerRule, sql string)) {
+	observeOwnerStatement = observe
+}
+
+func noteOwnerStatement(ctx context.Context, rule OwnerRule, sql string) {
+	if observeOwnerStatement != nil {
+		observeOwnerStatement(ctx, rule, sql)
+	}
 }
 
 // ObserveMountedRoutesForTest gives observe the name of each route that a server mounts after this call, under the
@@ -53,7 +66,9 @@ func (t *observedTx) see(ctx context.Context, sql string, args []any) {
 		t.switchedToOwner = true
 	case sql == switchBackSQL:
 		t.switchedToOwner = false
-	case t.switchedToOwner, t.role != nil && t.role.asOwner, slices.Contains(roleStatements, sql):
+	case t.role != nil && t.role.asOwner:
+		noteOwnerStatement(ctx, t.role.rule, sql)
+	case t.switchedToOwner, slices.Contains(roleStatements, sql):
 	default:
 		t.observe(ctx, sql, args)
 	}

@@ -96,7 +96,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 		rollbackBounded(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
-	role.asOwner = true
+	role.asOwner, role.rule = true, rule
 	defer func() {
 		if role.asOwner {
 			role.asOwner = false
@@ -118,6 +118,7 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 
 type txRole struct {
 	asOwner bool
+	rule    OwnerRule
 	// savepoints are the outermost ones begun during the owner operation. PostgreSQL ends the inner ones with them.
 	savepoints []pgx.Tx
 }
@@ -255,12 +256,12 @@ func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(Queryer) 
 		if requestRoleOf(q) == nil {
 			return fn(q)
 		}
-		return fn(ownerReads{tx: q})
+		return fn(ownerReads{tx: q, rule: rule})
 	case *Pool:
 		if !q.IsRequest() {
 			return fn(q)
 		}
-		return fn(ownerStatements{pool: q})
+		return fn(ownerStatements{pool: q, rule: rule})
 	case ownerReads, ownerStatements:
 		return fn(q)
 	}
@@ -279,17 +280,25 @@ func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule OwnerRu
 		return nil
 	}
 	b.Queue(switchToOwnerSQL)
+	first := b.Len()
 	queue(b)
+	for _, query := range b.QueuedQueries[first:] {
+		noteOwnerStatement(ctx, rule, query.SQL)
+	}
 	b.Queue(switchBackSQL)
 	return nil
 }
 
-type ownerReads struct{ tx pgx.Tx }
+type ownerReads struct {
+	tx   pgx.Tx
+	rule OwnerRule
+}
 
 func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if !queues(args) {
 		return nil, errors.New("store: a read as the owner in a transaction takes no execution mode or result format")
 	}
+	noteOwnerStatement(ctx, o.rule, sql)
 	batch := &pgx.Batch{}
 	batch.Queue(switchToOwnerSQL)
 	batch.Queue(sql, args...)
@@ -319,38 +328,46 @@ func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return batchRow{rows: rows}
 }
 
-type ownerStatements struct{ pool *Pool }
+type ownerStatements struct {
+	pool *Pool
+	rule OwnerRule
+}
 
 func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if err := o.pool.guard(ctx); err != nil {
 		return nil, err
 	}
+	noteOwnerStatement(ctx, o.rule, sql)
 	return o.pool.query(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
+	noteOwnerStatement(ctx, o.rule, sql)
 	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }
 
-type ownerSwitches struct{ to, back int }
+type ownerSwitches struct {
+	to, back int
+	rule     OwnerRule
+}
 
 // QueueAsOwner confines a write phase's derived effects to a declared owner operation.
 // It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
-	queueAsOwner(b, queue)
+	queueAsOwner(b, rule, queue)
 }
 
-func queueAsOwner(b *WriteBatch, queue func(*WriteBatch)) {
+func queueAsOwner(b *WriteBatch, rule OwnerRule, queue func(*WriteBatch)) {
 	if b.asOwner {
 		queue(b)
 		return
 	}
-	switches := ownerSwitches{to: b.batch.Len()}
+	switches := ownerSwitches{to: b.batch.Len(), rule: rule}
 	b.Queue("run as the owner", switchToOwnerSQL)
-	b.asOwner = true
+	b.asOwner, b.rule = true, rule
 	queue(b)
 	b.asOwner = false
 	if b.batch.Len() == switches.to+1 {
