@@ -184,7 +184,9 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
-        "close_differential",
+        "close_differential_cold",
+        "close_differential_paths",
+        "close_differential_warm",
         "contracts",
         "cut_bounds",
         "dispatch_cli",
@@ -262,7 +264,9 @@ go_test(
             _TEST_MEMBERSHIP["access_cases"] +
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
-            _TEST_MEMBERSHIP["close_differential"] +
+            _TEST_MEMBERSHIP["close_differential_cold"] +
+            _TEST_MEMBERSHIP["close_differential_paths"] +
+            _TEST_MEMBERSHIP["close_differential_warm"] +
             _TEST_MEMBERSHIP["contracts"] +
             _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
@@ -643,6 +647,9 @@ go_test_part(
         tags = _API_PART_TAGS,
     )
     for group in [
+        "close_differential_cold",
+        "close_differential_paths",
+        "close_differential_warm",
         "reads_rest_on",
         "references_access",
         "references_access_backlinks",
@@ -651,22 +658,6 @@ go_test_part(
         "unreadable_rows",
     ]
 ]
-
-# keep
-go_test_part(
-    name = "api_close_differential_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["close_differential"]),
-    ],
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 300,
-    shared = True,
-    tags = _API_PART_TAGS,
-)
 
 # keep
 go_test_part(

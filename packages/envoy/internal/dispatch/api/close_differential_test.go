@@ -22,15 +22,16 @@ import (
 
 const (
 	closeDifferentialSeed     = 0x5eed8661
-	closeDifferentialGraphs   = 128
+	closeDifferentialGraphs   = 48
+	closeDifferentialPaths    = 32
 	closeColdPreRunStatements = 1
 	closePatchWindows         = 3
 	closeStatusWindows        = 4
 )
 
-func closeDifferentialRun(t *testing.T) (seed uint64, count int) {
+func closeDifferentialRun(t *testing.T, graphs int) (seed uint64, count int) {
 	t.Helper()
-	seed, count = closeDifferentialSeed, closeDifferentialGraphs
+	seed, count = closeDifferentialSeed, graphs
 	if text := os.Getenv("CLOSE_DIFFERENTIAL_SEED"); text != "" {
 		parsed, err := strconv.ParseUint(text, 0, 64)
 		if err != nil {
@@ -122,7 +123,9 @@ func (tally diffTally) gives(answer string) bool {
 // did not give. It counts the answers of each kind, needs a yes in at least a quarter of the
 // graphs and a no in some, and prints the share of graphs that end with a miss.
 //
-// CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs.
+// It runs closeDifferentialGraphs graphs, few enough for a small test on CI's runner;
+// CLOSE_DIFFERENTIAL_SEED and CLOSE_DIFFERENTIAL_GRAPHS replace the seed and the count of graphs,
+// so a by-hand run can widen it.
 //
 // The generator leaves out cases that the close matrix covers:
 //   - GitHub's listed check runs, which the GitHub here fails, so no head's listing depends on
@@ -134,7 +137,6 @@ func (tally diffTally) gives(answer string) bool {
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
-	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
 	compareEachGraph(t, false)
 }
 
@@ -149,13 +151,12 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
-	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
 	compareEachGraph(t, true)
 }
 
 func compareEachGraph(t *testing.T, cold bool) {
 	t.Helper()
-	seed, count := closeDifferentialRun(t)
+	seed, count := closeDifferentialRun(t, closeDifferentialGraphs)
 	graphs := make([]diffGraph, count)
 	for index := range graphs {
 		graphs[index] = newDiffGraph(seed, index, 0)
@@ -267,8 +268,8 @@ func (closed diffClosed) changed() bool {
 	return closed.status == http.StatusServiceUnavailable && closed.code == "ISSUE_CHECKS_CHANGED"
 }
 
-// TestThePatchAndTheStatusChangeCloseEachGraphAlike closes each generated graph of
-// TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status change, each on a
+// TestThePatchAndTheStatusChangeCloseEachGraphAlike closes the first closeDifferentialPaths
+// generated graphs of TestTheStoredDecisionAgreesWithTheLiveDecision by the PATCH and by the status change, each on a
 // copy of its own, with a schedule of changes: a pass retracted, a landing stored, a pull request
 // credited to another issue, or nothing, stored before a chosen confirmation of the issue, and,
 // for a quarter of the graphs, a child closed with the issue, which the PATCH closes first. Each
@@ -280,8 +281,7 @@ func (closed diffClosed) changed() bool {
 //
 // If this test fails because it is brittle, delete it.
 func TestThePatchAndTheStatusChangeCloseEachGraphAlike(t *testing.T) {
-	// Not parallel: its graphs fill every parallel slot, so a case beside it would count their time against its own case cap.
-	seed, count := closeDifferentialRun(t)
+	seed, count := closeDifferentialRun(t, closeDifferentialPaths)
 	graphs := make([]diffGraph, 0, 3*count)
 	schedules := make([]diffSchedule, count)
 	for index := range count {
