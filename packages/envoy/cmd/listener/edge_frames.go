@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -11,11 +12,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
-	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const withheldProjectNotHeld = "project_not_held"
@@ -75,138 +74,43 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	if scope.topicErr != nil {
-		return frameKeyWithheld(scope.topicErr)
+	canonical := func(subject string) string { return subject }
+	if repositories != nil {
+		canonical = repositories.renames.CanonicalTopic
 	}
-	if bus.IsTaskSubagentAgentTopic(scope.subject) || bus.IsTaskSubagentAgentTopic(scope.topic) {
-		if scope.topic != scope.subject || !ownTaskSubagentTopic(scope.reader, projects, scope.subject) || !frameIsJSON(scope.data) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if scope.sourceErr != nil {
-			return frameKeyWithheld(scope.sourceErr)
-		}
-		if scope.roleErr != nil {
-			return frameKeyWithheld(scope.roleErr)
-		}
-		if scope.source != "agent" || scope.roleMark != "" {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return framePasses()
-	}
-	dispatch, withheld := dispatchFrameWithheld(scope, projects)
-	if withheld {
-		return dispatch
-	}
-	verdict := edgeSubjectVerdict(repositories, projects, scope)
+	verdict := edgeRulesVerdict(repositories, projects, edgeFrameRules(scope, canonical))
 	if verdict.action != framePass {
 		return verdict
 	}
-	origin := scope.originVerdict(repositories, projects)
-	if origin.action != framePass {
-		return origin
+	projected := scope.projection().project(scope.data, func(project string) bool { return slices.Contains(projects, project) }, nil)
+	if projected.action != framePass {
+		return projected
 	}
-	verdict.answered = verdict.answered || origin.answered
-	verdict.projected = dispatch.projected
+	verdict.projected = projected.projected
 	return verdict
 }
 
-func edgeSubjectVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
-	subject := scope.subject
-	if contracts.UnderPerSessionFormPrefix(subject) {
-		verdict := edgeFormVerdict(repositories, projects, scope)
-		if verdict.action != framePass {
-			return verdict
-		}
-		if judged := ownSubjectFrameVerdict(projects, scope); judged.action != framePass {
-			return judged
-		}
-		return verdict
-	}
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if scope.topicNamed && !strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if contracts.IsGithubCIKindSubject(subject) && scope.topic != subject {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, scope.data)
-	}
-	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		if !scope.agentSubjectIsOwn(projects) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		return ownSubjectFrameVerdict(projects, scope)
-	}
-	return projectFrameVerdict(projects, subject, scope.topic, scope.topicNamed)
-}
-
-func ownSubjectFrameVerdict(projects []string, scope copyScope) frameVerdict {
-	if scope.roleErr != nil {
-		return frameKeyWithheld(scope.roleErr)
-	}
-	if scope.frameErr == nil && scope.frame.Role != "" {
-		if verdict, judged := roleFrameVerdict(scope.frame, projects); judged {
-			return verdict
+func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
+	passed := framePasses()
+	for _, rule := range rules {
+		switch {
+		case rule.ReadRepository:
+			verdict := repositories.ruleVerdict(projects, rule)
+			if verdict.action != framePass {
+				return verdict
+			}
+			passed = verdict
+		case rule.Project == "":
+			return frameDrops(rule.Reason)
+		case !slices.Contains(projects, rule.Project):
+			return frameDrops(cmp.Or(rule.Reason, withheldProjectNotHeld))
 		}
 	}
-	if !scope.topicNamed || !frameIsJSON(scope.data) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if scope.topicIsOwn(projects) {
-		return framePasses()
-	}
-	if strings.HasPrefix(scope.topic, contracts.GithubTopicPrefix) || strings.HasPrefix(scope.topic, contracts.AgentTopicPrefix) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	return projectFrameVerdict(projects, scope.topic, scope.topic, scope.topicNamed)
-}
-
-func projectFrameVerdict(projects []string, subject, topic string, named bool) frameVerdict {
-	project, _, ok := contracts.SubjectProject(subject)
-	if !ok || !slices.Contains(projects, project) {
-		return frameDrops(withheldProjectNotHeld)
-	}
-	if named {
-		if topicProject, _, ok := contracts.SubjectProject(topic); !ok || topicProject != project {
-			return frameDrops(withheldProjectNotHeld)
-		}
-	}
-	return framePasses()
+	return passed
 }
 
 func exactFrameTopic(data []byte) (string, bool, error) {
 	return exactFrameField(data, "topic")
-}
-
-func roleFrameVerdict(frame roleframe.Frame, projects []string) (frameVerdict, bool) {
-	topic, _ := roleframe.FieldText("topic", frame.Topic)
-	if mark, _ := roleframe.FieldText("role", frame.Mark); mark != "" {
-		if markRole := store.RoleClaimKeyOf(mark); markRole != "" && !roleOfProjects(markRole, projects) {
-			return frameDrops(withheldProjectNotHeld), true
-		}
-	}
-	if _, lane := roleframe.RoleOfTopic(topic); !lane && !roleMarkOnAgentSubject(projects, topic) {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	if roleOfProjects(frame.Role, projects) {
-		return framePasses(), true
-	}
-	return frameDrops(withheldProjectNotHeld), true
-}
-
-func roleMarkOnAgentSubject(projects []string, topic string) bool {
-	rest, ok := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
-	if !ok {
-		return false
-	}
-	project, session, scoped := strings.Cut(rest, ".")
-	if !scoped {
-		return natsgrant.SessionToken(project)
-	}
-	return slices.Contains(projects, project) && natsgrant.SessionToken(session)
 }
 
 var errAmbiguousFrameKey = errors.New("a frame names the field under more than one key, or under a key that differs from its name in case")
@@ -233,43 +137,33 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 	return doc, true, nil
 }
 
-func dispatchFrameWithheld(scope copyScope, projects []string) (frameVerdict, bool) {
-	if scope.sourceErr != nil {
-		return frameKeyWithheld(scope.sourceErr), true
-	}
-	if scope.source != "dispatch" {
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	if scope.eventErr != nil {
-		return frameKeyWithheld(scope.eventErr), true
-	}
-	if scope.event == nil {
-		return frameDrops(withheldDispatchProjectUnread), true
-	}
-	if scope.projectsErr != nil {
-		return frameKeyWithheld(scope.projectsErr), true
-	}
-	switch project, child := scope.owner, scope.child; {
-	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		projected := scope.projection().project(scope.data, func(project string) bool { return slices.Contains(projects, project) }, nil)
-		return projected, projected.action != framePass
-	case project != "":
-		return frameDrops(withheldProjectNotHeld), true
-	case scope.placed || scope.delivery == nil:
-		return frameDrops(withheldDispatchProjectUnread), true
-	}
-	switch {
-	case scope.directErr != nil:
-		return frameKeyWithheld(scope.directErr), true
-	case scope.direct && (scope.agentSubjectIsOwn(projects) || scope.ownDispatchForm()):
-		return frameDrops(withheldProjectNotHeld), false
-	}
-	return frameDrops(withheldDispatchProjectUnread), true
-}
-
 type dispatchProjectableFrame struct {
 	event    map[string]json.RawMessage
 	delivery json.RawMessage
+}
+
+func (frame dispatchProjectableFrame) references() (projects []string, unread string) {
+	if frame.event == nil {
+		return nil, ""
+	}
+	projection := contracts.ProjectableDispatchEvent(jsonText(frame.event["type"]))
+	if !projection.Needed() {
+		return nil, ""
+	}
+	payload, err := exactJSONObject(frame.event["payload"])
+	if err != nil {
+		return nil, frameKeyWithheld(err).reason
+	}
+	if payload == nil {
+		return nil, ""
+	}
+	if _, err := projection.Apply(payload, func(project string) bool {
+		projects = append(projects, project)
+		return true
+	}, func() bool { return true }); err != nil {
+		return nil, withheldDispatchProjectUnread
+	}
+	return slices.Compact(slices.Sorted(slices.Values(projects))), ""
 }
 
 func (frame dispatchProjectableFrame) project(data []byte, sees func(string) bool, seesUnknownReplySource func() bool) frameVerdict {

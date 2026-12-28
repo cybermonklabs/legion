@@ -41,70 +41,92 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if m.private == nil {
 		return framePasses()
 	}
-	var held sessionScope
-	if entry, err := m.sessions.Get(sessionID); err == nil {
-		held = entryScope(entry)
-		if held.known && !entry.BrokerToken && len(entry.Projects) == 0 {
-			return framePasses()
-		}
+	held, service := m.privateScope(sessionID)
+	if service {
+		return framePasses()
 	}
 	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
 }
 
+func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
+	entry, err := m.sessions.Get(sessionID)
+	if err != nil {
+		return sessionScope{}, false
+	}
+	scope = entryScope(entry)
+	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
+}
+
 func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
 	named, unread, issue := privateFrameProjects(scope)
+	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
+		if issue.event == nil {
+			return framePasses()
+		}
+		pending := false
+		verdict := issue.project(scope.data, func(project string) bool {
+			if slices.Contains(held.projects, project) {
+				return true
+			}
+			if readable && !slices.Contains(private, project) {
+				return true
+			}
+			if !readable || !held.known {
+				pending = true
+			}
+			return false
+		}, func() bool {
+			return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
+				return !slices.Contains(held.projects, project)
+			})
+		})
+		if pending && verdict.action == framePass {
+			return frameGivesBack()
+		}
+		return verdict
+	})
+}
+
+func privateAccessVerdict(held sessionScope, current func() (private []string, readable bool), named []string, unread string, checkReferences func(private []string, readable bool) frameVerdict) frameVerdict {
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
 	private, readable := current()
+	if verdict := privateProjectsVerdict(private, readable, held, named, unread); verdict.action != framePass {
+		return verdict
+	}
+	if readable && len(private) == 0 {
+		return framePasses()
+	}
+	return checkReferences(private, readable)
+}
+
+func privateProjectsVerdict(private []string, readable bool, scope sessionScope, named []string, unread string) frameVerdict {
 	if unread != "" {
-		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(held.projects, project) })
+		unnamed := slices.ContainsFunc(private, func(project string) bool { return !slices.Contains(scope.projects, project) })
 		switch {
 		case !readable:
 			return frameGivesBack()
 		case !unnamed:
 			return framePasses()
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		}
 		return frameDrops(unread)
 	}
 	for _, project := range named {
 		switch {
-		case held.known && slices.Contains(held.projects, project):
+		case scope.known && slices.Contains(scope.projects, project):
 		case !readable:
 			return frameGivesBack()
 		case !slices.Contains(private, project):
-		case !held.known:
+		case !scope.known:
 			return frameGivesBack()
 		default:
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	if issue.event == nil || (readable && len(private) == 0) {
-		return framePasses()
-	}
-	pending := false
-	verdict := issue.project(scope.data, func(project string) bool {
-		if slices.Contains(held.projects, project) {
-			return true
-		}
-		if readable && !slices.Contains(private, project) {
-			return true
-		}
-		if !readable || !held.known {
-			pending = true
-		}
-		return false
-	}, func() bool {
-		return readable && held.known && !slices.ContainsFunc(private, func(project string) bool {
-			return !slices.Contains(held.projects, project)
-		})
-	})
-	if pending && verdict.action == framePass {
-		return frameGivesBack()
-	}
-	return verdict
+	return framePasses()
 }
 
 func privateFrameProjects(scope copyScope) (named []string, unread string, issue dispatchProjectableFrame) {

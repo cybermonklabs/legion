@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -244,18 +245,14 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 	return repositories, complete
 }
 
-func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	repoSubject := subject
-	if contracts.IsGithubCIKindSubject(subject) {
-		repoSubject = e.renames.CanonicalTopic(subject)
+func (e *edgeRepositories) ruleVerdict(projects []string, rule session.ExpiryAccessRule) frameVerdict {
+	switch {
+	case e == nil:
+		return frameAnswerUnknownVerdict()
+	case rule.Reason != "":
+		return frameDrops(rule.Reason)
 	}
-	owner, name, named, err := eventRepository(repoSubject, data)
-	if err != nil {
-		return frameKeyWithheld(err)
-	}
-	if !named {
-		return frameDrops(withheldNotInProject)
-	}
+	owner, name, _ := strings.Cut(rule.Repository, "/")
 	repositories, complete := e.standing(projects)
 	if repositoryNamed(repositories, owner, name) {
 		return frameVerdict{action: framePass, answered: true}

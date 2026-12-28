@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -105,25 +104,30 @@ func (s copyScope) ownSubject() bool {
 	return (s.session == s.reader && strings.HasPrefix(s.subject, contracts.AgentTopicPrefix)) || s.ownDispatchForm()
 }
 
-func (s copyScope) agentSubjectIsOwn(projects []string) bool {
+func (s copyScope) agentSubjectProject() string {
 	rest, agent := strings.CutPrefix(s.subject, contracts.AgentTopicPrefix)
-	if !agent || s.session != s.reader {
-		return false
-	}
 	project, _, scoped := strings.Cut(rest, ".")
-	return !scoped || slices.Contains(projects, project)
+	if !agent || !scoped {
+		return ""
+	}
+	return project
 }
 
-func (s copyScope) topicIsOwn(projects []string) bool {
+func (s copyScope) ownTopicProject() (project string, own bool) {
 	rest, agent := strings.CutPrefix(s.topic, contracts.AgentTopicPrefix)
 	if !agent {
-		return false
-	}
-	if rest == s.reader {
-		return true
+		return "", false
 	}
 	project, target, scoped := strings.Cut(rest, ".")
-	return scoped && target == s.reader && (project == contracts.NoProject && s.ownForm() || slices.Contains(projects, project))
+	switch {
+	case rest == s.reader:
+		return "", true
+	case !scoped || target != s.reader || project == "":
+		return "", false
+	case project == contracts.NoProject && s.ownForm():
+		return "", true
+	}
+	return project, true
 }
 
 func (s copyScope) projection() dispatchProjectableFrame {
@@ -131,19 +135,4 @@ func (s copyScope) projection() dispatchProjectableFrame {
 		return dispatchProjectableFrame{}
 	}
 	return dispatchProjectableFrame{event: s.event, delivery: s.delivery}
-}
-
-func (s copyScope) originVerdict(repositories *edgeRepositories, projects []string) frameVerdict {
-	if s.origin == s.subject {
-		return framePasses()
-	}
-	if form, ok := contracts.PerSessionFormOf(s.origin); ok {
-		return perSessionFormVerdict(repositories, projects, form.Kind, s.origin, s.data)
-	}
-	for _, project := range contracts.SubjectProjects(s.origin) {
-		if !slices.Contains(projects, project) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-	}
-	return framePasses()
 }
