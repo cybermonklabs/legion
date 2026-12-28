@@ -413,6 +413,15 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 	`, fixture.issue).Scan(&issueCreatedID); err != nil {
 		t.Fatalf("find issue.created event: %v", err)
 	}
+	ctx := context.Background()
+	holder, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin owner lock holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(fixture.issue)); err != nil {
+		t.Fatalf("lock issue owner: %v", err)
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -431,7 +440,25 @@ func TestReportUnsubscribeRequestReturnsNotFoundForInvalidOrOtherEventID(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := "/api/v2/agents/" + brokerTestSession + "/unsubscribe-requests/" + tc.eventID + "/report"
-			resp := rig.serve(caller.presenting(t, http.MethodPut, path, token, nil))
+			request := caller.presenting(t, http.MethodPut, path, token, nil)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- rig.serve(request) }()
+			var resp *httptest.ResponseRecorder
+			testwait.Eventually(t, "the refusal, while the test holds the lock of the event's owner", func() bool {
+				select {
+				case resp = <-answered:
+					return true
+				default:
+				}
+				waiting, err := storetest.LockWaiters(ctx, holder)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting > 0 {
+					t.Fatalf("PUT %s waits for the lock of the event's owner before it is refused", path)
+				}
+				return false
+			})
 			code, _ := refusalOf(t, resp)
 			if resp.Code != http.StatusNotFound || code != "UNSUBSCRIBE_REQUEST_NOT_FOUND" {
 				t.Fatalf("PUT %s: status=%d code=%q body=%s, want 404 UNSUBSCRIBE_REQUEST_NOT_FOUND",

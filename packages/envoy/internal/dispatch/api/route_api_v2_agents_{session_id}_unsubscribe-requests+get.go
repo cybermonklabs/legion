@@ -11,7 +11,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "The open unsubscribe requests of the session the path names, the oldest first by requested_at, " +
 			"then by event id: event_id, the id the request's message has on Envoy (dispatch-<number>), topics, the " +
 			"topics whose follow the session's own program is asked to end, and requested_at. A request stays open " +
-			"until the program reports it with PUT .../{event_id}/report. A session reads its own requests of every " +
+			"until the program reports it with PUT .../{event_id}/report, which takes it out of the list and moves the " +
+			"later ones up, so a program reads every page before its first report. A session reads its own requests of every " +
 			"project, those its credential does not name and private ones it cannot see included, so topics can name " +
 			"such a project. Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the " +

@@ -1103,6 +1103,7 @@ export class Writes {
     const decided = (): Promise<void> =>
       writeUnderKey(attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
+        goneIsDone: alreadyDone === undefined,
         login: entry.write.login,
         leftOpen: (unseen) => {
           if (current()) this.#update(entry, { ...entry.write, unseen });

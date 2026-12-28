@@ -206,7 +206,9 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	err = tx.QueryRow(ctx, `
 		select issue_key, artifact_id::text from events
 		where id = $1 and (issue_key is not null or artifact_id is not null)
-	`, requestID).Scan(&own.IssueKey, &own.ArtifactID)
+		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
+		  and payload -> 'reported' is distinct from 'true'::jsonb
+	`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, missing
 	}

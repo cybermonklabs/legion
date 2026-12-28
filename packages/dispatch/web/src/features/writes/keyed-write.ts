@@ -276,6 +276,7 @@ function pause(
 export interface KeyedWriteOptions {
   readonly carried: WriteMethod | null;
   readonly failed?: () => void;
+  readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
@@ -308,6 +309,7 @@ export async function writeUnderKey<T>(
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
+  const { goneIsDone = true } = options;
   let { unseen } = options;
   const wentUnseen = () => {
     if (unseen !== undefined || underKey === null) return;
@@ -350,7 +352,7 @@ export async function writeUnderKey<T>(
         if (isNotOfferedYet(error) && unseen !== undefined) {
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }
-        const gone = error instanceof ApiError && error.status === 404;
+        const gone = goneIsDone && error instanceof ApiError && error.status === 404;
         if (gone && unseen !== undefined && first?.method === "DELETE" && !goesUnderKey(first)) {
           return null;
         }

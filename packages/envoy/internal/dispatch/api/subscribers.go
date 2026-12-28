@@ -400,6 +400,11 @@ func (s *server) listedTopics(ctx context.Context, sessionID string, bases ...st
 	return mergeTopics(nil, exact), nil
 }
 
+func namesNoTopicToRemove(err error) bool {
+	refused, ok := errors.AsType[*apiError](err)
+	return ok && (refused.code == apicode.SubscriberNotFound || refused.code == apicode.NotRemovable)
+}
+
 func (s *server) recordUnsubscribeRequest(
 	ctx context.Context, actor model.Actor, own owner, sessionID string, listed []string, refusal error,
 ) (model.Event, error) {
@@ -461,6 +466,10 @@ func (s *server) unsubscribeSession(
 	}
 	ctx := outlivingTheClient(r)
 	s.publish(ctx, request)
+	if refusal != nil && !namesNoTopicToRemove(refusal) {
+		s.log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
+			"session_id", sessionID, "event_id", request.ID, "error", refusal)
+	}
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, own, request.ID, sessionID, listed); err != nil {
 			s.log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",

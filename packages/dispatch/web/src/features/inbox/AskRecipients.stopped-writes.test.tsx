@@ -264,6 +264,68 @@ test("AskRecipients and Pending changes take a Retry answered FOLLOWER_NOT_FOUND
   }
 });
 
+test("AskRecipients and Pending changes keep an unfollow that got no answer when its repeat says the question is gone, also after a reload", async () => {
+  let sends = 0;
+  const open = () =>
+    renderRecipients({
+      client: signedInClient(),
+      removeFollower: (askId, sessionId, bounds) => {
+        bounds.sent?.(askFollowerRequest(askId, sessionId));
+        sends += 1;
+        return Promise.reject(
+          sends === 1
+            ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+            : new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })
+        );
+      },
+    });
+  const network = globalThis.fetch;
+  let code = "ASK_NOT_FOUND";
+  let retries = 0;
+  const answered = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    if (init?.method !== "DELETE") return network(input, init);
+    retries += 1;
+    return Response.json({ code, error: "not found" }, { status: 404 });
+  };
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(answered as typeof fetch);
+  const unconfirmed = () =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Dispatch has not confirmed the unfollow: it may have been made."
+    );
+  const retry = () =>
+    act(() => within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }).click());
+  let page = await open();
+  try {
+    await unfollowFirst(page.user, true);
+    try {
+      await tick(5_000);
+      expect(sends).toBe(2);
+      unconfirmed();
+    } finally {
+      realClock();
+    }
+
+    reloadKeepingWrites(() => page.unmount());
+    page = await open();
+    act(() => writesOf(page.queryClient).resume("alice"));
+    unconfirmed();
+    retry();
+    await waitFor(() => {
+      expect(retries).toBe(1);
+      expect(writesOf(page.queryClient).rows()).toMatchObject([{ status: "refused" }]);
+    });
+    unconfirmed();
+
+    code = "FOLLOWER_NOT_FOUND";
+    retry();
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(writesOf(page.queryClient).rows()).toEqual([]);
+  } finally {
+    page.unmount();
+    fetched.mockRestore();
+  }
+});
+
 test("AskRecipients holds no button of another ask while an unfollow of the ask before it is out", async () => {
   const held = Promise.withResolvers<void>();
   const page = await renderRecipients({ removeFollower: () => held.promise });

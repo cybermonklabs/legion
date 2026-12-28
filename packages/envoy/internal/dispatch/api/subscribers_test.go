@@ -961,7 +961,8 @@ func (rig unsubscribeRig) answerInterest(refuse func(w http.ResponseWriter)) {
 
 func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testServerOptions{})
+	logs := &logtest.Buffer{}
+	rig := newUnsubscribeRig(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
 	for at, state := range unsubscribeListenerStates {
 		for index, place := range rig.places {
 			t.Run(state.name+"/"+place.name, func(t *testing.T) {
@@ -981,7 +982,14 @@ func TestASecondUnsubscribeIsARequestOfItsOwnWhateverTheListenerAnswers(t *testi
 				rig.answerInterest(nil)
 
 				rig.requireUnsubscribeTaken(t, "the second press", place, session, second)
-				rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
+				stored := rig.requireRequests(t, place, session, []string{place.topic}, []string{place.topic})
+				request := fmt.Sprintf("event_id=%d", stored[1].ID)
+				warned := slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+					return strings.Contains(line, "level=WARN") && strings.Contains(line, session) && strings.Contains(line, request)
+				})
+				if unread := state.refuse != nil; warned != unread {
+					t.Fatalf("a warning names %s and %s: %t, want %t:\n%s", session, request, warned, unread, logs.String())
+				}
 				if asked := rig.attempts() - attempts; asked != 0 {
 					t.Fatalf("the second press asked the listener to end %d subscriptions, want none: its record names no topic of the %s", asked, place.name)
 				}
@@ -1072,12 +1080,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 				t.Fatalf("begin the report: %v", err)
 			}
 			defer func() { _ = report.Rollback(ctx) }()
-			program := model.Actor{Kind: "session", ID: session}
-			if _, err := rig.deps.Events.Append(ctx, report, place.own.event("subscription.removed", program, subscriptionRemovedPayload{
-				SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: request.ID, Reported: true,
-			})); err != nil {
-				t.Fatalf("append the report: %v", err)
-			}
+			rig.appendReport(t, report, place, session, request.ID)
 			var logged int
 			if err := report.QueryRow(ctx, `select count(*) from events`).Scan(&logged); err != nil {
 				t.Fatalf("count the events with the report: %v", err)
@@ -1111,29 +1114,60 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 	}
 }
 
+func (rig unsubscribeRig) appendReport(t *testing.T, tx pgx.Tx, place unsubscribePlace, session string, requestID int64) {
+	t.Helper()
+	program := model.Actor{Kind: "session", ID: session}
+	if _, err := rig.deps.Events.Append(context.Background(), tx, place.own.event("subscription.removed", program, subscriptionRemovedPayload{
+		SessionID: session, By: program, Topics: []string{place.topic}, RequestEventID: requestID, Reported: true,
+	})); err != nil {
+		t.Fatalf("append the report: %v", err)
+	}
+}
+
+type beforeRequestsAreRead struct{}
+
+type requestReadTracer struct{}
+
+func (requestReadTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if before, ok := ctx.Value(beforeRequestsAreRead{}).(func()); ok && strings.Contains(data.SQL, "where not request.is_report") {
+		before()
+	}
+	return ctx
+}
+
+func (requestReadTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testServerOptions{})
-	const session, other = "ses_reported_at_once", "ses_still_open"
-	seedExec(t, rig.database, "report each request of the session as it is stored", `
-		create function report_unsubscribe_request() returns trigger language plpgsql as $$
-		begin
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
-			values (new.issue_key, new.artifact_id, new.project_key, new.seq + 1000000, 'subscription.removed', new.actor,
-				jsonb_build_object('session_id', new.payload ->> 'session_id', 'topics', new.payload -> 'topics',
-					'request_event_id', new.id, 'reported', true), false, now());
-			return null;
-		end $$;
-		create trigger report_unsubscribe_request after insert on events for each row
-			when (new.type = 'subscription.remove_requested' and new.payload ->> 'session_id' = 'ses_reported_at_once')
-			execute function report_unsubscribe_request()`)
-	for _, place := range rig.places {
+	rig := newUnsubscribeRig(t, testServerOptions{tracer: requestReadTracer{}})
+	const other = "ses_still_open"
+	for index, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_reported_at_once_%d", index)
 			rig.follow(session, place.topic)
 			rig.follow(other, place.topic)
 			requestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
 			attempts := rig.attempts()
-			requestNamedBy(t, "a press whose request is reported at once", rig.press(t, place, session))
+			var reported int64
+			reportOnceCommitted := func() {
+				stored := rig.stored(t, place, session)
+				if len(stored) == 0 || reported != 0 {
+					return
+				}
+				reported = stored[0].ID
+				if err := pgx.BeginFunc(context.Background(), rig.database.Pool, func(tx pgx.Tx) error {
+					rig.appendReport(t, tx, place, session, reported)
+					return nil
+				}); err != nil {
+					t.Fatalf("commit the report: %v", err)
+				}
+			}
+			press := newDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, press.WithContext(context.WithValue(press.Context(), beforeRequestsAreRead{}, reportOnceCommitted)))
+			if named := requestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
+				t.Fatalf("the press stored request %d, and the report before its second read names %d", named, reported)
+			}
 			if got := rig.attempts(); got != attempts {
 				t.Errorf("the listener was asked %d times to change its record, want none once the request is reported", got-attempts)
 			}
