@@ -351,10 +351,10 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 		probe, _ := ctx.Value(repositoryProbesKey{}).(bool)
 		compared, _ := ctx.Value(comparisonCallsKey{}).(bool)
 		switch {
-		case timing != nil && probe:
-			timing.repositoryProbes.Add(1)
 		case timing != nil && compared:
 			timing.comparisonCalls.Add(1)
+		case timing != nil && probe:
+			timing.repositoryProbes.Add(1)
 		}
 	}
 	return t.base.RoundTrip(request)
