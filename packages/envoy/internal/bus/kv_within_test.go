@@ -371,7 +371,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if sent := requestBeforeMarker(t, kv.owner.Connection(), watcher.Connection(), directGets, stream); sent != nil {
 		t.Fatalf("a WithStreamMessageReads handle sent the direct get %s", sent.Subject)
 	}
-	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, streamMsgGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatalf("a WithStreamMessageReads handle sent no stream message get of %s", stream)
 	}
 
@@ -389,7 +389,7 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	if _, err := plain.CreateWithin(ctx, key, []byte("plain")); err != nil {
 		t.Fatalf("the plain client creates %s over its delete marker: %v", key, err)
 	}
-	if requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second)) == nil {
+	if requestFor(t, directGets, stream, testwait.Remaining(t, testwait.Margin())) == nil {
 		t.Fatal("the plain client sent no direct get, so the watcher cannot distinguish the two modes")
 	}
 }

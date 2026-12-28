@@ -18,22 +18,21 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	client := bustest.Client(t, cluster.Servers[0].URL(), givenUpWallOptions(t)...)
 	conn := bustest.Fixture(client.Conn)
-	js, err := jetStreamUntilGiveUp(t, conn)
-	if err != nil {
-		t.Fatalf("JetStream: %v", err)
+	open := func() *SessionRegistry {
+		t.Helper()
+		reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
+		if err != nil {
+			t.Fatalf("OpenSessionRegistry: %v", err)
+		}
+		t.Cleanup(reg.StopWatch)
+		return reg
 	}
-	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
-		Bucket:   bus.SessionBucket,
-		Replicas: 3,
-		Storage:  natsgo.FileStorage,
-	}); err != nil {
-		t.Fatalf("EnsureKeyValue: %v", err)
+	const stream = "KV_" + bus.SessionBucket
+	open()
+	if made := testnats.AwaitSettledStream(t, cluster.JetStream(t), stream); made.Config.Replicas != 3 {
+		t.Fatalf("a registry opened with 3 replicas made its bucket with %d", made.Config.Replicas)
 	}
-	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
+	reg := open()
 	cacheReady(t, "the session cache's first read to end", reg)
 	return cluster, reg
 }
@@ -43,6 +42,7 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // as one that loses to a write already stored is: the bucket answers it 10164, which
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
 // entry, and the gone-session reaper keeps the registration and reports no error.
+// Another registry makes the bucket, so one that ignores WithSessionReplicas fails before the race.
 //
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {

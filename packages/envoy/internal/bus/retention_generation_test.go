@@ -470,7 +470,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 		jsAPI("CONSUMER.INFO", Stream, RetentionDurable),
 	}
 	for generation := 1; generation < streamConfigGeneration; generation++ {
-		want = append(want, jsAPI("CONSUMER.INFO", Stream, retentionDurableName(generation)))
+		want = append(want, jsAPI("CONSUMER.INFO", Stream, RetentionDurableName(generation)))
 	}
 	update := jsAPI("STREAM.UPDATE", Stream)
 	updated := slices.Insert(slices.Clone(want), 3, update)
