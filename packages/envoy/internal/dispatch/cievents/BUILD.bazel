@@ -51,6 +51,7 @@ go_library(
 go_test(
     name = "cievents_test",
     srcs = [
+        "agent_infra_receipt_test.go",
         "apply_test.go",
         "changed_test.go",
         "copy_token_test.go",
