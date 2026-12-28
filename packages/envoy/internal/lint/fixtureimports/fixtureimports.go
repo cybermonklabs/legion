@@ -14,7 +14,7 @@ var Analyzer = newAnalyzer(Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// Writers are the files that seed issue rows, with their status, labels or parent, into a database
+// Writers are files that seed issue rows, with their status, labels or parent, into a database
 // that no server reads yet. The server must not import their packages, or a request could reach
 // such a write.
 var Writers = []string{
