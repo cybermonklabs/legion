@@ -105,7 +105,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		outbox := holding(t, deps)
 		outbox.scan(ctx, unfenced{})
 		expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
-		before := expiryCursor(t, rig.database)
+		before := keptNoticesAcked(t, rig.client)
 		if last := expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID)); last.Attempt != maxRoleKeeps {
 			t.Fatalf("event %d's newest copy names attempt %d before the last expiry, want %d", event.ID, last.Attempt, maxRoleKeeps)
 		}
@@ -119,8 +119,8 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		if rows := expiryRows(t, rig.database, event.ID, role); len(rows) != maxRoleKeeps-1 {
 			t.Fatalf("the outbox recorded %+v after the takeover, want the %d expiries before it", rows, maxRoleKeeps-1)
 		}
-		if after := expiryCursor(t, rig.database); after != before {
-			t.Fatalf("the expiry cursor moved from %d to %d after the takeover, want it where it was", before, after)
+		if after := keptNoticesAcked(t, rig.client); after != before {
+			t.Fatalf("Dispatch's durable acknowledged through %d before the takeover and %d after it, want no acknowledgement", before, after)
 		}
 		if records := undeliveredCount(t, rig.database, event.ID); records != 0 {
 			t.Fatalf("event %d has %d role.undelivered records after the takeover, want none", event.ID, records)

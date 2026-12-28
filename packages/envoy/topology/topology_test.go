@@ -38,6 +38,7 @@ func TestTheBrokerDeliversCIUpdatesOnlyToTheirOwnLane(t *testing.T) {
 		{"ENVOY_CI_EVENTS", "clickhouse-ci", "notifications.ci.>", "notifications.ci.example.legion.workflow_job"},
 		{"ENVOY_CI_COPIES", "dispatch-ci", "envoy.ci.copies.>", "envoy.ci.copies.example.legion.workflow_job.completed"},
 		{"ENVOY_CI_RECEIPTS", "dispatch-ci-receipts", "envoy.ci.receipts.>", "envoy.ci.receipts.example.legion.workflow_job.completed"},
+		{"ENVOY_KEPT_NOTICES", "dispatch-kept-notices", "envoy.kept.notices.>", "envoy.kept.notices.given-up.example"},
 	} {
 		t.Run(lane.durable, func(t *testing.T) {
 			if lane.stream != bus.Stream {
