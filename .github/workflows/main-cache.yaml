@@ -394,7 +394,7 @@ jobs:
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selection
           path: ${{ runner.temp }}/selection/
@@ -432,7 +432,7 @@ jobs:
       - *checkout
 
       - name: Fetch the run's selection
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: selection
           path: ${{ runner.temp }}/selection
@@ -469,7 +469,7 @@ jobs:
 
       - name: Install the proposed Go release for the build
         if: github.event_name == 'pull_request' && env.LEGION_BUILD_GO_VERSION != ''
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.LEGION_BUILD_GO_VERSION }}
           cache: false
@@ -734,7 +734,7 @@ jobs:
             mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
           fi
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: bazel-bep-${{ matrix.part }}
