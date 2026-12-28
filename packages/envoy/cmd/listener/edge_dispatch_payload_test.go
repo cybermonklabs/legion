@@ -120,6 +120,26 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func TestTheEdgeRequiresEachProjectOfAnUndeliveredEvent(t *testing.T) {
+	t.Parallel()
+	subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", model.RoleUndeliveredEventType)
+	for name, row := range map[string]struct {
+		event, projects []string
+		want            frameVerdict
+	}{
+		"only the notice's own":        {[]string{"OTHER", "PRIV"}, []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+		"both":                         {[]string{"OTHER", "PRIV"}, []string{"PRIV", "OTHER"}, framePasses()},
+		"an event of the notice's own": {[]string{"PRIV"}, []string{"PRIV"}, framePasses()},
+		"a condition of no project":    {[]string{"", "PRIV"}, []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+		"no projects told":             {nil, []string{"PRIV"}, framePasses()},
+	} {
+		data := routed(t, issueEvent("PRIV", model.RoleUndeliveredEventType, model.RoleUndeliveredEventPayload{EventID: 7, EventProjects: row.event}), subject, "")
+		if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, data); got != row.want {
+			t.Errorf("%s: verdict %+v, want %+v", name, got, row.want)
+		}
+	}
+}
+
 func TestTheEdgeRequiresBothProjectsOfAnEvent(t *testing.T) {
 	t.Parallel()
 	for kind, field := range map[string]string{
@@ -672,6 +692,11 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										}
 										if !authorized && row.hideBy {
 											wantBy = model.Actor{Kind: "system", ID: "dispatch"}
+										}
+										for _, want := range []*model.Actor{&wantActor, &wantBy} {
+											if !authorized && want.Act != nil && want.Act.Session == daemon.ID {
+												want.Act = &model.ActorAct{Session: "dispatch"}
+											}
 										}
 										wantPayload := map[string]json.RawMessage{}
 										if err := json.Unmarshal([]byte(payloadJSON(t, event.Payload)), &wantPayload); err != nil {

@@ -550,6 +550,9 @@ A public project, a role or a topic of no project, a GitHub topic and the token'
 The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
+The marker's value is the time of that write, and the word `restricted` after it while Dispatch may hide anything from anybody: a private project, or a limited person with every project public.
+Dispatch writes the marker again when that changes, within the same 5 seconds as a project's key.
+The listener asks the marker about two events only, a `check.state_changed` without `result_sources` and a `role.undelivered` without `event_projects`: it passes them whole while no project is private and the marker has no such word.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.

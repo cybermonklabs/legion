@@ -26,9 +26,13 @@ func noticeHold(reason string) frameVerdict {
 
 func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVerdict, error) {
 	if !relayNoticeClaimed(msg.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+		return socket.judge(subject, msg.Data), nil
 	}
 	return socket.noticeVerdict(msg)
+}
+
+func (socket *relaySocket) judge(subject string, data []byte) frameVerdict {
+	return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, data).withoutListenerFields(data)
 }
 
 func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
@@ -52,9 +56,9 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 		return noticeHold(withheldNoticeUnread), err
 	}
 	if bytes.Equal(msg.Data, original.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+		return socket.judge(subject, msg.Data), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, original.Data)
+	verdict := socket.judge(subject, original.Data)
 	if verdict.action != framePass {
 		return verdict, nil
 	}

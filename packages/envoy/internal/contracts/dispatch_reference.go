@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -77,10 +78,12 @@ const (
 )
 
 // WithoutReferenceProjects returns an event's payload without what it stores for the servers that
-// decide who reads its references: the project of each references_changed entry, and the count of
-// each project's items of a kind past the cap. Every other byte stays.
+// decide who reads it: the project of each references_changed entry, the count of each project's
+// items of a kind past the cap, and the ListenerFields. Every other byte stays.
 func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) {
-	if !bytes.Contains(payload, []byte(`"`+referencesChanged+`"`)) && !bytes.Contains(payload, []byte(`"`+referencesChangedTruncatedProjects+`"`)) ||
+	whole := append(ListenerFields(), referencesChangedTruncatedProjects)
+	holds := func(name string) bool { return bytes.Contains(payload, []byte(`"`+name+`"`)) }
+	if !holds(referencesChanged) && !slices.ContainsFunc(whole, holds) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return payload, nil
 	}
@@ -118,7 +121,7 @@ func WithoutReferenceProjects(payload json.RawMessage) (json.RawMessage, error) 
 	err := eachMember(func(name string, start int64, first bool) error {
 		if name != referencesChanged {
 			err := decoder.Decode(&value)
-			if err == nil && name == referencesChangedTruncatedProjects {
+			if err == nil && slices.Contains(whole, name) {
 				leaveOut(start, first)
 			}
 			return err
