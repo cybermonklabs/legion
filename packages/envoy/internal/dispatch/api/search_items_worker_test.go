@@ -745,8 +745,8 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if taken, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm); err != nil || taken != 1 {
-				t.Fatalf("the caller-owned batch took %d queue rows (%v), want one", taken, err)
+			if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+				t.Fatalf("the caller-owned batch took %d queue rows (%v), want one", batch.Taken, err)
 			}
 			var applied bool
 			if err := tx.QueryRow(ctx, `select exists (select from search_items where kind = $1 and id = $2)`,

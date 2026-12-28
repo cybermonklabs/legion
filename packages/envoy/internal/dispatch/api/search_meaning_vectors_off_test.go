@@ -104,7 +104,7 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}
-	maintenancePass(ctx, w.database.Pool, nil)
+	maintenancePass(ctx, w.database.Pool)
 	if n := copiesOf(stale); n != 0 {
 		t.Errorf("with the arms off the maintenance pass left the stale copy (%d), want it deleted", n)
 	}

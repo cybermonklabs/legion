@@ -95,6 +95,7 @@ const DeliveryResumeLease = "delivery-resume"
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners, and marks the
 // document and comment windows that repeat another window of their owner (store.MarkMeaningVectorRepeats).
+// It deletes the vector copies that an earlier release left unreadable (store.SweepStaleMeaningVectorCopies).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and folds write counts older than two hours and
 // drops expired counts, at most store.EmbeddingsWriteCountsSweepLimit rows a pass

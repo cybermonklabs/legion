@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -299,9 +298,9 @@ func (s *server) readableKeptNames(r *http.Request, places []keptPlace) ([]bool,
 			kinds, ids, near = append(kinds, name.kind), append(ids, name.id), append(near, name.reader == nearCopyReader)
 		}
 	}
-	caller, _, err := s.optionalActor(r.WithContext(accesslog.Detached(r.Context())))
-	if err != nil {
-		return nil, err
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return nil, errNoAdmittedCaller
 	}
 	viewer, err := s.viewerOf(r.Context(), caller)
 	if err != nil {
