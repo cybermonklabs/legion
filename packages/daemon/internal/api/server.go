@@ -110,7 +110,6 @@ type Options struct {
 	ClaimTasks           ClaimTaskReader
 	Completions          workflowcore.CompletionRunner
 	IssueLocks           *issuelock.Locks
-	StatusWriteRead      func(ctx context.Context, route, issue string)
 	Pause                PauseService
 	P0BoundConfigured    *int
 	PodReleases          PodReleaseConfirmer
@@ -195,7 +194,6 @@ type server struct {
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
 	gateRead                 func(ctx context.Context, issue string)
-	statusWriteRead          func(ctx context.Context, route, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	completions              workflowcore.CompletionRunner
@@ -296,7 +294,6 @@ func newServer(opts Options) *server {
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
 		gateRead:                 opts.GateRegistrationRead,
-		statusWriteRead:          opts.StatusWriteRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,

@@ -210,7 +210,7 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 			return false, err
 		}
 		if taskClaim {
-			return saveTaskClaimProcess(ctx, tx, c)
+			return s.putTaskClaim(ctx, tx, c)
 		}
 	}
 	holders, state, left := s.queuesRoleHolders(c), s.queuesState(c), s.queuesLeftSessionRelease(c)
@@ -255,6 +255,28 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 		}
 		pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	}
+	return over, nil
+}
+
+// putTaskClaim saves a claim a task launch holds. A write that leaves the claim's session behind queues
+// the release of that session's Dispatch claim, as putClaim does for every other claim of an issue.
+func (s *Store) putTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
+	left := s.queuesLeftSessionRelease(c)
+	var stored storedClaim
+	if left {
+		var err error
+		if stored, err = lockedClaim(ctx, tx, c, nil); err != nil {
+			return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+		}
+	}
+	over, err := saveTaskClaimProcess(ctx, tx, c)
+	if err != nil || !left || stored.session == "" || c.Session == stored.session {
+		return over, err
+	}
+	if err := enqueueLeftSessionRelease(ctx, tx, c.Issue, stored.session, time.Now().UTC()); err != nil {
+		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
+	}
+	pg.OnCommit(ctx, func() { s.wakeLeftSessionRelease(c.Issue) })
 	return over, nil
 }
 

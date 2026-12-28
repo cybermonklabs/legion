@@ -553,17 +553,20 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
       }
       forward?.(message)
     }
-    const unanswered = expect(
-      toolAnswer(first.client, "the first tool call to lose its reply", call),
-    ).rejects.toThrow("Connection closed")
-    const droppedReply = await settled("the pane to emit its reply", dropped.promise)
+    const unanswered = toolAnswer(first.client, "the first tool call to lose its reply", call).then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error: String(error) }),
+    )
+    const droppedReply = await settled("the pane to emit its reply", dropped.promise).catch((error: unknown) => {
+      throw new Error(`${String(error)}; Dispatch saw ${sent.length} writes; pane stderr: ${first.output()}`)
+    })
+    await first.close()
     expect(droppedReply).toEqual(
       outcome === "accepted"
         ? { content }
         : expect.objectContaining({ message: expect.stringContaining(refusalMessage) }),
     )
-    await first.close()
-    await unanswered
+    expect(await unanswered).toEqual({ error: expect.stringContaining("Connection closed") })
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0]?.body ?? "null")).toEqual({
       launch: 1,

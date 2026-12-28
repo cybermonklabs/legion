@@ -176,7 +176,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
 		GateRegistrationRead: p.gateRegistrationRead,
-		StatusWriteRead:      p.statusWriteRead,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		Completions:          completions,
