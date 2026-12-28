@@ -87,15 +87,16 @@ A holder that is a prepared transaction goes unnamed, because `pg_stat_activity`
 The creation of `pg_textsearch` has a retry budget of its own: a boot goes on without the extension, so a creation that waits must not spend the retries that a migration needs.
 Past the retry budget's cut, its lock watch cancels only a wait that holds readers up: cancelling any other wait frees no reader and can keep the migration from ever applying.
 It leaves out an ACCESS EXCLUSIVE lock on a relation that the attempt itself created, because no reader can see that relation before the commit.
-It cancels only a wait that began before its last answered reading, or before its own connection, because a reading that it gave up on can still run in PostgreSQL and would otherwise cancel a later statement's wait.
+It cancels only a wait that began before its last reading that answered with a row, or before its own connection, because a reading that it gave up on can still run in PostgreSQL and would otherwise cancel a later statement's wait.
 That comparison uses the database's wall-clock times, so a clock that steps back can cancel a wait too early.
-A lock granted just before the cancel can make it stop the statement's work instead; a transactional migration then rolls back.
+A lock granted just before the cancel can make it stop the statement's work, or the runner's next statement, instead; a transactional migration then rolls back.
 Its dial for that cancel has no bound of its own, so that a machine that connects slowly still cancels the wait.
 When the statement returns, the watch lets a cancelling reading in flight finish only where that reading's row can still change the error: after a `55P03`, whose error names the wait last read, and after a `57014` that is no statement timeout and that no row has yet shown to be the watch's own cancel.
 That reading is a real query, so its bound runs on the wall clock whatever clock the `Locking` holds.
 
 A vacuum holds a lock on each index of its table, which some forms of `ALTER INDEX` wait for, so the runner's first lock, the SHARE UPDATE EXCLUSIVE that it takes before a migration's own statements, covers the table of an index that such a statement names at the top level or in a `DO` body, outside dynamic SQL.
 The first lock does not cover a table that only dynamic SQL names, nor one that `TRUNCATE … CASCADE` or `DROP TABLE … CASCADE` reaches only through that table's own foreign key, although PostgreSQL locks it ACCESS EXCLUSIVE, so an autovacuum of it can still hold up the migration.
+A stronger lock that the migration then takes goes ahead of a request that its first lock holds up.
 It skips a table on which the runner's login holds none of `UPDATE`, `DELETE` and `TRUNCATE`, since PostgreSQL can refuse the lock to a login without such a privilege.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
@@ -127,7 +128,11 @@ With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each 
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
-`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
+`cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
+`baseline_prove_test` runs in the full suite.
+For the Bazel proof, repository loading fetches the pinned history and verifies both archives and their Go dependencies.
+An offline build action compiles the historical drivers.
+The test runs these binaries against its own PostgreSQL server.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
@@ -147,9 +152,10 @@ order by l.granted desc, l.locktype, l.relation::regclass::text, l.mode;
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
-The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits can leave an INVALID index.
+The runner leaves a concurrent index build without a statement or transaction timeout, because ending it before it commits can leave an INVALID index, and restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.
 Only `transaction_timeout` may be absent, because PostgreSQL 16, on which the broker can run, has no such setting.
 PostgreSQL plans no read with an INVALID index, so after a failed build the reads that it serves stay right, but are slower and can time out until it is built again.
+To retry a failed build of a deferred index (`deferredIndexVersion`), restart a process whose roles include `worker` with `DISPATCH_MIGRATE_STEP=off`, or run `envoy-dispatch migrate`, and check in `pg_index` that the index is valid, ready and live.
 Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape [`20261102233630`](migrations/20261102233630_embeddings_window_owner.up.sql) uses.
 PostgreSQL builds no index concurrently on a partitioned table, and `graph_tuples` and `graph_nodes` are unpartitioned, so an index on either can use this mode.
 Give such a migration a header that says which read its index serves, and a `.down.sql` that drops the index with `DROP INDEX CONCURRENTLY IF EXISTS`.
@@ -223,7 +229,7 @@ Kubernetes marks a rollout as failed at the Deployment's progress deadline but t
 
 A read-only token can carry a cut, the past time that its reads answer as of (`internal/dispatch/asof`).
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
-`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
+`Acquire`, `AcquireFunc`, `ReadSnapshot`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
 The pools that `Outbox` and `TextTrees` hand out, and the delivery relay's, send through the shared pool's decorators.
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
@@ -375,16 +381,66 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
 
+<a name="index-retirement-evidence-scope"></a>
+Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
+Count every container that runs a build before the applicable release, including containers a controller template or rollback target can start.
+Exclude a container only with positive evidence that it cannot read the index.
+Tie that evidence to its image digest and the command and arguments it runs.
+If the pod sets `command`, use that command with the pod's `args`, if any. Ignore the image's entrypoint and default arguments.
+If the pod sets only `args`, use the image's entrypoint with those arguments.
+If the pod sets neither, use the image's entrypoint and default arguments.
+
+The evidence must show one of these:
+
+- The command cannot run a Dispatch database reader.
+  For example, verify a probe-only script or confirm that the binary's source at that build has no Dispatch store or database dependency.
+  Include every program it starts, even from the same image.
+  Check any script or command text it gets from a mounted file, an environment variable, or a download.
+  For a past pod, check the contents it actually used. For a future pod, check what its template or rollback target would supply.
+  If any of this is unknown, the command does not justify an exclusion.
+- The pod cannot reach the Dispatch database.
+
+A database proxy container, a data source name (DSN) or database variable, or a mounted database secret or credential file is a reason to include a pod.
+Their absence does not prove that the pod lacks access. A process can obtain credentials at runtime, for example through workload identity and Secret Manager.
+Keep unresolved cases in scope. Unknown or contradictory state stops the release.
+
 Retire `embeddings_cosine` only after the release that stops its readers has replaced every earlier process.
 
 The release that drops it deploys in this order:
 
 1. The release before it, in which a search at a past time stops reading the graph and which keeps the graph, is the build of every serving process.
 
-2. Prove that every process of a build before that release has ended: for each such container, the runtime's record of its exit, bound to the container's identity and its build.
-   On Kubernetes that is the runtime's exit record and the kubelet's record of the container's death, read from the cluster's node logs.
+2. Prove that every process of a build before that release has ended.
+   Bind each container's evidence to its pod's unique identifier (UID) and the container's image digest.
+
+   - In the node logs, find the start of every attempt, from the first start through the pod's termination.
+     For each start, match the runtime's exit record and the kubelet's record of the container's death.
+     All three records must name the same runtime container ID.
+     The last death in the available log does not prove there was no later attempt.
+     If the attempt history is incomplete, use one of the audit records below instead.
+   - In the cluster audit log, find the kubelet status manager's final, successful delete of the same ordinary pod.
+     Match the authenticated identity of the node that ran it (`system:node:<node>`), grace period `0`, and the pod UID as the delete precondition.
+     This proves that every attempt of every container in the pod ended.
+     Exclude mirror pods: the kubelet can delete a mirror with the same fields while its static pod still runs.
+     Use the pod's create record or its owner reference to a ReplicaSet or Job to show that it was an ordinary pod.
+     A complete create record for an ordinary pod has no `kubernetes.io/config.mirror` annotation.
+   - In the Compute Engine audit log, find the final entry of the virtual machine deletion operation (`operation.last=true`).
+     It must report no error and identify by instance ID the virtual machine that ran the pod.
+     A deletion that only began proves nothing. A completed deletion covers every attempt on that instance.
+   - Find the final Compute Engine audit entry (`operation.last=true`) for deletion of the entire managed instance group (`instanceGroupManagers.delete` or `regionInstanceGroupManagers.delete`). It must report no error.
+     Prove that the pod's virtual machine was still a group member at deletion. The complete audit history from group creation through deletion must show no `instanceGroupManagers.abandonInstances` or `regionInstanceGroupManagers.abandonInstances` request naming that instance.
+     Alternatively, match the instance ID, not the name, in a membership read at deletion. It must show the instance present without pending removal (`currentAction` is neither `ABANDONING` nor `DELETING`).
+     Unless the deletion request set `noGracefulShutdown=true`, check each virtual machine's effective graceful shutdown setting at deletion using the template it actually ran, not the group's current template. If enabled or unknown, require that machine's own completed deletion or another listed record.
+     A named-instance deletion request, a resize request, or a Google Kubernetes Engine `DeleteNodePool` request does not count.
+
+   Abandonment leaves a virtual machine running. Abandonment, named-instance deletion, and resize can report `DONE` when work is only scheduled. An abandonment requested before a pod starts can therefore remove its machine later.
+   `DeleteNodePool` logs the request, not the later group deletion's completion. Members can run older templates with different graceful shutdown settings.
+   A member can keep running during graceful shutdown, and Compute Engine does not specify whether group completion waits for it. Completed group deletion deletes every machine still in the group. Once all these checks pass, it proves that every container attempt on those machines has ended.
+
+   A pod delete by any other identity, including a person, the pod garbage collector or a controller, is a deletion request for this check, not proof.
    A pod that turned not ready, an endpoint removed, a deletion requested, a registry row expired or pruned, zero scans of the index and time elapsed are none of them that proof: a process whose registry heartbeat fails can go on serving (`processes.Registration`), and an idle one scans nothing.
-   Stop the release on unknown or contradictory state.
+   Do not use a stored pod phase of `Succeeded` in another client's response as proof: it shows what the API server held, not who set the phase or when the containers exited, and a privileged writer can set the phase without runtime evidence.
+   Unknown or contradictory state stops the release.
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
 
@@ -404,23 +460,104 @@ Run each statement on its own with `PGOPTIONS='-c statement_timeout=0'`, such as
 
 ### Retire the narrow Inbox indexes
 
-1. Confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
-   Use the process-exit evidence above to confirm every build that needs a narrow index has stopped.
+**`user_threads_unread` and `user_threads_dismissed` are retired.**
+The migrations that created them, [`0095`](migrations/0095_user_threads.up.sql) and [`20261105093503`](migrations/20261105093503_user_threads_dismissed.up.sql), stay unchanged.
+The store lists both names in [`retiredIndexes`](retired_indexes.go) and drops them concurrently in the background once it serves.
+The Mark all read and filtered restore plan tests require the covering indexes.
+
+Deploy the retiring release in this order:
+
+1. On the primary, confirm that `user_threads_unread_covering` and `user_threads_dismissed_covering` are valid, ready and live in `pg_index`.
+   Check that `pg_get_indexdef` returns the exact definitions below. They are the `replacementDefinition` values in [`retired_indexes.go`](retired_indexes.go) with the index names filled in.
+
+   ```text
+   CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread
+   CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)
+   ```
+
+   Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process whose build lacks `c964b742` has stopped.
+   `legion-envoy` 40.53.0 is the first release that includes that commit.
    No controller template or rollback target may name one of those builds.
 
-2. In the retiring release, add `public.user_threads_unread` and `public.user_threads_dismissed` to `retiredIndexes` in [`retired_indexes.go`](retired_indexes.go).
-   Use each narrow index's catalog definition with `%I` in place of the index name, and its build clause from the migration that created it.
-   Leave those migrations unchanged.
-   Remove `user_threads_dismissed` from the filtered Reply restore's allowed indexes in `replies_plan_test.go`.
-   Remove the narrow dismissed index from that test's index-drop control.
-   Update the covering indexes' [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) and [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback scripts so they no longer say the narrow indexes are available.
+2. Roll out the retiring release and let the store drop the narrow indexes.
 
-3. Let the retiring release drop the narrow indexes in the background, not in a drop migration.
-   Check that both narrow indexes are absent and both covering indexes remain valid, ready and live.
+3. On the primary, check that both narrow indexes are absent and both covering indexes still have the expected definitions and are valid, ready and live.
 
+A physical streaming replica replays the primary's write-ahead log in order.
+It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
+
+A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 Before rolling back to a build that needs the narrow indexes, first replace all retiring processes with a build that keeps the covering indexes and does not retire the narrow ones.
-Drop an INVALID index of either name concurrently, then rebuild the narrow indexes with `CREATE INDEX CONCURRENTLY` outside a transaction and with `statement_timeout` at 0, using the definitions in [the unread migration](migrations/0095_user_threads.up.sql) and [the dismissed migration](migrations/20261105093503_user_threads_dismissed.up.sql).
-Start the earlier build, or drop a covering index, only after the catalog shows both narrow indexes valid, ready and live.
+Read the catalog on the primary to find the next action for each narrow index:
+
+```sql
+with narrow(name, expected_definition, covering_name, expected_covering_definition) as (
+  values
+    ('public.user_threads_unread',
+     'CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread',
+     'public.user_threads_unread_covering',
+     'CREATE INDEX user_threads_unread_covering ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE unread'),
+    ('public.user_threads_dismissed',
+     'CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)',
+     'public.user_threads_dismissed_covering',
+     'CREATE INDEX user_threads_dismissed_covering ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)')
+), catalog as (
+  select name, expected_definition, to_regclass(name) as index_name,
+    i.indrelid::regclass as indexed_table, i.indisvalid, i.indisready, i.indislive,
+    pg_get_indexdef(i.indexrelid) as definition, covering_name,
+    exists (
+      select from pg_index c
+      where c.indexrelid = to_regclass(covering_name)
+        and c.indrelid = 'public.user_threads'::regclass
+        and c.indisvalid and c.indisready and c.indislive
+        and pg_get_indexdef(c.indexrelid) = expected_covering_definition
+    ) as covering_usable
+  from narrow left join pg_index i on i.indexrelid = to_regclass(name)
+)
+select name, indexed_table, indisvalid, indisready, indislive, definition, covering_name, covering_usable, case
+  when index_name is null then 'build'
+  when indexed_table is distinct from 'public.user_threads'::regclass then 'stop'
+  when not (indisvalid and indisready and indislive) then 'drop'
+  when definition = expected_definition then 'keep'
+  when covering_usable then 'drop'
+  else 'stop'
+end as action
+from catalog;
+```
+
+Leave indexes marked `keep` in place.
+`covering_usable` means the paired covering index is valid, ready and live on `public.user_threads` and matches its exact definition.
+Drop only an index marked `drop`. A narrow index that is valid, ready and live but has a different definition needs a usable covering index before you drop it.
+If either row says `stop`, resolve the mismatch by hand before continuing.
+For example, a valid, ready and live narrow index with a different `fillfactor` says `stop` when its covering index is absent.
+Run each drop as a separate statement outside a transaction, and read the catalog again afterward.
+
+```sql
+drop index concurrently public.user_threads_unread;
+drop index concurrently public.user_threads_dismissed;
+```
+
+Run only the builds marked `build`, one statement at a time outside a transaction:
+
+```sql
+create index concurrently user_threads_unread on public.user_threads
+  (login, replied_at desc, thread_id desc) where unread;
+create index concurrently user_threads_dismissed on public.user_threads
+  (login, dismissed_at desc, thread_id desc) where dismissed_at is not null;
+```
+
+Run each drop and build with `PGOPTIONS='-c statement_timeout=0'`, as for `embeddings_cosine` above.
+
+Run the catalog query again. Start the earlier build or drop a covering index only when both rows say `keep`.
+An earlier build can use the covering indexes, so leave them in place unless the rollback requires removing them.
+Use the [unread](migrations/20261221100612_user_threads_unread_covering.down.sql) or [dismissed](migrations/20261221120305_user_threads_dismissed_covering.down.sql) rollback script to drop the corresponding covering index.
+These rollback scripts keep the migration versions recorded, so startup does not rebuild a covering index that they dropped.
+Retirement leaves the corresponding narrow index in place until the covering index is usable again.
+Before rolling forward to a release that retires the narrow indexes, rebuild each covering index you dropped from its `.up.sql`.
+If an interrupted build left an invalid covering index, drop it with `DROP INDEX CONCURRENTLY` before retrying.
+Otherwise `CREATE INDEX CONCURRENTLY IF NOT EXISTS` skips the invalid index.
+Run each drop and build as a separate statement outside a transaction.
+Repeat step 1 before rolling forward.
 
 ## Repacking search_items after a bm25 index build
 
