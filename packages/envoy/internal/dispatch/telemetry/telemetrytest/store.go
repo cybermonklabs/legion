@@ -294,6 +294,9 @@ func (s *Store) StartServer(t testing.TB, name string) {
 	serviceReplicaRequest(t, name, "start", "")
 	awaitServiceReplica(t, s.server(t, name))
 	delete(s.down, name)
+	if err := telemetry.NewClient(s.server(t, name).URL, Admin).Exec(t.Context(), "SYSTEM STOP FETCHES"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (s *Store) server(t testing.TB, name string) Server {
