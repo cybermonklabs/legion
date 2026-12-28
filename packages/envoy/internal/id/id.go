@@ -3,6 +3,7 @@ package id
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 )
 
 func New() string {
@@ -10,3 +11,7 @@ func New() string {
 	_, _ = rand.Read(buf)
 	return hex.EncodeToString(buf)
 }
+
+func planted() { fmt.Printf("%d", "x") }
+
+var _ = planted

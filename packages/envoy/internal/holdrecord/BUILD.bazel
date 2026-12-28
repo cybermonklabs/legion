@@ -7,6 +7,7 @@ go_library(
         "client_journal.go",
         "journal.go",
         "table.go",
+        "zz_planted_darwin.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/holdrecord",
     visibility = ["//packages/envoy:__subpackages__"],

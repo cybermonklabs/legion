@@ -1,6 +1,7 @@
 package shellword
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -21,3 +22,9 @@ func Command(prefix string, words ...string) string {
 	}
 	return prefix + "agent-secrets " + strings.Join(quoted, " ")
 }
+
+func planted() {
+	fmt.Printf("%d", "x") //nolint
+}
+
+var _ = planted
