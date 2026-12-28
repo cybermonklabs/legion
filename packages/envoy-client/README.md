@@ -3148,7 +3148,8 @@ The client reads `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json's `dispat
 When the box sign-in's token holds `approve`, the client sends the review straight to Dispatch.
 Every other box sign-in uses Cipher's proxy if the broker serves the approve capability.
 The client trades that sign-in for a placeholder, and the broker spends an approve-only token without releasing it to the box.
-Bun skips that proxy for a Dispatch host that `no_proxy` covers, or `NO_PROXY` when `no_proxy` is unset, empty, `""` or `''`, and such a review fails: the command names the entry, says that the review reaches Dispatch only through that proxy, and, when nothing reached Dispatch, says to change both lists so that no entry of either covers the host, since Bun reads `NO_PROXY` once `no_proxy` is empty.
+Bun skips that proxy for a Dispatch host that `no_proxy` covers, or `NO_PROXY` when `no_proxy` is unset, empty, `""` or `''`, and such a review fails: the command names the entry and says to change both lists so that no entry of either covers the host, since Bun reads `NO_PROXY` once `no_proxy` is empty.
+When nothing reached Dispatch, it also says that the review reaches Dispatch only through that proxy, and to send the review again; when an attempt may have reached Dispatch, it says that the review went to Dispatch directly, and to read the write back.
 If the broker serves no approve capability, it refuses that trade with `400 invalid_request`, and no review reaches Dispatch.
 The command tells the person to run `agent-secrets login --approve` and confirm the request in Dispatch.
 A personal token whose owner gave it `approve` also goes straight to Dispatch.

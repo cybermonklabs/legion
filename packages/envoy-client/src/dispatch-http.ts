@@ -3880,12 +3880,13 @@ export class DispatchClient {
     const target = new URL(this.#baseUrl);
     const skipped = noProxyEntry(target);
     if (skipped !== undefined) {
-      const again =
+      const covers = `no_proxy and NO_PROXY so that no entry of either covers ${target.hostname}`;
+      const route =
         state === "nothing-sent"
-          ? ` Nothing reached Dispatch: change no_proxy and NO_PROXY so that no entry of either covers ${target.hostname}, then send the review again.`
-          : "";
+          ? `, and the review reaches Dispatch only through that proxy. Nothing reached Dispatch: change ${covers}, then send the review again.`
+          : `, so the review went to Dispatch directly. Change ${covers}.`;
       return new DispatchUnreachableError(
-        `Dispatch at ${dispatch} is unreachable: ${failure.failure}. Bun sends nothing to ${target.hostname} through Cipher's proxy at ${proxy}, since ${skipped.variable} holds ${JSON.stringify(skipped.entry)}, and the review reaches Dispatch only through that proxy.${again}`,
+        `Dispatch at ${dispatch} is unreachable: ${failure.failure}. Bun sends nothing to ${target.hostname} through Cipher's proxy at ${proxy}, since ${skipped.variable} holds ${JSON.stringify(skipped.entry)}${route}`,
         failure.reachedNothing,
         failure.failure
       );

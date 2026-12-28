@@ -236,3 +236,25 @@ test("a review reset after its request went out may have reached Dispatch, so it
     dispatch.stop();
   }
 });
+
+test("a review that skipped Cipher's proxy and reset after its request went out says one thing: it went to Dispatch directly and may have reached it", async () => {
+  const certificate = certificates();
+  const dispatch = resettingDispatch(certificate.dispatch);
+  const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
+  try {
+    const ended = await review(
+      dispatch.port,
+      { proxyUrl: proxy.url, caCertificate: certificate.dispatch.cert },
+      "localhost"
+    );
+    expect(proxy.connects).toEqual([]);
+    expect(dispatch.received()).toBeGreaterThan(0);
+    expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
+    expect((ended as Error).message).toBe(
+      `POST https://localhost/api/v1/artifacts/artifact-1/versions/3/reviews failed on its last attempt (Dispatch at https://localhost is unreachable: ECONNRESET. Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}, since no_proxy holds "localhost", so the review went to Dispatch directly. Change no_proxy and NO_PROXY so that no entry of either covers localhost.) (the last of ${ATTEMPTS} attempts), and an attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.`
+    );
+  } finally {
+    proxy.stop();
+    dispatch.stop();
+  }
+});
