@@ -35,7 +35,7 @@ type SessionMessage struct {
 
 const (
 	sessionPullBatch           = SessionConsumerMaxAckPending
-	sessionPullExpires         = 30 * time.Second
+	SessionPullExpires         = 30 * time.Second
 	sessionPullHeartbeat       = 15 * time.Second
 	SessionPullDrainWait       = time.Second
 	sessionPullFlushBound      = 10 * time.Second

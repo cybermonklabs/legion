@@ -1176,6 +1176,7 @@ go_test(
         "session_ids_query_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
+        "session_relay_behind_test.go",
         "session_relay_lapsed_record_test.go",
         "session_relay_reconnect_test.go",
         "session_relay_refusal_measure_test.go",
@@ -1525,6 +1526,10 @@ go_test_part(
         (
             "nats_startup",
             ["TestTwoPodsReadinessWaitsForNATS"],
+        ),
+        (
+            "node_loss_idle",
+            ["TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession"],
         ),
         (
             "readiness",

@@ -86,7 +86,7 @@ const filterFenceAttempts = 5
 // whether or not it is answered any message, as does a message stored on a topic the filter
 // keeps while a request waits, those two being when the server has the consumer look for its
 // next message (bus.SessionConsumers.Ensure). A relay that is pulling sends a request at least
-// every 30 s (bus's sessionPullExpires), so a session a relay pulls for loses those messages
+// every 30 s (bus's SessionPullExpires), so a session a relay pulls for loses those messages
 // within one pull rather than at its next heartbeat, 90 s away (contracts.SessionHeartbeat); a
 // session no relay pulls for is offered them still once the filter is set again, since neither
 // a filter update nor the registration that heartbeat makes moves the position by itself

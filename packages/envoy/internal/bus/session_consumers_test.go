@@ -3367,11 +3367,11 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
 			call := func() error {
 				if row.fresh {
-					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, restartRule{})
 					return err
 				}
 				if row.restart {
-					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, false)
+					_, err := consumers.restartAtFloor(ctx, session, []string{agent}, restartRule{})
 					return err
 				}
 				_, err := consumers.update(ctx, session, start.Name, info, filters)

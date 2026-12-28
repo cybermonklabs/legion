@@ -157,7 +157,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 }
 
 func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger *slog.Logger) *SessionConsumers {
-	pullExpires := cmp.Or(max(client.pullExpires, 0), sessionPullExpires)
+	pullExpires := cmp.Or(max(client.pullExpires, 0), SessionPullExpires)
 	s := &SessionConsumers{
 		client:            client,
 		ackWait:           SessionConsumerAckWait,
@@ -455,13 +455,72 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // message awaits an acknowledgement while a pull request waits, which would take what is put back,
 // or while the filter changes.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, false)
+	return s.restartAtFloor(ctx, sessionID, subjects, restartRule{})
 }
 
 // RestartAtFloorDroppingRequests is RestartAtFloor for a relay whose own pull ended: it also creates
 // the consumer again where only a pull request waits on it.
 func (s *SessionConsumers) RestartAtFloorDroppingRequests(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
-	return s.restartAtFloor(ctx, sessionID, subjects, true)
+	return s.restartAtFloor(ctx, sessionID, subjects, restartRule{drop: true})
+}
+
+// RestartAtFloorBehindRequests is RestartAtFloor for a relay's run that has not pulled yet, so a pull
+// request that waits on the consumer is not its own. A pod lost with its node leaves such a
+// request for up to SessionPullExpires, and it takes the session's next message. While it waits and
+// nothing awaits an acknowledgement, the restart only updates the consumer's filter and settings and
+// answers a *RequestWaits, or, where wait is false, makes the consumer again. A consumer made again starts after the position of
+// last, an earlier *RequestWaits of it or nil, since everything through there was confirmed.
+func (s *SessionConsumers) RestartAtFloorBehindRequests(ctx context.Context, sessionID string, subjects []string, last *RequestWaits, wait bool) (SessionConsumerStart, error) {
+	return s.restartAtFloor(ctx, sessionID, subjects, restartRule{drop: !wait, wait: wait, last: last})
+}
+
+// RequestWaits is a consumer on which only another relay's pull request waits, as one read showed
+// it: everything through Confirmed was delivered and acknowledged.
+type RequestWaits struct {
+	Consumer  string
+	Created   time.Time
+	Confirmed uint64
+}
+
+func (w *RequestWaits) Error() string {
+	return fmt.Sprintf("bus: another relay's pull request waits on consumer %s", w.Consumer)
+}
+
+// RequestWaitsOn is the RequestWaits that info shows, or nil.
+func RequestWaitsOn(info *jetstream.ConsumerInfo) *RequestWaits {
+	if info == nil || info.NumWaiting == 0 || info.NumAckPending > 0 {
+		return nil
+	}
+	return &RequestWaits{Consumer: info.Name, Created: info.Created, Confirmed: ackFloor(info)}
+}
+
+// ListedAsPlanned says whether info, as ListSessionConsumers listed it, has the filter and settings
+// that subjects reduce to. In the fresh mode it does not know whether info is still the session's
+// consumer, and answers false.
+func (s *SessionConsumers) ListedAsPlanned(sessionID string, subjects []string, info *jetstream.ConsumerInfo) bool {
+	if s.fresh != nil {
+		return false
+	}
+	name, filters, err := sessionConsumerTarget(sessionID, subjects)
+	if err != nil || info.Name != name {
+		return false
+	}
+	_, changed := s.updated(info.Config, filters)
+	_, pending := s.pendingStart(name)
+	return !changed && !pending
+}
+
+type restartRule struct {
+	drop, wait bool
+	last       *RequestWaits
+}
+
+func (r restartRule) floor(info *jetstream.ConsumerInfo) uint64 {
+	floor := ackFloor(info)
+	if r.last != nil && r.last.Consumer == info.Name && r.last.Created.Equal(info.Created) {
+		floor = max(floor, r.last.Confirmed)
+	}
+	return floor
 }
 
 type recreateCause string
@@ -484,7 +543,7 @@ func (s *SessionConsumers) recreateBeforeKeep(info *jetstream.ConsumerInfo, filt
 	return ""
 }
 
-func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.ConsumerInfo, cause recreateCause) {
+func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.ConsumerInfo, cause recreateCause, startSeq uint64) {
 	s.logger.Info("a relay restart makes the session's consumer again",
 		slog.String("session_id", sessionID),
 		slog.String("consumer", info.Name),
@@ -492,7 +551,8 @@ func (s *SessionConsumers) logRecreate(sessionID string, info *jetstream.Consume
 		slog.Int("unconfirmed", info.NumAckPending),
 		slog.Int("waiting", info.NumWaiting),
 		slog.Uint64("ack_floor", ackFloor(info)),
-		slog.Uint64("delivered", info.Delivered.Stream))
+		slog.Uint64("delivered", info.Delivered.Stream),
+		slog.Uint64("start_seq", startSeq))
 }
 
 const (
@@ -534,9 +594,9 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	return restored, nil
 }
 
-func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string, subjects []string, rule restartRule) (SessionConsumerStart, error) {
 	if s.fresh != nil {
-		return s.freshRestartAtFloor(ctx, sessionID, subjects, dropRequests)
+		return s.freshRestartAtFloor(ctx, sessionID, subjects, rule)
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
@@ -546,14 +606,20 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
 	if err == nil {
-		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		if waits := RequestWaitsOn(info); rule.wait && waits != nil {
+			if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
+				return SessionConsumerStart{}, err
+			}
+			return SessionConsumerStart{}, waits
+		}
+		cause := s.recreateBeforeKeep(info, filters, rule.drop)
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
 				return start, err
 			}
 		}
-		s.logRecreate(sessionID, info, cause)
+		s.logRecreate(sessionID, info, cause, rule.floor(info)+1)
 	}
 	var startSeq uint64
 	var passedOver map[string]uint64
@@ -561,7 +627,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	var prior *jetstream.ConsumerInfo
 	switch {
 	case err == nil:
-		startSeq = ackFloor(info) + 1
+		startSeq = rule.floor(info) + 1
 		redeliver = info.NumAckPending > 0
 		prior = info
 		passedOver, err = s.passedOverBy(ctx, name, info, filters, startSeq)

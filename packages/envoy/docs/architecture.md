@@ -66,8 +66,20 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The second update goes out also where the restart was cancelled meanwhile, so only a crash leaves the short `AckWait` on the consumer, and the next restart sets it right before its pull, as a registration with a changed plan does.
   nats-server puts back what awaits an acknowledgement whatever the filter is now, so a message on a topic the session has left is sent once more, and the session's client answers it `done` without showing it.
   Where the answer to either update shows a pull request that waits, another relay's or one that a lost connection left, that request takes what is put back, so the restart deletes and creates the consumer instead.
-  A restart deletes the consumer and creates it again at its ack floor only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended.
+  A restart deletes the consumer and creates it again only where the consumer has delivered past the stream's end, where the server answers an update that the consumer is gone, where a message awaits an acknowledgement and either a pull request waits or the filter changed, or where a pull request still waits after the relay's own pull ended or after the wait that the next lines describe.
+  The new consumer starts after the old one's ack floor, or, after that wait, after the last position that a look found confirmed (`RequestWaits.Confirmed`).
   A create at an old sequence makes nats-server count the pending messages from there, which can read each later block of the stream while every write to the stream waits.
+  A pod that is lost with its node leaves its relays' pull requests at the server for up to `SessionPullExpires`, and such a request takes the session's next message, which comes back only after the consumer's ack wait.
+  So under the delivery lease, a relay's run that has not pulled yet does not pull beside such a request while nothing awaits an acknowledgement (`relayBehind`).
+  A new delivery epoch starts a new run, which can wait too.
+  The run writes the stored filter to the consumer, so that the request does not move the consumer past a message of a topic that the filter lacks, and then waits, with no session lock and no restart turn.
+  Each waiting run looks at a list of the consumers every `relayLookEvery`, and the runs that join before a list begins share it, so runs that began to wait at different moments can cause several lists a second.
+  A run that its list does not answer for, since it failed or is incomplete, reads its own consumer.
+  Once the request took a message, the restart makes the consumer again after the position of the last look that found everything confirmed, so the message comes again, in order and without a count from an old ack floor (`RestartAtFloorBehindRequests`).
+  Once it is gone, the consumer is kept.
+  A request that still waits after `relayWaitBound` is renewed by a live relay, and the restart makes the consumer again without it.
+  Each look before which the number of waiting relays changed writes one INFO line with that number, so does the end of the last wait, and the first of a row of lists that fail writes one WARN line.
+  A listener without the lease pulls beside the request: the other relay can be as entitled, and the two would take the consumer from each other.
   The relay counts the deliveries of a message put back from the first one it receives, and from 1 again where another listener made the consumer again meanwhile, so `Envoy-Delivered`, the delays of a refused message and a take receipt's attempts start again at 1, as with a consumer created again.
   The consumer is deleted when the session deregisters (`DELETE /v1/sessions/<id>`), when the session reaper deletes its record (`session.SessionReaper.DeleteConsumer`), when a shared listener's sweep finds the session gone (`sessionConsumerSweep.pass`), or by name in a holder-owned sweep interval after a shared listener that has held the session consumers' grant saw another listener delete its record (`sessionDelivery.keepObserved`).
   A sweep pass and failed-delete retries run only in the holder-owned sweep loop, at `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` (`defaultSessionConsumerSweepInterval` by default), and a pass tries at most `sessionConsumerSweepCap` deletes.
@@ -1139,14 +1151,15 @@ A consumer that was made again and is lost again before the next look is a new f
 A session leaves the gauge once its next registration's consumer call, a repair or a later start of its relay gives it a consumer, or once its relay leaves this listener.
 `envoy_session_consumer_restarts_total` counts each recreation of a session consumer, which is not a relay start, by `reason`:
 
-- `redeliver`: `RestartAtFloor` or `RestartAtFloorDroppingRequests` deleted and created a consumer with messages awaiting an acknowledgement.
-  Each such restart, and each that found nothing awaiting one, writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`.
+- `redeliver`: `RestartAtFloor`, `RestartAtFloorDroppingRequests` or `RestartAtFloorBehindRequests` deleted and created a consumer with messages awaiting an acknowledgement.
+  Each such restart, and each that found nothing awaiting one, writes one INFO line before its delete, `a relay restart makes the session's consumer again`, whose `cause` is `waiting_request`, `filter_changed`, `past_stream_end` or `consumer_gone`, and whose `start_seq` is the start that the create asks for.
+  With `past_stream_end` the create can move that start to the stream's first sequence.
 
 - `lost`: a session whose relay found no consumer, and whose next registration made it again.
 
 - `repair`: `repairRegistered` made a consumer the session's entry lacked.
 
-- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`).
+- `other`: a recreation for none of these reasons, such as a restart that created the consumer at the start a failed restart left pending, created again a consumer whose next sequence was past the stream's end, or created again, after the relay's pull itself ended, was lost with its connection or failed, a consumer with nothing awaiting an acknowledgement for which the server still held a waiting pull request (`RestartAtFloorDroppingRequests`), or a relay had waited for such a request for `relayWaitBound` (`RestartAtFloorBehindRequests`).
 
 A start that keeps its consumer (`keepAtFloor`, `KeepListed`) counts nothing, whether or not it put messages back.
 
@@ -1322,6 +1335,7 @@ The [two-build rules](../cmd/listener/README.md#two-builds-of-the-listener) desc
 The durable's read cannot tell two subscribers on one deliver subject apart.
 With the delivery lease only its holder receives, so two listeners can receive there only where one of them has no lease: a second pod without the lease grant or a second edge pod, once a connection comes back, or an older build on a subject the holder fell back to.
 Both then handle the durable's messages, and both relay.
+For an idle session on whose consumer the other relay's pull request waits, the lease holder's relay first waits, up to `relayWaitBound`.
 A relay start that finds a message awaiting acknowledgement while the other relay's pull request waits makes the session's consumer again at its acknowledgement floor, which ends the other relay's pull.
 So the two can take the consumer from each other, send waiting messages again and change their arrival order.
 The session drops a repeat by its identity.

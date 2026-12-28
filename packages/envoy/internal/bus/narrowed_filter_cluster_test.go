@@ -1,12 +1,14 @@
 package bus
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -171,5 +173,95 @@ func TestARestartOnAThreeCopyStreamPutsUnackedMessagesBackInStreamOrder(t *testi
 	again := pullSession(t, consumers, session)
 	for _, want := range stored {
 		requireNext(t, again, want, "each unacknowledged message in stream order, then the new one")
+	}
+}
+
+// The pull request of a lost pod waits on an idle session's consumer, whose ack floor lies before
+// many messages of other sessions. A restart leaves the consumer alone while the request waits.
+// Once it took a message, the consumer is made again after the position the first restart found
+// confirmed, not at the ack floor, and hands over that message and one that the request takes just
+// before the old consumer is deleted.
+func TestARestartBehindALostPodsRequestStartsAfterWhatWasConfirmed(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	ctx := testwait.Context(t)
+	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
+	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.pullExpires = pastTheDeadline(t)
+	const session = "ses_idle_after_a_loss"
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	// Right after a create, the client's server can answer that no server serves the consumer.
+	pullOnceServed := func(want uint64) (*SessionPull, SessionMessage) {
+		for {
+			pull := pullSession(t, consumers, session)
+			msg, err := pull.Next(ctx)
+			if errors.Is(err, ErrSessionConsumerNotFound) {
+				pull.Stop()
+				continue
+			}
+			if err != nil || msg.StreamSeq != want {
+				t.Fatalf("the new pull was handed %d, %v; want %d", msg.StreamSeq, err, want)
+			}
+			return pull, msg
+		}
+	}
+	confirmed := publishStored(t, owner, filters[0], "confirmed")
+	first, msg := pullOnceServed(confirmed)
+	if err := msg.Ack(); err != nil {
+		t.Fatalf("ack %d: %v", confirmed, err)
+	}
+	waitForAckPending(t, consumers, session, 0)
+	first.Stop()
+	publishOtherSessions(t, owner, 20)
+	other := publishStored(t, owner, contracts.LegacyAgentSubject("ses_other"), "the last of another session")
+
+	lost := pullSession(t, consumers, session)
+	idle := testwait.Until(t, "the lost pod's request to move the consumer past the other sessions' messages", func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(ctx, session)
+		if err != nil {
+			t.Fatalf("read the consumer: %v", err)
+		}
+		return info, info.Delivered.Stream >= other && info.NumWaiting == 1 && info.NumAckPending == 0
+	})
+	if idle.AckFloor.Stream != confirmed {
+		t.Fatalf("the idle consumer's ack floor is %d, want %d, before the other sessions' messages", idle.AckFloor.Stream, confirmed)
+	}
+
+	_, err = consumers.RestartAtFloorBehindRequests(ctx, session, filters, nil, true)
+	var waits *RequestWaits
+	if !errors.As(err, &waits) || waits.Confirmed != idle.Delivered.Stream {
+		t.Fatalf("a restart behind the lost pod's request answered %v, want a RequestWaits confirmed through %d", err, idle.Delivered.Stream)
+	}
+
+	take := func(body string) uint64 {
+		stored := publishStored(t, owner, filters[0], body)
+		if got := next(t, lost); got.StreamSeq != stored {
+			t.Errorf("the lost pod's request was handed %d, want %d", got.StreamSeq, stored)
+		}
+		return stored
+	}
+	taken := []uint64{take("taken by the lost pod's request")}
+	consumers.SetDeleteSendFault(func(string) error {
+		taken = append(taken, take("taken just before the delete"))
+		return nil
+	})
+	start, err := consumers.RestartAtFloorBehindRequests(ctx, session, filters, waits, true)
+	consumers.SetDeleteSendFault(nil)
+	if err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+	if !start.Created || start.StartSeq != waits.Confirmed+1 {
+		t.Fatalf("the restart answered %+v, want a consumer made again at %d, after what was confirmed", start, waits.Confirmed+1)
+	}
+	again, _ := pullOnceServed(taken[0])
+	for _, want := range append(taken[1:], publishStored(t, owner, filters[0], "after the restart")) {
+		requireNext(t, again, want, "what the lost pod's request took, then the next message")
 	}
 }

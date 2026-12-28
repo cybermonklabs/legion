@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -88,6 +89,51 @@ func TestTwoPodsShortDropKeepsTheActivePod(t *testing.T) {
 	if !a.active() {
 		t.Fatalf("%s is not the active pod after its short drop", a.instance)
 	}
+}
+
+// The node of the active pod is lost while its sessions are idle. The server keeps that pod's
+// connection and its relays' pull requests, and a request takes a stored message for as long as it
+// lasts. Messages go to one session after the other all through the take-over, and to one more
+// session only once the standby is active. Each must reach its session once, in order and within
+// the hard bound of the loss. A request that is left takes the first message of an idle session,
+// which then comes back after the 60 s ack wait, behind the second.
+func TestTwoPodsANodeLossTakesNoMessageOfAnIdleSession(t *testing.T) {
+	// Not parallel: every message must reach its session within mpHardBound (15 s) of the loss.
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a, b := mpStartPair(t, binary, uri)
+	serving := mpStartNATSSessions(t, uri)
+	publisher := mpConnectPublisher(t, uri)
+	var sessions []string
+	for index := range 80 {
+		sessions = append(sessions, fmt.Sprintf("ses_mp_idle_%02d", index))
+		a.registerNATS(t, serving, sessions[index])
+	}
+	const quiet = "ses_mp_idle_quiet"
+	a.registerNATS(t, serving, quiet)
+	consumer, _ := bus.SessionConsumerName(quiet)
+	mpEventually(t, 10*time.Second, "the relay of "+quiet+" to pull", func() bool {
+		info, err := publisher.client.JS().ConsumerInfo(bus.Stream, consumer)
+		return err == nil && info.NumWaiting == 1 && info.NumAckPending == 0
+	})
+
+	var thaw func()
+	lost := publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
+	t.Cleanup(thaw)
+	stop := publisher.every(100*time.Millisecond, sessions...)
+	mpWaitActive(t, b, mpHardBound)
+	active := time.Now()
+	publisher.mustPublish(t, quiet)
+	publisher.mustPublish(t, quiet)
+	publisher.awaitPublishedThrough(t, lost.Add(16*time.Second))
+	stop()
+
+	messages := publisher.since(lost)
+	t.Logf("%s was active %s after the loss; %d messages went to %d sessions", b.instance, active.Sub(lost).Round(time.Millisecond), len(messages), len(sessions)+1)
+	serving.awaitAll(t, messages, mpHardBound)
+	serving.requireWithin(t, messages, mpHardBound, lost)
+	serving.requireOrder(t, messages)
+	serving.requireOnceFor(t, messages, mpQuiet)
 }
 
 // The election cases start two pods of the same machine together twenty times, each time on a NATS

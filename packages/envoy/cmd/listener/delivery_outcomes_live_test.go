@@ -1017,12 +1017,15 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	heard := p.a.Control.Arm(t, barrierRelayBeforeMoveHeard, listenertest.Selector{SessionID: id})
 	bStart := p.b.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: id})
 	mark := p.a.Control.Seq(t)
+	aBefore := p.a.Control.Arm(t, barrierRelayBeforePull, listenertest.Selector{SessionID: id})
+	p.a.Control.AwaitReached(t, mark, aBefore)
 	p.registerAt(t, p.b, id, "epoch-1")
 	p.a.Control.AwaitReached(t, mark, heard)
 	started := p.b.Control.AwaitReached(t, 0, bStart)
 	if started.Boundary == nil || started.Boundary.Created {
 		t.Fatalf("UNKNOWN: B's start reported %+v, want the consumer kept", started.Boundary)
 	}
+	p.a.Control.Release(t, aBefore.ID)
 	tSeq := storeFor(t, p.publisher, contracts.LegacyAgentSubject(id), step+" T")
 	if tSeq <= started.Boundary.LastSeq {
 		t.Fatalf("UNKNOWN: T at %d is not above B's boundary %d", tSeq, started.Boundary.LastSeq)
@@ -1370,7 +1373,9 @@ func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsOfStopsRea
 // Each named step is the D12 case of an overlap of two listeners in which the new one's relay
 // restarts, once on a consumer it makes again and once on the one it keeps, on the build whose
 // session consumers' pull expiry is short and whose ack wait ends in no test, since the steps wait
-// for no redelivery of the server's own, driven through the processes' own routes and barriers.
+// for no redelivery of the server's own, driven through the processes' own routes and barriers. The
+// new relay starts while the old one is between two pull requests, since it waits behind a request
+// under the delivery lease.
 func TestTheDeliveryOutcomesOfAListenerProcessEqualTheSessionsReceiptsAcrossAnOverlapWithARestart(t *testing.T) {
 	t.Parallel()
 	p := newOutcomesProof(t, pacedPullListenerBinary(t), outcomesRecordAge)

@@ -361,10 +361,10 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (recreateBeforeKeep and keepAtFloor, on the info
+// freshRestartAtFloor is RestartAtFloor in the fresh mode, and by its rule
+// RestartAtFloorDroppingRequests or RestartAtFloorBehindRequests. A current the restart may keep (recreateBeforeKeep and keepAtFloor, on the info
 // Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
-// sequence after its floor, which Names saves before anything is deleted, and the predecessor is
+// sequence after its floor, or after what an earlier look found confirmed (restartRule.floor), which Names saves before anything is deleted, and the predecessor is
 // deleted only after the replacement is published, its waiting pull requests with it
 // (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
 // the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
@@ -389,7 +389,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // messages awaiting an acknowledgement, which the replacement delivers again. A current Step 0
 // published for an open operation is the fixed mode's create at the start a failed restart left
 // pending: no prior consumer and no Redeliver.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, rule restartRule) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -411,7 +411,13 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.published(ctx, sel, result, filters)
 		}
 		name, info := sel.Record.Current, sel.Info
-		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		if waits := RequestWaitsOn(info); rule.wait && waits != nil {
+			if _, err := s.update(ctx, sessionID, name, info, filters); err != nil {
+				return SessionConsumerStart{}, err
+			}
+			return SessionConsumerStart{}, waits
+		}
+		cause := s.recreateBeforeKeep(info, filters, rule.drop)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || why == "" {
@@ -422,8 +428,8 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 				judged = *past
 			}
 		}
-		s.logRecreate(sessionID, info, cause)
-		startSeq := ackFloor(info) + 1
+		s.logRecreate(sessionID, info, cause, rule.floor(info)+1)
+		startSeq := rule.floor(info) + 1
 		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
 			return SessionConsumerStart{}, err

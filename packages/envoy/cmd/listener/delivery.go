@@ -57,6 +57,7 @@ type listenerDeliveryHandlerConfig struct {
 	originsDropped             *metrics.FixedCounter
 	formMail                   *formMail
 	edge                       *edgeGrant
+	leased                     bool
 	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder

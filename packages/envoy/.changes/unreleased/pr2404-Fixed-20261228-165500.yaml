@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  An idle session gets its next message within seconds after the active `envoy-listener` pod is lost
+  with its node. The server kept that pod's pull request for up to 30 s, and the request took the
+  session's first message, which came back only after its 60 s ack wait, behind later ones. A pod
+  that relays under the delivery lease now does not pull for such a session until the request has
+  ended or has taken a message, and then has that message sent again, before later ones. A request
+  that still waits after 35 s is a live relay's, and the pod makes the session's consumer again
+  without it. The log says how many relays wait.
+time: 2026-12-28T16:55:00Z
+custom:
+  Issue: pr2404
