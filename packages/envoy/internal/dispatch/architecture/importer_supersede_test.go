@@ -114,6 +114,36 @@ func TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead(t *testing.T) {
 	}
 }
 
+// A save in Settings during a read leaves the read's claim in place, so no other process claims the
+// source beside it; the read, which read the settings the save replaced, stores nothing, and the read
+// the save owes stores the moved head once the first read ends. A save that gave the claim back
+// would let the other process's claim start a second read during the first.
+func TestASettingsSaveDuringAReadStartsNoReadBesideItAndTheReadStoresNothing(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
+
+	held := syncInBackground(a)
+	branch.waitHeld(t)
+	reSaveSource(t, b)
+	if claim, err := b.claimOwed(context.Background()); err != nil || claim != nil {
+		t.Fatalf("another process's claim after the save took %+v (err %v); want none: the held read still holds the source", claim, err)
+	}
+	branch.moveHead(commitTwo)
+	branch.releaseHeld()
+
+	answer := testwait.Receive(t, "the held sync to end once released", held)
+	if !errors.Is(answer.err, errFenced) {
+		t.Fatalf("the held sync answered %v; want errFenced: a save in Settings came after its claim", answer.err)
+	}
+	waitForPushWorkers(t, a)
+	waitForPushWorkers(t, b)
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the save's read the source holds %s; want the moved head %s", got, commitTwo)
+	}
+}
+
 // A source whose every sync is held by a GitHub rate limit recorded in github_rate_limits fails
 // the same way each time; the importer's rule is that the same failure over and over emits one
 // architecture.sync_failed event, not one per sync. The second sync runs after a minute has passed

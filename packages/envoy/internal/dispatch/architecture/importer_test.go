@@ -1068,6 +1068,48 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	}
 }
 
+// A person's sync whose source another process's read holds writes its mark before it waits on
+// that read's claim. The held read holds the claim alone, no lock of the source rows, so nothing
+// holds the mark back: B's mark is on the row while B waits, and when A's read stores, the mark that
+// came after A's claim leaves the source owed. B then reads the head after A's read, and the rows
+// hold that head.
+func TestAPersonsSyncMarksTheSourceBeforeItWaitsOnAnotherReadsClaim(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
+	waits := make(chan struct{}, 1)
+	b.afterClaimWaits = func() {
+		select {
+		case waits <- struct{}{}:
+		default:
+		}
+	}
+
+	answeredA := syncInBackground(a)
+	branch.waitHeld(t)
+	answeredB := syncInBackground(b)
+	testwait.Receive(t, "process B's sync to wait on A's claim of the source", waits)
+	var marks int64
+	var owed bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select read_marks, read_owed_at is not null from architecture_sources where project_key = 'CORE'
+	`).Scan(&marks, &owed); err != nil || marks != 2 || !owed {
+		t.Fatalf("while B waits on A's claim the source holds %d marks, owed %v (err %v); want 2 and owed: B writes its mark before it waits",
+			marks, owed, err)
+	}
+	branch.moveHead(commitTwo)
+	branch.releaseHeld()
+
+	answerA := waitForSync(t, answeredA, "process A's sync")
+	if answerA.err != nil || answerA.source.LastCommit == nil || *answerA.source.LastCommit != commitOne {
+		t.Fatalf("process A answered %+v (err %v); want the row at %s with no error", answerA.source, answerA.err, commitOne)
+	}
+	requireSettledAtTheNewerHead(t, database, waitForSync(t, answeredB, "process B's sync"), false, commitTwo, infraComponents,
+		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
+	requireNothingOwed(t, database, "B's read of the head after A's read")
+}
+
 func TestSyncAbortsWhenTheSourceMovedMidFetch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
