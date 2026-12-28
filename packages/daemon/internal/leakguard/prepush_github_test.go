@@ -186,7 +186,7 @@ func (c prepushClient) fetch() []string {
 
 func (r *prepushRig) remoteRef(t *testing.T, repo, name string) string {
 	t.Helper()
-	out, err := r.setup.Try(repo, r.kit.git, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+name)
+	out, err := r.runner(t).Try(repo, r.kit.git, "rev-parse", "-q", "--verify", "refs/remotes/origin/"+name)
 	var exited *exec.ExitError
 	switch {
 	case err == nil:
@@ -288,17 +288,19 @@ func (r *prepushRig) untrustedDestinations(t *testing.T) []prepushDestination {
 		}})
 		dests = append(dests, prepushDestination{name: host.name, label: host.label, bare: bare, repo: repo, target: "dest", remote: "dest", env: served.Env, trust: bin, protocols: "https"})
 	}
-	mirroredBare, mirroredURL := r.daemon.Bare(r.setup, "mirrored.git", "main")
-	r.pinMaintenance(t, mirroredBare)
-	mirrored := r.repo(t, "mirrored", r.qURL, false)
-	r.git(t, mirrored, "remote", "set-url", "origin", prepushGURL)
-	r.git(t, mirrored, "remote", "set-url", "--push", "origin", mirroredURL)
-	r.git(t, mirrored, "config", "url."+mirroredURL+".insteadOf", prepushGURL)
-	r.git(t, mirrored, "remote", "add", "mirror", prepushGURL)
-	dests = append(dests,
-		prepushDestination{name: "the pushurl of a remote whose URL is G's", label: "pushurl", bare: mirroredBare, repo: mirrored, target: "origin", remote: "origin", protocols: "git"},
-		prepushDestination{name: "the repository an insteadOf makes of G's URL", label: "insteadof", bare: mirroredBare, repo: mirrored, target: "mirror", remote: "mirror", protocols: "git"},
-	)
+	for _, mirror := range []struct{ name, label, remote string }{
+		{"the pushurl of a remote whose URL is G's", "pushurl", "origin"},
+		{"the repository an insteadOf makes of G's URL", "insteadof", "mirror"},
+	} {
+		bare, url := r.daemon.Bare(r.setup, mirror.label+".git", "main")
+		r.pinMaintenance(t, bare)
+		repo := r.repo(t, mirror.label, r.qURL, false)
+		r.git(t, repo, "remote", "set-url", "origin", prepushGURL)
+		r.git(t, repo, "remote", "set-url", "--push", "origin", url)
+		r.git(t, repo, "config", "url."+url+".insteadOf", prepushGURL)
+		r.git(t, repo, "remote", "add", "mirror", prepushGURL)
+		dests = append(dests, prepushDestination{name: mirror.name, label: mirror.label, bare: bare, repo: repo, target: mirror.remote, remote: mirror.remote, protocols: "git"})
+	}
 	selfListedBare, selfListedURL := r.daemon.Bare(r.setup, "self-listed.git", "main")
 	r.pinMaintenance(t, selfListedBare)
 	selfListed := r.repo(t, "self-listed", r.qURL, false)
@@ -335,9 +337,7 @@ func (r *prepushRig) unpush(t *testing.T, repo, dest, remote string, branches ma
 		}
 	}
 	r.jj(t, repo, "git", "import")
-	for name, commit := range branches {
-		r.branch(t, repo, name, commit)
-	}
+	r.branches(t, repo, branches)
 }
 
 func withoutVisibilityReads(programs []prepushExec) []prepushExec {
