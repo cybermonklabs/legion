@@ -120,8 +120,7 @@ func TestAMovedNATSURLOfAnIdleRoleIsReplacedAtOnce(t *testing.T) {
 func TestAGenerationThatExitsWhileItsMovedStreamWaitsForItsTurnIsGone(t *testing.T) {
 	t.Parallel()
 	m := newMovedAddressRig(t, movedWorkerStream, idleRigPlan{StayInTurn: true})
-	m.awaitTurn()
-	generation := m.claim().Generation
+	generation := m.awaitTurn()
 	m.move(true)
 	m.awaitHold()
 	m.awaitRedialled()
@@ -268,11 +267,27 @@ func (m *movedAddressRig) sinceMove(msg string) int {
 	return count
 }
 
-func (m *movedAddressRig) awaitTurn() {
+func (m *movedAddressRig) awaitTurn() uint64 {
 	m.t.Helper()
-	idleRigEventually(m.t, "the "+string(m.issue.role)+" of "+m.issue.key+" in its turn", func() bool {
-		return m.claim().State == supervise.StateWorking
+	return m.awaitHeld("in its turn", func(c supervise.Claim) bool { return c.State == supervise.StateWorking })
+}
+
+// awaitHeld waits for the role's stored claim to hold a state and returns the generation the same
+// row records, once that generation is the one the process itself registered last
+// (LEGION_GENERATION): the generation that holds the state, not one a launch only wrote.
+func (m *movedAddressRig) awaitHeld(what string, holds func(supervise.Claim) bool) uint64 {
+	m.t.Helper()
+	var generation uint64
+	idleRigEventually(m.t, "the "+string(m.issue.role)+" of "+m.issue.key+" "+what, func() bool {
+		c := m.claim()
+		registrations := m.agents.role(m.issue.key, string(m.issue.role)).Registrations
+		if !holds(c) || len(registrations) == 0 || registrations[len(registrations)-1].Generation != c.Generation {
+			return false
+		}
+		generation = c.Generation
+		return true
 	})
+	return generation
 }
 
 // awaitHold waits for the restarted daemon's decision on the moved address: the hold for the turn,
@@ -397,8 +412,8 @@ func readTurnEnd(entry map[string]any, generation uint64) bool {
 
 func movedAddressReachable(t *testing.T, kind movedAddressKind) {
 	m := newMovedAddressRig(t, kind, idleRigPlan{StayInTurn: true})
-	m.awaitTurn()
-	pod, generation := m.podUID(m.issue), m.claim().Generation
+	generation := m.awaitTurn()
+	pod := m.podUID(m.issue)
 	m.move(true)
 	m.awaitHold()
 	m.awaitRedialled()
@@ -423,8 +438,8 @@ func movedAddressReachable(t *testing.T, kind movedAddressKind) {
 
 func movedAddressDisconnected(t *testing.T, kind movedAddressKind) {
 	m := newMovedAddressRig(t, kind, idleRigPlan{StayInTurn: true})
-	m.awaitTurn()
-	pod, generation := m.podUID(m.issue), m.claim().Generation
+	generation := m.awaitTurn()
+	pod := m.podUID(m.issue)
 	m.move(false)
 	m.awaitHold()
 	m.wantKept(pod, generation)
@@ -432,10 +447,8 @@ func movedAddressDisconnected(t *testing.T, kind movedAddressKind) {
 
 func movedAddressIdle(t *testing.T, kind movedAddressKind) {
 	m := newMovedAddressRig(t, kind, idleRigPlan{TakeTurn: true})
-	idleRigEventually(t, "the "+string(m.issue.role)+" of "+m.issue.key+" idle after its first turn", func() bool {
-		return m.claim().State == supervise.StateIdle
-	})
-	pod, generation := m.podUID(m.issue), m.claim().Generation
+	generation := m.awaitHeld("idle after its first turn", func(c supervise.Claim) bool { return c.State == supervise.StateIdle })
+	pod := m.podUID(m.issue)
 	registered := m.agents.role(m.issue.key, string(m.issue.role)).Registered
 	m.move(false)
 	m.awaitReplacedOnce(pod, generation, registered)
