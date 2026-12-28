@@ -1,0 +1,4 @@
+//packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test
+//packages/envoy/natscred:natscred_test
+//packages/envoy/positions:positions_test
+//tools/quality/internal/tools:tools_docker_test
