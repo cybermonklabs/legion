@@ -87,9 +87,16 @@ export class HostAbiConnection {
         result: err instanceof Error ? err.message : String(err),
       };
     }
+    if (disposition.id !== event.id) {
+      disposition = {
+        id: event.id,
+        accepted: false,
+        result: `handler returned disposition for ${JSON.stringify(disposition.id)}, expected ${JSON.stringify(event.id)}`,
+      };
+    }
     if (!this.closed) {
       this.socket.write(
-        `${JSON.stringify({ dispose: { id: disposition.id, accepted: disposition.accepted, result: disposition.result } })}\n`,
+        `${JSON.stringify({ dispose: { id: event.id, attempt: event.attempt, accepted: disposition.accepted, result: disposition.result } })}\n`,
       );
     }
   }
@@ -147,7 +154,8 @@ function isEventFrame(msg: unknown): msg is EventFrame {
     "event" in msg &&
     typeof (msg as EventFrame).event === "object" &&
     (msg as EventFrame).event !== null &&
-    typeof (msg as EventFrame).event.id === "string"
+    typeof (msg as EventFrame).event.id === "string" &&
+    typeof (msg as EventFrame).event.attempt === "number"
   );
 }
 

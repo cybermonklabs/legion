@@ -323,6 +323,30 @@ describe("event delivery over host-abi", () => {
     conn.close();
   });
 
+  test("same event ID allowed after re-register (new attempt)", async () => {
+    const session = uniqueSession("dispatch");
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true, result: "gen1" }));
+    await conn1.subscribe();
+    const d1 = await server.deliver(session, "reused-id", { type: "noop" });
+    expect(d1.result).toBe("gen1");
+    conn1.close();
+
+    server.unregister(session);
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "gen2" }));
+    await conn2.subscribe();
+    const d2 = await server.deliver(session, "reused-id", { type: "noop" });
+    expect(d2.result).toBe("gen2");
+    conn2.close();
+  });
+
   test("same event ID on two different sessions does not collide", async () => {
     const sessionA = registerSession(uniqueSession("dispatch-a"));
     const sessionB = registerSession(uniqueSession("dispatch-b"));
@@ -621,7 +645,7 @@ describe("event delivery over host-abi", () => {
       expect.unreachable("call should fail after unregister");
     } catch (err) {
       expect(err).toBeInstanceOf(HostAbiError);
-      expect((err as HostAbiError).code).toBe("UNKNOWN_SESSION");
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
     }
 
     try {
@@ -629,7 +653,7 @@ describe("event delivery over host-abi", () => {
       expect.unreachable("subscribe should fail after unregister");
     } catch (err) {
       expect(err).toBeInstanceOf(HostAbiError);
-      expect((err as HostAbiError).code).toBe("UNKNOWN_SESSION");
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
     }
 
     server.register({
@@ -700,5 +724,295 @@ describe("event delivery over host-abi", () => {
     expect(reentrantResult).toBe("from-handler");
 
     conn.close();
+  });
+
+  test("mismatched disposition id fails that event without settling a different one", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gateA, resolve: openA } = Promise.withResolvers<void>();
+    const { promise: gateB, resolve: openB } = Promise.withResolvers<void>();
+    let callCount = 0;
+
+    conn.onEvent(async (event) => {
+      callCount++;
+      if (event.id === "evt-a") {
+        await gateA;
+        return { id: "evt-b", accepted: true, result: "wrong-id" };
+      }
+      await gateB;
+      return { id: event.id, accepted: true, result: "b-correct" };
+    });
+    await conn.subscribe();
+
+    const deliverA = server.deliver(session, "evt-a", { type: "noop" });
+    const deliverB = server.deliver(session, "evt-b", { type: "noop" });
+
+    openA();
+    openB();
+
+    const resultA = await deliverA;
+    expect(resultA.accepted).toBe(false);
+    expect(typeof resultA.result).toBe("string");
+    expect((resultA.result as string)).toContain("evt-b");
+    expect((resultA.result as string)).toContain("evt-a");
+
+    const resultB = await deliverB;
+    expect(resultB.accepted).toBe(true);
+    expect(resultB.result).toBe("b-correct");
+
+    expect(callCount).toBe(2);
+
+    conn.close();
+  });
+
+  test("stale connection cannot call or subscribe after re-register; fresh bind delivers", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const staleConn = await client.connect(session);
+
+    staleConn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "stale" }));
+    await staleConn.subscribe();
+
+    server.unregister(session);
+
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    try {
+      await staleConn.call("echo", "stale-call");
+      expect.unreachable("stale call after re-register should fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    try {
+      await staleConn.subscribe();
+      expect.unreachable("stale subscribe after re-register should fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    const freshConn = await client.connect(session);
+    freshConn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "fresh" }));
+    await freshConn.subscribe();
+
+    const d = await server.deliver(session, "reused-id", { type: "noop" });
+    expect(d.result).toBe("fresh");
+
+    staleConn.close();
+    freshConn.close();
+  });
+
+  test("rebind after unregister+re-register: stale dispose cannot settle new delivery with same event ID", async () => {
+    const session = uniqueSession("dispatch");
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: gateOld, resolve: openOld } = Promise.withResolvers<void>();
+    conn.onEvent(async (event) => {
+      await gateOld;
+      return { id: event.id, accepted: true, result: "old-handler" };
+    });
+    await conn.subscribe();
+
+    const retired = server.deliver(session, "reused", { type: "noop" });
+    retired.catch(() => {});
+
+    server.unregister(session);
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    await conn.bind(session, HOST_ABI_MAJOR);
+
+    const { promise: gateNew, resolve: openNew } = Promise.withResolvers<void>();
+    conn.onEvent(async (event) => {
+      await gateNew;
+      return { id: event.id, accepted: true, result: "new-handler" };
+    });
+    await conn.subscribe();
+
+    const current = server.deliver(session, "reused", { type: "noop" });
+
+    openOld();
+
+    const echoBarrier = await conn.call("echo", "sync1");
+    expect(echoBarrier).toBe("sync1");
+
+    openNew();
+
+    const echoBarrier2 = await conn.call("echo", "sync2");
+    expect(echoBarrier2).toBe("sync2");
+
+    try {
+      await retired;
+      expect.unreachable("retired delivery should have been rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    const result = await current;
+    expect(result.accepted).toBe(true);
+    expect(result.result).toBe("new-handler");
+
+    conn.close();
+  });
+
+  test("register without unregister retires old subscriber; old handler ignored", async () => {
+    const session = uniqueSession("dispatch");
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn1 = await client.connect(session);
+
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true, result: "old" }));
+    await conn1.subscribe();
+
+    const oldDelivery = server.deliver(session, "pre-replace", { type: "noop" });
+    oldDelivery.catch(() => {});
+
+    server.register({ session, major: HOST_ABI_MAJOR, capabilities: ["subscribe"] });
+
+    try {
+      await oldDelivery;
+      expect.unreachable("old delivery should be rejected on re-register");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
+
+    try {
+      await server.deliver(session, "post-replace", { type: "noop" });
+      expect.unreachable("no subscriber after re-register until fresh bind+subscribe");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "new" }));
+    await conn2.subscribe();
+
+    const d = await server.deliver(session, "post-replace", { type: "noop" });
+    expect(d.result).toBe("new");
+
+    conn1.close();
+    conn2.close();
+  });
+
+  test("old socket cannot re-subscribe after another subscriber takes over", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const conn1 = await client.connect(session);
+    conn1.onEvent(async (e) => ({ id: e.id, accepted: true, result: "conn1" }));
+    await conn1.subscribe();
+
+    conn1.close();
+
+    const conn2 = await client.connect(session);
+    conn2.onEvent(async (e) => ({ id: e.id, accepted: true, result: "conn2" }));
+    await conn2.subscribe();
+
+    const conn3 = await client.connect(session);
+    try {
+      await conn3.subscribe();
+      expect.unreachable("third concurrent subscriber should fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+    }
+
+    const d = await server.deliver(session, "active", { type: "noop" });
+    expect(d.result).toBe("conn2");
+
+    conn2.close();
+    conn3.close();
+  });
+
+  test("two differently named sessions on same socket via rebind", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = registerSession(uniqueSession("dispatch-b"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const { promise: connPromise, resolve: resolveConn } =
+      Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    await conn.bind(sessionA, HOST_ABI_MAJOR);
+    conn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "a-result" }));
+    await conn.subscribe();
+
+    const dA = await server.deliver(sessionA, "evt-a", { type: "noop" });
+    expect(dA.result).toBe("a-result");
+
+    await conn.bind(sessionB, HOST_ABI_MAJOR);
+    conn.onEvent(async (e) => ({ id: e.id, accepted: true, result: "b-result" }));
+    await conn.subscribe();
+
+    try {
+      await server.deliver(sessionA, "evt-a2", { type: "noop" });
+      expect.unreachable("session A should have no subscriber after rebind to B");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+
+    const dB = await server.deliver(sessionB, "evt-b", { type: "noop" });
+    expect(dB.result).toBe("b-result");
+
+    conn.close();
+  });
+
+  test("dispose from wrong connection is ignored; real handler reply settles", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(session);
+
+    let capturedAttempt = 0;
+    const { promise: entered, resolve: signalEntry } = Promise.withResolvers<void>();
+    const { promise: gate, resolve: openGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (event) => {
+      capturedAttempt = event.attempt;
+      signalEntry();
+      await gate;
+      return { id: event.id, accepted: true, result: "real-handler" };
+    });
+    await conn.subscribe();
+
+    const delivery = server.deliver(session, "guarded-evt", { type: "noop" });
+
+    await entered;
+
+    const spoofSession = registerSession(uniqueSession("spoof"));
+    const { promise: spoofReady, resolve: spoofOk } = Promise.withResolvers<Socket>();
+    const spoofRaw = createConnection(server.socketPath, () => spoofOk(spoofRaw));
+    const spoofSock = await spoofReady;
+    const spoofConn = new HostAbiConnection(spoofSock);
+    await spoofConn.bind(spoofSession, HOST_ABI_MAJOR);
+
+    spoofSock.write(
+      `${JSON.stringify({ dispose: { id: "guarded-evt", attempt: capturedAttempt, accepted: true, result: "wrong-connection" } })}\n`,
+    );
+
+    await spoofConn.call("echo", "roundtrip");
+
+    openGate();
+    const result = await delivery;
+    expect(result.accepted).toBe(true);
+    expect(result.result).toBe("real-handler");
+
+    conn.close();
+    spoofConn.close();
   });
 });

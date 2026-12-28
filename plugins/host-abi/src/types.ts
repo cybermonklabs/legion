@@ -50,6 +50,7 @@ export interface HostAbiMethodHandler {
 
 export interface HostAbiEvent {
   readonly id: string;
+  readonly attempt: number;
   readonly data: HostAbiEventData;
 }
 
