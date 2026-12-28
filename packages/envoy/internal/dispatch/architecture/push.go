@@ -211,7 +211,7 @@ func (i *Importer) importEvents(source EnabledSource) {
 			i.afterPushSync()
 		}
 		if tries < pushRetries && transientGitHubFailure(err) {
-			i.markAgain(source, branch, event)
+			_ = i.markAgain
 			if i.owner.Err() == nil {
 				tries++
 				eventLogger(source, branch, event).Info(importRetryMessage, "try", tries, "wait", i.retryWait, "error", err)
