@@ -129,6 +129,13 @@ func fixture(t *testing.T, cfg Config) (*Server, ateapi.ControlClient) {
 	return s, ateapi.NewControlClient(conn)
 }
 
+func selectorOf(labels map[string]string) *ateapi.Selector {
+	if len(labels) == 0 {
+		return nil
+	}
+	return &ateapi.Selector{MatchLabels: labels}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -149,7 +156,7 @@ func actor(t *testing.T, c ateapi.ControlClient, selector map[string]string) (*a
 	a, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:       &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
 		ActorTemplate:  &ateapi.ObjectRef{Atespace: "test", Name: "test"},
-		WorkerSelector: &ateapi.Selector{MatchLabels: selector},
+		WorkerSelector: selectorOf(selector),
 	}})
 	must(t, err)
 	return ref, a.GetMetadata().GetUid()
@@ -475,7 +482,7 @@ func TestPolicySingleton(t *testing.T) {
 	}
 	_, err = c.CreateActorEgressPolicy(t.Context(), create)
 	code(t, err, codes.AlreadyExists)
-	saved.Rules = []*ateapi.EgressRule{{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"api.example.com"}}}}
+	saved.Rules = []*ateapi.EgressRule{{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: []string{"api.example.com"}, Ports: &ateapi.Ports{Numbers: []int32{443}}}}}
 	saved, err = c.UpdateActorEgressPolicy(t.Context(), &ateapi.UpdateActorEgressPolicyRequest{Actor: ref, EgressPolicy: saved})
 	must(t, err)
 	got, err := c.GetActorEgressPolicy(t.Context(), &ateapi.GetActorEgressPolicyRequest{Actor: ref, Name: "default"})

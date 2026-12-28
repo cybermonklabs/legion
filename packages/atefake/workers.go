@@ -6,6 +6,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -57,9 +58,6 @@ func (s *Server) chooseWorker(a *localActor) *worker {
 }
 
 func (s *Server) getWorker(ref *ateapi.ObjectRef) (*worker, error) {
-	if ref.GetAtespace() != "" || !label.MatchString(ref.GetName()) {
-		return nil, status.Error(codes.InvalidArgument, "worker requires a name and no atespace")
-	}
 	w := s.workers[ref.GetName()]
 	if w == nil {
 		return nil, status.Errorf(codes.NotFound, "worker %q not found", ref.GetName())
@@ -102,6 +100,9 @@ func (s *Server) setNodeState(name string, node nodeState) error {
 }
 
 func (s *Server) ListWorkers(ctx context.Context, r *ateapi.ListWorkersRequest) (*ateapi.ListWorkersResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_ListWorkersRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "ListWorkers", nil, func() (*ateapi.ListWorkersResponse, error) {
 		workers := make([]*ateapi.Worker, 0, len(s.workers))
 		for _, w := range s.workers {
@@ -117,6 +118,9 @@ func (a *localActor) assignedTo(w *worker) bool {
 }
 
 func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListWorkerActorAssignmentsRequest) (*ateapi.ListWorkerActorAssignmentsResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_ListWorkerActorAssignmentsRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "ListWorkerActorAssignments", nil, func() (*ateapi.ListWorkerActorAssignmentsResponse, error) {
 		w, err := s.getWorker(r.GetWorker())
 		if err != nil {
@@ -136,6 +140,9 @@ func (s *Server) ListWorkerActorAssignments(ctx context.Context, r *ateapi.ListW
 }
 
 func (s *Server) DrainWorker(ctx context.Context, r *ateapi.DrainWorkerRequest) (*ateapi.DrainWorkerResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_DrainWorkerRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "DrainWorker", nil, func() (*ateapi.DrainWorkerResponse, error) {
 		w, err := s.getWorker(r.GetWorker())
 		if err != nil {
@@ -227,6 +234,9 @@ func (a *localActor) release(terminate bool) error {
 // DeleteWorker matches the fork's release of each actor under its lease:
 // https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_worker_delete.go#L93-L226
 func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_DeleteWorkerRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "DeleteWorker", nil, func() (*ateapi.Worker, error) {
 		w, err := s.getWorker(r.GetWorker())
 		if err != nil {

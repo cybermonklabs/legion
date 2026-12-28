@@ -52,6 +52,19 @@ func protectedSources(cwd string) (map[string]bool, error) {
 	return protected, nil
 }
 
+var verbatimCopies = map[string]string{
+	"packages/atefake/internal/fork/": "TestCopiesMatchTheFork in packages/atefake compares these copies with the pinned fork's source byte for byte",
+}
+
+func verbatimCopy(path string) bool {
+	for prefix := range verbatimCopies {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func goFixture(path string) bool {
 	if strings.HasSuffix(path, "_fixture.go") {
 		return true

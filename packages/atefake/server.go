@@ -1,4 +1,8 @@
 // Package atefake runs local processes behind the Agent Substrate Control API.
+//
+// The fake matches the pinned fork in two areas only: request validation, where every served
+// RPC first runs the fork's own validators with preview features off, and the calls and states
+// that Legion's actor runtime, session owners and recovery tests use. ARCHITECTURE.md lists both.
 package atefake
 
 import (
@@ -14,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
+	"github.com/sjawhar/legion/atefake/internal/fork/defaults"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -193,17 +199,7 @@ func bump(m *ateapi.ResourceMetadata) {
 	m.UpdateTime = timestamppb.Now()
 }
 
-func (id actorID) validate() error {
-	if !label.MatchString(id.space) || !label.MatchString(id.name) {
-		return status.Error(codes.InvalidArgument, "actor requires an atespace and name (DNS labels)")
-	}
-	return nil
-}
-
 func (s *Server) find(id actorID) (*localActor, error) {
-	if err := id.validate(); err != nil {
-		return nil, err
-	}
 	a := s.actors[id]
 	if a == nil {
 		return nil, status.Errorf(codes.NotFound, "actor %s/%s not found", id.space, id.name)
@@ -219,9 +215,6 @@ func guard(m *ateapi.ResourceMetadata, uid string, version int64) error {
 }
 
 func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
-	if !label.MatchString(ref.GetAtespace()) || !label.MatchString(ref.GetName()) {
-		return Template{}, status.Error(codes.InvalidArgument, "template requires an atespace and name (DNS labels)")
-	}
 	if t, ok := s.cfg.Templates[ref.GetAtespace()+"/"+ref.GetName()]; ok {
 		return t, nil
 	}
@@ -232,12 +225,17 @@ func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
 }
 
 func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
+	in := r.GetActor()
+	if in != nil {
+		scrubResourceMetadataForCreate(in.Metadata)
+		in.Status = nil
+		defaults.Apply(in)
+	}
+	if err := checkRequest(ctx, apivalidation.Validate_CreateActorRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
-		in := r.GetActor()
 		id := metaID(in.GetMetadata())
-		if err := id.validate(); err != nil {
-			return nil, err
-		}
 		if s.actors[id] != nil {
 			return nil, status.Error(codes.AlreadyExists, "actor already exists")
 		}
@@ -267,6 +265,9 @@ func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) 
 }
 
 func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*ateapi.Actor, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_GetActorRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "GetActor", nil, func() (*ateapi.Actor, error) {
 		a, err := s.find(refID(r.GetActor()))
 		if err != nil {
@@ -277,6 +278,9 @@ func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*atea
 }
 
 func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_ListActorsRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "ListActors", nil, func() (*ateapi.ListActorsResponse, error) {
 		space := r.GetAtespace()
 		var actors []*ateapi.Actor
@@ -298,8 +302,15 @@ func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*
 }
 
 func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
+	in := r.GetActor()
+	if in != nil {
+		scrubResourceMetadataForUpdate(in.Metadata)
+		in.Status = nil
+	}
+	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "UpdateActor", nil, func() (*ateapi.Actor, error) {
-		in := r.GetActor()
 		m := in.GetMetadata()
 		a, err := s.find(metaID(m))
 		if err != nil {
@@ -309,6 +320,12 @@ func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) 
 			return nil, status.Error(codes.InvalidArgument, "update requires UID and version")
 		}
 		if err := guard(a.record.Metadata, m.GetUid(), m.GetVersion()); err != nil {
+			return nil, err
+		}
+		merged := proto.CloneOf(in)
+		merged.Status, merged.Metadata = a.record.Status, a.record.Metadata
+		defaults.Apply(merged)
+		if err := checkUpdate(ctx, apivalidation.Validate_Actor, "actor", merged, a.record); err != nil {
 			return nil, err
 		}
 		st := a.record.Status.State

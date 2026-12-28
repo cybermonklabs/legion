@@ -2,7 +2,7 @@
 
 `atefake` runs the Agent Substrate Control service for tests of Legion's actor runtime and session owners.
 A test imports `github.com/sjawhar/legion/atefake` and drives the fake with the generated client; `legion-atefake` exposes the same server to local users.
-Beyond the Go standard library, the fixture depends on the fork's generated `ateapi` stubs, gRPC and Protobuf.
+Beyond the Go standard library, the fixture depends on the fork's generated `ateapi` stubs, gRPC, Protobuf, and the Kubernetes validation library and SPIFFE ID parser that the fork's request validation calls.
 It imports no daemon or Envoy code, and no production binary imports the fixture.
 
 ## Execution and records
@@ -26,14 +26,23 @@ At the end of the termination budget, the shutdown stops each process it signale
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.
 Each freeze or thaw of a process tree, and each wait for it to exit after SIGKILL, ends at `Config.ProcessTimeout`, one minute by default; a freeze or thaw past it fails with `ErrFreezeTimeout` and leaves the actor in SUSPENDING or RESUMING for a retry.
-List calls page as the fork does: at most 1,000 rows a page, a token bound to its list and scope, and each page continuing after the last returned key. `paging.go` copies the fork's page token and page size code, which Go's internal rule keeps from being imported; `TestPagingCopiesTheFork` compares the copy with the pinned fork's source.
+List calls page as the fork does: at most 1,000 rows a page, a token bound to its list and scope, and each page continuing after the last returned key.
 Egress policies are stored for read-back, not enforced.
+
+## Parity with the fork
+
+The fake matches the pinned fork in two areas:
+
+1. Request validation. Each served RPC first runs the fork's own request validation: the metadata scrub of `cmd/ateapi/internal/controlapi/validate.go`, the defaults of `cmd/ateapi/internal/defaults` and the generated validators of `cmd/ateapi/internal/apivalidation`, with every preview gate off, as an `ate-api-server` started without preview features does. The fake refuses a request that the fork refuses as invalid with the same code and field path. The request checks run before the fake changes any state or uses an injected fault; the update checks against the stored actor or policy run inside the update, as the fork's do. Go's internal rule keeps these packages from being imported, so `internal/fork/` and the `fork_*.go` files copy them declaration by declaration with the fork's page token and page size code, and `TestCopiesMatchTheFork` compares each copied declaration with the pinned fork's source. The fixture keeps no limits of its own on request fields.
+2. Calls and states. The RPCs that Legion's actor runtime, session owners and recovery tests use: `CreateActor`, `GetActor`, `ListActors`, `UpdateActor`, `SuspendActor`, `ResumeActor`, `RevertActor`, `DeleteActor`, `Create`, `Get`, `Update` and `DeleteActorEgressPolicy` for the singleton `default`, `ListWorkers`, `ListWorkerActorAssignments`, `DrainWorker` and `DeleteWorker`, with the actor states of `ateapi.proto` and the paging, placement and revert rules above.
+
+Outside these two areas the fake claims no parity: other RPCs return `Unimplemented`, and it checks no caller's identity.
 
 ## Build and dependencies
 
-The fixture has its own `go.work` because adding the fork to the root workspace would raise the versions of Kubernetes libraries and Testcontainers in shipped modules.
-Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects.
+The fixture has its own `go.work` because adding the fork to the root workspace would raise the versions of Testcontainers and other libraries in shipped modules.
+Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
 The descriptor pin test checks the generated schema linked by each build against the same fork cut.
-The fixture's Go module pins the dependencies it shares with the root workspace to the same versions.
+The fixture's Go module pins the dependencies it shares with the root workspace to the same versions, so Bazel and the go command build it from the same code.
 
 This test-only package has no note in `.dispatch/architecture/`.

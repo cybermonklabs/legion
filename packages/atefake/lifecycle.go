@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -117,6 +118,9 @@ func lifecycle[T any](ctx context.Context, s *Server, method string, id actorID,
 }
 
 func (s *Server) ResumeActor(ctx context.Context, r *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_ResumeActorRequest, r); err != nil {
+		return nil, err
+	}
 	var slot *worker
 	return lifecycle(ctx, s, "ResumeActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		st := a.record.Status
@@ -235,6 +239,9 @@ func (s *Server) detachFromNode(ctx context.Context, a *localActor, target strin
 }
 
 func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_SuspendActorRequest, r); err != nil {
+		return nil, err
+	}
 	return lifecycle(ctx, s, "SuspendActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		return a.begin(running, suspending, suspended)
 	}, func(a *localActor) (*ateapi.SuspendActorResponse, error) {
@@ -285,6 +292,9 @@ func (s *Server) CompleteSnapshot(ref *ateapi.ObjectRef) error {
 }
 
 func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_RevertActorRequest, r); err != nil {
+		return nil, err
+	}
 	return lifecycle(ctx, s, "RevertActor", refID(r.GetActor()), r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		st := a.record.Status
 		switch st.State {
@@ -377,6 +387,9 @@ func canDetachWithoutWorker(ctx context.Context, st *ateapi.ActorStatus, err err
 }
 
 func (s *Server) DeleteActor(ctx context.Context, r *ateapi.DeleteActorRequest) (*ateapi.Actor, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorRequest, r); err != nil {
+		return nil, err
+	}
 	id := refID(r.GetActor())
 	return lifecycle(ctx, s, "DeleteActor", id, r.GetOptions().GetUid(), r.GetOptions().GetVersion(), func(a *localActor) error {
 		a.setState(deleting)

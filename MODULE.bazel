@@ -127,16 +127,22 @@ pinned_go_module_proxy(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-# Keep the fake's module separate so its dependencies cannot change what the daemon links.
 go_deps.module(
     path = "go.ate.dev/substrate",
     version = "v0.0.0-20261222091443-ef10c1dfc027",
 )
 go_deps.archive_override(
+    patch_strip = 1,
+    patches = ["//patches:substrate-fork-sources.patch"],
     path = "go.ate.dev/substrate",
     sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
+)
+go_deps.module(
+    path = "github.com/spiffe/go-spiffe/v2",
+    sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
+    version = "v2.8.1",
 )
 
 go_deps.gazelle_override(
@@ -240,6 +246,7 @@ use_repo(
     "com_github_spf13_cobra",
     "com_github_spf13_pflag",
     "com_github_spf13_viper",
+    "com_github_spiffe_go_spiffe_v2",
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
@@ -374,7 +381,6 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(
     name = "bun_checkout",
-    # Extracting the pinned archive is cheaper than checking every output blob in the remote cache.
     remote_cache_store = False,
 )
 

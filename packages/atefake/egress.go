@@ -3,18 +3,13 @@ package atefake
 import (
 	"context"
 
+	"github.com/sjawhar/legion/atefake/internal/fork/apivalidation"
+	"github.com/sjawhar/legion/atefake/internal/fork/defaults"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
-
-func (s *Server) findPolicy(ref *ateapi.ObjectRef, name string) (*localActor, error) {
-	if name != "default" {
-		return nil, status.Error(codes.InvalidArgument, "egress policy name must be default")
-	}
-	return s.find(refID(ref))
-}
 
 func (a *localActor) requirePolicy() error {
 	if a.policy == nil {
@@ -24,8 +19,11 @@ func (a *localActor) requirePolicy() error {
 }
 
 func (s *Server) GetActorEgressPolicy(ctx context.Context, r *ateapi.GetActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_GetActorEgressPolicyRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "GetActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
-		a, err := s.findPolicy(r.GetActor(), r.GetName())
+		a, err := s.find(refID(r.GetActor()))
 		if err != nil {
 			return nil, err
 		}
@@ -36,14 +34,11 @@ func (s *Server) GetActorEgressPolicy(ctx context.Context, r *ateapi.GetActorEgr
 	})
 }
 
-func (s *Server) writePolicy(ref *ateapi.ObjectRef, p *ateapi.EgressPolicy, update bool) (*ateapi.EgressPolicy, error) {
+func (s *Server) writePolicy(ctx context.Context, ref *ateapi.ObjectRef, p *ateapi.EgressPolicy, update bool) (*ateapi.EgressPolicy, error) {
 	meta := p.GetMetadata()
-	a, err := s.findPolicy(ref, meta.GetName())
+	a, err := s.find(refID(ref))
 	if err != nil {
 		return nil, err
-	}
-	if meta.GetAtespace() != ref.GetAtespace() {
-		return nil, status.Error(codes.InvalidArgument, "policy atespace must match actor")
 	}
 	if update {
 		if err := a.requirePolicy(); err != nil {
@@ -55,7 +50,14 @@ func (s *Server) writePolicy(ref *ateapi.ObjectRef, p *ateapi.EgressPolicy, upda
 		if err := guard(a.policy.Metadata, meta.GetUid(), meta.GetVersion()); err != nil {
 			return nil, err
 		}
-		meta = a.policy.Metadata
+		merged := proto.CloneOf(p)
+		merged.Metadata = a.policy.Metadata
+		defaults.Apply(merged)
+		if err := checkUpdate(ctx, apivalidation.Validate_EgressPolicy, "egress_policy", merged, a.policy); err != nil {
+			return nil, err
+		}
+		p = merged
+		meta = proto.CloneOf(a.policy.Metadata)
 		bump(meta)
 	} else {
 		if a.policy != nil {
@@ -69,20 +71,36 @@ func (s *Server) writePolicy(ref *ateapi.ObjectRef, p *ateapi.EgressPolicy, upda
 }
 
 func (s *Server) CreateActorEgressPolicy(ctx context.Context, r *ateapi.CreateActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
+	if p := r.GetEgressPolicy(); p != nil {
+		scrubResourceMetadataForCreate(p.Metadata)
+		defaults.Apply(p)
+	}
+	if err := checkRequest(ctx, apivalidation.Validate_CreateActorEgressPolicyRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "CreateActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
-		return s.writePolicy(r.GetActor(), r.GetEgressPolicy(), false)
+		return s.writePolicy(ctx, r.GetActor(), r.GetEgressPolicy(), false)
 	})
 }
 
 func (s *Server) UpdateActorEgressPolicy(ctx context.Context, r *ateapi.UpdateActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
+	if p := r.GetEgressPolicy(); p != nil {
+		scrubResourceMetadataForUpdate(p.Metadata)
+	}
+	if err := checkRequest(ctx, apivalidation.Validate_UpdateActorEgressPolicyRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "UpdateActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
-		return s.writePolicy(r.GetActor(), r.GetEgressPolicy(), true)
+		return s.writePolicy(ctx, r.GetActor(), r.GetEgressPolicy(), true)
 	})
 }
 
 func (s *Server) DeleteActorEgressPolicy(ctx context.Context, r *ateapi.DeleteActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
+	if err := checkRequest(ctx, apivalidation.Validate_DeleteActorEgressPolicyRequest, r); err != nil {
+		return nil, err
+	}
 	return call(ctx, s, "DeleteActorEgressPolicy", nil, func() (*ateapi.EgressPolicy, error) {
-		a, err := s.findPolicy(r.GetActor(), r.GetName())
+		a, err := s.find(refID(r.GetActor()))
 		if err != nil {
 			return nil, err
 		}

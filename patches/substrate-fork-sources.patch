@@ -1,0 +1,131 @@
+--- a/cmd/ateapi/internal/apivalidation/BUILD.bazel
++++ b/cmd/ateapi/internal/apivalidation/BUILD.bazel
+@@ -1,4 +1,15 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "actor.go",
++        "common.go",
++        "egress_policy.go",
++        "worker.go",
++        "zz_generated.validation.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "apivalidation",
+--- a/cmd/ateapi/internal/controlapi/BUILD.bazel
++++ b/cmd/ateapi/internal/controlapi/BUILD.bazel
+@@ -1,4 +1,12 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "pagination.go",
++        "validate.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "controlapi",
+--- a/cmd/ateapi/internal/defaults/BUILD.bazel
++++ b/cmd/ateapi/internal/defaults/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "defaults.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "defaults",
+--- a/cmd/ateapi/internal/store/atepg/BUILD.bazel
++++ b/cmd/ateapi/internal/store/atepg/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "pagetoken.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "atepg",
+--- a/internal/apierror/BUILD.bazel
++++ b/internal/apierror/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "apierror.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "apierror",
+--- a/internal/egresspolicy/BUILD.bazel
++++ b/internal/egresspolicy/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "egresspolicy.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "egresspolicy",
+--- a/internal/preview/BUILD.bazel
++++ b/internal/preview/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "preview.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "preview",
+--- a/internal/protoredact/BUILD.bazel
++++ b/internal/protoredact/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "protoredact.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "protoredact",
+--- a/internal/resources/BUILD.bazel
++++ b/internal/resources/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "validate.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "resources",

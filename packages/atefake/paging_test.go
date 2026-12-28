@@ -1,17 +1,8 @@
 package atefake
 
 import (
-	"bytes"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/printer"
-	"go/token"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -25,7 +16,7 @@ func createActors(t *testing.T, c ateapi.ControlClient, space string, selector m
 		a, err := c.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 			Metadata:       &ateapi.ResourceMetadata{Atespace: space, Name: name},
 			ActorTemplate:  &ateapi.ObjectRef{Atespace: "test", Name: "test"},
-			WorkerSelector: &ateapi.Selector{MatchLabels: selector},
+			WorkerSelector: selectorOf(selector),
 		}})
 		must(t, err)
 		uids[name] = a.GetMetadata().GetUid()
@@ -172,77 +163,5 @@ func TestPageTokenBelongsToItsList(t *testing.T) {
 	r := listActors(t, c, "x", 1, actorsInX)
 	if got := actorNames(r); !slices.Equal(got, []string{"c"}) {
 		t.Fatalf("same list continued: %v, want [c]", got)
-	}
-}
-
-// forkSource reads a file of the pinned Agent Substrate module: from Bazel's
-// runfiles under a test, else from the module that the go command resolves.
-func forkSource(t *testing.T, env, rel string) []byte {
-	t.Helper()
-	path := ""
-	if dir, loc := os.Getenv("TEST_SRCDIR"), os.Getenv(env); dir != "" && loc != "" {
-		path = filepath.Join(dir, loc)
-	} else {
-		out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "go.ate.dev/substrate").Output()
-		if err != nil {
-			t.Fatalf("locating the pinned fork: %v", err)
-		}
-		path = filepath.Join(strings.TrimSpace(string(out)), rel)
-	}
-	b, err := os.ReadFile(path)
-	must(t, err)
-	return b
-}
-
-func declarations(t *testing.T, src []byte, names []string) map[string]string {
-	t.Helper()
-	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "", src, 0)
-	must(t, err)
-	out := map[string]string{}
-	add := func(name string, node ast.Node) {
-		if !slices.Contains(names, name) {
-			return
-		}
-		var buf bytes.Buffer
-		must(t, printer.Fprint(&buf, fset, node))
-		out[name] = strings.ReplaceAll(buf.String(), "store.ErrInvalidPageToken", "errInvalidPageToken")
-	}
-	for _, decl := range f.Decls {
-		switch d := decl.(type) {
-		case *ast.FuncDecl:
-			add(d.Name.Name, d)
-		case *ast.GenDecl:
-			for _, spec := range d.Specs {
-				switch s := spec.(type) {
-				case *ast.TypeSpec:
-					add(s.Name.Name, s)
-				case *ast.ValueSpec:
-					add(s.Names[0].Name, s)
-				}
-			}
-		}
-	}
-	return out
-}
-
-func TestPagingCopiesTheFork(t *testing.T) {
-	names := []string{
-		"pageTokenVersion", "resourceKind", "kindActor", "kindWorker", "kindWorkerAssign",
-		"pageToken", "encodePageToken", "decodePageToken", "maxPageSize", "effectivePageSize",
-	}
-	fork := declarations(t, forkSource(t, "ATEFAKE_FORK_PAGETOKEN", "cmd/ateapi/internal/store/atepg/pagetoken.go"), names)
-	for name, decl := range declarations(t, forkSource(t, "ATEFAKE_FORK_PAGINATION", "cmd/ateapi/internal/controlapi/pagination.go"), names) {
-		fork[name] = decl
-	}
-	ours, err := os.ReadFile("paging.go")
-	must(t, err)
-	local := declarations(t, ours, names)
-	for _, name := range names {
-		if fork[name] == "" || local[name] == "" {
-			t.Errorf("%s: found in fork %t, in paging.go %t", name, fork[name] != "", local[name] != "")
-		} else if fork[name] != local[name] {
-			t.Errorf("%s drifted from the fork:\nfork:\n%s\npaging.go:\n%s", name, fork[name], local[name])
-		}
 	}
 }
