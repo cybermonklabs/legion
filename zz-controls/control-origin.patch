@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/envoy/role_service.go
++++ b/packages/envoy/internal/dispatch/envoy/role_service.go
+@@ -123,6 +123,7 @@
+ 	if err != nil {
+ 		return nil, false
+ 	}
++	request.Envelope.SourceEventID = "not-a-number"
+ 	envelope, err := json.Marshal(request.Envelope)
+ 	if err != nil {
+ 		return nil, false

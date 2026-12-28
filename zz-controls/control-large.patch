@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/envoy/role_service.go
++++ b/packages/envoy/internal/dispatch/envoy/role_service.go
+@@ -90,7 +90,7 @@
+ func (s *RoleSender) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+ 	body, fits := s.encode(request)
+ 	if !fits {
+-		return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge}
++		return rolesend.Answer{Outcome: rolesend.Unavailable}
+ 	}
+ 	message := roleMessage{role: request.Role, publicationID: request.PublicationID}
+ 	if err := s.takePlace(ctx); err != nil {

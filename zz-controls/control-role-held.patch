@@ -1,0 +1,10 @@
+--- a/scripts/e2e/dispatch-delivery-intents.ts
++++ b/scripts/e2e/dispatch-delivery-intents.ts
+@@ -162,7 +162,6 @@
+ const serviceCases = new Set([
+   "mention-role-service",
+   "mention-role-moved-service",
+-  "role-held",
+   "role-unheld",
+   "controller-feed",
+ ]);

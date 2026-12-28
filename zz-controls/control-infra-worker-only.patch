@@ -1,0 +1,22 @@
+--- a/packages/envoy/infra/gcp/dispatch_kube.go
++++ b/packages/envoy/infra/gcp/dispatch_kube.go
+@@ -761,9 +761,6 @@
+ 	if len(s.issueCreateOutageProjects) > 0 {
+ 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
+ 	}
+-	if s.roleDelivery == dispatchRoleDeliveryService {
+-		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", s.roleDelivery))
+-	}
+ 	nativeRemovalStep := "off"
+ 	if s.nativeRemovalStep {
+ 		nativeRemovalStep = "on"
+@@ -929,6 +926,9 @@
+ 	}
+ 	for _, entry := range ordered {
+ 		env := dispatchRoleEnv(withEventStore(appEnv, entry.hasAPI(), entry.runsWorker()), entry, s.connectionBudgets[entry.name])
++		if entry.runsWorker() && s.roleDelivery == dispatchRoleDeliveryService {
++			env = append(env, valueEnv("DISPATCH_ROLE_DELIVERY", s.roleDelivery))
++		}
+ 		containers = append(containers, appContainer(entry.cpu, entry.memory, env))
+ 	}
+ 	appSecrets := map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret}

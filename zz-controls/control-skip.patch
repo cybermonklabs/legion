@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -30,7 +30,7 @@
+ 
+ func throughRoleService(event model.Event, role string, forward *roleForward) *roleForward {
+ 	feed := event.Type == model.ControllerFeedEventType
+-	if forward.skip != "" || forward.heldState == heldStateUnresolved || feed && forward.err != nil {
++	if forward.heldState == heldStateUnresolved || feed && forward.err != nil {
+ 		return forward
+ 	}
+ 	return &roleForward{holder: forward.holder, resolvedAt: forward.resolvedAt, service: &serviceSend{

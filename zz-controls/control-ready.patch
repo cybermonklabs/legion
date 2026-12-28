@@ -1,0 +1,40 @@
+--- a/packages/envoy/cmd/dispatch/nats_access.go
++++ b/packages/envoy/cmd/dispatch/nats_access.go
+@@ -11,7 +11,7 @@
+ )
+ 
+ const (
+-	natsAccessStartWait   = 5 * time.Second
++	natsAccessStartWait   = 7 * time.Second
+ 	natsAccessFollowEvery = 10 * time.Second
+ 	natsAccessLineEvery   = time.Minute
+ 
+@@ -44,7 +44,7 @@
+ 	var names []string
+ 	for _, access := range a {
+ 		state, _ := access.right.ReplyState()
+-		if (state == envoybus.RepliesPending || state == envoybus.RepliesRefused) && !access.right.WasConfirmed() {
++		if state == envoybus.RepliesPending || state == envoybus.RepliesRefused {
+ 			names = append(names, access.name)
+ 		}
+ 	}
+@@ -68,7 +68,7 @@
+ 		for _, access := range a {
+ 			state, words := access.right.ReplyState()
+ 			last, before := told[access.name]
+-			if state != envoybus.RepliesRefused || before && now.Sub(last) < natsAccessLineEvery {
++			if state != envoybus.RepliesRefused || before && now.Sub(last) < 0 {
+ 				continue
+ 			}
+ 			told[access.name] = now
+--- a/packages/envoy/cmd/dispatch/startup_message_bus.go
++++ b/packages/envoy/cmd/dispatch/startup_message_bus.go
+@@ -80,7 +80,7 @@
+ 		}
+ 	}
+ 
+-	if boot.RoleDelivery == roleDeliveryService && natsClient != nil && runner.allows(jobOutboxPublisher) {
++	if boot.RoleDelivery == roleDeliveryService && natsClient != nil {
+ 		client, err := connectRoleService(boot.RoleCaller, envoyConfig.Envoy.NatsURLs, env.lookup)
+ 		if err != nil {
+ 			slog.Error("dispatch: connect the role service", "error", err)

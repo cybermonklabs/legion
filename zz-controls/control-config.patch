@@ -1,0 +1,23 @@
+--- a/packages/envoy/cmd/dispatch/boot_config_features.go
++++ b/packages/envoy/cmd/dispatch/boot_config_features.go
+@@ -429,6 +429,9 @@
+ 		return
+ 	}
+ 	machineID := strings.TrimSpace(env.get(machineIDSetting))
++	if env.get("DISPATCH_ROLES") == "api,rooms" {
++		return
++	}
+ 	if machineID == "" {
+ 		problems.add(machineIDSetting, "required", fmt.Errorf("%s is required at %s=%s: Dispatch asks the role service under that id", machineIDSetting, roleDeliverySetting, roleDeliveryService))
+ 		return
+--- a/packages/envoy/internal/dispatch/envoy/role_service.go
++++ b/packages/envoy/internal/dispatch/envoy/role_service.go
+@@ -54,7 +54,7 @@
+ 		return RoleCaller{}, err
+ 	}
+ 	return RoleCaller{
+-		MachineID: machineID, Subject: subject, ReplyPrefix: replies,
++		MachineID: machineID, Subject: subject, ReplyPrefix: strings.ReplaceAll(replies, "/", "_"),
+ 		authority: native.RoleRequestAuthority{Scope: &scope},
+ 	}, nil
+ }

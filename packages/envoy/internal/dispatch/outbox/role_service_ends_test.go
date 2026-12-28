@@ -39,14 +39,11 @@ const (
 
 // contractRoles answers Dispatch's real sender with what told says, in the bytes of the role service's
 // contract. An answer that nobody knows is no answer in time.
-type contractRoles struct {
-	told       *toldRoles
-	maxPayload int64
-}
+type contractRoles struct{ told *toldRoles }
 
-func (s *contractRoles) MaxPayload() int64 { return s.maxPayload }
+func (contractRoles) MaxPayload() int64 { return native.RoleServiceRequestMaxBytes }
 
-func (s *contractRoles) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+func (s contractRoles) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
 	sent, err := native.DecodeRoleSendRequest(body)
 	if err != nil {
 		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
@@ -87,7 +84,6 @@ type servedRig struct {
 	handler  http.Handler
 	listener *standInListener
 	told     *toldRoles
-	service  *contractRoles
 	outbox   *Outbox
 	logs     *storetest.LockedLog
 	mention  string
@@ -105,7 +101,7 @@ func newServedRig(t *testing.T, service bool, change ...func(*Deps)) *servedRig 
 		if err != nil {
 			t.Fatal(err)
 		}
-		return dispatchenvoy.NewRoleSender(caller, rig.service, clock.Real(), slog.New(slog.DiscardHandler))
+		return dispatchenvoy.NewRoleSender(caller, contractRoles{rig.told}, clock.Real(), slog.New(slog.DiscardHandler))
 	}, change...)
 }
 
@@ -117,7 +113,6 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 		mention: legionclaim.RoleToken("t", relayIssue, "planner"), route: legionclaim.RoleToken("t", relayIssue, "reviewer"),
 	}
 	rig.told.stores = rig.client
-	rig.service = &contractRoles{told: rig.told}
 	var sends rolesend.Sender
 	if sender != nil {
 		sends = sender(rig)
@@ -443,13 +438,22 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		}
 		rig.requireEventTold(t, event, notDelivered, "(`too_large`)", written(event))
 
-		rig.service.maxPayload = 64 << 10
+		const quotes = 150_000
 		event = rig.event(t)
-		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('a', 100000))) where id = $1`, event.ID)
+		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('"', $2))) where id = $1`, event.ID, quotes)
+		event.Payload = map[string]any{"title": strings.Repeat(`"`, quotes)}
+		whole, _, err := Envelope(event, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The request holds the envelope as text, so each quote is escaped once more there.
+		if encoded, err := json.Marshal(whole); err != nil || len(encoded) >= native.RoleServiceRequestMaxBytes {
+			t.Fatalf("the envelope has %d bytes (%v), want one that fits where its request does not", len(encoded), err)
+		}
 		rig.told.tell(stored)
 		rig.pass(t)
 		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 || !payloadLeftOut(t, asked[0]) {
-			t.Fatalf("the event that the connection cannot carry was sent by %+v, want once and without its payload", asked)
+			t.Fatalf("the event whose request is too large was sent by %+v, want once and without its payload", asked)
 		}
 		if publishedAt(t, rig.database, event.ID) == nil {
 			t.Error("the event is still owed after its small copy arrived")
