@@ -1,6 +1,7 @@
 package nativeclient_test
 
 import (
+	"errors"
 	"fmt"
 	"iter"
 	"slices"
@@ -667,4 +668,28 @@ func TestCase_G4(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_C5_TheConnectionIsDown(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = nil
+		r.svc.store(reviewer, "one")
+		r.svc.store(reviewer, "two")
+		r.start(t)
+		after(2 * time.Second)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.RoleCallVerbRead {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.svc.take(reviewer)
+		r.host.answer(r.host.nth(reviewer, 1), nativeclient.Handled)
+		after(time.Second)
+		r.svc.lose(errors.New("the server is not there"))
+		after(5 * time.Second)
+		wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+	})
 }

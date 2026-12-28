@@ -633,7 +633,7 @@ func (h *holder) released(mode string) {
 	h.wanted, h.told, h.claimDue, h.checkOwn, h.releaseMode = false, "", false, false, mode
 	h.knowsHolder()
 	switch {
-	case h.held && h.leaseless && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim || h.asking.open == 0):
+	case h.held && h.leaseless:
 		h.letGo()
 	case h.held:
 		h.row.stop()

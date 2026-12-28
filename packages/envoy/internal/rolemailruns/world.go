@@ -181,6 +181,8 @@ type present struct {
 	underWay []*hostCall
 	working  bool
 
+	worksUntil time.Time
+
 	gapsGiven []uint64
 
 	back, taken, carried, onWay int
@@ -200,6 +202,7 @@ type present struct {
 	claimedAsTold time.Time
 	lost          bool
 	askMode       string
+	claimMode     string
 	askSent       bool
 	heldSinceAsk  bool
 	askUnclear    bool
@@ -394,10 +397,23 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 			answer(raw)
 		})
 	}
+	misses := func(m *stored) bool {
+		if r.putOff != nil {
+			return false
+		}
+		due := f.due.Fault.Name == "page_misses_one" && w.isDue(f.due)
+		stands := func() bool { return o == w.out && conn == w.conn && w.up }
+		w.meetsAfter(f, "page_misses_one", half+slow, stands, func() {
+			w.mu.Lock()
+			m.missed = true
+			w.mu.Unlock()
+		})
+		return due
+	}
 	serve := func(after time.Duration, then func(raw []byte)) {
 		w.later(after, func() {
 			w.mu.Lock()
-			raw := w.serve(c, o.env, rights, r.forced, f)
+			raw := w.serve(c, o.env, rights, r.forced, misses)
 			w.mu.Unlock()
 			then(raw)
 		})
@@ -418,6 +434,11 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	case "answer_unreadable":
 		serve(half, func([]byte) { reply(unreadable(c), half+slow) })
 	case "answer_unavailable":
+		w.later(half, func() {
+			w.mu.Lock()
+			w.say("     the service does nothing about this %s of %s", verb, c.l)
+			w.mu.Unlock()
+		})
 		reply(unavailable(verb, f.due.Fault.After.d()), 2*half+slow)
 	default:
 		serve(half, answered)

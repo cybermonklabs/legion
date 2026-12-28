@@ -102,6 +102,7 @@ type Session struct {
 	cancel context.CancelFunc
 	work   sync.WaitGroup
 	turn   chan struct{}
+	beaten chan struct{}
 
 	sending sync.Mutex
 
@@ -118,6 +119,7 @@ type Session struct {
 	openBeat    chan struct{}
 	openAtEnd   chan struct{}
 	beatRefused string
+	silentSince time.Time
 	repairs     map[string]bool
 }
 
@@ -140,7 +142,7 @@ func Start(cfg Config) (*Session, error) {
 		}
 	}
 	s := &Session{
-		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1),
+		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}),
 		repairs: map[string]bool{},
 	}
@@ -156,6 +158,7 @@ func Start(cfg Config) (*Session, error) {
 		_ = s.Claim(role, false)
 	}
 	s.work.Go(s.stayConnected)
+	s.work.Go(s.watchHeartbeat)
 	return s, nil
 }
 

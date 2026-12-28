@@ -1981,3 +1981,67 @@ func TestCase_K11_TheConnectionBreaksBeforeTheClaimGoesAgain(t *testing.T) {
 		tenureCount(t, r, native.RoleCallVerbClaim, reviewer, 1)
 	})
 }
+
+func TestCase_K4_NobodyHoldsTheRole(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name string
+		goes func(r *rig)
+	}{
+		{"the connection stands", func(*rig) {}},
+		{"the connection breaks", func(r *rig) { r.svc.lose(nil) }},
+		{"the rights change", func(r *rig) { r.SetRights(rights("other")) }},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == native.RoleCallVerbRead && n == 1:
+						return &treatment{answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNoLease})}
+					case q.Verb == native.RoleCallVerbClaim && n == 1:
+						return &treatment{loseRequest: true}
+					case q.Verb == native.RoleCallVerbRead && n == 2:
+						return &treatment{answer: leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7})}
+					}
+					return nil
+				}
+				r.start(t)
+				after(time.Second)
+				tenureClaim(t, r, planner, true)
+				after(time.Second)
+				run.goes(r)
+				after(time.Minute)
+				claims := r.svc.sent(native.RoleCallVerbClaim, planner)
+				if len(claims) != 2 || claims[0].claim.IfEpoch != nil || claims[1].claim.Mode != native.RoleClaimModeSoft {
+					t.Errorf("the claims are %+v, want one by force without an epoch and then a soft one", claims)
+				}
+				if !tenureMine(r.svc.leaseOf(planner)) {
+					t.Errorf("the session does not hold the role: %+v", r.svc.leaseOf(planner))
+				}
+				wantHeard(t, r, planner, nativeclient.WordHeld)
+			})
+		})
+	}
+}
+
+func TestCase_K16_EachRefusalIsTold(t *testing.T) {
+	t.Parallel()
+	for _, pause := range []time.Duration{time.Second, time.Minute, 20 * time.Minute} {
+		t.Run(pause.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.svc.take(planner)
+				r.start(t)
+				after(time.Second)
+				for n := 1; n <= 3; n++ {
+					tenureClaim(t, r, planner, false)
+					after(pause)
+					if words := r.host.heard(planner); len(words) != n || words[n-1] != nativeclient.WordLost {
+						t.Errorf("the host has asked %d times for a role that another session keeps, and heard %v", n, words)
+					}
+				}
+			})
+		})
+	}
+}

@@ -197,6 +197,8 @@ func (p wordsPlay) play(t *testing.T, sequence []string) {
 		}
 	})
 
+	p.spins(t, r, sequence, states)
+
 	l, words := r.svc.leaseOf(planner), []nativeclient.WordKind{}
 	for _, word := range r.host.heard(planner)[asked:] {
 		if word != nativeclient.WordStill && word != nativeclient.WordMoves {
@@ -228,4 +230,41 @@ func (p wordsPlay) play(t *testing.T, sequence []string) {
 	case !mine && !events && (last == wordForce || l.session != otherSession):
 		t.Errorf("%q: the session does not hold the role: %+v", sequence, l)
 	}
+}
+
+func (p wordsPlay) spins(t *testing.T, r *rig, sequence []string, states []wordsState) {
+	const pause = time.Second
+	r.svc.with(func() {
+		last, quick, claims := map[string]time.Time{}, map[string]int{}, 0
+		for _, q := range r.svc.requests {
+			if !slices.Contains([]string{native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbRelease}, q.Verb) {
+				continue
+			}
+			before, again := last[q.Verb]
+			last[q.Verb] = q.At
+			if again && q.At.Sub(before) < pause {
+				quick[q.Verb]++
+			}
+			causes := 0
+			for i, step := range sequence {
+				switch {
+				case states[i+1].since.After(q.At):
+				case slices.Contains([]string{eventBreak, eventOther, eventNarrow}, step):
+					causes += 2
+				default:
+					causes++
+				}
+			}
+			if q.Verb == native.RoleCallVerbRead {
+				causes += claims
+			}
+			if q.Verb == native.RoleCallVerbClaim {
+				claims++
+			}
+			if quick[q.Verb] > causes {
+				t.Errorf("%q: %d times a %s goes again within %s, and %d causes came", sequence, quick[q.Verb], q.Verb, pause, causes)
+				return
+			}
+		}
+	})
 }

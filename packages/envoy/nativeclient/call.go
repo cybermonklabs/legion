@@ -189,6 +189,11 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	now := h.now()
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
+		if c.stale {
+			c.stop()
+			h.forget(c)
+			return
+		}
 		c.tries, c.paused = 0, true
 		c.at = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
 		h.pause(c, c.at, now)

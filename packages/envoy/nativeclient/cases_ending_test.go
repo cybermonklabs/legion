@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -857,5 +858,50 @@ func TestARefusedClaimLeavesNoRole(t *testing.T) {
 			t.Errorf("the status names %+v, want the one role of the session", all)
 		}
 		<-ended
+	})
+}
+
+func TestCase_E3_AReleaseWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	for name, gives := range map[string]func(*rig){
+		"release":   func(r *rig) { r.Release(planner) },
+		"hand back": func(r *rig) { r.HandBack(planner) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.start(t)
+				after(20 * time.Minute)
+				r.svc.lose(errors.New("the server is not there"))
+				after(time.Second)
+				gives(r)
+				after(time.Second)
+				r.svc.with(func() { r.svc.refuse = nil })
+				after(2 * time.Minute)
+				if l := r.svc.leaseOf(planner); !l.free && !l.handedBack {
+					t.Errorf("the host gave the role up while the connection was down, and the session still holds it: %+v", l)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_E1_TheEndWaitsForARelease(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, planner)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbRelease && n == 1 {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.start(t)
+		after(time.Minute)
+		r.Release(planner)
+		r.End(t.Context())
+		if l := r.svc.leaseOf(planner); !l.free {
+			t.Errorf("the host released the role and ended the program, and the session still holds it: %+v", l)
+		}
 	})
 }

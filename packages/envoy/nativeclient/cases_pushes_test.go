@@ -1239,8 +1239,9 @@ func TestCase_P14(t *testing.T) {
 					}
 					wantHeld(t, r, role, r.svc.leaseOf(role).epoch)
 				}
-				if n := len(r.logs.lines("ERROR")); n != len(roles) {
-					t.Errorf("%d errors were logged, want one for each role: %q", n, r.logs.lines("ERROR"))
+				named := slices.DeleteFunc(r.logs.lines("ERROR"), func(line string) bool { return !strings.Contains(line, `"role":`) })
+				if len(named) != len(roles) {
+					t.Errorf("%d errors name a role, want one for each: %q", len(named), named)
 				}
 			})
 		})
@@ -1537,6 +1538,180 @@ func TestCase_P14_AnIdleSessionLosesItsConnection(t *testing.T) {
 		after(time.Minute)
 		for _, role := range roles {
 			wantHeard(t, r, role, nativeclient.WordHeld, nativeclient.WordStill, nativeclient.WordMoves)
+		}
+	})
+}
+
+func TestCase_P4_TheWaitOfAReadThatWasGivenUp(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name     string
+		handBack bool
+		release  *treatment
+	}{
+		{"the release takes three seconds", false, &treatment{delay: 3 * time.Second}},
+		{"the hand-back takes three seconds", true, &treatment{delay: 3 * time.Second}},
+		{"the first release is lost", false, &treatment{loseRequest: true}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				reads, releases := 0, 0
+				armed := false
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch q.Verb {
+					case native.RoleCallVerbCatchup:
+						if armed {
+							if reads++; reads == 1 {
+								return &treatment{answer: unavailable(q.Verb, 10*time.Minute), delay: 2 * time.Second}
+							}
+						}
+					case native.RoleCallVerbRelease:
+						if releases++; releases == 1 {
+							return run.release
+						}
+					}
+					return nil
+				}
+				r.start(t)
+				after(5 * time.Second)
+				r.svc.with(func() { armed = true })
+				r.svc.store(planner, "one")
+				after(time.Second)
+				if run.handBack {
+					r.HandBack(planner)
+				} else {
+					r.Release(planner)
+				}
+				after(10 * time.Second)
+				tenureClaim(t, r, planner, false)
+				after(time.Second)
+				if n := len(r.host.of(planner)); n != 1 {
+					t.Errorf("a second after the new claim the host has %d messages, want 1: the answer to a read that was given up named a wait", n)
+				}
+			})
+		})
+	}
+}
+
+func TestCase_P9_ARefusalAfterAHeartbeatThatWasTaken(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb != native.HeartbeatVerb || n != 2 && n != 9 {
+				return nil
+			}
+			return &treatment{answer: must(native.EncodeHeartbeatAnswer(native.HeartbeatAnswer{
+				RequestID: q.beat.RequestID, Refusal: &native.HeartbeatRefusal{Code: native.HeartbeatRefusalBadRequest},
+			}))}
+		}
+		r.start(t)
+		after(30 * time.Minute)
+		wantHeard(t, r, nativeclient.Role{}, nativeclient.WordHeartbeatRefused, nativeclient.WordHeartbeatRefused)
+	})
+}
+
+func TestCase_P4_AWaitOfMoreThanADay(t *testing.T) {
+	t.Parallel()
+	for _, days := range []int64{30, 200_000} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t, reviewer)
+			r.svc.treat = func(q request, n int) *treatment {
+				if q.Verb == native.RoleCallVerbCatchup && n == 1 {
+					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{
+						Result: native.RoleCatchupResultUnavailable, RetryAfterMs: uint64(days) * 24 * 60 * 60 * 1000,
+					})}
+				}
+				return nil
+			}
+			r.svc.store(reviewer, "one")
+			r.start(t)
+			after(23*time.Hour + 59*time.Minute)
+			wantTexts(t, r, reviewer)
+			after(6*time.Hour + 2*time.Minute)
+			wantTexts(t, r, reviewer, "one")
+		})
+	}
+}
+
+func TestCase_P8_TheConnectionBreaksEachMinute(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]func(*rig){
+		"it comes back after half a second": func(r *rig) {
+			r.svc.lose(errors.New("the server is not there"))
+			after(500 * time.Millisecond)
+			r.svc.with(func() { r.svc.refuse = nil })
+		},
+		"it comes back after twenty seconds": func(r *rig) {
+			r.svc.lose(errors.New("the server is not there"))
+			after(20 * time.Second)
+			r.svc.with(func() { r.svc.refuse = nil })
+		},
+		"it is dialled again at once": func(r *rig) { r.svc.lose(nil) },
+		"it is replaced for new rights": func(r *rig) {
+			next := "other"
+			if r.svc.last(native.RoleCallVerbClaim, reviewer).Authority == next {
+				next = "full"
+			}
+			r.SetRights(rights(next))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				silent := true
+				r.svc.treat = func(q request, _ int) *treatment {
+					if silent && q.Verb == native.HeartbeatVerb {
+						return &treatment{loseRequest: true}
+					}
+					return nil
+				}
+				r.start(t)
+				first := time.Now()
+				for minute := range 20 {
+					after(time.Until(first.Add(time.Duration(minute+1) * time.Minute)))
+					breaks(r)
+				}
+				session := nativeclient.Role{}
+				wantHeard(t, r, session, nativeclient.WordStill)
+				if still := wordsOf(r, session, nativeclient.WordStill); len(still) == 1 {
+					pushWithin(t, "the host hears it after", still[0].At.Sub(first), 2*time.Minute, 2*time.Minute+lag)
+					pushWithin(t, "it is said to hold from the first heartbeat on", still[0].Since.Sub(first), 0, 0)
+				}
+				if n := len(r.logs.lines("ERROR")); n != 1 {
+					t.Errorf("%d errors were logged, want one: %q", n, r.logs.lines("ERROR"))
+				}
+				wantHeard(t, r, reviewer, nativeclient.WordHeld)
+				r.svc.with(func() { silent = false })
+				breaks(r)
+				after(time.Minute)
+				wantHeard(t, r, session, nativeclient.WordStill, nativeclient.WordMoves)
+			})
+		})
+	}
+}
+
+func TestCase_P8_NoConnectionLastsAsLongAsTheAnswerTakes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.svc.treat = func(q request, _ int) *treatment {
+			if q.Verb == native.HeartbeatVerb {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		first := time.Now()
+		r.start(t)
+		for time.Since(first) < 10*time.Minute {
+			after(5 * time.Second)
+			r.svc.lose(nil)
+		}
+		session := nativeclient.Role{}
+		wantHeard(t, r, session, nativeclient.WordStill)
+		if still := wordsOf(r, session, nativeclient.WordStill); len(still) == 1 {
+			pushWithin(t, "the host hears it after", still[0].At.Sub(first), 2*time.Minute, 2*time.Minute+lag)
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -23,6 +24,8 @@ type hostCall struct {
 	begun   int
 	gap     uint64
 	turn    int
+	endsAt  time.Time
+	swept   bool
 }
 
 func (c *hostCall) laterThan(x *hostCall) bool {
@@ -121,8 +124,8 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
 		w.judgeTaken(l, c, NotNow)
 		return false
-	case w.asked[c.what] >= c.mood.off && !w.recorded(l, c) && w.meets(c.at, "host_fails"):
-		c.mood = mood{takes: 1, off: w.asked[c.what] + 1, fails: true}
+	case w.asked[c.what] >= c.mood.off && !w.recorded(l, c):
+		w.mayFail(o, l, c)
 	}
 	w.of[l].open = append(w.of[l].open, c)
 	w.later(w.data.World.ArrivesAfter[l].d(), func() {
@@ -135,6 +138,37 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	return true
 }
 
+func (w *world) mayFail(o *Outside, l string, c *hostCall) {
+	own, fails := c.mood, mood{takes: 1, off: w.asked[c.what] + 1, fails: true}
+	due := c.at.due.Fault.Name == "host_fails" && w.isDue(c.at.due)
+	if due {
+		w.acted[c.at.due.Call]++
+		c.mood = fails
+	}
+	w.later(w.data.World.ArrivesAfter[l].d()+fails.takes.d()-time.Microsecond, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if due {
+			w.acted[c.at.due.Call]--
+		}
+		if o == w.out && !w.isPutOffNow(l, c) && !c.swept && (!due || slices.Contains(w.of[l].open, c)) {
+			w.meets(c.at, "host_fails")
+		} else if due {
+			c.mood = own
+		}
+	})
+}
+
+func (w *world) isPutOffNow(l string, c *hostCall) bool {
+	return slices.ContainsFunc(w.of[l].open, func(x *hostCall) bool {
+		at := w.of[l].worksUntil
+		if x.mood.fails {
+			at = x.endsAt
+		}
+		return x.arrived && x.place < c.place && w.asked[x.what] < x.mood.off && w.record[x.what] == "" && at.Sub(time.Now()).Abs() < time.Millisecond
+	})
+}
+
 func (w *world) arrives(o *Outside, l string, c *hostCall) {
 	c.arrived = true
 	switch {
@@ -144,8 +178,13 @@ func (w *world) arrives(o *Outside, l string, c *hostCall) {
 			w.putOff(o, l, []*hostCall{c})
 		})
 	case w.fails(c):
+		c.endsAt = time.Now().Add(c.mood.takes.d())
 		w.later(c.mood.takes.d(), func() {
 			w.mu.Lock()
+			if !c.mood.fails {
+				w.mu.Unlock()
+				return
+			}
 			if w.isOpen(l, c.what) {
 				w.asked[c.what]++
 			}
@@ -189,6 +228,7 @@ func (w *world) work(o *Outside, l string) {
 	}
 	w.of[l].working = true
 	first := open[0]
+	w.of[l].worksUntil = time.Now().Add(first.mood.takes.d())
 	if w.run.Stuck == "host "+l {
 		return
 	}
@@ -219,7 +259,7 @@ func (w *world) putOff(o *Outside, l string, calls []*hostCall) {
 	}
 	calls = slices.DeleteFunc(calls, func(c *hostCall) bool { return !slices.Contains(w.of[l].open, c) })
 	for _, c := range calls {
-		c.off = true
+		c.off, c.swept = true, true
 	}
 	w.answers(o, l, calls)
 }

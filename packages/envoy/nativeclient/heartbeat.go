@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -186,8 +187,6 @@ func beaten(ctx context.Context, pending Pending, id string) (answer native.Hear
 }
 
 func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
-	var missing time.Time
-	told := false
 	tries := 0
 	for ctx.Err() == nil {
 		at := s.clock.Now()
@@ -223,6 +222,9 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 			s.openBeat = nil
 			s.mu.Unlock()
 		}
+		if again {
+			s.unheard(at)
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -232,22 +234,11 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 				pause = max(pause, min(waitOf(r.RetryAfterMs).wait, s.times.HeartbeatMost))
 			}
 			tries++
-			if missing.IsZero() {
-				missing = at
-			}
-			if !told && s.clock.Now().Sub(missing) >= s.times.Still {
-				told = true
-				s.log.Error("the session's heartbeat has no answer", "since", missing)
-				s.cfg.Host.Tell(Word{Kind: WordStill, Since: missing})
-			}
 			_ = s.clock.Sleep(ctx, pause)
 			continue
 		}
-		if told {
-			s.log.Info("the session's heartbeat is answered again")
-			s.cfg.Host.Tell(Word{Kind: WordMoves})
-		}
-		told, missing, tries = false, time.Time{}, 0
+		s.unheard(time.Time{})
+		tries = 0
 		if r := answer.Refusal; r != nil {
 			s.refused(string(r.Code), "the read service refuses the session's heartbeat", "reason", r.Code)
 		} else {
@@ -257,6 +248,53 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 	}
 	if sent != nil {
 		close(sent)
+	}
+}
+
+func (s *Session) unheard(at time.Time) {
+	s.mu.Lock()
+	if at.IsZero() || s.silentSince.IsZero() {
+		s.silentSince = at
+	}
+	s.mu.Unlock()
+	select {
+	case s.beaten <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Session) watchHeartbeat() {
+	var told time.Time
+	for s.ctx.Err() == nil {
+		s.mu.Lock()
+		since := s.silentSince
+		s.mu.Unlock()
+		var over <-chan time.Time
+		var timer clock.Timer
+		switch due := since.Add(s.times.Still); {
+		case !told.IsZero() && !since.Equal(told):
+			told = time.Time{}
+			s.log.Info("the session's heartbeat is answered again")
+			s.cfg.Host.Tell(Word{Kind: WordMoves})
+			continue
+		case since.IsZero() || !told.IsZero():
+		case !s.clock.Now().Before(due):
+			told = since
+			s.log.Error("the session's heartbeat has no answer", "since", since)
+			s.cfg.Host.Tell(Word{Kind: WordStill, Since: since})
+			continue
+		default:
+			timer = s.clock.NewTimerAt(due)
+			over = timer.C()
+		}
+		select {
+		case <-s.beaten:
+		case <-over:
+		case <-s.ctx.Done():
+		}
+		if timer != nil {
+			timer.Stop()
+		}
 	}
 }
 

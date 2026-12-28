@@ -63,7 +63,7 @@ func (w *world) nextEpoch() uint64 {
 	return w.lastEpoch
 }
 
-func (w *world) serve(c call, env Env, rights string, sentAt time.Time, f *at) []byte {
+func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses func(*stored) bool) []byte {
 	now, l := time.Now(), c.l
 	x := w.of[l].lease
 	ends := func(result string) []byte {
@@ -124,7 +124,7 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, f *at) [
 		case !mine:
 			a = native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded}
 		default:
-			looked, missed := 0, false
+			looked, asked := 0, false
 			for _, m := range w.of[l].mail {
 				if m.ended || m.copy.Seq <= c.after {
 					continue
@@ -138,9 +138,11 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, f *at) [
 				if !w.sees(rights, l, m) {
 					continue
 				}
-				if !missed && w.record[m.name] == "" && !w.isOpen(l, m.name) && w.meets(f, "page_misses_one") {
-					missed, m.missed = true, true
-					continue
+				if !asked && len(w.brought[m.copy.Copy]) == 0 && !w.isOpen(l, m.name) && !w.owes(m.name) && w.record[m.name] == "" {
+					asked = true
+					if misses(m) {
+						continue
+					}
 				}
 				given := m.copy
 				given.Repeat = given.FirstAt < uint64(x.at.UnixMilli())

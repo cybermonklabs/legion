@@ -417,12 +417,17 @@ func (h *held) sendClaim() {
 	mode, seen := native.RoleClaimModeSoft, h.seen
 	if h.force || h.told == rolemailruns.ToldPending && h.pendings > 0 && c.breaks("takes a pending role by force") {
 		mode = native.RoleClaimModeHard
+	} else {
+		seen = nil
 	}
 	h.force, h.seen = false, nil
 	h.claim = false
 	h.lastClaim = time.Now()
 	h.asking = c.send(&call{r: h, verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim,
 		body: func() ([]byte, error) {
+			if !h.lastClaim.Equal(time.Now()) && c.breaks("goes over to force when its claim has no answer") {
+				mode = native.RoleClaimModeHard
+			}
 			h.lastClaim = time.Now()
 			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: h.role.Name, Project: h.role.Project, ClientInstanceID: c.process(), Mode: mode, IfEpoch: seen, PreviousSessionID: h.before()})
 		},
@@ -765,14 +770,14 @@ func (h *held) superseded(epoch uint64) {
 		h.held, h.read = false, false
 		return
 	}
-	if h.asking != nil && h.asking.verb == native.RoleCallVerbRelease && h.release == epoch && !h.c.breaks("repeats the release of an epoch that is over") {
+	if h.asking != nil && h.asking.verb == native.RoleCallVerbRelease && h.release == epoch {
 		h.asking.end()
 		h.asking, h.release = nil, 0
 	}
 	if (!h.held || h.epoch != epoch) && !h.c.breaks("takes an answer for an older epoch") && !h.c.breaks("takes an old superseded for the present epoch") {
 		return
 	}
-	if h.release == epoch {
+	if h.release == epoch && !h.c.breaks("releases an epoch that is over") {
 		h.release, h.leaving = 0, false
 	}
 	h.drop()

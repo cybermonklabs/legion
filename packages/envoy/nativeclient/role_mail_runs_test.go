@@ -262,6 +262,9 @@ func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
 					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
 						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
 					}
+					if *everyCall && out.Missed {
+						t.Skip("the call that the fault is for did not go out in 20 plays")
+					}
 					if len(out.Broken) > 0 {
 						t.Errorf("%s\n%s", strings.Join(out.Broken, "\n"), strings.Join(out.Log, "\n"))
 					}

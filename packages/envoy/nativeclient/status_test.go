@@ -661,11 +661,11 @@ func (h statusAsker) WithAttrs(all []slog.Attr) slog.Handler {
 
 type statusConnection struct {
 	nativeclient.Connection
-	ask func()
+	ask func(subject string)
 }
 
 func (c statusConnection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
-	c.ask()
+	c.ask(subject)
 	return c.Connection.Send(subject, header, body, id)
 }
 
@@ -681,7 +681,7 @@ func TestTheLogAndTheConnectionMayAskForTheStatus(t *testing.T) {
 	r.config.Log = slog.New(statusAsker{slog.NewJSONHandler(r.logs, nil), ask})
 	r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 		c, err := r.svc.dial(ctx, rights, events)
-		return statusConnection{c, ask}, err
+		return statusConnection{c, func(string) { ask() }}, err
 	}
 	presence := r.config.Presence
 	r.config.Presence = func() native.Presence {

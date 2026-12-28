@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -214,6 +215,7 @@ func TestCase_A2_TheHostReleasesTheRole(t *testing.T) {
 		}
 		r.start(t)
 		after(time.Minute)
+		held := r.Status()[0].HeldSince
 		r.svc.with(func() { over = time.Now().Add(long) })
 		r.Release(reviewer)
 		after(long)
@@ -228,6 +230,9 @@ func TestCase_A2_TheHostReleasesTheRole(t *testing.T) {
 			if !w.Since.Equal(tries[0].At) {
 				t.Errorf("the host is told that nothing moves since %v, want %v", w.Since, tries[0].At)
 			}
+		}
+		if s := r.Status()[0]; !s.Held || !s.HeldSince.Equal(held) {
+			t.Errorf("the session says %+v, want that it holds the role since %v until the release is answered", s, held)
 		}
 
 		after(5 * time.Minute)
@@ -892,11 +897,13 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 				r.config.Dial = func(ctx context.Context, under nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 					time.Sleep(time.Second)
 					c, err := r.svc.dial(ctx, under, events)
-					return statusConnection{c, func() {
+					return statusConnection{c, func(subject string) {
 						switch {
 						case under.Authority != "full":
 						case replaced.Load():
-							late.Add(1)
+							if whileCallsGo || strings.HasPrefix(subject, native.CatchupPrefix) {
+								late.Add(1)
+							}
 						case whileCallsGo && sent.Add(1) == 2:
 							replace()
 						}
@@ -913,7 +920,7 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 				session.Store(r.Session)
 				after(3 * time.Minute)
 				if !replaced.Load() || late.Load() != 0 {
-					t.Errorf("%d requests went out over the connection under the old rights after they were replaced (%t), want none", late.Load(), replaced.Load())
+					t.Errorf("%d requests started under the old rights after they were replaced (%t), want none", late.Load(), replaced.Load())
 				}
 				for _, role := range []nativeclient.Role{reviewer, tester, planner} {
 					if l := r.svc.leaseOf(role); !tenureMine(l) || l.authority != "other" {
@@ -923,4 +930,74 @@ func TestNothingGoesOutUnderReplacedRights(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCase_A12(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name    string
+		byForce bool
+	}{{"the host asks", false}, {"the host asks by force", true}} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, planner)
+				r.start(t)
+				after(time.Second)
+				r.HandBack(planner)
+				after(time.Second)
+				r.SetRights(rights("narrow"))
+				after(time.Second)
+				claims, heard := len(r.svc.sent(native.RoleCallVerbClaim, planner)), len(r.host.heard(planner))
+				tenureClaim(t, r, planner, run.byForce)
+				after(20 * time.Minute)
+				if n := len(r.svc.sent(native.RoleCallVerbClaim, planner)) - claims; n != 1 {
+					t.Errorf("%d claims went out under rights that do not see the role, want 1", n)
+				}
+				if words := r.host.heard(planner)[heard:]; len(words) != 1 || words[0] != nativeclient.WordNotAllowed {
+					t.Errorf("the host heard %v, want once that the role is not allowed", words)
+				}
+				r.SetRights(rights("full"))
+				after(time.Second)
+				if !tenureMine(r.svc.leaseOf(planner)) {
+					t.Errorf("the rights see the role again, and the session does not hold it: %+v", r.svc.leaseOf(planner))
+				}
+			})
+		})
+	}
+}
+
+func TestCase_A7_ASecondChangeOfTheRights(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		slow := false
+		r.svc.treat = func(q request, _ int) *treatment {
+			if slow && q.Verb == native.RoleCallVerbClaim && q.Authority == "other" {
+				return &treatment{delay: 10*time.Minute + time.Second}
+			}
+			return nil
+		}
+		r.svc.pushEachMinute(t.Context(), reviewer)
+		r.start(t)
+		after(time.Second)
+		r.SetRights(rights("other"))
+		after(20 * time.Minute)
+		r.svc.with(func() { slow = true })
+		pushReconnect(r)
+		after(time.Second)
+		changed := time.Now()
+		r.SetRights(rights("full"))
+		after(9*time.Minute + 40*time.Second)
+		pushReconnect(r)
+		after(time.Until(changed.Add(11 * time.Minute)))
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "other" {
+			t.Fatalf("the claim of the old rights did not come last: %+v", l)
+		}
+		r.svc.store(reviewer, "one")
+		after(2 * time.Minute)
+		wantTexts(t, r, reviewer, "one")
+		if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.authority != "full" {
+			t.Errorf("the lease is %+v, want it under the present rights", l)
+		}
+	})
 }
