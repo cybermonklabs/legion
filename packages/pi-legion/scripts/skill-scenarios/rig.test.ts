@@ -1205,6 +1205,31 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
   expect(new Set([second, third, gone]).size).toBe(3);
 });
 
+test("pinned_bun names the binary that runs behind a wrapper first on PATH, not the wrapper", () => {
+  const dir = freshDir("pinned-bun");
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bun"), '#!/bin/sh\nexec "$BEHIND_THE_WRAPPER" "$@"\n', {
+    mode: 0o755,
+  });
+  const named = bash(
+    [
+      "set -euo pipefail",
+      "root=$1 work=$2",
+      '. "$root/scripts/e2e/lib/rig.sh"',
+      fn("fail"),
+      'command -v bun; pinned_bun "this row names the Bun that it runs on"',
+    ].join("\n"),
+    [root, dir],
+    { PATH: `${bin}:${callerPath}`, BEHIND_THE_WRAPPER: process.execPath }
+  );
+  expect(named).toEqual({
+    code: 0,
+    stdout: `${path.join(bin, "bun")}\n${process.execPath}\n`,
+    stderr: "",
+  });
+});
+
 test("start_listening returns on the service's own line with the value it names, keeps the whole output in its log, and fails at once when the service, or its launcher before it starts the service, exits first", () => {
   const dir = freshDir("start-listening");
   mkdirSync(path.join(dir, "logs"));
@@ -1945,6 +1970,7 @@ exec "\${argv[@]}"
   ] as const)(
     "refuses before starting a judge (%s, %s)",
     (withBwrap, memory, refusal) => {
+      useRowGuard(300_000);
       const { exitCode, stderr, dir, keys, rigWork, parent } = judgeHost(withBwrap, memory);
       expect(exitCode).toBe(1);
       expect(stderr.toString()).toContain(refusal);
@@ -2130,6 +2156,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   test.each(["default", "2G"])(
     "a delegated cgroup caps the pane without systemd (%s)",
     (memory) => {
+      useRowGuard(300_000);
       const parent = freshDir("delegated-cgroup");
       writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory pids\n");
       const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
@@ -2275,6 +2302,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   ] as const)(
     "bubblewrap explicitly unshares the user namespace only as root (uid %s)",
     (uid, unshares) => {
+      useRowGuard(300_000);
       const { code, read } = launchRun("", {}, ({ bin }) =>
         writeFileSync(path.join(bin, "id"), `#!/bin/sh\n[ "$1" = -u ] && echo ${uid}\n`)
       );
