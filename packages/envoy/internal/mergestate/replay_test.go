@@ -396,7 +396,7 @@ func (w *world) compare(state modelreplay.State) error {
 				return err
 			}
 		}
-		modelDue := kept && !reading && toInt(m["interest"]) != 0 && !m["closed"].(bool) && !m["ladder"].(bool) &&
+		modelDue := kept && !reading && toInt(m["interest"]) > 0 && !m["closed"].(bool) && !m["ladder"].(bool) &&
 			(m["owed"].(bool) || (toInt(record(m["first"])["head"]) >= 0 && toInt(record(m["first"])["age"]) >= 2))
 		if got := kept && r.Due(w.clock, true); got != modelDue {
 			return fmt.Errorf("%s: Go's read is due %t, the model's %t (record %+v)", name, got, modelDue, r)
