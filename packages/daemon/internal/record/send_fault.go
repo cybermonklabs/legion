@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // SendFault is a fault of the daemon's setup that a role message waits for, first met at Since.
@@ -49,6 +50,9 @@ func (s *Postgres) DropSendFaults(ctx context.Context, tx pgx.Tx, project string
 }
 
 func (s *Postgres) SendFaults(ctx context.Context, tx pgx.Tx, project string) ([]WaitingFault, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select fault, (array_agg(role order by since, role))[1], min(since), count(distinct role)
 		from (select send_fault->>'fault' as fault, send_fault->>'role' as role, (send_fault->>'since')::timestamptz as since
 			from outbox where project = $1 and send_fault is not null) waiting
