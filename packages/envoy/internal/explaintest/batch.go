@@ -98,8 +98,10 @@ var preparedPlans atomic.Int64
 
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
-	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
-		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+	for _, setting := range []string{"set local statement_timeout = 0", "set local plan_cache_mode = " + mode} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
 	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))

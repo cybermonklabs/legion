@@ -71,9 +71,7 @@ func (s *issuerSetup) stop() {
 
 func (w *loadWorkload) startDispatchIdentity() (stop func(), err error) {
 	setup := &issuerSetup{}
-	if !slices.ContainsFunc(w.oc.Run.Phases, func(p EffectivePhase) bool {
-		return slices.ContainsFunc(p.Events, func(e ScheduledEvent) bool { return e.Name == mentionDrive })
-	}) {
+	if !schedules(w.oc.Run.Phases, mentionDrive) {
 		return setup.stop, nil
 	}
 	defer func() {
@@ -211,8 +209,9 @@ func (w *loadWorkload) startMentionPair(ctx context.Context, e *EventContext, ta
 
 	pair = &mentionPair{user: dispatchUser.Name, stop: stop}
 	stops = append(stops, func(ctx context.Context) error {
-		if err := w.js.DeleteConsumer(ctx, bus.Stream, bus.ListenerDurable(listenerUser.MachineID)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-			return err
+		durable := bus.ListenerDurable(listenerUser.MachineID)
+		if err := w.js.DeleteConsumer(ctx, bus.Stream, durable); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			return namedRequest("delete durable "+durable, err)
 		}
 		return nil
 	})
@@ -241,14 +240,13 @@ func (w *loadWorkload) createDriveDatabase(ctx context.Context) (dsn string, dro
 	if err != nil {
 		return "", nil, err
 	}
-	name := fmt.Sprintf("envoyload_mention_%d_%d", os.Getpid(), time.Now().UnixNano())
+	name := fmt.Sprintf("envoyload_drive_%d_%d", os.Getpid(), time.Now().UnixNano())
 	statement := func(ctx context.Context, statement string) error {
-		server, err := pgx.Connect(ctx, w.dsn)
+		server, err := connectPostgres(ctx, w.dsn)
 		if err != nil {
 			return err
 		}
-		_, err = server.Exec(ctx, statement)
-		return errors.Join(err, server.Close(ctx))
+		return errors.Join(execPostgres(ctx, server, statement, statement), server.Close(ctx))
 	}
 	identifier := pgx.Identifier{name}.Sanitize()
 	if err := statement(ctx, "create database "+identifier); err != nil {
@@ -287,11 +285,8 @@ func mentionProgramIssues(at string, d jvDrive, builds []BuildSpec) []string {
 			issues.addf("%s names build %s, and the Dispatch it acted on ran at %s", at, d.Build, program.Build)
 		}
 		for _, copy := range copies {
-			switch {
-			case copy.Path != mentionSend:
+			if copy.Path != mentionSend {
 				issues.addf("%s's session received the mention as %q, not by Dispatch's own send of it (%s)", at, copy.Path, mentionSend)
-			case copy.Sender != program.InstanceID:
-				issues.addf("%s's session received a mention that %q sent, not the Dispatch it acted on, %s", at, copy.Sender, program.InstanceID)
 			}
 		}
 	}

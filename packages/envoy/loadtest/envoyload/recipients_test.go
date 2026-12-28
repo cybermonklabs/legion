@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
@@ -27,7 +28,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 		name           string
 		sessions       []SessionRecord
 		roles          []RoleRecord
-		excluded       [][2]string
 		msg            StoredMessage
 		want           map[string]int
 		wantRecipients []string
@@ -88,7 +88,7 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 				{SessionID: "ses_expired", Topics: []string{squad}, State: SessionExpired, ValidRow: true},
 				{SessionID: "ses_lapsed", Topics: []string{squad}, State: SessionStopped, Retained: true, ExpiredAt: storedAt.Add(-time.Second), ValidRow: true},
 				{SessionID: "ses_unretained", Topics: []string{squad}, State: SessionStopped, ValidRow: true},
-				{SessionID: "ses_unknown", Topics: []string{squad}, State: SessionUnknown, ValidRow: true},
+				{SessionID: "ses_unknown", Topics: []string{squad}, ValidRow: true},
 				live("ses_follow", squad),
 			},
 			msg:            StoredMessage{Subject: squad},
@@ -225,21 +225,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			msg:          StoredMessage{Subject: contracts.LegacyAgentSubject("ses_corrupt")},
 			wantExcluded: map[string]string{"session/ses_corrupt": exclusionInvalidRow},
 		},
-		{
-			name:         "a declared unadvertised subject reaches no session",
-			sessions:     []SessionRecord{live("ses_team", "notifications.team.>")},
-			excluded:     [][2]string{{"notifications.team.unadvertised.>", "unadvertised"}},
-			msg:          StoredMessage{Subject: "notifications.team.unadvertised.x"},
-			wantExcluded: map[string]string{"session/ses_team": "unadvertised"},
-		},
-		{
-			name:           "an advertised subject beside the declared one still reaches its follower",
-			sessions:       []SessionRecord{live("ses_team", "notifications.team.>")},
-			excluded:       [][2]string{{"notifications.team.unadvertised.>", "unadvertised"}},
-			msg:            StoredMessage{Subject: "notifications.team.advertised"},
-			want:           map[string]int{RecipientSession: 1},
-			wantRecipients: []string{"session/ses_team"},
-		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -249,9 +234,6 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 			}
 			for _, r := range row.roles {
 				ledger.PutRole(r)
-			}
-			for _, x := range row.excluded {
-				ledger.ExcludeSubjects(x[0], x[1])
 			}
 			msg := row.msg
 			msg.StoredAt = storedAt
@@ -281,6 +263,48 @@ func TestTheHarnessCountsEachStoredMessagesEligibleRecipients(t *testing.T) {
 				t.Errorf("Exclusions = %+v, want %v", got.Exclusions, wantExcluded)
 			}
 		})
+	}
+}
+
+func TestAPerSessionFormReachesTheSessionItNames(t *testing.T) {
+	t.Parallel()
+	const named, other, role = "ses_named", "ses_other", "reviewer"
+	storedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	ledger := NewRecipientLedger()
+	for _, id := range []string{named, other} {
+		ledger.PutSession(SessionRecord{SessionID: id, State: SessionLive, ValidRow: true})
+	}
+	ledger.PutRole(RoleRecord{Role: role, HolderSessionID: named, KeptCopy: true})
+	subject := func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return subject
+	}
+	for _, row := range []struct {
+		form, subject string
+		reached       bool
+	}{
+		{"Dispatch's copy", subject(native.DispatchAgentSubject("INFRA", named)), true},
+		{"the merge-state copy", subject(native.MergeStateSubject("acme", "widgets", "7", named)), true},
+		{"the broker's wake", subject(native.BrokerWakeSubject(named)), true},
+		{"the listener's notice", subject(native.NoticeSubject("INFRA", named)), true},
+		{"a form with a token too many", subject(native.NoticeSubject("INFRA", named)) + ".more", false},
+	} {
+		for kind, want := range map[string]Recipient{
+			RecipientSession: {Kind: RecipientSession, ID: named},
+			RecipientRole:    {Kind: RecipientRole, ID: named},
+		} {
+			msg := StoredMessage{Subject: row.subject, StoredAt: storedAt}
+			if kind == RecipientRole {
+				msg.RecipientKind, msg.Role = RecipientRole, role
+			}
+			got := ledger.EligibleRecipients(msg).Recipients
+			if row.reached && !slices.Equal(got, []Recipient{want}) || !row.reached && len(got) != 0 {
+				t.Errorf("%s as a %s message is owed to %+v, want %+v: %t", row.form, kind, got, want, row.reached)
+			}
+		}
 	}
 }
 
@@ -330,7 +354,7 @@ func TestAMessageIsOwedToWhoFollowedItWhenItWasStored(t *testing.T) {
 	}
 }
 
-func TestAFormerRoleHolderIsOwedOnlyWhatCameAfterItsClaim(t *testing.T) {
+func TestARoleMessageIsOwedToTheHolderOfWhenItWasStored(t *testing.T) {
 	t.Parallel()
 	const role = "reviewer"
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
@@ -347,7 +371,7 @@ func TestAFormerRoleHolderIsOwedOnlyWhatCameAfterItsClaim(t *testing.T) {
 		want    string
 	}{
 		{"ses_next", 150, "ses_first"}, {"ses_next", 205, "ses_next"}, {"ses_next", 250, "ses_next"},
-		{"ses_first", 150, "ses_first"}, {"ses_first", 250, "ses_first"},
+		{"ses_first", 150, "ses_first"}, {"ses_first", 205, "ses_first"}, {"ses_first", 250, "ses_next"},
 	} {
 		msg := StoredMessage{Subject: contracts.LegacyAgentSubject(row.subject), RecipientKind: RecipientRole, Role: role, StoredAt: at(row.at)}
 		got := ledger.EligibleRecipients(msg).Recipients

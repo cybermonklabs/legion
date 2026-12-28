@@ -1,9 +1,13 @@
 package workflow
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -121,5 +125,75 @@ func TestTheUnmergedHeadsChangeWaitsForOpenRuns(t *testing.T) {
 	if root := issueRecord(t, r.pool, key); root.Generation != 2 || root.NextChange != 2 {
 		t.Fatalf("%s after the retro's report stands at generation %d with next change %d; want the change started, generation 2",
 			key, root.Generation, root.NextChange)
+	}
+}
+
+// TestAHeadInFlightIsATermOfTheStandingNoticeAndOfAPersonsClose: when a head an open pull request
+// of the issue still holds is all that holds the close, the architect's daily notice and the list
+// a person's close names both name it, as close-wait.md and /state do.
+func TestAHeadInFlightIsATermOfTheStandingNoticeAndOfAPersonsClose(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 25, 17, 20, 8, 0, time.UTC)
+	head := "8f0ecfb8a1ee42b3e6378561532842befd2946a3"
+	stored := record.StoredWait{Entered: since, InFlight: []record.WaitHead{{Task: "default", Head: head, Since: since}}}
+	terms := architectStandingTerms(stored)
+	if len(terms) != 1 || !strings.Contains(terms[0], head) || !strings.Contains(terms[0], "task default") ||
+		!strings.Contains(terms[0], since.Format(time.RFC3339)) {
+		t.Fatalf("the standing notice's terms = %q, want one naming head %s of task default since %s", terms, head, since.Format(time.RFC3339))
+	}
+	encoded, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := waitedFor(record.Issue{Key: waitRoot, CloseWait: encoded}); len(items) != 1 || !strings.Contains(items[0], head) {
+		t.Fatalf("a person's close names %q, want one item naming head %s", items, head)
+	}
+}
+
+// TestAFailedReadKeepsTheHeadsInFlightOfTheLastCountedRead: a failed read answers nothing, so the
+// stored wait keeps what the last counted read found, the heads in flight with the rest. Without
+// them close-wait.md would drop the head while the close still waits.
+func TestAFailedReadKeepsTheHeadsInFlightOfTheLastCountedRead(t *testing.T) {
+	t.Parallel()
+	entered := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	readAt := entered.Add(time.Hour)
+	pending := []record.WaitHead{{Task: "default", Head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3", Since: entered.Add(time.Minute)}}
+	old := record.StoredWait{Entered: entered, InFlight: pending,
+		Failed: &record.WaitFailed{ReadAt: readAt, Counted: true, InFlight: pending}}
+	view := closeView{facts: record.CloseFacts{Entered: entered,
+		Read: &record.CheckRead{Issue: waitRoot, ReadAt: readAt, Failure: "Dispatch did not answer the read"}}}
+	view.wait = record.CloseWaitOf(view.facts)
+	stored := (&Engine{}).waitOf(record.Issue{Key: waitRoot}, view, old, readAt.Add(time.Minute))
+	if !reflect.DeepEqual(stored.InFlight, pending) {
+		t.Fatalf("after a failed read the stored wait names %+v in flight, want the last counted read's %+v", stored.InFlight, pending)
+	}
+	if failed := readTermsOf(record.StoredWait{Entered: entered, InFlight: pending}); !reflect.DeepEqual(failed.InFlight, pending) {
+		t.Fatalf("the terms a failed read keeps name %+v in flight, want %+v", failed.InFlight, pending)
+	}
+}
+
+// TestAFailedReadLeavesAnUnmergedHeadReasonToJoinTheOpenChange: a failed read reports no heads, so
+// it is no evidence that a head is answered. A live reason the open change does not carry yet joins
+// it, as it did before a counted read could leave one out.
+func TestAFailedReadLeavesAnUnmergedHeadReasonToJoinTheOpenChange(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge))
+	answer.Unmerged = []record.UnmergedHead{{Task: "t", Head: "h1"}}
+	rig.read(waitRoot, answer)
+	rig.started(waitRoot, changeGeneration, 1)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: changeGeneration,
+			Kind: record.DefectKindUnmergedHead, Head: "h2", UnmergedTask: "u",
+			Text: "task u passed at h2, which no merged head holds", ReportedAt: rig.now})
+		return err
+	})
+	rig.now = rig.now.Add(time.Minute)
+	rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Failure: "Dispatch did not answer the read"})
+	heads, carried := unmergedHeadOf(t, rig, waitRoot)
+	if !reflect.DeepEqual(heads, []string{"h1", "h2"}) || !reflect.DeepEqual(carried, []uint64{changeGeneration, changeGeneration}) {
+		t.Fatalf("after the failed read the unmerged-head reasons of %s = %v carried by %v, want h1 and h2 both carried by change %d",
+			waitRoot, heads, carried, changeGeneration)
 	}
 }

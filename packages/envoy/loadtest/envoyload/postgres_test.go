@@ -70,6 +70,7 @@ func stopRecordedChildren(t *testing.T, rec *AttemptRecorder) {
 // This unit test stands in only for the PostgreSQL programs. The production supervisor and
 // recorder still start, own, stop and drain every child. A real database proof runs in a Job.
 func TestRecordedPostgresSetupOwnsItsChildren(t *testing.T) {
+	// Not parallel: t.Setenv puts the stub PostgreSQL programs on the process's PATH.
 	installPostgresStubs(t)
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://inherited.invalid/shared")
 	for _, tc := range []struct{ name, startExit, vectorExit string }{
@@ -202,6 +203,7 @@ func TestAProcessTreesSampleCountsEachOfItsProcessesOnce(t *testing.T) {
 // The stand-ins are the PostgreSQL programs, Prometheus and Dispatch; each still runs as a process
 // that the harness starts, samples and stops.
 func TestARunRecordsEveryProcessAndTheConsumersOfEveryStream(t *testing.T) {
+	// Not parallel: t.Setenv puts the stub PostgreSQL programs on the process's PATH.
 	installPostgresStubs(t)
 	t.Setenv("PG_TEST_START_EXIT", "0")
 	t.Setenv("PG_TEST_VECTOR_EXIT", "0")
@@ -336,6 +338,7 @@ func TestAStartedProcessThatNoSampleMeasuresFailsTheStep(t *testing.T) {
 // the recorder's, and the cut attempt's finalization stops and drains it as it does on any setup
 // failure. This unit test stands in only for the PostgreSQL programs, as the one above does.
 func TestRecordedPostgresSetupStartsNoStageOnceItsContextEnds(t *testing.T) {
+	// Not parallel: t.Setenv puts the stub PostgreSQL programs on the process's PATH.
 	installPostgresStubs(t)
 	t.Setenv("PG_TEST_START_EXIT", "0")
 	t.Setenv("PG_TEST_VECTOR_EXIT", "0")

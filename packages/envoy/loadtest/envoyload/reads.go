@@ -126,6 +126,8 @@ type StepRecord struct {
 // interval. Read, BeforeRead and Now are injectable so delayed starts and replies
 // exercise the same window calculation without sleeping in unit tests.
 // Read receives monitor routes or the relative cgroup file name.
+// CheckNoAuditSubscribers fails a step whose servers list a subscriber to the audit advisories;
+// ReadAuditSubscribers alone only records them.
 type StepCollector struct {
 	Servers                  []StepServer
 	Client                   *http.Client
@@ -138,7 +140,7 @@ type StepCollector struct {
 	JSZPageLimit             int
 	PublishAckSamples        []time.Duration
 	FetchSamples             []time.Duration
-	IncludingAuditAdvisories bool
+	ReadAuditSubscribers     bool
 }
 
 func (c *StepCollector) now() time.Time {
@@ -160,10 +162,12 @@ func (c *StepCollector) fetch(ctx context.Context, server StepServer, path strin
 	return monitorGet(ctx, c.Client, server.URL, path)
 }
 
+const monitorReadLimit = 5 * time.Second
+
 func monitorGet(ctx context.Context, client *http.Client, base, path string) ([]byte, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
+	ctx, cancel := context.WithTimeout(ctx, monitorReadLimit)
+	defer cancel()
+	client = httpClientOr(client)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base, "/")+path, nil)
 	if err != nil {
 		return nil, err
@@ -322,7 +326,7 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 	r.IOStat = c.read(ctx, server, "io.stat", func(raw []byte) (err error) { r.IOStatValues, err = ParseIOStat(raw); return err })
 	r.IOPressure = c.read(ctx, server, "io.pressure", func(raw []byte) (err error) { r.IOPressureValues, err = ParsePressure(raw); return err })
 	r.DiskStats = c.read(ctx, server, "diskstats", func(raw []byte) (err error) { r.DiskStatsValues, err = ParseDiskLine(string(raw)); return err })
-	if c.CheckNoAuditSubscribers {
+	if c.CheckNoAuditSubscribers || c.ReadAuditSubscribers {
 		accounts := slices.Clone(server.Accounts)
 		for _, page := range pages {
 			for _, account := range page.AccountDetails {
@@ -349,7 +353,7 @@ func (c *StepCollector) collectServer(ctx context.Context, server StepServer) St
 				}
 				count := max(subs.Total, len(subs.Subscriptions))
 				entry.Subscriptions = &count
-				if count != 0 {
+				if count != 0 && c.CheckNoAuditSubscribers {
 					return fmt.Errorf("account %s has %d audit subscribers", account, count)
 				}
 				return nil
@@ -431,7 +435,7 @@ const stepReadSpan = 5 * time.Second
 // collection span above five seconds are the record's Failures, which the judge fails: a server too
 // busy to answer in time is a result of the load. An error is of a reply that was not stored.
 func (c *StepCollector) Collect(ctx context.Context, phase string, index int, loadFactor float64) (StepRecord, error) {
-	r := StepRecord{Phase: phase, Index: index, LoadFactor: loadFactor, StartedAt: c.now(), Failures: []FailureRecord{}, Servers: make([]StepServerReads, len(c.Servers)), IncludingAuditAdvisories: c.IncludingAuditAdvisories}
+	r := StepRecord{Phase: phase, Index: index, LoadFactor: loadFactor, StartedAt: c.now(), Failures: []FailureRecord{}, Servers: make([]StepServerReads, len(c.Servers))}
 	r.PublishAck, r.Fetch = durationSummary(c.PublishAckSamples), durationSummary(c.FetchSamples)
 	var workers sync.WaitGroup
 	for i, server := range c.Servers {
@@ -450,6 +454,9 @@ func (c *StepCollector) Collect(ctx context.Context, phase string, index int, lo
 		server := &r.Servers[i]
 		if len(server.JSZPages) == 0 {
 			fail(server.Server + ": missing jsz account pages")
+		}
+		if slices.ContainsFunc(server.AdvisorySubscribers, func(a AdvisorySubscriberRead) bool { return a.Subscriptions != nil && *a.Subscriptions > 0 }) {
+			r.IncludingAuditAdvisories = true
 		}
 		for _, read := range stepReads(server) {
 			if read.StartedAt.IsZero() || read.FinishedAt.IsZero() || read.CompletedAt == nil || read.Error != nil {
@@ -555,26 +562,50 @@ type ProcessResourceSummary struct {
 	CPUSeconds      *float64 `json:"cpu_seconds"`
 	lastAt          time.Time
 	lastCPU         time.Duration
+	samples         []resourceSample
+}
+
+type resourceSample struct {
+	At     time.Time      `json:"at"`
+	Memory uint64         `json:"memory_bytes"`
+	CPU    *time.Duration `json:"cpu_ns"`
 }
 
 func (s *ProcessResourceSummary) Observe(at time.Time, memory uint64, cpu time.Duration) error {
 	if at.IsZero() || cpu < 0 || (!s.lastAt.IsZero() && (!at.After(s.lastAt) || cpu < s.lastCPU)) {
 		return errors.New("resource samples need increasing time and cumulative CPU")
 	}
-	if s.PeakMemoryBytes == nil || memory > *s.PeakMemoryBytes {
-		value := memory
-		s.PeakMemoryBytes = &value
-	}
-	endMemory, seconds := memory, cpu.Seconds()
-	s.EndMemoryBytes, s.CPUSeconds = &endMemory, &seconds
+	s.observeMemory(at, memory)
+	s.samples[len(s.samples)-1].CPU = &cpu
+	s.CPUSeconds = new(cpu.Seconds())
 	if !s.lastAt.IsZero() {
 		cores := (cpu - s.lastCPU).Seconds() / at.Sub(s.lastAt).Seconds()
 		s.EndCPUCores = &cores
 		if s.PeakCPUCores == nil || cores > *s.PeakCPUCores {
-			peak := cores
-			s.PeakCPUCores = &peak
+			s.PeakCPUCores = new(cores)
 		}
 	}
 	s.lastAt, s.lastCPU = at, cpu
+	return nil
+}
+
+func (s *ProcessResourceSummary) observeMemory(at time.Time, memory uint64) {
+	if s.PeakMemoryBytes == nil || memory > *s.PeakMemoryBytes {
+		s.PeakMemoryBytes = new(memory)
+	}
+	s.EndMemoryBytes = new(memory)
+	s.samples = append(s.samples, resourceSample{At: at, Memory: memory})
+}
+
+func (s *ProcessResourceSummary) observeAgain(samples []resourceSample) error {
+	for _, sample := range samples {
+		if sample.CPU == nil {
+			s.observeMemory(sample.At, sample.Memory)
+			continue
+		}
+		if err := s.Observe(sample.At, sample.Memory, *sample.CPU); err != nil {
+			return err
+		}
+	}
 	return nil
 }

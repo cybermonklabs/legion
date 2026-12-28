@@ -34,8 +34,8 @@ func (c *Client) Subscribe(ctx context.Context, registration listenerwire.Subscr
 		return nil, err
 	}
 	var answer listenerwire.SubscribeResponse
-	if json.Unmarshal(body, &answer) != nil {
-		return nil, nil
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, fmt.Errorf("unreadable subscription answer: %w", err)
 	}
 	return &answer, nil
 }

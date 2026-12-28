@@ -19,6 +19,12 @@ import (
 //go:embed spike/check.py
 var checkScript string
 
+//go:embed spike.sh
+var spikeRenderScript string
+
+//go:embed spike/job.yaml.tmpl
+var spikeJobTemplate string
+
 type checkScan struct {
 	Frames    int  `json:"frames"`
 	Matching  int  `json:"matching"`
@@ -135,5 +141,33 @@ func TestTheSpikeCheckFramesACaptureAsTheAuditReaderDoes(t *testing.T) {
 				t.Errorf("check.py reads %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestSpikeRenderRequiresItsComputeClass(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "spike"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, text := range map[string]string{"spike.sh": spikeRenderScript, "spike/job.yaml.tmpl": spikeJobTemplate} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "job.yaml")
+	args := []string{filepath.Join(dir, "spike.sh"), "render", "-image", "registry.example/worker@sha256:" + strings.Repeat("a", 64),
+		"-bucket", "example-bucket", "-label-domain", "example.com", "-results-folder", "folder", "-run", "run-1", "-session", "session-1",
+		"-title", "capture", "-owner", "owner", "-project", "project", "-input-object", "in/folder/envoy-harness/run-1/inputs.tgz",
+		"-input-generation", "123", "-input-sha256", strings.Repeat("b", 64), "-out", out}
+	if output, err := exec.Command("bash", args...).CombinedOutput(); err == nil || !bytes.Contains(output, []byte("COMPUTE_CLASS")) {
+		t.Errorf("render without compute class: %v\n%s", err, output)
+	}
+	if output, err := exec.Command("bash", append(args, "-compute-class", "example-compute")...).CombinedOutput(); err != nil {
+		t.Fatalf("render with compute class: %v\n%s", err, output)
+	}
+	rendered, err := os.ReadFile(out)
+	if err != nil || !bytes.Contains(rendered, []byte(`cloud.google.com/compute-class: "example-compute"`)) {
+		t.Errorf("render does not use the supplied compute class: %v", err)
 	}
 }

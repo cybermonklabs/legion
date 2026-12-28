@@ -612,7 +612,7 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			m, err := ParseDriveLog(row.drive, row.log)
+			m, err := judgeDriveLog(row.drive, parseDriveLogLines(row.log))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -646,13 +646,13 @@ func TestEachDriveParsesItsCapturedLogLines(t *testing.T) {
 			t.Errorf("%s: no captured lines of a real program: %v", drive, err)
 			continue
 		}
-		m, err := ParseDriveLog(drive, data)
+		m, err := judgeDriveLog(drive, parseDriveLogLines(data))
 		if err != nil || !m.Shown {
 			t.Errorf("%s: its captured lines show no pass read (%v): missing %q, refused %+v", drive, err, m.Missing, m.Refused)
 		}
 	}
 	for _, drive := range []string{"two_failed_requests", "takeover_stalled_handback", "no_such_drive"} {
-		if _, err := ParseDriveLog(drive, nil); err == nil {
+		if _, err := judgeDriveLog(drive, nil); err == nil {
 			t.Errorf("%s parses a log", drive)
 		}
 	}
@@ -876,9 +876,10 @@ func newDriveTestHooks(t *testing.T) (*driveTestPrograms, *DriveHooks) {
 		RoleHolderKill: func(context.Context) (RoleHolderKillReads, PhaseEndRead[[]DriveMessage], error) {
 			takeover(p.listener, "acme.other", 1)
 			takeover(p.second, driveTestRole, 2)
-			return RoleHolderKillReads{Role: driveTestRole, FormerHolder: "ses-holder", NextHolder: "ses-next", Owed: []string{"evt-1", "evt-2"}},
+			return RoleHolderKillReads{Role: driveTestRole, FormerHolder: "ses-holder", NextHolder: "ses-next", Owed: []string{"evt-1", "evt-2"},
+					Kept: KeptRoleMessage{Role: "unheld", EventID: "evt-kept", Stored: []RoleMessageStore{{StreamSeq: 7, Subject: bus.KeptRoleSubject("unheld")}}, NextHolder: "ses-next"}},
 				func(context.Context, []FrameTranscript) ([]DriveMessage, error) {
-					return []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}}, nil
+					return []DriveMessage{{EventID: "evt-1", Receiver: "ses-next"}, {EventID: "evt-2", Receiver: "ses-next"}, {EventID: "evt-kept", Receiver: "ses-next", StreamSeq: 8}}, nil
 				}, nil
 		},
 		Handback: client.hooks(func() error { return nil }),
@@ -1159,6 +1160,34 @@ func TestTheInterestDriveReadsTheStoredTopicsAfterRemoval(t *testing.T) {
 	}
 }
 
+// The interest record's topics are those that the stored record holds. A listener that kept half of
+// what the drive registered is read as holding half.
+func TestTheInterestRecordHoldsTheTopicsThatTheStoreHolds(t *testing.T) {
+	t.Parallel()
+	const n, size = 4, 2000
+	rig := newProfileServicesRig(t)
+	kv, err := rig.work.legacy.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.InterestBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := rig.work.interestHooks(&EventContext{})
+	if _, err := hooks.Register(rig.ctx, n, size); err == nil {
+		t.Fatal("the registration reached a listener, and the rig has none")
+	}
+	topics, err := interestTopics(n, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := workloadRaw(map[string]any{"topics": topics[:n/2]})
+	if _, err := kv.Put(driveInterestSession, stored); err != nil {
+		t.Fatal(err)
+	}
+	want := InterestRecordRead{Topics: n / 2, TopicsBytes: len(workloadRaw(topics[:n/2])), CoveringTopic: topics[0], CoveredTopics: 1, RecordBytes: len(stored)}
+	if got, err := hooks.Record(rig.ctx); err != nil || got != want {
+		t.Errorf("the interest record reads %+v (%v), want %+v", got, err, want)
+	}
+}
+
 func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record EventRecord) {
 	t.Helper()
 	logged := func(read string) []DriveLogLine {
@@ -1192,6 +1221,9 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 	case "role_holder_kill":
 		if reads := record.Fields["deliveries_to_next_holder"].(RoleHolderKillReads); len(reads.Owed) != 2 || len(reads.Received) != 2 || reads.NextHolder != "ses-next" {
 			t.Errorf("deliveries_to_next_holder is %+v", reads)
+		}
+		if kept := record.Fields["kept_role_message"].(KeptRoleMessage); len(kept.Stored) != 1 || len(kept.Received) != 1 || kept.Received[0].EventID != "evt-kept" {
+			t.Errorf("kept_role_message is %+v, want its one store and its one receipt apart from the killed holder's messages", kept)
 		}
 		if lines := logged("takeover_copy"); len(lines) != 1 || lines[0].Attrs["copied"] != "2" || lines[0].Log != "m1" {
 			t.Errorf("the drive read take-over lines %+v, want only the drive's, of the second listener", lines)
@@ -1275,5 +1307,27 @@ func checkDriveRecord(t *testing.T, drive string, p *driveTestPrograms, record E
 		}
 	default:
 		t.Errorf("no check of drive %s", drive)
+	}
+}
+
+// A copy that a session received names the event that its frame carried. Another message's body at an
+// owed message's place in the stream is no receipt of the owed one.
+func TestAReceivedCopyNamesTheEventOfItsOwnFrame(t *testing.T) {
+	t.Parallel()
+	w := &loadWorkload{tracker: NewOfferedTracker()}
+	at := time.Now().UTC()
+	for seq, event := range []string{"evt-before", "evt-owed", "evt-also-owed"} {
+		w.tracker.recordStored(StoredMessage{StreamSeq: uint64(seq + 1), Subject: "notifications.agent.ses-next", StoredAt: at, EventID: event}, nil, "")
+	}
+	frames := []FrameTranscript{
+		{SessionID: "ses-next", StreamSeq: 2, EventID: "evt-owed", ReceivedAt: at},
+		{SessionID: "ses-next", StreamSeq: 3, EventID: "evt-another", ReceivedAt: at},
+	}
+	var got []string
+	for _, copy := range w.copiesIn(frames, 1, func(StoredMessage) bool { return true }) {
+		got = append(got, fmt.Sprintf("%s at %d", copy.EventID, copy.StreamSeq))
+	}
+	if want := []string{"evt-owed at 2", "evt-another at 3"}; !slices.Equal(got, want) {
+		t.Errorf("the copies are of %q, want each frame's own event, %q", got, want)
 	}
 }
