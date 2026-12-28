@@ -94,6 +94,7 @@ type Intake struct {
 	records           heldRecordWatch
 	openHeads         openHeadMarks
 	mergedHeadRecords CIRecords
+	projections       *ProjectionTimer
 	heldDurable
 }
 
@@ -235,6 +236,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
 		}
 	}
+	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
 	switch kind {
@@ -470,7 +472,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 	if meta, err := msg.Metadata(); err == nil {
-		ctx = withStreamSeq(ctx, meta.Sequence.Stream)
+		ctx = withWebhook(withStreamSeq(ctx, meta.Sequence.Stream), timedWebhook{timer: in.projections, stored: meta.Timestamp})
 	}
 
 	envelope := message.envelope
@@ -486,7 +488,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	handled, err := in.route(ctx, in.settings.Load(), envelope)
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
-		return
+		if notStored {
+			return
+		}
 	}
 	switch {
 	case errors.Is(err, errMalformedPayload):
@@ -500,7 +504,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	case errors.Is(err, ErrHeadNotStored):
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: a pull request's head row could not be stored in the deliveries allowed; acknowledging the envelope, whose pull request now has no head row until a later `pull_request` event for it, the read-through a recorded result makes, or the merge window reconcile, where it reads the pull request while it is open, writes one",
-			"dispatch delivery: a pull request's head row was not stored; handing the envelope back")
+			headRowHandBackLine)
 		return
 	case errors.Is(err, errMergeGroupNotRecorded):
 		notStored = in.notStoredHandBack(msg, err,
@@ -526,6 +530,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		notStored = in.notStoredHandBack(msg, err,
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
+		return
+	case errors.Is(err, errWindowNotRecorded):
 		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
@@ -588,7 +594,12 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	marked := time.Now()
+	if err := in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
+		return err
+	}
+	projectionCommitted(ctx, projectionCheckStatesOwed, marked)
+	return nil
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")

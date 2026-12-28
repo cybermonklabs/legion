@@ -73,6 +73,7 @@ import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
+import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
@@ -720,7 +721,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  const writePin = useAgentPinWrite();
+  const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
@@ -729,8 +730,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (kept === null) return;
     migrated.current = key;
     void (async () => {
-      for (const sessionId of legacyPinnedIds(kept)) {
-        if (!(await writePin(sessionId, true))) return;
+      const old = legacyPinnedIds(kept);
+      for (const [at, sessionId] of old.entries()) {
+        if ((await writePin(sessionId, true)) === "failed") return;
+        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -1185,6 +1188,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             onClose={() => setCreateOpen(false)}
           />
         ) : null}
+        <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
       </div>

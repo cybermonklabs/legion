@@ -182,7 +182,7 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
-func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
+func reviewStepRunner(t *testing.T, role claim.Role, publisher notify.Roles) (*outbox, *supervisor, *store.Pool) {
 	t.Helper()
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	seedRoleStep(t, pool, records, role, planwords.TypeReview)

@@ -3,6 +3,8 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
+  isAgentStreamPlanFrame,
+  isAgentStreamSubagentsFrame,
   isAgentStreamTurnFrame,
   isTypableCommandName,
 } from "@legion/contracts/agent-stream";
@@ -84,6 +86,8 @@ export function isRenderableFrame(
     return false;
   }
   if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
+  if (frame.kind === "plan") return isAgentStreamPlanFrame(frame);
+  if (frame.kind === "subagents") return isAgentStreamSubagentsFrame(frame);
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (

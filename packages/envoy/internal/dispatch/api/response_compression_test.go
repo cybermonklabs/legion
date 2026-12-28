@@ -394,9 +394,6 @@ func (w *failAfterArmedWriter) Write(p []byte) (int, error) {
 //   - with a cancelled request context (client closed), it marks the client's close (status=499)
 //     with no aborted and no stream_end.
 //
-// Base verdict: fails at the base commit (compressingWriter.finish keeps the error in w.err and
-// returns normally, so both subtests log status=200 with no aborted and no stream_end).
-//
 //nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
 func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
 	payload := []byte(`{"text":"` + strings.Repeat("compressible-body-", 128) + `"}` + "\n")

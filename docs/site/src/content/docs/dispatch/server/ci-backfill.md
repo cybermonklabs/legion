@@ -12,7 +12,7 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
+- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
 - with `--statuses-only` after a recorded lane gap whose loss the repair could name:
   it then reads only the status list of each open pull request's current head whose record holds a row and is not whole.

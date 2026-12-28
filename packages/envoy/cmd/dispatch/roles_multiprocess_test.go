@@ -235,6 +235,13 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
@@ -1190,6 +1197,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "webhook-redelivery"},
 	{name: cireconcile.Lease},
 	{name: cireconcile.VerifyLease},
+	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
 	{name: "merge-window-github-readiness-repair", unitTest: "TestAReadinessRepairASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
@@ -1376,15 +1384,20 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds the lock over an unfinished fill", row.name)
 			}
 		case row.durable != "":
-			info := rig.consumer(row.durable)
+			info := testwait.Until(t, row.name+"'s durable to count a pending message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.consumer(row.durable)
+				return info, info.NumPending+uint64(info.NumAckPending) > 0
+			})
 			before := rig.bindings[row.durable]
-			if !workerHoldIs(t, database, row.name, before.hold.holder) ||
-				info.Config.DeliverSubject != before.subject || info.NumPending+uint64(info.NumAckPending) == 0 {
+			if !workerHoldIs(t, database, row.name, before.hold.holder) || info.Config.DeliverSubject != before.subject {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
 		case row.pull != "":
-			info := rig.ciCopyConsumer()
-			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
+			info := testwait.Until(t, row.name+"'s durable to count an undelivered message", func() (*natsgo.ConsumerInfo, bool) {
+				info := rig.ciCopyConsumer()
+				return info, info.NumPending > 0
+			})
+			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) {
 				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
 			}
 		case row.name == outboxPublisherHold:
@@ -2132,6 +2145,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobPushSender, seed: (*workerAloneRig).seedPush, check: (*workerAloneRig).checkPush},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
 	{job: jobGitHubRateReading, check: (*workerAloneRig).checkRateReading},
+	{job: jobHorizonObserver, check: (*workerAloneRig).checkHorizonObserver, unitTests: []string{"TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears"}},
 	{job: jobDeliveryReconcile, seed: (*workerAloneRig).seedDeliverySettings, check: (*workerAloneRig).checkDeliveryReconcile},
 	{job: jobDeployFanOut, seed: (*workerAloneRig).seedDeployFanOut, check: workerAloneSQL(`select
 		(select count(*) from events where type = 'deploy.recorded' and issue_key = 'ACME-9'
@@ -2168,8 +2182,7 @@ var workerAloneWork = []workerAloneRow{
 		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
 			and r.content_sha256 = artifact_version_text_sha256(r.artifact_id, r.version))`),
 		unitTests: []string{"TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"}},
-	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: workerAloneSQL(`select exists (
-		select from ci_event_positions where durable = '` + bus.DispatchCICopiesPosition + `' and last_applied_seq > 0)`)},
+	{job: jobCIIntake, after: (*workerAloneRig).publishCICopy, check: (*workerAloneRig).checkCIIntake},
 	{job: jobPrivateProjects, seed: (*workerAloneRig).seedPrivateProject, check: (*workerAloneRig).checkPrivateProject},
 }
 
@@ -2443,9 +2456,19 @@ func (r *workerAloneRig) publishCICopy() {
 		return err == nil
 	})
 	subject := contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "ci-alone", "workflow_job", "completed"))
+	payload, err := json.Marshal(map[string]any{
+		"action": "completed", "repository": map[string]any{"full_name": "acme/ci-alone"},
+		"workflow_job": map[string]any{
+			"id": 701, "run_id": 70, "run_attempt": 1, "name": "unit", "head_sha": strings.Repeat("7", 40),
+			"status": "completed", "conclusion": "success",
+		},
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	data, err := json.Marshal(contracts.Envelope{
 		EventID: "event-ci-alone", Source: "github", SourceEventID: "ci-alone", Topic: subject,
-		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
+		DedupeKey: contracts.GithubCICopyDedupeKey("ci-alone"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: string(payload),
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -2453,6 +2476,17 @@ func (r *workerAloneRig) publishCICopy() {
 	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"ci-alone"}}}); err != nil {
 		r.t.Fatalf("publish a CI copy: %v", err)
 	}
+}
+
+func (r *workerAloneRig) checkCIIntake() {
+	r.waitSQL(`select exists (select from ci_event_positions where durable = $1 and last_applied_seq > 0)`, bus.DispatchCICopiesPosition)
+	r.waitWebhookTime("ci", "check_states_owed")
+}
+
+func (r *workerAloneRig) waitWebhookTime(event, projection string) {
+	r.t.Helper()
+	sample := fmt.Sprintf("%s_count{event=%q,projection=%q}", delivery.WebhookProjectionMetric, event, projection)
+	r.waitFor("/metrics to serve "+sample, func() bool { return metricSample(r.t, scrapeMetrics(r.t, r.p), sample) > 0 })
 }
 
 func (r *workerAloneRig) seedPrivateProject() {
@@ -3130,15 +3164,15 @@ const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
 
 func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 	var request struct {
-		Query     string            `json:"query"`
-		Variables map[string]string `json:"variables"`
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
 	}
 	p := workerAloneMergeState
-	if json.Unmarshal(body, &request) != nil || request.Variables["owner"] != p.Owner || request.Variables["name"] != p.Repo ||
-		request.Query != mergestate.Query([]string{p.Number}) {
+	query, variables := mergestate.Query([]mergestate.PullRequest{p})
+	if json.Unmarshal(body, &request) != nil || request.Query != query || !maps.Equal(request.Variables, variables) {
 		return "", false
 	}
-	return fmt.Sprintf(`{"data":{"repository":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
+	return fmt.Sprintf(`{"data":{"r0":{"p%s":{"number":%s,"state":"OPEN","headRefOid":%q,"baseRefName":"main","mergeable":%q}}}}`,
 		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
 }
 
@@ -3273,6 +3307,12 @@ func (r *workerAloneRig) publishDelivery() {
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
+func (r *workerAloneRig) checkHorizonObserver() {
+	r.waitFor("/metrics to serve the lag of the event horizon", func() bool {
+		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_horizon_lag_seconds ")
+	})
+}
+
 func (r *workerAloneRig) checkDeliveryIntakes() {
 	reading := testwait.ReadingContext(r.t)
 	r.waitFor("both live delivery-intake holds and a fetch of pull request 9 by the worker", func() bool {
@@ -3281,6 +3321,7 @@ func (r *workerAloneRig) checkDeliveryIntakes() {
 	})
 	r.waitSQL(`select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')
 		and exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`)
+	r.waitWebhookTime("pr", "head")
 }
 
 func (r *workerAloneRig) seedLegionIntake() {

@@ -39,14 +39,16 @@ want() { # <case>: whether this run checks it. A mutation pass runs its own case
   [ -z "${LEGION_VET_TAG_MATRIX_CASE:-}" ] || [ "${LEGION_VET_TAG_MATRIX_CASE}" = "$1" ]
 }
 
-check() { # <case> <expected> <actual>
+check() { # <case> <expected> <module dir> <declared tags, comma separated>
   want "$1" || return 0
-  if [ "$2" = "$3" ]; then
+  local actual
+  actual=$(matrix "$3" "$4")
+  if [ "$2" = "$actual" ]; then
     echo "ok: $1"
   else
     echo "FAIL: $1" >&2
     echo "  expected: $2" >&2
-    echo "  actual:   $3" >&2
+    echo "  actual:   $actual" >&2
     failed="$failed $1"
     status=1
   fi
@@ -87,7 +89,7 @@ check sets \
   "reviewtag,smoke,testhooks
 reviewtag,testhooks
 reviewtag,smoke" \
-  "$(matrix "$one" reviewtag,smoke,testhooks)"
+  "$one" reviewtag,smoke,testhooks
 
 # architecture: Go's own feature tag is on at its default, so the Linux build of the file is real
 # and wants the set that turns testhooks off.
@@ -98,7 +100,7 @@ printf '//go:build (amd64.v1 && smoke && !testhooks) || darwin\n\npackage x\n' >
 check architecture \
   "reviewtag,smoke,testhooks
 reviewtag,smoke" \
-  "$(matrix "$two" reviewtag,smoke,testhooks)"
+  "$two" reviewtag,smoke,testhooks
 
 # release: go1.0 is no release of the go command, so the file is built only with smoke off and
 # asks for that set. Were go1.0 read as on, the first set would build it and it would ask for
@@ -109,7 +111,7 @@ printf '//go:build go1.0 || !smoke\n\npackage x\n' > "$three/old.go"
 check release \
   "smoke
 (none)" \
-  "$(matrix "$three" smoke)"
+  "$three" smoke
 
 # future: a release above the pin is off, so this file too asks for the set with smoke off, and
 # the pinned release is on, so its file asks for none.
@@ -120,7 +122,7 @@ printf '//go:build go1.27 && smoke\n\npackage x\n' > "$seven/pinned.go"
 check future \
   "smoke
 (none)" \
-  "$(matrix "$seven" smoke)"
+  "$seven" smoke
 
 # words: the first term settles every platform the vets check, so no evaluation reaches the
 # second; only a refusal read off the words of the constraint catches it.
@@ -129,7 +131,7 @@ mkdir -p "$four"
 printf '//go:build (amd64 || arm64) || goexperiment.regabiargs\n\npackage x\n' > "$four/short.go"
 check words \
   "REFUSED: names an undecidable built-in" \
-  "$(matrix "$four" smoke)"
+  "$four" smoke
 
 # header: the directive sits after a licence block, where go/build still reads it.
 six=$work/six
@@ -137,7 +139,7 @@ mkdir -p "$six"
 printf '/*\nCopyright 2026 Theorem.\n\nLicensed under the Apache Licence, Version 2.0.\n*/\n\n//go:build (amd64 || arm64) || goexperiment.regabiargs\n\npackage x\n' > "$six/licensed.go"
 check header \
   "REFUSED: names an undecidable built-in" \
-  "$(matrix "$six" smoke)"
+  "$six" smoke
 
 # plain: a name no package declares is a tag the vet does not pass, so the file asks for no set,
 # and `go_build_tags.py --covers` is what names it. It is no refusal.
@@ -146,7 +148,7 @@ mkdir -p "$five"
 printf '//go:build undeclaredtag\n\npackage x\n' > "$five/hidden.go"
 check plain \
   "(none)" \
-  "$(matrix "$five" "")"
+  "$five" ""
 
 # The directive is the comment whose text is exactly `go:build` followed by a space or the end of
 # the line. Each file below carries the same undecidable name, so the reading either refuses it or
@@ -158,7 +160,7 @@ token() { # <case> <file text> <expected>
   local dir=$work/$1
   mkdir -p "$dir"
   printf '%b' "$2" > "$dir/file.go"
-  check "$1" "$3" "$(matrix "$dir" smoke)"
+  check "$1" "$3" "$dir" smoke
 }
 
 # token-able: a look-alike must not become the directive. Read as one, its text would be the
@@ -183,7 +185,7 @@ printf '// a comment with a bare \r carriage return and a \r at its end\r\n//go:
 mkdir -p "$work/carriage" && mv "$work/carriage.go" "$work/carriage/file.go"
 check carriage \
   "REFUSED: names an undecidable built-in" \
-  "$(matrix "$work/carriage" smoke)"
+  "$work/carriage" smoke
 
 token separators \
   "// a comment \u2028 with \u2029 the \u0085 separators \f and \v inside it\n//go:build $payload\n\npackage x\n" \
@@ -205,20 +207,20 @@ fi
 mkdir -p "$work/valid-plain"
 printf '//go:build !smoke\n\npackage x\n' > "$work/valid-plain/file.go"
 check valid-plain "smoke
-(none)" "$(matrix "$work/valid-plain" smoke)"
+(none)" "$work/valid-plain" smoke
 
 # valid-mark: a file that opens with a byte-order mark still reads its directive, as go/build
 # drops the mark before the header.
 mkdir -p "$work/valid-mark"
 printf '\357\273\277//go:build !smoke\n\npackage x\n' > "$work/valid-mark/file.go"
 check valid-mark "smoke
-(none)" "$(matrix "$work/valid-mark" smoke)"
+(none)" "$work/valid-mark" smoke
 
 # valid-runes: legal multi-byte runes in a comment are no reason to refuse a file.
 mkdir -p "$work/valid-runes"
 printf '// h\303\251llo w\303\266rld \342\234\223\n//go:build !smoke\n\npackage x\n' > "$work/valid-runes/file.go"
 check valid-runes "smoke
-(none)" "$(matrix "$work/valid-runes" smoke)"
+(none)" "$work/valid-runes" smoke
 
 [ -z "${LEGION_VET_TAG_MATRIX:-}" ] || { echo "cases that failed:$failed"; exit "$status"; }
 [ "$status" -eq 0 ] || exit "$status"

@@ -43,7 +43,7 @@ var seededTables = []seededTable{
 	{"events", "every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them"},
 }
 
-func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
+func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (issue, document string) {
 	t.Helper()
 	ctx := context.Background()
 	config, err := store.ConnConfig(url)
@@ -60,7 +60,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 	p.createProject(t, seedProject, "The rows the upgrade runs over")
 	cited, _ := p.createIssueIn(t, seedProject, "The issue the other issue's spec cites",
 		"# Cited\n\nThe document a block of the other issue cites.\n\n## Scope\n\nA second block of this document.\n")
-	issue, _ := p.createIssueIn(t, seedProject, "The issue whose spec cites the other",
+	issue, document = p.createIssueIn(t, seedProject, "The issue whose spec cites the other",
 		"# Spec\n\nThe first block of this document.\n\n## A nested heading\n\nA block that cites "+cited+
 			", so the document holds a reference to that issue.\n\nA block that cites dispatch://"+cited+
 			"/spec, the other issue's document.\n\n- a list item\n- another item\n")
@@ -103,6 +103,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) {
 	if empty := seededTablesWithoutGrowth(before, after); len(empty) > 0 {
 		t.Fatalf("the earlier build's writes added no row to %s, each a table seededTables names as one the seed fills", strings.Join(empty, ", "))
 	}
+	return issue, document
 }
 
 func seededTablesWithoutGrowth(before, after map[string]int64) []string {

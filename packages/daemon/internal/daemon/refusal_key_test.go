@@ -1885,6 +1885,24 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a copy of a notice the listener answered maybe stored", func(t *testing.T) {
+		t.Parallel()
+		listener := newListenerStandIn(t, 0, "")
+		service := listener.answersAsRoleService(answeredMaybe)
+		runner, id, _ := queueWorkingArchitectsNotice(t, listener)
+		first := publishKey(t, runner.pool, id)
+		runRowAt(t, runner, id, 0)
+		service.holderTakes()
+		runRowAt(t, runner, id, 5*time.Minute)
+		service.forwardFailed(first)
+		if err := report(t, runner, listener.publishes()[1]); err != nil {
+			t.Fatalf("re-hold the report of the forward under %s: %v", first, err)
+		}
+		runRowAt(t, runner, copyOf(t, runner, id), 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first, first}) {
+			t.Fatalf("publishes under %v; want the notice twice and its copy once, all under %s, the key that may be stored", keys, first)
+		}
+	})
 	t.Run("a copy beside its notice, whose answer never came", func(t *testing.T) {
 		t.Parallel()
 		listener, service, runner, id, first := refusedOnce(t)

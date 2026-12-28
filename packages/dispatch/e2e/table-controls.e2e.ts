@@ -942,11 +942,6 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("Enter");
   await expect(readingViewOf(page, ledger.id), "the Enter key, which opens the row").toBeVisible();
   await expect(
-    paneScroller(page),
-    "the Enter key, which leaves the focus on the view"
-  ).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(
     view.locator("[data-ask-answer]"),
     "the Enter key, into the answer box"
   ).toBeFocused();

@@ -568,8 +568,8 @@ It acts as three identities, as production's common case does, and reads each on
 environment; no flag takes a token, and none reaches the record:
 
 - `GH_AUTHOR_TOKEN`, an agent profile's token of an App other than App 5341240, opens every pull
-  request: it pushes the branches and opens the pull requests and their stacks. In agent-infra's
-  broker, the deployment’s proof App profile is such a profile, and it is behind the broker's
+  request: it pushes the branches and opens the pull requests and their stacks. In the deployment's
+  broker, the proof App profile is such a profile, and it is behind the broker's
   proxy: its release is a placeholder, and the proxy puts the installation token in its place only
   in a request that goes through the proxy. So run the command inside the grant, targeted to the
   scratch repository:

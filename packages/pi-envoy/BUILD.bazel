@@ -26,6 +26,7 @@ _PACK_DATA = _SRCS + [
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]

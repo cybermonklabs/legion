@@ -346,6 +346,7 @@ test("an upload over a document carries the token the page read, and says what a
   );
 });
 
+// SLOW(>=2s): the document loads while the version picker stays open.
 test("the version history compares two versions of a document with the change view", async ({
   page,
 }) => {
@@ -374,11 +375,23 @@ test("the version history compares two versions of a document with the change vi
     { as: "agent" }
   );
 
+  const transport = await documentTransport(page, { holding: true });
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
   const compare = page.getByRole("region", { name: "Compare versions for notes.md" });
   await compare.getByRole("button", { name: "Show comparison" }).click();
-  await compare.getByRole("button", { name: "Compare notes.md from" }).click();
-  await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
+  const from = compare.getByRole("button", { name: "Compare notes.md from" });
+  await from.click();
+  const first = page.getByRole("option", { name: /^Version 1(?: — |$)/ });
+  await expect(first, "the list did not open while the document loads").toBeInViewport();
+  await expect
+    .poll(() => transport.clientFrames().length, { message: "the document did not start loading" })
+    .toBeGreaterThan(0);
+  expect(await transport.release(), "no document connection was held").toBeGreaterThan(0);
+  await expect(documentEditor(page)).toContainText("seven leases");
+  await expect(from).toBeAttached();
+  await expect(from, "the comparison trigger stayed in the window").not.toBeInViewport();
+  await expect(first, "the document's draw put the open list outside the window").toBeInViewport();
+  await first.click();
   await compare.getByRole("button", { name: "Compare notes.md to" }).click();
   await page.getByRole("option", { name: /^Version 2(?: — |$)/ }).click();
   const changed = compare.getByTestId("change-view").locator('[data-change="changed"]');

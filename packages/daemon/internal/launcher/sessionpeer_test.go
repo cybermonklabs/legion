@@ -418,7 +418,7 @@ func TestTheLaunchersOwnSessionConnectionsPassTheWriterCheck(t *testing.T) {
 				t.Fatalf("the fake dialer saw %d dials before the resume lookup and %d after it; want more", before, after)
 			}
 			before = dialer.dials()
-			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup); !errors.Is(err, shimwire.SessionGone) {
+			if _, err := sessionByID(context.Background(), tc.env, "01a1f5de-4835-7667-b005-e99e3e17edd3", clientURL, shortResumeLookup, nil); !errors.Is(err, shimwire.SessionGone) {
 				t.Fatalf("the lookup of a session by its id answered %v; want the table's answer that it holds no such session", err)
 			}
 			if after := dialer.dials(); after <= before {

@@ -44,7 +44,6 @@ two_builds_setup() {
   head_pid=''
   target_url=''
   agent_token=''
-  cleanup_hook=${cleanup_hook:-}
   declare -gA two_builds_kept=()
   base_port_keeper_pid=''
   head_port_keeper_pid=''
@@ -58,7 +57,6 @@ cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
-  [ -z "$cleanup_hook" ] || "$cleanup_hook"
   stop_pid "$head_pid"
   stop_pid "$base_pid"
   stop_pid "$fake_envoy_pid"

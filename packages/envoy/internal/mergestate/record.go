@@ -11,8 +11,11 @@ import (
 )
 
 const (
-	ConfirmWait     = time.Minute
-	LadderWait      = 30 * time.Second
+	ConfirmWait = time.Minute
+	LadderWait  = 30 * time.Second
+	// SettleWait is the wait after a first UNKNOWN answer, while GitHub computes the merge state. It
+	// doubles with each further one, up to LadderWait.
+	SettleWait      = 4 * time.Second
 	ClaimWait       = 30 * time.Second
 	ClosedRetention = 60 * 24 * time.Hour
 	TopicKind       = "merge_state"
@@ -83,6 +86,8 @@ type Record struct {
 	Merged        bool                `json:"merged,omitempty"`
 }
 
+// Answer is what GitHub answered for one pull request, or in Err why it answered nothing for this one
+// alone.
 type Answer struct {
 	PullRequest
 	State     string `json:"state"`
@@ -90,6 +95,7 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
+	Err       error  `json:"-"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
@@ -119,6 +125,10 @@ func IsKey(key string) bool {
 
 func ms(t time.Time) int64 { return t.UnixMilli() }
 
+func unknownWait(answers int) time.Duration {
+	return min(SettleWait<<min(answers-1, 3), LadderWait)
+}
+
 func (r Record) Due(now time.Time) bool {
 	if r.Resolved || r.MovedTo != nil {
 		return false
@@ -136,6 +146,7 @@ func (r Record) Due(now time.Time) bool {
 func (r *Record) Owe(base string) {
 	r.Owed = true
 	r.OwedSeq++
+	r.Unknown = 0
 	r.Closed = false
 	if base != "" {
 		r.Base = base
@@ -147,9 +158,19 @@ func (r *Record) Take(now time.Time) Claim {
 	return *r.Claim
 }
 
-func (r *Record) Fail(now time.Time) {
+// Fail ends the claim of a read that gave this record no answer, and the next one waits.
+func (r *Record) Fail(now time.Time, wait time.Duration) {
+	r.Claim, r.Unknown = nil, 0
+	r.NextReadAt = ms(now.Add(wait))
+}
+
+// GiveBack ends a claim whose query told nothing of the record, which stays due, or waits until next
+// where next is set and nothing owed it again since the claim.
+func (r *Record) GiveBack(claim Claim, next time.Time) {
 	r.Claim = nil
-	r.NextReadAt = ms(now) + LadderWait.Milliseconds()
+	if !next.IsZero() && claim.Seq == r.OwedSeq {
+		r.NextReadAt = ms(next)
+	}
 }
 
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
@@ -181,7 +202,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	}
 	if a.Mergeable != Mergeable && a.Mergeable != Conflicting {
 		r.Unknown++
-		r.NextReadAt = t + LadderWait.Milliseconds()
+		r.NextReadAt = ms(now.Add(unknownWait(r.Unknown)))
 		return false
 	}
 	r.Owed, r.NextReadAt, r.Unknown = false, 0, 0

@@ -44,7 +44,6 @@ packages/daemon/internal/daemon/controller_sandbox_test.go 1
 packages/daemon/internal/daemon/controller_sweep_live_test.go 3
 packages/daemon/internal/daemon/controller_watch_test.go 2
 packages/daemon/internal/daemon/daemon_test.go 3
-packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go 1
 packages/daemon/internal/daemon/dispatch_broker_live_test.go 3
 packages/daemon/internal/daemon/dispatchcredential_test.go 2
 packages/daemon/internal/daemon/first_message_reviewer_wait_live_test.go 1
@@ -206,7 +205,6 @@ packages/envoy/cmd/cipherd/groups_test.go 1
 packages/envoy/cmd/cipherd/multiprocess_test.go 1
 packages/envoy/cmd/cipherd/unreadable_key_set_test.go 1
 packages/envoy/cmd/dispatch-seed/write_lock_steps_test.go 2
-packages/envoy/cmd/dispatch/attribute_removal_test.go 1
 packages/envoy/cmd/dispatch/awareness_flood_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/awareness_many_sockets_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/connection_budget_test.go 1
@@ -226,7 +224,6 @@ packages/envoy/cmd/dispatch/previous_build_answer_test.go 2
 packages/envoy/cmd/dispatch/processes_test.go 1
 packages/envoy/cmd/dispatch/restore_approvals_test.go 4
 packages/envoy/cmd/dispatch/settings_decisions_step_test.go 2
-packages/envoy/cmd/dispatch/stale_lens_test.go 1
 packages/envoy/cmd/dispatch/stream_owner_multiprocess_test.go 1
 packages/envoy/cmd/dispatch/twobuild_messages_test.go 3
 packages/envoy/cmd/dispatch/twobuild_nodes_test.go 1

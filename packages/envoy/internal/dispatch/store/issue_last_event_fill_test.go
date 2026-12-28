@@ -26,9 +26,6 @@ import (
 // disabling triggers. That produces the exact state a deployment holds right after the table and
 // trigger migrations commit and before the fill runs, while keeping the live trigger enabled
 // for subsequent writes (such as the post-trigger COPY of a lower event id).
-//
-// Base verdict: fails at the base commit (FillIssueLastEventIDs and issue_last_event do not
-// exist).
 func TestTheLastEventIDFillLeavesNoIssueWithAnEventUnfilled(t *testing.T) {
 	t.Parallel()
 

@@ -105,6 +105,17 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	return want
 }
 
+func statedHeartbeatRequests(sessionID string, superseded, renewed []string) map[string]int {
+	want := unchangedHeartbeatRequests(sessionID, nil, nil)
+	for _, role := range slices.Concat(superseded, renewed) {
+		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	for _, role := range renewed {
+		want["write "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	return want
+}
+
 func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what string, want map[string]int) (subscribeAnswer, map[string]int) {
 	t.Helper()
 	answer := c.register(t, s, what, wantUnchangedPath)

@@ -720,7 +720,8 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 		found := false
 		for _, run := range runs {
 			if run.Ref.Task() != task.ID || run.Ref.Kind() != record.PlaceStep ||
-				run.Ref.Position() > place.Position || run.Entry.Task == "" {
+				run.Ref.Position() > place.Position || run.Entry.Task == "" ||
+				run.Role != record.PlaceRoleAt(stored.Steps[id], run.Ref.Place().TaskPlace()) {
 				continue
 			}
 			if !found || run.Ref.Position() > recipient.Ref.Position() {

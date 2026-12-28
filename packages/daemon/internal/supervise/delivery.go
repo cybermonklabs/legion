@@ -1147,7 +1147,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		retired.CompletedPhase = m.claim.CompletedPhase
 	}
 	writtenWork := retired.WorkAdvance
-	retired.WorkAdvance = WorkAdvance{}
+	retired.WorkAdvance, retired.ClearedAtEpoch = WorkAdvance{}, 0
 	retired.CompletionWrite = PhaseCompletion{}
 	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {

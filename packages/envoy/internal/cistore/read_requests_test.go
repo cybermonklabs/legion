@@ -109,6 +109,77 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 	}
 }
 
+func TestAReadRequestThatWasNotWrittenIsAskedForAgainAfterAMinute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		ended bool
+		quiet time.Duration
+	}{
+		{"a commit that waits on an end", false, heldAfter},
+		{"a re-run that ended short", true, heldDebounce},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newHeldRig(t)
+			kv := &writeKV{KeyValue: r.store.watcher.KV().Legacy(), written: map[string][]writtenState{}}
+			useKV(t, r.store, kv)
+			h := head{"example-org", "example-repo", "61", "5e1d000000000000000000000000000000000061"}
+			started := func(suite string, attempt int) {
+				t.Helper()
+				if err := r.store.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{
+					Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+					SuiteID: suite, Event: "pull_request", RunID: "9" + suite, Attempt: attempt, RunStartedAt: "2026-11-30T01:00:00Z",
+				}); err != nil {
+					t.Fatalf("record attempt %d of suite %s: %v", attempt, suite, err)
+				}
+			}
+			started("701", 2)
+			end := ""
+			if row.ended {
+				end = "2026-11-30T01:02:00Z"
+			}
+			r.record(actionsRun(h, "deploy", 9611, "701", "2026-11-30T01:01:00Z", end))
+			if row.ended {
+				r.record(completedSuite(h, "701", 2, "2026-11-30T01:03:00Z"))
+			}
+			due := cachedAsStored(t, r.store, h).LastEventAt + row.quiet.Milliseconds()
+			none := func(what string) {
+				t.Helper()
+				if entry, held := readRequestOf(t, r.store, h); held {
+					t.Fatalf("%s: a read request at revision %d, want none", what, entry.Revision())
+				}
+			}
+			r.pass(due - 1)
+			none("a millisecond before the ask")
+			kv.onWrite(func(call int) error {
+				if call == 1 {
+					return errors.New("the write is refused")
+				}
+				return nil
+			})
+			r.pass(due)
+			none("at the refused ask")
+			if err := loggedError(r.logs, "checks read request not written"); err == nil {
+				t.Fatalf("the refused ask is not logged:\n%s", r.logs.String())
+			}
+			started("702", 1)
+			waitCached(t, r.store, h.key(), func(st State) bool { return st.SuiteFacts["702"].Known() })
+			r.pass(due + time.Second.Milliseconds())
+			none("a second after the refused ask")
+			r.pass(due + readAskRetry.Milliseconds() - 1)
+			none("a millisecond before the retry")
+			r.pass(due + readAskRetry.Milliseconds())
+			if _, held := readRequestOf(t, r.store, h); !held {
+				t.Fatal("a minute after the refused ask: no read request")
+			}
+			if lines := warnings(r.logs, readLine); len(lines) != 1 || lines[0]["asks"] != float64(1) {
+				t.Fatalf("the loop logged %d read lines, want the first ask's alone:\n%s", len(lines), r.logs.String())
+			}
+		})
+	}
+}
+
 func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) {
 	t.Parallel()
 	r := newHeldRig(t)

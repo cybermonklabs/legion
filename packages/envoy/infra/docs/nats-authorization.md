@@ -127,9 +127,9 @@ but PONG there as an error, `nats: expected 'PONG', got 'PING'`, so it fails at 
 the timeout. No nats-server 2.15.1 setting delays that first PING past 2 s (a `ping_interval`
 below 2 s moves it earlier). Measured on the hub's image of that time (nats-server 2.15.1, nats.go v1.53.1):
 under an authorization timeout of 5 s, an answer after 3.5 s failed the client at 2.1 s. The
-TypeScript client the plugins use (nats.js 2.29.3) waits that PING out: on nats-server 2.15.1 it
-was admitted on answers at 1.0 s and 1.8 s under the default timeout and at 3.5 s under 5 s, while
-nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
+TypeScript client the plugins use (nats.js 3.5.0) waits that PING out: a stand-in server that sent a
+PING at 2.1 s and its answer at 3.5 s admitted it then, and it was admitted on answers at 1.0 s and
+1.8 s too, while on nats-server 2.15.1 nats.go was admitted at 1.0 s and 1.8 s and failed at 3.5 s. nats.go v1.55.0 and v1.56.0 still
 reject an unexpected first protocol response during connection initialization (v1.55.0
 `nats.go:2942-3306`). The nats.go this repository pins, v1.56.1-0.20261214110948-3817e088bf1f,
 answers a PING that comes before the CONNECT's answer and keeps waiting (nats-io/nats.go#2301),
@@ -159,7 +159,7 @@ closes the connection as "Stale Connection" when one more PING would exceed `pin
 queue group 40 to 80 s after it hangs: after 2 to 3 intervals if it sent nothing in the interval
 before, after 3 to 4 if it sent data up to the hang. Under nats-server's defaults (`ping_interval`
 2 minutes, `ping_max` 2: `const.go:120-123`) it is 4 to 8 minutes. `core/nats_ping_live_test.go`
-measures it on `testnats.HubImage` (nats-server 2.15.4), with the control that under the
+measures it on the nats-server 2.15.4 that `packages/envoy/infra/go.mod` links, with the control that under the
 defaults the hung replica keeps its place and clients are refused. The ping is the hub's
 backstop for a replica that stops reading its connection, because its process froze or
 its node lost its network. The auth service must give the auth service a liveness probe

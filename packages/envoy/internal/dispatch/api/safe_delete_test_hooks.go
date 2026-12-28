@@ -107,13 +107,14 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var sent docs.RoomSyncSends
 	if mark {
 		deletedBy, err := encodeJSON(actor)
 		if err == nil {
 			_, err = tx.Exec(ctx, deleteMarkHookStatement, artifact.ID, deletedBy)
 		}
 		if err == nil {
-			err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+			sent, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 		}
 		if err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
@@ -127,6 +128,7 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.deps.Docs.CountRoomSyncSends(sent)
 	if mark {
 		if err := s.deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
 			slog.Error("dispatch: close the editor room of a document the delete-mark hook marked", "artifact", artifact.ID, "error", err)

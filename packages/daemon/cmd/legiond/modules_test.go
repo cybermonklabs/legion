@@ -81,6 +81,7 @@ github.com/google/s2a-go
 github.com/google/uuid
 github.com/googleapis/enterprise-certificate-proxy
 github.com/googleapis/gax-go/v2
+github.com/gorilla/websocket
 github.com/h2non/filetype
 github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror

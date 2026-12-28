@@ -669,6 +669,7 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	if !position.Idle {
 		t.Fatalf("DispatchPosition = %+v, want the Dispatch consumer idle: nothing was published on its filter", position)
 	}
+	awaitWaiting(t, stream, currentName(t, pool, github), 1)
 	lags := consumers.Lag(ctx)
 	var names []string
 	for _, lag := range lags {

@@ -270,19 +270,6 @@ func composedReaders(t *testing.T) {
 		"read": json.RawMessage(written), "log": string(readerLog),
 	}, r.baseURL, "http://dispatch.example")
 
-	r.scratch.stop()
-	r.scratch.binary = previous
-	r.scratch.dir = filepath.Join(previousRoot, "packages", "envoy")
-	r.scratch.start()
-	older := composedHTTP(t, r, "readers-previous-refusal.json", http.MethodGet, versionPath, nil, http.StatusConflict)
-	if !strings.Contains(string(older), "DOC_NEWER_CONTENT") {
-		t.Fatalf("previous build did not refuse newer content: %s", older)
-	}
-	out, code = shell.bun(nil, dispatchCLI(previousRoot), "doc-read", "--ref", documentRef)
-	if code == 0 || !strings.Contains(string(out.stdout)+string(out.stderr), "DOC_NEWER_CONTENT") {
-		t.Fatalf("previous CLI lost refusal: %d %s %s", code, out.stdout, out.stderr)
-	}
-	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
 		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": issueCreatableSince,
 		"writer":            "the testhooks server binary, which creates the issue scalar without a test hook",

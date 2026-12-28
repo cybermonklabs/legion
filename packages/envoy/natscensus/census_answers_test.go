@@ -2,6 +2,7 @@ package natscensus
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -85,7 +86,8 @@ func TestAMalformedAnswerRefusesAsNoSilentServer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			nc := capturedServer(t, row.connz, row.graph)
-			census, err := Read(testwait.Context(t), nc, Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond})
+			unanswered := func(_, _ string, answers int) bool { return answers == 0 }
+			census, err := Read(testwait.Context(t), nc, Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond, seam: seam{Owed: unanswered}})
 			if row.names == nil {
 				require.NoError(t, err)
 				require.Len(t, census.Connections, 3)
@@ -99,4 +101,23 @@ func TestAMalformedAnswerRefusesAsNoSilentServer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The census listens for the whole of Options.Wait after each request, also once an answer has come.
+// The hook that runs at the end of each wait measures it, so a slow machine only lengthens the times.
+func TestTheCensusListensForTheWholeWait(t *testing.T) {
+	t.Parallel()
+	nc := capturedServer(t, func(data map[string]any) { data["total"] = 3 }, nil)
+	o := Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond}
+	var listened []time.Duration
+	began := time.Now()
+	o.seam.Owed = func(_, _ string, answers int) bool {
+		listened = append(listened, time.Since(began))
+		began = time.Now()
+		return answers == 0
+	}
+	_, err := Read(testwait.Context(t), nc, o)
+	require.NoError(t, err)
+	require.NotEmpty(t, listened)
+	require.GreaterOrEqual(t, slices.Min(listened), o.Wait)
 }
