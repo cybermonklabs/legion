@@ -246,10 +246,9 @@ func TestTheMergeBotRequiresAcceptanceAndAnOpenDesignGateOnALegionBranch(t *test
 			}
 			check := func(state string, want bool) {
 				t.Helper()
-				answer := view.WouldTake(t.Context(), snapshot, pr)
-				take, unread := answer.Take, answer.Unread
-				if take != want || unread != "" {
-					t.Errorf("%s: would take = %t, unread = %q; want %t and fully read", state, take, unread, want)
+				got := view.WouldTake(t.Context(), snapshot, pr)
+				if got.Take != want || got.Unread != "" {
+					t.Errorf("%s: would take = %+v; want %t and fully read", state, got, want)
 				}
 			}
 

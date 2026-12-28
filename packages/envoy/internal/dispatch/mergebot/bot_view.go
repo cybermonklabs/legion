@@ -40,7 +40,8 @@ type RecordRevisions interface {
 // the readers again: a judging pass asks WouldTake of every pull request that may hold by rank, and
 // the issue results read takes several queries, the listener's records and the conflict worker. It
 // also keeps the CI records each pull request's last read at its head folded, kept answer or not,
-// whose version Facts gives the window. Its zero value is ready to use.
+// whose version Facts gives the window. In the event serving mode it keeps no answer that rests on
+// CI, since those answers have no version there. Its zero value is ready to use.
 type TakeCache struct {
 	mu      sync.Mutex
 	answers map[takeKey]takeAnswer
@@ -243,6 +244,7 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake reads the facts that let the bot take a head or let it hold while its CI runs.
 // The answer ignores the head's window verdict. It is kept only while its digest and
 // the version of the CI records it used still stand.
+// Event serving mode rereads answers that depend on CI because it has no record version for them.
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
@@ -271,7 +273,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
-		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)}
+		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number), ResultsUnread: true}
 	}
 	issueAllowsHold := canHold && issueReadinessWithWait(results, true).Ready
 	if v.Bot.OwnCI != nil && (issueReadiness(results).Ready || issueAllowsHold) {
@@ -312,7 +314,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			take = takeOf(issue, pr)
 		}
 	}
-	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 {
+	if cached && take.Unread == "" && len(results.RecordUndecided) == 0 && (records != nil || !results.DependsOnCI) {
 		if version, unchanged := settled(results.RecordKeys); unchanged {
 			v.Takes.keep(key, digest, take, results.RecordKeys, version)
 		}
@@ -337,7 +339,7 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) mergewindow.BotTake {
 	case r.Ready:
 		return mergewindow.BotTake{Take: true}
 	case r.Reason == LeftOutFactNotRead:
-		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number)}
+		return mergewindow.BotTake{Unread: fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number), ResultsUnread: r.Fact == LeftOutFactIssueResults}
 	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
 		return mergewindow.BotTake{Unread: mergewindow.PendingMergeability(pr.Number)}
 	}
