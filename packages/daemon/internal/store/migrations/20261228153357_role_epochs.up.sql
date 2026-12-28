@@ -1,4 +1,4 @@
--- 20261228152818_role_epochs.up.sql — the highest epoch of a holder that the daemon has seen for each role.
+-- 20261228153357_role_epochs.up.sql — the highest epoch of a holder that the daemon has seen for each role.
 --
 -- A role's service gives each holder of a role a greater epoch than the holder before it, and names
 -- it in its answers. Two effects of an answer say who holds a role: the clear of a claim's session

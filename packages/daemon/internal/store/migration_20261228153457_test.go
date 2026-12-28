@@ -2,7 +2,7 @@ package store
 
 import "testing"
 
-const outboxSendFaultVersion = 20261228152918
+const outboxSendFaultVersion = 20261228153457
 
 func TestTheSendFaultMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
