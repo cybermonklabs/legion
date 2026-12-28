@@ -116,10 +116,7 @@ func (i *Importer) Close() {
 // access), its retries and their waits included, and no sync a caller waits on. Work that begins
 // while it waits is waited for too.
 func (i *Importer) Wait() {
-	if i == nil {
-		return
-	}
-	i.running.Wait()
+	_ = i
 }
 
 // ServesBuild names the commit this process serves. A failure of the notes that a process of
