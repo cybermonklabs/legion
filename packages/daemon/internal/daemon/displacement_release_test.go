@@ -46,7 +46,7 @@ func TestAReleaseThatLeavesASandboxOverAnActItCannotSettleKeepsTheActsItLeftInIt
 					Session: "ses_implementer", State: supervise.StateReady}},
 				replacements: []store.PodReplacement{standing, made, elsewhere}}
 			pods := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: "legion-legion-legion-208", Kind: runtime.ProjectSandboxIssue,
-				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}}, unpushed: &runtime.UnpushedWork{},
+				Issue: "LEGION-208", Tree: "LEGION-208", PodUID: "uid-208", ConfiguredImage: true}},
 				acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: tc.state, made.Act: runtime.ActMade, elsewhere.Act: runtime.ActUncertain}}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
