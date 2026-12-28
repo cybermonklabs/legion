@@ -1234,6 +1234,18 @@ test("the eval scanner's edges: a longer name, a string or comment that does not
   });
 });
 
+test("a backslash before LF does not carry a JavaScript regex to the next line, so a call after it is unparsed; an escaped slash keeps the call", () => {
+  const js = "await tool.envoy_subscribe({ topics: ['a.b'] });";
+  for (const text of [jsCell(`const r = /a\\\nb/; ${js}`), jsCell(`const r = /[a\\\n]b/; ${js}`)])
+    expect([text, callFromRow(call("eval", text))]).toEqual([
+      text,
+      { unparsed: expect.any(String) },
+    ]);
+  expect(callFromRow(call("eval", jsCell(`const r = /a\\/b/; ${js}`)))).toEqual({
+    envoy: { at: 1000, op: "subscribe", topics: ["a.b"] },
+  });
+});
+
 test("a cut write whose path is not a string keeps the cut, or is unparsed where its kept text names a subscription address; an escaped quote in its content does not end the content", () => {
   const lastBraceCut = (content: string, path: unknown) => {
     const fill = 4001 - JSON.stringify({ content, path }).length;

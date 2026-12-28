@@ -484,8 +484,10 @@ function regexEnd(code: string, from: number) {
   let inClass = false;
   for (let k = from + 1; k < code.length && !isLineEnd(code.charAt(k), true); k++) {
     const d = code.charAt(k);
-    if (d === "\\") k++;
-    else if (d === "[") inClass = true;
+    if (d === "\\") {
+      if (isLineEnd(code.charAt(k + 1), true)) return -1;
+      k++;
+    } else if (d === "[") inClass = true;
     else if (d === "]") inClass = false;
     else if (d === "/" && !inClass) {
       let end = k + 1;
@@ -660,7 +662,8 @@ function evalCall(at: number, code: string, js: boolean) {
  * string's interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex;
  * after a JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word
  * or a literal, to the cell's end; in a string or a comment that does not close, or a one-quote
- * string or regex that a line end cuts), and where no `envoy_subscribe(` or `envoy_unsubscribe(`
+ * string or regex that a line end cuts, where a backslash before the line end does not carry a
+ * regex on), and where no `envoy_subscribe(` or `envoy_unsubscribe(`
  * call takes it with only spaces or tabs before its `(` (an alias, a callback, `?.(`, `.call(`, a
  * dict value, a line end before the `(`). A `write(...)` to a subscription address, or a `write`
  * with a line end before its `(` in a cell that names one, is unparsed too. `unparsed` names a call
