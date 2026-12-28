@@ -662,7 +662,7 @@ func commitNotFound(err error) bool {
 // results read names its own reads' refusals by it.
 func RefusalOf(err error) (RefusalKind, bool) {
 	switch {
-	case commitNotFound(err):
+	case errors.Is(err, githubapp.ErrCommitNotFound):
 		return RefusedCommitNotFound, true
 	case errors.Is(err, ErrPullRequestNotFound), errors.Is(err, githubapp.ErrNoBranch):
 		return RefusedPullRequestOrBranchNotFound, true
