@@ -213,7 +213,13 @@ func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, 
 	if err := markOracleDescriptorsCloseOnExec(); err != nil {
 		return 0, err
 	}
+	began := time.Now()
 	err = command.Run()
+	var usage time.Duration
+	if command.ProcessState != nil {
+		usage = command.ProcessState.UserTime() + command.ProcessState.SystemTime()
+	}
+	fmt.Printf("\nLAUNCH %s %s wall=%d cpu=%d\n", request.Mode, request.Phase, time.Since(began).Microseconds(), usage.Microseconds())
 	pid := 0
 	if command.Process != nil {
 		pid = command.Process.Pid
