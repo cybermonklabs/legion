@@ -185,7 +185,7 @@ func (b *keptCountsStampBook) keep(message string, stamp keptCountsStamp, read b
 // its item (any of them for a new item, every line of which is its write's or later; at or after
 // the write was sent for a document version); and the worker's taking of it, the earliest of the
 // worker's lines of its item whose batch read its text after that commit (read_at), and where there is
-// none, the earliest at or after that commit, read at its committed_at, or at the time it was logged
+// none, the latest at or after that commit, so that a lag is never read too short, read at its committed_at, or at the time it was logged
 // where its committed_at is the write's own. Either is zero where no line came.
 func (b *keptCountsStampBook) lagOf(key store.SearchItemKey, started time.Time, fresh bool) (committed, taken time.Time) {
 	b.mu.Lock()
@@ -210,7 +210,7 @@ func (b *keptCountsStampBook) lagOf(key store.SearchItemKey, started time.Time, 
 		if stamp.readAt.After(committed) && (taken.IsZero() || at.Before(taken)) {
 			taken = at
 		}
-		if later.IsZero() || at.Before(later) {
+		if at.After(later) {
 			later = at
 		}
 	}

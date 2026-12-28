@@ -2677,7 +2677,8 @@ func keptCountsDuring(writes []keptCountsWrite, from, to time.Time) []keptCounts
 
 // logKeptCountsLag prints the lag of the writes sent during the walk that answered, from each
 // write's commit to the worker's taking it (keptCountsStampBook.lagOf), with how many of them the
-// process logged no commit of and how many the worker logged no taking of.
+// process logged no commit of and how many the worker logged no taking of. One with no taking counts
+// as late: its lag is the time from its commit to this reading.
 func logKeptCountsLag(t *testing.T, stamps *keptCountsStampBook, writes []keptCountsWrite, from, to time.Time) {
 	t.Helper()
 	during := keptCountsDuring(writes, from, to)
@@ -2690,12 +2691,13 @@ func logKeptCountsLag(t *testing.T, stamps *keptCountsStampBook, writes []keptCo
 			uncommitted++
 		case taken.IsZero():
 			untaken++
+			lags = append(lags, time.Since(committed))
 		default:
 			lags = append(lags, taken.Sub(committed))
 		}
 	}
 	logKeptCountsSpread(t, fmt.Sprintf("the lag from a write's commit to the worker's taking it, read from the commit stamps' lines, of the %d writes during the walk", len(during)), lags)
-	t.Logf("of those writes, the process logged no commit of %d and the worker no taking of %d within %v of the writes' end; %s",
+	t.Logf("of those writes, the process logged no commit of %d and the worker no taking of %d within %v of the writes' end, each counted with the time to this reading as its lag; %s",
 		uncommitted, untaken, keptCountsSettle, stamps.summary())
 }
 
