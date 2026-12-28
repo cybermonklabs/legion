@@ -32,7 +32,7 @@ const (
 	// attempt it belongs to before the listener asks a read: GitHub sends each job's end apart from
 	// the run's, and in a week of 99,504 completed attempts the newest job end came more than 2
 	// minutes after the run's end in 34.
-	readGrace = 2 * time.Minute
+	readGrace = 0
 	// readBackstop is how long after an attempt started the listener first asks a read of a
 	// record whose every open item belongs to an attempt GitHub has not completed: GitHub then
 	// sent no end of the attempt at all, or the attempt still runs. 3.65% of a week's attempts of
