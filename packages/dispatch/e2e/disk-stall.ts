@@ -5,8 +5,8 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -65,15 +65,13 @@ export async function buildStallLibrary(dir: string): Promise<void> {
   rmSync(stallEnvironment(dir).PG_STALL_FILE, { force: true });
   const built = join(dir, library);
   const prebuilt = (process.env[stallLibraryVariable] ?? "").trim();
-  if (prebuilt !== "" && sameFile(prebuilt, built)) {
-    chmodSync(built, 0o755);
-    return;
-  }
-  rmSync(built, { force: true });
   if (prebuilt !== "") {
+    const staged = `${built}.part`;
     try {
-      copyFileSync(prebuilt, built);
+      copyFileSync(prebuilt, staged);
+      renameSync(staged, built);
     } catch (error) {
+      rmSync(staged, { force: true });
       throw new Error(
         `The Dispatch e2e harness cannot start: ${diskStallVariable} is set, and copying ` +
           `${stallLibraryVariable}=${prebuilt} to ${built} failed: ` +
@@ -81,6 +79,7 @@ export async function buildStallLibrary(dir: string): Promise<void> {
       );
     }
   } else {
+    rmSync(built, { force: true });
     try {
       await execFileAsync(process.env.CC || "cc", ["-shared", "-fPIC", "-O2", "-o", built, source]);
     } catch (error) {
@@ -91,15 +90,6 @@ export async function buildStallLibrary(dir: string): Promise<void> {
     }
   }
   chmodSync(built, 0o755);
-}
-
-function sameFile(a: string, b: string): boolean {
-  try {
-    const [first, second] = [statSync(a), statSync(b)];
-    return first.dev === second.dev && first.ino === second.ino;
-  } catch {
-    return false;
-  }
 }
 
 const probeStatus = "fsync-stall-probe.rc";

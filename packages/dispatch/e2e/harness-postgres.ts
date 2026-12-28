@@ -171,7 +171,7 @@ async function restorePreviousPostgres(
       throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
     }
     mkdirSync(data);
-    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    await untar("-xzf", archive.path, data, signal);
     if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
       throw new Error("the previous Dispatch PostgreSQL archive key does not match");
     }
@@ -199,6 +199,24 @@ async function restorePreviousPostgres(
   console.error(
     `e2e/harness-postgres.ts: restored a private B database in ${Date.now() - since} ms`
   );
+}
+
+async function untar(
+  mode: "-xf" | "-xzf",
+  archive: string,
+  data: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const extract = new Supervisor();
+  const abort = () => extract.interrupt();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    await extract.run(["tar", mode, archive, "-C", data], data);
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await extract.stop(2_000);
+  }
 }
 
 function socketUrl(user: string, database: string, socketDirectory: string): string {
@@ -572,7 +590,7 @@ function binariesProvider(
     signal?: AbortSignal
   ): Promise<void> => {
     const [extracted, built] = await Promise.allSettled([
-      execFileAsync("tar", ["-xf", archive, "-C", data], { signal }),
+      untar("-xf", archive, data, signal),
       stall?.built(),
     ]);
     if (extracted.status === "rejected") throw extracted.reason;
