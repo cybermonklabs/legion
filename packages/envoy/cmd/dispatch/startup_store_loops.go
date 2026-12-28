@@ -107,8 +107,9 @@ func (startup *startupState) startStoreLoops() {
 	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
-	// The pass opens transactions on the shared pool, so its context needs nested-acquire tracking.
-	go runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
+	runner.startJob(jobRecipientsCatchUp, func() {
+		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
+	})
 }
 
 func (startup *startupState) startTextTreeFill() {

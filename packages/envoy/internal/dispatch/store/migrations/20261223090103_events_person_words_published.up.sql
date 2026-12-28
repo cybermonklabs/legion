@@ -14,7 +14,7 @@
 -- 20261210003351_events_issue_person_events does. A failed concurrent build leaves an INVALID index
 -- of this name on events, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
 -- the next attempt. It is a required migration, not one of the optional indexes a server builds
--- once it serves (store.MigrateDeferredIndexes): every process runs a catch-up pass before it
+-- once it serves (store.MigrateDeferredIndexes): every api process runs a catch-up pass before it
 -- serves, and without the index each batch of that pass, and of every tick after it, reads every
 -- event of the five types that a person wrote to find the next ones by publish time. With
 -- DISPATCH_MIGRATE_STEP=on, `envoy-dispatch migrate` builds it before the rollout; with it off, a

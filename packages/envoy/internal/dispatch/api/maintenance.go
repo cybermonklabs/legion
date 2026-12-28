@@ -100,8 +100,8 @@ const DeliveryResumeLease = "delivery-resume"
 // drops expired counts, at most store.EmbeddingsWriteCountsSweepLimit rows a pass
 // (store.SweepEmbeddingsWriteCounts), and deletes the recipients' rows no answers read lists
 // (deleteUnlistedRecipients). It starts no statement one interval after a pass begins and
-// stops when ctx ends. Each delete of the key, proof, answer-run and search sweeps removes at most
-// 1,000 rows from its table and commits on its own.
+// stops when ctx ends. Each delete of the key, proof, answer-run, search and recipients sweeps removes
+// at most 1,000 rows from its table and commits on its own.
 //
 // No commit announces the passage of a deadline, so the work needs a timer. The sweeps share one
 // timer and lease connection because a separate leased loop for each would need another
@@ -161,11 +161,11 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	if err := sweepPassError(ctx, sweepSearchRecords(ctx, pool)); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
 	}
-	deleteUnlistedRecipients(ctx, pool)
 	_, _, err = store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit)
 	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
+	deleteUnlistedRecipients(ctx, pool)
 }
 
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
@@ -182,16 +182,11 @@ func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Durat
 	})
 }
 
-// A backlog must not let one pass overrun its lease interval.
-const unlistedRecipientsDeadline = 20 * time.Second
-
 func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
-	bounded, cancel := context.WithTimeout(ctx, unlistedRecipientsDeadline)
-	defer cancel()
 	// A write's recipients answer reads the mark and the rows only when an Idempotency-Key replays
 	// it, and a key answers for IdempotencyKeyTTL from its row, which is made before its write.
-	deleted, err := store.DeleteUnlistedRecipients(bounded, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour))
-	if err != nil {
+	deleted, err := store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool { return sweepStopped(ctx) })
+	if err := sweepPassError(ctx, err); err != nil {
 		slog.Warn("dispatch: the deletion of the recipients' rows no answers read lists failed", "error", err)
 	}
 	if deleted > 0 {

@@ -175,10 +175,12 @@ func (startup *startupState) openDatabase() {
 		}
 	}
 
-	if pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL); err != nil {
-		slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
-		startup.exitBoot()
-	} else {
+	if startup.runner.allows(jobRecipientsCatchUp) {
+		pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL)
+		if err != nil {
+			slog.Error("dispatch: catch up the recipients of the events an older build published", "error", err)
+			startup.exitBoot()
+		}
 		slog.Info("dispatch: caught up the recipients of the events an older build published",
 			"events", pass.Read, "rows", pass.Written, "bound", pass.Bound, "cursor_waits", pass.Hidden)
 	}

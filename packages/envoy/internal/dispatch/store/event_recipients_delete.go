@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -26,10 +25,9 @@ const newestEventBeforeSQL = `select id from events where created_at < $1 order 
 // within contracts.IdempotencyKeyTTL of the key's row, which is made before its write, so a
 // caller's before is past that window. An event still unpublished keeps its rows and its mark,
 // which its publish reads. Each statement reads events no newer than newestEventBeforeSQL's, and
-// the pass goes on until a statement deletes fewer than its batch. ctx's deadline ending a
-// statement is a normal stop: the pass answers what it deleted and no error, and the next pass
-// goes on from there.
-func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time) (deleted int64, err error) {
+// the pass goes on until a statement deletes fewer than its batch or stop answers true before the
+// next one. The next pass goes on from there.
+func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time, stop func() bool) (deleted int64, err error) {
 	for _, step := range []struct{ what, statement string }{
 		{"the rows no answers read lists", `
 			with doomed as (
@@ -54,12 +52,9 @@ func DeleteUnlistedRecipients(ctx context.Context, pool *Pool, before time.Time)
 			)
 			delete from event_recipients_written w using doomed d where w.event_id = d.event_id`},
 	} {
-		for {
+		for !stop() {
 			tag, err := pool.Exec(ctx, step.statement, before, unlistedRecipientsBatch)
 			if err != nil {
-				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-					return deleted, nil
-				}
 				return deleted, fmt.Errorf("delete %s of the events created before %s: %w", step.what, before.Format(time.RFC3339), err)
 			}
 			deleted += tag.RowsAffected()

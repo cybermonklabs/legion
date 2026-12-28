@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -80,6 +82,43 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 		ticked, process.loggedAt(t, recipientsCatchUpTickLine, "rows=1 ").Format("15:04:05.000"))
 }
 
+func TestAnAPIProcessAloneListsWhatAnOlderBuildPublished(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.OpenFilled(t, recipientsCatchUpBootTemplate)
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_ROLES": "api"}})
+	process.waitHealthy(t)
+	if comments := listedComments(t, process, "session-boot"); comments != 1 {
+		t.Fatalf("once the api process serves, session-boot's answers list %d comments; want the one an older build published before it started", comments)
+	}
+
+	if _, err := insertOlderBuildsPublishedComment(ctx, database, "session-tick", "now()"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "session-tick's answers to list the comment an older build published while the api process serves", func() (int, bool) {
+		comments := listedComments(t, process, "session-tick")
+		return comments, comments == 1
+	})
+}
+
+func listedComments(t *testing.T, process *dispatchProcess, session string) int {
+	t.Helper()
+	var page struct {
+		Items []struct{ Kind string }
+	}
+	body := process.call(t, http.MethodGet, "/api/v2/agents/"+session+"/answers", "", http.StatusOK)
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("read %s's answers: %v: %s", session, err, body)
+	}
+	comments := 0
+	for _, item := range page.Items {
+		if item.Kind == "comment" {
+			comments++
+		}
+	}
+	return comments
+}
+
 // Older builds keep publishing until the rollout ends, so step-on processes must
 // catch up before serving.
 func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
@@ -112,7 +151,10 @@ func TestAStepOnProcessCatchesUpTheRecipientsBeforeItsGateOpens(t *testing.T) {
 func insertOlderBuildsPublishedComment(ctx context.Context, database *store.Store, session, publishedAt string) (int64, error) {
 	var id int64
 	err := database.Pool.QueryRow(ctx, `
-		with appended as (
+		with made as (
+			insert into comments (id, issue_key, author, body)
+			values ($2, $1, '{"kind":"user","id":"alice"}', 'Published by an older build')
+		), appended as (
 			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
 			values ($1, (select last_seq + 1 from issues where key = $1), 'comment.created', '{"kind":"user","id":"alice"}',
 			        jsonb_build_object('id', $2::text), true, `+publishedAt+` - interval '1 second', `+publishedAt+`, $3)

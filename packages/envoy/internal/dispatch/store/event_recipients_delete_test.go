@@ -84,7 +84,7 @@ func TestTheDeletionPassKeepsEveryRowThatAReaderNeeds(t *testing.T) {
 		}
 	}
 
-	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before)
+	deleted, err := DeleteUnlistedRecipients(ctx, store.Pool, before, func() bool { return false })
 	if err != nil {
 		t.Fatalf("run the deletion pass for the events created before %s: %v", before, err)
 	}
