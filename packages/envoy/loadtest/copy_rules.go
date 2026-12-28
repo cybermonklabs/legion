@@ -57,7 +57,7 @@ var copyLegionKeptFields = map[string]copyKeptField{
 
 var copyPayloadEventIDKeys = []string{
 	"Event", "EventID", "LegacySourceSeq", "PublicationSeq", "SourceEvent",
-	"answer_event_id", "event", "event_id", "event_ids", "events", "opened_event_id",
+	"answer_event_id", "event", "event_id", "event_ids", "events", "last_event_id", "opened_event_id",
 	"request_event_id", "source_seq", "text_changed_event", "version_event_id",
 }
 

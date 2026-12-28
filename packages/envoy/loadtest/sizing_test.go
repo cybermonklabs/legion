@@ -282,12 +282,12 @@ func TestSizingKeepsLegacyPoolsReadableWithoutInventingAnActualBackendPeak(t *te
 			var scrapes []processScrape
 			for at, n := winStart, 0; n < 3; at, n = at.Add(judgeScrapeInterval), n+1 {
 				series := map[string]float64{
-					metricKey(poolInUseGauge, map[string]string{"pool": "rooms"}):                                     2,
-					metricKey(poolMaxGauge, map[string]string{"pool": "rooms"}):                                       4,
-					metricKey(poolOpenGauge, map[string]string{"pool": "rooms"}):                                      3,
-					metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "document rooms"}):                float64(n),
-					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "document rooms", "le": "0.1"}):  float64(n),
-					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "document rooms", "le": "+Inf"}): float64(n),
+					metricKey(poolInUseGauge, map[string]string{"pool": "room-appends"}):                            2,
+					metricKey(poolMaxGauge, map[string]string{"pool": "room-appends"}):                              4,
+					metricKey(poolOpenGauge, map[string]string{"pool": "room-appends"}):                             3,
+					metricKey(poolAcquireMetric+"_count", map[string]string{"pool": "room appends"}):                float64(n),
+					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "room appends", "le": "0.1"}):  float64(n),
+					metricKey(poolAcquireMetric+"_bucket", map[string]string{"pool": "room appends", "le": "+Inf"}): float64(n),
 				}
 				if row.actual && (!row.gap || n != 1) {
 					series["dispatch_db_pool_backend_conns"] = 5
@@ -295,7 +295,7 @@ func TestSizingKeepsLegacyPoolsReadableWithoutInventingAnActualBackendPeak(t *te
 				scrapes = append(scrapes, processScrape{At: at, CompletedAt: at, Series: series})
 			}
 			readRolePools(&role, []dispatchProcess{{Scrapes: scrapes}}, winStart, winStart.Add(2*judgeScrapeInterval))
-			if len(role.Pools) != 1 || role.Pools[0].Pool != "document rooms" || role.Pools[0].Size == nil || *role.Pools[0].Size != 4 ||
+			if len(role.Pools) != 1 || role.Pools[0].Pool != "room appends" || role.Pools[0].Size == nil || *role.Pools[0].Size != 4 ||
 				role.Pools[0].AcquireP99 == nil || *role.Pools[0].AcquireP99 != 0.099 {
 				t.Fatalf("legacy gauges and deployed histogram identities did not join: %+v", role.Pools)
 			}
