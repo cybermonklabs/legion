@@ -121,7 +121,8 @@ export async function designFindings(
       const boxes = [...elements].filter(
         (element) => drawn(element) && !(element instanceof SVGElement)
       );
-      const height = matchMedia("(pointer: coarse)").matches ? heights.coarse : heights.fine;
+      const legacyHeight = matchMedia("(pointer: coarse)").matches ? heights.coarse : heights.fine;
+      const faceHeight = matchMedia("(min-width: 48rem)").matches ? heights.fine : heights.coarse;
       const inline = (element: Element) =>
         element.matches("a") && getComputedStyle(element).display === "inline";
       const labelled = (element: Element) =>
@@ -138,6 +139,7 @@ export async function designFindings(
         );
         if (measured.size === 0) return [`${nothing} no drawn control under ${roots}`];
         for (const element of measured) {
+          const height = element.hasAttribute("data-design-focus") ? faceHeight : legacyHeight;
           const box = element.getBoundingClientRect();
           if (markInput(element)) {
             if (Math.round(box.width) !== iconSize || Math.round(box.height) !== iconSize) {
@@ -186,8 +188,10 @@ export async function designFindings(
             const x = face.left + face.width / 2;
             const y = face.top + face.height / 2;
             const footer = scroller.querySelector(":scope > :last-child:not([role=listbox])");
-            const floor = footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
-            const ceiling = scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
+            const floor =
+              footer?.getBoundingClientRect().top ?? scroller.getBoundingClientRect().bottom;
+            const ceiling =
+              scroller.querySelector(":scope > label")?.getBoundingClientRect().bottom ??
               scroller.getBoundingClientRect().top;
             for (const dy of [1 - pressSquare / 2, 0, pressSquare / 2 - 1]) {
               if (y + dy < ceiling || y + dy >= floor) continue;

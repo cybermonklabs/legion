@@ -20,7 +20,7 @@ import {
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
 import type { DisplayTree, ReferenceTarget } from "../../api/types";
-import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
 import { DocumentRefPicker } from "../doc/DocumentRefPicker";
@@ -401,7 +401,7 @@ export function PriorityDescription({
       {drawn ? (
         // biome-ignore lint/a11y/useKeyWithClickEvents lint/a11y/noStaticElementInteractions: dispatch:// link clicks bubble here, as they do on a document; the editor handles the keyboard's activation of its own links.
         <div
-          className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:ring-2 ${boxed ? `border ${borderDefault}` : "-mx-2"} ${hasFocusVisibleRing}`}
+          className={`dispatch-doc dispatch-description rounded-md px-2 py-1 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-focus ${boxed ? `border ${borderDefault}` : "-mx-2"}`}
           data-read-only={!writes}
           onBlur={(event) => {
             if (

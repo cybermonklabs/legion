@@ -17,6 +17,7 @@ import {
   patchIssue,
   resolveAsk,
 } from "./api";
+import { holdTooltip } from "./cold-tooltip";
 import { control, controlRow } from "./filters";
 import { drawer } from "./inbox-drawer";
 import {
@@ -834,6 +835,35 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     expect(await originalAnswer.evaluate((node) => node.isConnected)).toBe(true);
     await expect(answer).toHaveValue("Ship after the audit");
     await expect(ship).toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a suspended popup leaves inherited priority Escape available", async ({ browser }) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice);
+    const checkEscape = await holdTooltip(page);
+    await page.goto("/");
+    const row = rowFrame(inboxListFrame(page), seeded.asks.inherits.id);
+    const tag = listForm(row, "priority", "tag");
+    await expect(tag).toHaveAccessibleName(inheritedWords(seeded));
+    await page.keyboard.press("Tab");
+    await tag.focus();
+    await tag.hover();
+    await checkEscape(tag, row);
+    await page.mouse.move(0, 0);
+    await tag.focus();
+    await tag.hover();
+    const tooltip = page.getByRole("tooltip").filter({ hasText: inheritedWords(seeded) });
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toHaveCount(0);
+    await expect(tag).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
   } finally {
     await alice.close();
   }

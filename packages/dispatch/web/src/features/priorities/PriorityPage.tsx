@@ -240,7 +240,7 @@ const PriorityShown = memo(function PriorityShown({
                 .sort((a, b) => a[0].localeCompare(b[0]))
                 .map(([project, keys]) => (
                   <Link
-                    className={`flex min-w-0 ${linkText} ${linkHoverText}`}
+                    className={`flex min-w-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus ${linkText} ${linkHoverText}`}
                     key={project}
                     title={`Open in ${project}`}
                     to={addressPath(

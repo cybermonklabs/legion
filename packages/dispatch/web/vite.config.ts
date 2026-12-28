@@ -129,30 +129,57 @@ const precompressedAssets: Plugin = {
   },
 };
 
-const rumSDKLoader = fileURLToPath(new URL("./src/lib/rum-sdk-loader.ts", import.meta.url));
-const rumSDK: Plugin = {
-  name: "dispatch-rum-sdk-loader",
-  apply: "build",
-  enforce: "pre",
-  transform(_source, id) {
-    if (id !== rumSDKLoader) return;
-    const entry = this.emitFile({
-      type: "chunk",
-      id: fileURLToPath(new URL("./src/lib/dispatch-rum-sdk.ts", import.meta.url)),
-      name: "dispatch-rum-sdk",
-      preserveSignature: "strict",
-    });
-    return {
-      code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
-export const importRumSDK = () => import(/* @vite-ignore */ url);`,
-      map: { mappings: "" },
-    };
-  },
-};
+// These callers handle a failed import without asking the app to reload.
+function nativeImport(loader: string, module: string, name: string, load: string): Plugin {
+  const loaderPath = fileURLToPath(new URL(loader, import.meta.url));
+  return {
+    name: `dispatch-native-import:${name}`,
+    apply: "build",
+    enforce: "pre",
+    transform(_source, id) {
+      if (id !== loaderPath) return;
+      const entry = this.emitFile({
+        type: "chunk",
+        id: fileURLToPath(new URL(module, import.meta.url)),
+        name,
+        preserveSignature: "strict",
+      });
+      return {
+        code: `const url = import.meta.ROLLUP_FILE_URL_${entry};
+export const ${load} = () => import(/* @vite-ignore */ url);`,
+        map: { mappings: "" },
+      };
+    },
+  };
+}
 
 export default defineConfig({
   root: "web",
-  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
+  plugins: [
+    react(),
+    tailwindcss(),
+    notices.page,
+    hiddenSourceMaps,
+    precompressedAssets,
+    nativeImport(
+      "./src/lib/rum-sdk-loader.ts",
+      "./src/lib/dispatch-rum-sdk.ts",
+      "dispatch-rum-sdk",
+      "importRumSDK"
+    ),
+    nativeImport(
+      "../../design/src/ui/tooltip-popup-loader.ts",
+      "../../design/src/ui/TooltipPopup.tsx",
+      "TooltipPopup",
+      "importTooltipPopup"
+    ),
+    nativeImport(
+      "./src/features/sidebar/account-actions-loader.ts",
+      "./src/features/sidebar/AccountActions.tsx",
+      "AccountActions",
+      "importAccountActions"
+    ),
+  ],
   worker: {
     format: "es",
     plugins: () => [notices.worker()],
