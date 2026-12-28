@@ -960,12 +960,22 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 		if left := dueMarks(t, rig.database); left != 0 {
 			t.Fatalf("%d marks are left once the writes of the former head H1 before the verify are settled, want none", left)
 		}
+		var retries int
+		if err := rig.database.Pool.QueryRow(testwait.Context(t), `select count(*) from check_states_owed where failures > 0`).Scan(&retries); err != nil {
+			t.Fatalf("count the retry marks: %v", err)
+		}
+		if retries != 0 {
+			t.Fatalf("%d retry marks are left once the writes of the former head H1 before the verify are settled, want none", retries)
+		}
 		reconciler := rig.reconciler(t, client, nil)
-		testwait.Until(t, "the verify pass's marks of the former head H1", func() ([2]int, bool) {
-			reconciler.Verify(t.Context())
-			marks := [2]int{dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked)}
-			return marks, marks[0] > 0 && marks[1] > 0 && !rig.listener.holds(verifyKey)
+		testwait.Until(t, "the verify pass's retirement of the former head H1", func() (bool, bool) {
+			reconciler.Verify(testwait.Context(t))
+			retired := !rig.listener.holds(verifyKey)
+			return retired, retired
 		})
+		if stopped := rig.listener.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1); stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 {
+			t.Fatalf("the verify of the former head left its record %+v, want the episode stopped once without a claim", stopped)
+		}
 		rig.record(99, eachHeadH2, "barrier-job", 993, "in_progress", "")
 		rig.awaitRecordProcessed(t, 99, eachHeadH2)
 		wantEachMarked(t, rig, linked, 1, "the verify of the former head")
