@@ -8,6 +8,7 @@ go_test(
         "main_test.go",
         "write_recipients_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/outside/outside_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     race = "on",
