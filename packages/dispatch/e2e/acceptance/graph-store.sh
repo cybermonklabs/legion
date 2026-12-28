@@ -239,9 +239,9 @@ curl -sS -o "$work/stopped.json" -X PATCH -H 'Content-Type: application/json' \
 jq -e '.stopped == true and .live == false' "$work/stopped.json" >/dev/null ||
   fail setup "stop $stopped_session in the session fixture" "$(head -c 300 "$work/stopped.json")"
 curl -sS -o "$work/answering.json" -X PATCH -H 'Content-Type: application/json' \
-  --data-binary '{"send_status": 503}' "$envoy/__fixture/sessions/$answering_session" 2>"$work/curl" ||
+  --data-binary '{"send_status": 404}' "$envoy/__fixture/sessions/$answering_session" 2>"$work/curl" ||
   fail setup "refuse every send to $answering_session" "curl: $(<"$work/curl")"
-jq -e '.send_status == 503 and .live == true' "$work/answering.json" >/dev/null ||
+jq -e '.send_status == 404 and .live == true' "$work/answering.json" >/dev/null ||
   fail setup "refuse every send to $answering_session" "$(head -c 300 "$work/answering.json")"
 pass setup "the listener holds $loose_session and $mentioned_session (no role), $stopped_session (no role, stopped), $answering_session (no role, every send refused), and $holder_session and $second_holder_session (role $role)"
 

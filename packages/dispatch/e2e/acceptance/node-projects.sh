@@ -291,7 +291,8 @@ section=control
 query "$section" "take the ask's node away" "
   with tuples as (delete from graph_tuples where from_kind = 'ask' and from_id = '$ask' returning 1),
        inbound as (delete from graph_tuples where to_kind = 'ask' and to_id = '$ask' returning 1),
-       followers as (delete from ask_followers where ask_id = '$ask' returning 1)
+       followers as (update ask_followers set node_kind = null, node_address = null where ask_id = '$ask' returning 1),
+       unnamed as (update asks set node_kind = null, node_address = null where id = '$ask' returning 1)
   delete from graph_nodes where kind = 'ask' and id = '$ask' returning (select count(*) from tuples)"
 pass "$section" "took the ask's node away"
 envoy-dispatch census --store >"$work/census" 2>&1 && fail "$section" "the census refuses" "it exited 0" || true
