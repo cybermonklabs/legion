@@ -115,12 +115,12 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		return false, fmt.Errorf("read whether the session %s was used before: %w", use.Session, err)
 	}
 	if !known {
-		if err := lockFirstUse(ctx, tx, use.Session); err != nil {
-			return false, fmt.Errorf("wait for what names the session %s: %w", use.Session, err)
-		}
+		locks := &pgx.Batch{}
+		QueueLockWait(locks, "wait for what names the session "+use.Session, firstUseLock, SessionLockNamespace, use.Session)
 		// A writer that names a session with a row holds the row, and not the first-use lock.
-		if err := ExecLockWait(ctx, tx, sessionRowLock, use.Session); err != nil {
-			return false, fmt.Errorf("wait for what names the reported session %s: %w", use.Session, err)
+		QueueLockWait(locks, "wait for what names the reported session "+use.Session, sessionRowLock, use.Session)
+		if err := tx.SendBatch(ctx, locks).Close(); err != nil {
+			return false, err
 		}
 	}
 	projects := use.Projects
