@@ -117,17 +117,16 @@ func TestTheLargestMessageCanBeRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
+	above := ""
 	fits := func(size int) bool {
-		id := fmt.Sprintf("of %d bytes", size)
-		text := strings.Repeat("x", size)
+		id, text := fmt.Sprintf("of %d bytes", size), strings.Repeat("x", size)
 		request, err := native.EncodeRoleSendRequest(r.request(sender, reviewer, id, text))
 		if err != nil || int64(len(request)) > r.admin.MaxPayload() {
+			above = "is in no request"
 			return false
 		}
 		got := r.send(sender, reviewer, id, text)
-		if got.Outcome == rolelease.SendRefused && got.Reason != rolelease.SendTooLarge {
-			t.Fatalf("%d bytes hear %+v", size, got)
-		}
+		above = "hears " + got.Outcome + " " + got.Reason
 		return got.Outcome == rolelease.SendDelivered
 	}
 	low, high := 1, int(r.admin.MaxPayload())
@@ -140,6 +139,9 @@ func TestTheLargestMessageCanBeRead(t *testing.T) {
 		} else {
 			high = middle
 		}
+	}
+	if fits(high) || above != "hears refused too_large" {
+		t.Errorf("%d bytes are accepted, and one more %s", low, above)
 	}
 	largest := 0
 	for _, c := range a.reads() {
