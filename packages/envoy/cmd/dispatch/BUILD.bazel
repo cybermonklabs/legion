@@ -861,9 +861,6 @@ with_tools_test(
 )
 
 # keep
-_FULL_MARGIN_MEMORY = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
-
-# keep
 _FULL_MARGIN_MEMORY_SMALL = {
     "dispatch_full_margin_memory_other_test": "TestTheOtherHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_other_test_shard_2": "TestTheLastHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
@@ -874,6 +871,7 @@ _FULL_MARGIN_MEMORY_SMALL = {
 
 # keep
 _FULL_MARGIN_MEMORY_HEAVIEST_PARTS = {
+    "dispatch_full_margin_memory_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound",
     "dispatch_full_margin_memory_empty_footnotes_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyFootnoteDefinitions",
     "dispatch_full_margin_memory_empty_list_items_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForEmptyListItems",
     "dispatch_full_margin_memory_paren_underscores_test": "TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBoundForParenUnderscores",
@@ -926,7 +924,7 @@ go_tagged_test(
     of = "dispatch_test",
     args = [
         "-test.skip",
-        anchored(_FULL_MARGIN_MEMORY + _FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values()),
+        anchored(_FULL_MARGIN_MEMORY_SMALL.values() + _FULL_MARGIN_MEMORY_HEAVIEST_PARTS.values() + _MEMORY_HISTORY + _MEMORY_DECODE_CAP + _MEMORY_WRITE_LIMITS + _MEMORY_WRITE_LIMIT_PARTS.values() + _MEMORY_STORED_PARTS.values()),
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
@@ -948,15 +946,10 @@ go_tagged_test(
             "-test.run",
             anchored(cases),
         ],
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
         shared = True,
     )
     for name, cases in [
-        (
-            "dispatch_full_margin_memory_test",
-            _FULL_MARGIN_MEMORY,
-        ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
         ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
