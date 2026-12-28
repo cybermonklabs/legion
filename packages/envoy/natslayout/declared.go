@@ -42,6 +42,28 @@ var (
 	readResponse     = Response{Type: topology.ResponseSingleton, Threshold: 2 * time.Minute}
 )
 
+type perStackCrossing struct {
+	step             Step
+	exporter, suffix string
+}
+
+type perStackRowKind struct {
+	prefix, importer string
+	crossings        []perStackCrossing
+}
+
+var perStackRowKinds = [...]perStackRowKind{{
+	prefix:   natsgrant.EdgeInboxPrefix(""),
+	importer: ClientsAccount,
+	crossings: []perStackCrossing{
+		{StepFirstHold, JetStreamAccount, ".>"},
+		{StepContainment, JetStreamAccount, ".notifications.>"},
+		{StepContainment, LegacyAccount, ".legacy.>"},
+		{StepContainment, RoleClaimsAccount, ".roleclaims.>"},
+		{StepContainment, CIStateAccount, ".cistate.>"},
+	},
+}}
+
 // store is one stream of the declaration, a bucket by its stream: the account the containment cut
 // places it in, and whether today's clients reach it, which only the stores of this module's
 // programs do, so the containment cut crosses its calls into CLIENTS.
@@ -351,6 +373,14 @@ func declare(step Step, in Inputs) (Layout, error) {
 			}
 		}
 	}
+
+	// CLIENTS: the listeners' kept notices, a stored publish from the account that holds
+	// ENVOY_KEPT_NOTICES, and the sweep's record, which a listener's sweep stores on the
+	// notification stream for another listener to start from. Dispatch's durable on the notices
+	// is the topology Job's to make from the containment cut, as the CI durables are: STORE takes
+	// no consumer create from a client (clientsStreamCalls).
+	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.KeptNoticesSubjects, Response{})
+	b.service(holder(bus.Stream), ClientsAccount, bus.KeptSweepSubject, Response{})
 
 	// FANOUT and ROLE: each protected family their identity writes, a stored publish from the
 	// account that holds the family's stream, so its acknowledgement answers it.

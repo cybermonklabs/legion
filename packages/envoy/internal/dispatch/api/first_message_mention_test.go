@@ -112,6 +112,9 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		t.Fatalf("connect the bus client: %v", err)
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, client) })
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	listener := newKeepingListener(t, client)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 	ctx, cancel := context.WithCancel(context.Background())

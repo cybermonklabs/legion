@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    The boot, controller and project-lock tests wait for the event they need instead of a
-    fixed delay. Checks that something does not happen keep their watch.
-time: 2026-12-27T05:58:02Z
-custom:
-    Issue: INFRA-7828

@@ -681,16 +681,21 @@ export default function legionExtension(pi: PiApi): void {
     now: Date.now,
     assigneeOf: async (issueKey) => {
       try {
-        const details = await (await sessionDispatchClient())?.getIssue(issueKey);
+        const client = await sessionDispatchClient();
+        if (!client) {
+          return (await hostLineage()?.assigneeOf(issueKey)) ?? undefined;
+        }
+        const details = await client.getIssue(issueKey);
         const read = details ? Reflect.get(details, "assignee") : undefined;
-        const assignee = typeof read === "string" ? read : undefined;
-        hostLineage()?.registerAssignee(issueKey, assignee);
-        return assignee;
+        return typeof read === "string" ? read : undefined;
       } catch (error) {
         const known = await hostLineage()?.assigneeOf(issueKey);
         if (known === undefined) throw error;
         return known ?? undefined;
       }
+    },
+    onAssigned: (issueKey, assignee) => {
+      hostLineage()?.registerAssignee(issueKey, assignee);
     },
     importModule: async (modulePath) => await import(modulePath),
   });
@@ -706,6 +711,10 @@ export default function legionExtension(pi: PiApi): void {
       issueKey = await lineage?.issueOf(sessionID);
     }
     const current = context.models?.current();
+    let tools: readonly string[] | undefined;
+    try {
+      tools = pi.getActiveTools();
+    } catch {}
     return {
       subagent,
       issueKey,
@@ -713,7 +722,9 @@ export default function legionExtension(pi: PiApi): void {
         provider: current.provider,
         id: current.id,
         ...(current.api ? { api: current.api } : {}),
+        ...(typeof current.maxTokens === "number" ? { maxTokens: current.maxTokens } : {}),
       },
+      ...(tools ? { tools } : {}),
     };
   };
   const journalVendorBase = (context: SessionContext, exposure: TrialExposure) => {
@@ -727,10 +738,12 @@ export default function legionExtension(pi: PiApi): void {
   };
   pi.on("before_agent_start", async (event, context) => {
     if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
     const { blocks, exposure } = await vendorBaseTrial.blocks({
       ...(await vendorBaseInput(context)),
       blocks: event.systemPrompt,
     });
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     journalVendorBase(context, exposure);
     return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
   });
@@ -867,10 +880,12 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("before_provider_request", async (event, context) => {
     if (!vendorBaseTrial.enabled || event.payload === undefined) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
     const { payload, failure } = await vendorBaseTrial.payload({
       ...(await vendorBaseInput(context)),
       payload: event.payload,
     });
+    if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     if (failure) journalVendorBase(context, failure);
     return payload;
   });
