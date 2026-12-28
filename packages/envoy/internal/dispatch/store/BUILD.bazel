@@ -1,46 +1,12 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # keep
 
 # keep
 ISOLATED = {
     "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
-
-# keep
-ISSUE_POLICY = [
-    "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
-    "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
-    "TestAStatementUnderAViewerCostsOneRoundTrip",
-    "TestAnOpenViewerSeesEveryProjectOnlyWhileNoneIsPrivate",
-    "TestAViewersNameIsReadAsWrittenWhateverTheDatabaseQuotes",
-    "TestAWorkersRequestPoolHoldsRowSecurity",
-    "TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack",
-    "TestEveryViewReadsAsItsCaller",
-    "TestIndependentTransactionViewersAndImportedSnapshots",
-    "TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects",
-    "TestIssuePolicyEnforcesUnfilteredReadsAndWrites",
-    "TestIssuePolicyKeepsOwnerLoginSQLWorkingBesideRequestRole",
-    "TestNoOwnerRunFunctionIsOpenToTheReadLogin",
-    "TestOpenRequestPoolAcceptsPrivilegesThatRowSecurityHolds",
-    "TestOpenRequestPoolRefusesEffectiveOwnershipAndUnsafePrivileges",
-    "TestOwnerReadProviderPreservesTransactionDecorator",
-    "TestRequestPoolKeepsUTCAndCancellation",
-    "TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed",
-    "TestRequestPriorityWritesKeepHiddenMemberships",
-    "TestRequestViewerObserverReadsActualDatabaseState",
-    "TestRequestWritesResolveHiddenAncestorsAndDescendants",
-    "TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement",
-    "TestThePrivacyConditionSeesAPrivateProjectAPolicyHides",
-    "TestInheritedValuesReadTheSameInAParallelWorker",
-    "TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone",
-    "TestTheRequestRolesApplyAsALoginThatMakesNoRole",
-    "TestTheRolesHoldWhatTheMigrationGives",
-    "TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold",
-    "TestTheViewerFunctionsReadTheViewerAndFailClosed",
-    "TestTransactionViewerFailureRollsBackBeforeReturning",
-    "TestTransactionViewerReplacesSettingsAndKeepsSnapshotContext",
-]
 
 # keep
 RANKERS = {
@@ -106,7 +72,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + ISSUE_POLICY + _READS_REST_ON + [
+        anchored(ISOLATED.values() + REQUEST_ROLE_TESTS + _READS_REST_ON + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -231,21 +197,6 @@ go_test(
 
 # keep
 go_test_part(
-    name = "store_issue_policy_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(ISSUE_POLICY),
-    ],
-    deadline = 60,
-    shared = True,
-    tools = ["postgresql"],
-)
-
-# keep
-go_test_part(
     name = "store_reads_rest_on_test",
     size = "small",
     timeout = "short",
@@ -322,3 +273,6 @@ go_control_test(
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
 )
+
+# keep
+request_role_tests()
