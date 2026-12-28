@@ -2289,7 +2289,7 @@ func TestALapsedClaimIsReleasedAndItsObjectReadAgain(t *testing.T) {
 			" owed, want the one read that answers and none owed", got-first, rig.github.reads()["70000"], rig.owed(acme.name, 0))
 	}
 	var leased int
-	if err := rig.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where claimed_at is not null`).Scan(&leased); err != nil {
+	if err := rig.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where claimed_at < 'infinity'`).Scan(&leased); err != nil {
 		t.Fatal(err)
 	}
 	if leased != 0 {
