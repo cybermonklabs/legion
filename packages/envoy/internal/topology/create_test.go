@@ -233,9 +233,7 @@ func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 		errCode    uint16
 	}{
 		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
-		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {
-			return &nats.Msg{Subject: subject, Data: []byte("not JSON")}, nil
-		}, unanswered: true},
+		{name: "an answer that is no JSON", answer: answered("not JSON"), unanswered: true},
 		{name: "temporarily unavailable", answer: answered(temporarilyUnavailable), unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
 		{name: "peer offline", answer: answered(peerOffline), unanswered: true, errCode: reconcile.ErrCodeNoSuitablePeers},
 		{name: "insufficient storage", answer: answered(insufficientStorage), errCode: reconcile.ErrCodeNoSuitablePeers},

@@ -196,6 +196,11 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 			require.Contains(t, scrapeMetrics(t, obs), `envoy_intake_store_differences_total{store="envoy-intake-slack",setting="max_ack_pending"} 1`)
 		})
 		require.NoError(t, js.DeleteConsumer(intakeStream, slackDurable))
+		err = testnats.AwaitReply(t, "a read of the deleted durable "+slackDurable, func(wait time.Duration) error {
+			_, err := js.ConsumerInfo(intakeStream, slackDurable, nats.MaxWait(wait))
+			return err
+		})
+		require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 		host, ports, err := testport.LoopbackPorts(2)
 		require.NoError(t, err)
 		public, obs := net.JoinHostPort(host, strconv.Itoa(ports[0])), net.JoinHostPort(host, strconv.Itoa(ports[1]))

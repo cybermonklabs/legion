@@ -275,6 +275,7 @@ func TestApplyNamesTheChangeOfAWriteTheHubMayHaveMade(t *testing.T) {
 				if err := h.admin.DeleteConsumer(row.Name(), topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
 					t.Fatalf("delete %s's durable: %v", row.Name(), err)
 				}
+				h.cluster.AwaitMetaApplied(t)
 			}},
 		{name: "stream create answered peer offline", prefix: "$JS.API.STREAM.CREATE." + row.Name(), answer: peerOffline, errCode: reconcile.ErrCodeNoSuitablePeers,
 			possiblyMade: true, carried: []reconcile.Change{stream}},
