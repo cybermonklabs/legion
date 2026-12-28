@@ -602,13 +602,13 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 	tag, err := write.tx.Exec(ctx, `
 		with held as (
 			select request_digest from request_keys
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
 			for update
 		)
 		insert into workflow_run_report_refusals
 			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
 		select $1, $2, request_digest, $4, $5, $6, $7, $8, $9, $10 from held
-	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.message)
+	`, claim.login, claim.key, claim.attempt, write.issue, write.run, launch, write.writer.caller.ID, status, code, refusal.message, claim.createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("keep the refused report answer: %w", err)
 	}
@@ -634,8 +634,8 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
 		select login, idempotency_key, request_digest, $4, $5, $6
 		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, write.writer.caller.ID, receipt.ID, answer)
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
+	`, claim.login, claim.key, claim.attempt, write.writer.caller.ID, receipt.ID, answer, claim.createdAt)
 	if err != nil {
 		return fmt.Errorf("keep the accepted report answer: %w", err)
 	}

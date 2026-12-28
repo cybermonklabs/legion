@@ -132,7 +132,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 	session := machine.Claim().Session
 	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, Role: string(claim.RolePlanner), TeamRun: take.TeamRun,
 		Attempt: attempt, ReadinessRevision: 6, LaunchReady: true}
-	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: liveRepo, Open: true, PlanTask: &slot,
+	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: new(liveRepo), Open: true, PlanTask: &slot,
 		Attempts: []dispatch.WorkflowAttempt{
 			{ID: attempt, Task: task, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true},
 			recordReadyTaskLaunch(t, st, machine.Claim(), previous, &placement),

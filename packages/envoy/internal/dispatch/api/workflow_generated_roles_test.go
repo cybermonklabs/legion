@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -260,7 +261,9 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			worker := f.worker(t, "session-merger-test-worker")
 			binding := f.confirmAt(t, attempt, worker, taskWorkflowHead)
 			const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-			path := "/runs/" + attempt + "/report"
+			sendReport := func(body map[string]any, key string) *httptest.ResponseRecorder {
+				return f.serve(f.reportRequest(t, attempt, worker, body, key))
+			}
 			submission := func(head, landed string, number int) map[string]any {
 				return map[string]any{
 					"launch": 1, "binding_id": binding, "summary": "GitHub merged the assigned pull.", "body": "",
@@ -272,7 +275,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			exact := submission(taskWorkflowHead, merge, settlementPull)
 			if tc.base == "main" {
 				wantStatus(t, "refuse a merge report while the pull is open",
-					f.call(t, http.MethodPut, path, worker, exact), http.StatusConflict)
+					sendReport(exact, uuid.NewString()), http.StatusConflict)
 			}
 			now := time.Now()
 			if err := delivery.UpsertPullRequestHead(t.Context(), f.database.Pool, f.served.deps.Events, delivery.PullRequestHead{
@@ -294,7 +297,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			}
 			if !final.Protected {
 				wantStatus(t, "refuse an exact report for the unprotected merge",
-					f.call(t, http.MethodPut, path, worker, exact), http.StatusBadRequest)
+					sendReport(exact, uuid.NewString()), http.StatusBadRequest)
 				state := f.workflow(t)
 				if taskAttemptIn(t, state, work).Delivered || taskAttemptIn(t, state, attempt).Report != nil {
 					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
@@ -307,17 +310,18 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 				submission(taskWorkflowHead, merge, settlementPull+1),
 			} {
 				wantStatus(t, "refuse a report that names different merge facts",
-					f.call(t, http.MethodPut, path, worker, wrong), http.StatusBadRequest)
+					sendReport(wrong, uuid.NewString()), http.StatusBadRequest)
 			}
+			acceptedKey := uuid.NewString()
 			receipted := decodeBody[report.Receipt](t, wantStatus(t, "record the bound merger's exact report",
-				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
+				sendReport(exact, acceptedKey), http.StatusOK))
 			if receipted.ID == "" || !receipted.ForLaunch(f.issue.Key, attempt, 1, worker.Token) ||
 				receipted.Status != report.Accepted || receipted.Commit != taskWorkflowHead ||
 				receipted.PullRequest == nil || receipted.PullRequest.MergeCommit != merge {
 				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
 			}
 			replay := decodeBody[report.Receipt](t, wantStatus(t, "recover the same merger receipt",
-				f.call(t, http.MethodPut, path, worker, exact), http.StatusOK))
+				sendReport(exact, acceptedKey), http.StatusOK))
 			if replay.ID != receipted.ID || !replay.Facts.SameAs(receipted.Facts) {
 				t.Fatalf("replayed merger report %+v, want original receipt %+v", replay, receipted)
 			}
@@ -331,8 +335,8 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 				where issue_key = $1 and type = $2 and payload->>'run' = $3`, f.issue.Key, report.Event, attempt).Scan(&events); err != nil || events != 1 {
 				t.Fatalf("the exact merger replay published %d report events for the bound attempt, want 1: %v", events, err)
 			}
-			wantStatus(t, "refuse changed merge facts for an existing receipt", f.call(t, http.MethodPut, path,
-				worker, submission(taskWorkflowHead, lifecycleNextHead, settlementPull)), http.StatusConflict)
+			wantStatus(t, "refuse changed merge facts for an existing receipt",
+				sendReport(submission(taskWorkflowHead, lifecycleNextHead, settlementPull), uuid.NewString()), http.StatusConflict)
 			state := f.workflow(t)
 			if !taskAttemptIn(t, state, work).Delivered || taskAttemptIn(t, state, attempt).Report == nil {
 				t.Fatalf("the protected merge or the bound receipt is missing: %+v", state.Attempts)

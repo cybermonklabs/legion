@@ -245,6 +245,39 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 		t.Fatalf("replay after signed import = %s, want original accepted answer %s", retry.Body.String(), first.Body.String())
 	}
 	readCurrent()
+
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		create table test_report_acceptance_after_claim (like workflow_run_report_acceptances);
+		create function test_restore_report_acceptance_after_claim() returns trigger
+		language plpgsql as $$
+		begin
+			insert into workflow_run_report_acceptances
+			select kept.* from test_report_acceptance_after_claim kept
+			where kept.key_owner = new.login and kept.request_key = new.idempotency_key;
+			return new;
+		end
+		$$;
+		create trigger test_restore_report_acceptance_after_claim after insert on request_keys
+		for each row execute function test_restore_report_acceptance_after_claim();
+	`); err != nil {
+		t.Fatalf("install the post-claim visibility control: %v", err)
+	}
+	moved, err := rig.database.Pool.Exec(t.Context(), `
+		with hidden as (
+			delete from workflow_run_report_acceptances where request_key = $1 returning *
+		)
+		insert into test_report_acceptance_after_claim select * from hidden`, key)
+	if err != nil || moved.RowsAffected() != 1 {
+		t.Fatalf("hide the original answer until after the next key claim: %v (%v)", moved, err)
+	}
+	afterClaim := send(worker)
+	if afterClaim.Code != http.StatusOK || afterClaim.Body.String() != first.Body.String() ||
+		afterClaim.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("a report answer that became visible during the key claim returned %d %s, want the original accepted answer", afterClaim.Code, afterClaim.Body)
+	}
+	if count := countRows(t, rig.database, `select count(*) from request_keys where idempotency_key = $1`, key); count != 0 {
+		t.Fatalf("recovering the prior answer left %d transient keys, want none", count)
+	}
 }
 
 func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
@@ -252,6 +285,9 @@ func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
 	issue, attempt, binding := rig.issue.Key, uuid.NewString(), uuid.NewString()
 	importID, planID := uuid.NewString(), uuid.NewString()
 	worker := rig.worker(t, "session-0123456789abcdef")
+	write := report.Submission{Launch: 1, BindingID: binding, Session: worker.Token,
+		Facts: report.Facts{Summary: "Preserved work on the imported launch", Commit: taskWorkflowHead, Body: "{}"}}
+	key := uuid.NewString()
 	body := map[string]any{
 		"import_id": importID,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
@@ -262,21 +298,34 @@ func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
 	}
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
 
-	write := report.Submission{Launch: 1, BindingID: binding, Session: worker.Token,
-		Facts: report.Facts{Summary: "Preserved work on the imported launch", Commit: taskWorkflowHead, Body: "{}"}}
-	key := uuid.NewString()
+	forwardedKey := key
 	send := func() *httptest.ResponseRecorder {
-		return rig.serve(rig.reportRequest(t, attempt, rig.daemon, write, key))
+		return rig.serve(rig.reportRequest(t, attempt, rig.daemon, write, forwardedKey))
 	}
 	first := wantStatus(t, "forward the pending report on the first signed import's binding", send(), http.StatusOK)
 	accepted := decodeBody[report.Receipt](t, first)
-	if !accepted.ForLaunch(issue, attempt, 1, worker.Token) || accepted.Status != report.Accepted || accepted.HandoffID == "" {
+	if !accepted.ForLaunch(issue, attempt, 1, worker.Token) || accepted.Status != report.Accepted || accepted.HandoffID == "" ||
+		first.Header().Get(contracts.IdempotencyKeyHeader) != key {
 		t.Fatalf("the first imported report returned %+v", accepted)
 	}
+	forwardedKey = first.Header().Get(contracts.IdempotencyKeyHeader)
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 0)
 	retry := wantStatus(t, "recover the same accepted report after replaying the import", send(), http.StatusOK)
 	if retry.Body.String() != first.Body.String() || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("retry %s with headers %v, want original receipt %s", retry.Body.String(), retry.Header(), first.Body.String())
+	}
+	write.Session = ""
+	workerKey := uuid.NewString()
+	direct := wantStatus(t, "the imported worker can submit under its own credential",
+		rig.serve(rig.reportRequest(t, attempt, worker, write, workerKey)), http.StatusOK)
+	returned := direct.Header().Get(contracts.IdempotencyKeyHeader)
+	if returned != workerKey || direct.Body.String() != first.Body.String() {
+		t.Fatalf("direct report = %s under key %q, want the same report under %q", direct.Body, returned, workerKey)
+	}
+	repeated := wantStatus(t, "the imported worker can retry under its returned key",
+		rig.serve(rig.reportRequest(t, attempt, worker, write, returned)), http.StatusOK)
+	if repeated.Body.String() != direct.Body.String() || repeated.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("worker retry = %s with headers %v, want original receipt %s", repeated.Body, repeated.Header(), direct.Body)
 	}
 }
 

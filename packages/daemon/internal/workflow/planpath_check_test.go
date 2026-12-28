@@ -23,13 +23,10 @@ import (
 
 func TestPlanPathCheckCaller1TransitionGateOpened(t *testing.T) {
 	t.Parallel()
-	for _, synchronized := range []bool{false, true} {
+	for _, synchronized := range []bool{true} {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Admitted)
 		engine := stepEngine(nil)
-		if synchronized {
-			engine.UseTaskSynchronize()
-		}
 		var transitioned error
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 			// engine_phase_start.go:236 is the only call of transition with TriggerGateOpened, taken
@@ -50,13 +47,10 @@ func TestPlanPathCheckCaller1TransitionGateOpened(t *testing.T) {
 
 func TestPlanPathCheckCaller2GateOpenedStartsTasks(t *testing.T) {
 	t.Parallel()
-	for _, synchronized := range []bool{false, true} {
+	for _, synchronized := range []bool{true} {
 		pool := migratedPool(t)
 		root := stepRoot(t, pool, phase.Admitted)
 		engine := stepEngine(nil)
-		if synchronized {
-			engine.UseTaskSynchronize()
-		}
 		firstStep(t, pool, engine, root.Key)
 		var stored *record.StoredPlan
 		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -77,11 +71,8 @@ func TestPlanPathCheckCaller2GateOpenedStartsTasks(t *testing.T) {
 
 func TestPlanPathCheckCaller3AddImplementer(t *testing.T) {
 	t.Parallel()
-	for _, synchronized := range []bool{false, true} {
+	for _, synchronized := range []bool{true} {
 		pool, engine := migratedPool(t), returnEngine()
-		if synchronized {
-			engine.UseTaskSynchronize()
-		}
 		root := stepRoot(t, pool, phase.Implementing)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},

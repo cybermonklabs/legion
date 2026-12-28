@@ -420,12 +420,10 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 func (e *Engine) writePlanOnWalks(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk, stored *record.StoredPlan) error {
-	// The task workflow selects a task-synchronized issue's plan in Dispatch; a positional plan
-	// written here would replace it and leave the issue's ready worker with no task (INFRA-3570 R72).
-	if !recordsSteps(issue) || e.taskSynchronize {
-		return nil
-	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks, stored))
+	// Every issue is task-synchronized: the task workflow selects its plan in Dispatch, and a
+	// positional plan written here would replace it and leave the issue's ready worker with no task
+	// (INFRA-3570 R72).
+	return nil
 }
 
 func (e *Engine) rateRetro(ctx context.Context, tx pgx.Tx, s TaskScope, rating record.PlanRating) error {

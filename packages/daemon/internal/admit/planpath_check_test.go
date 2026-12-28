@@ -26,7 +26,6 @@ func TestPlanPathCheckCaller4ReadmittedOrphan(t *testing.T) {
 				t.Parallel()
 				pool := migratedPool(t)
 				admission := quiet(t, 4)
-				admission.engine.UseTaskSynchronize()
 				parent := oldRoot
 				rootIssue := record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 					GitHubRepo: "acme/widgets", Project: testProject, Title: "the root", Phase: phase.Done, Generation: 1, Status: "done"}
