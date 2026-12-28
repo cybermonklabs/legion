@@ -36,6 +36,7 @@ cat >"$bin/gcloud" <<'BASH'
 printf '%s\n' "$*" >>"$GCLOUD_CALLS"
 case "$*" in
   *' objects list '*) echo '[{}]' ;;
+  *'/legion-snapshot/'*custom_fields.sha256*) ! grep -q ' cp .*/legion-snapshot/' "$GCLOUD_CALLS" || printf '1 %064d\n' 0 ;;
   *custom_fields.sha256*) printf '1 %064d\n' 0 ;;
   *' objects describe '*) echo 1 ;;
   *' cp '*/install-identity.json*) printf '{"inputs_sha256": "%064d", "binary_sha256": "%064d"}\n' 0 0 >"$4" ;;
@@ -53,21 +54,35 @@ printf '#!/usr/bin/env bash\n' >"$bin/kubectl"
 chmod +x "$bin"/*
 export GCLOUD_CALLS=$work/gcloud-calls
 
-submit() {
-  local name=$1 worker=$2 status=0
-  jq -n --argjson worker "$worker" '{bucket: "example-shared", labelDomain: "example.test", managerKubeconfig: "none",
+client() {
+  local worker=$1 bucket=${2:-example-shared}
+  jq -n --arg bucket "$bucket" --argjson worker "$worker" '{bucket: $bucket, labelDomain: "example.test", managerKubeconfig: "none",
     nodeSelector: {pool: "build"}, owner: "o", project: "p", worker: $worker}' >"$work/settings.json"
   : >"$GCLOUD_CALLS"
+  rm -rf -- "$work/out"
+  status=0
   PATH="$bin:$PATH" TMPDIR="$work" LEGION_BUILD_JOB_SETTINGS="$work/settings.json" \
     bash "$repo/scripts/e2e/daemon-go-job.sh" --no-nats --ref HEAD --step script:scripts/e2e/step.sh \
-    --session s --session-title t --out "$work/$name" >"$work/$name.log" 2>&1 || status=$?
+    --session s --session-title t --out "$work/out" >"$work/client.log" 2>&1 || status=$?
+}
+submit() {
+  local name=$1
+  client "$2"
   check "$name: the client stages the run and asks the manager" \
-    "$([ "$status" = 3 ] && grep -q '^manager did not admit MultiKueue' "$work/$name.log" && echo true || echo false)"
-  [ "$status" = 3 ] || cat "$work/$name.log"
-  check "$name: it calls the shared bucket and the worker's" \
-    "$([ -n "$(calls_on example-shared)" ] && [ -n "$(calls_on example-worker)" ] && echo true || echo false)"
+    "$([ "$status" = 3 ] && grep -q '^manager did not admit MultiKueue' "$work/client.log" && echo true || echo false)"
+  [ "$status" = 3 ] || cat "$work/client.log"
+  check "$name: it uploads to the shared bucket and the worker's" \
+    "$([ -n "$(uploads_to example-shared)" ] && [ -n "$(uploads_to example-worker)" ] && echo true || echo false)"
+}
+refused() {
+  local name=$1
+  shift
+  client "$@"
+  check "$name: the client refuses it and calls no bucket" \
+    "$([ "$status" = 2 ] && [ ! -s "$GCLOUD_CALLS" ] && echo true || echo false)"
 }
 calls_on() { grep -F "gs://$1/" "$GCLOUD_CALLS" || true; }
+uploads_to() { calls_on "$1" | grep -F ' cp --if-generation-match=0 ' || true; }
 
 account='--impersonate-service-account=stager@example.test'
 submit account '{"cluster": "worker-a", "bucket": "example-worker", "account": "stager@example.test"}'
@@ -75,6 +90,12 @@ check "the worker's account: every call on the worker's bucket uses it" "$(is "$
 check "the worker's account: no call on the shared bucket uses it" "$(is "$(calls_on example-shared | grep -F -- "$account")" '')"
 submit no-account '{"cluster": "worker-a", "bucket": "example-worker"}'
 check 'no account in the settings: no call uses one' "$(is "$(grep -F -- --impersonate-service-account "$GCLOUD_CALLS")" '')"
+
+same='{"cluster": "worker-a", "bucket": "example-shared", "account": "stager@example.test"}'
+refused 'an account for the shared bucket' "$same"
+refused 'an account for the shared bucket, written with a line break' "$same" $'example-shared\n'
+refused 'an account for the shared bucket, written with a slash' "$same" example-shared/
+refused 'an account that is a line break' '{"cluster": "worker-a", "bucket": "example-worker", "account": "\n"}'
 
 mkdir -p "$work/tested/scripts/e2e" "$work/step/artifacts"
 # shellcheck disable=SC2016 # The step's own shell expands this.
