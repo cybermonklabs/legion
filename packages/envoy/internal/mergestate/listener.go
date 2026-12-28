@@ -405,8 +405,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 				r.NextReadAt = 0
 			}
 		case fresh && r.waits(now) && r.Claim != nil && ms(now) < r.Claim.Until:
-			// The read in flight started before this wake, and its answer would put the record back
-			// to waiting; a newer owe leaves that answer stale, so the next pass reads.
 			r.Owe("")
 		}
 		if fresh {

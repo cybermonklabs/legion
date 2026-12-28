@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
-// The columns mergeStateApp counts requests in.
 const (
 	appMints            = "mints"
 	appListings         = "GET /installation/repositories"
@@ -32,9 +31,6 @@ const (
 	appPreEventListings = "listings with a token minted before the event"
 )
 
-// mergeStateApp is GitHub for one installation of the App, 7 on acme, over HTTP. Each token it mints
-// sees the repositories added to the installation before its mint. A mint is a 201 answer to
-// POST /app/installations/7/access_tokens.
 type mergeStateApp struct {
 	t            *testing.T
 	mu           sync.Mutex
@@ -60,7 +56,6 @@ func (a *mergeStateApp) change(change func(*mergeStateApp)) {
 	change(a)
 }
 
-// event marks every token minted so far as minted before the event under test, and adds repos.
 func (a *mergeStateApp) event(repos ...string) {
 	a.change(func(a *mergeStateApp) {
 		a.preEvent = a.minted
@@ -202,8 +197,6 @@ func (s mergeStateSessions) Subscriptions() ([]mergestate.Subscription, error) {
 	return subscriptions, nil
 }
 
-// mergeStateRig is one bucket, a listener, and a Reader with its own App client on base, all on
-// one clock that the rig moves.
 type mergeStateRig struct {
 	t        *testing.T
 	base     string
@@ -237,7 +230,6 @@ func (r *mergeStateRig) newReader() *mergestate.Reader {
 		}}
 }
 
-// passes runs the reader every PassInterval for d, and the listener's scan every ScanInterval.
 func (r *mergeStateRig) passes(d time.Duration) {
 	r.t.Helper()
 	for end := r.now.Add(d); r.now.Before(end); r.now = r.now.Add(mergestate.PassInterval) {
@@ -423,15 +415,12 @@ func TestMergeStateUnauthorizedPostEventTokenIsMintedAgain(t *testing.T) {
 	}
 }
 
-// mainResolverListings is the installation listings main 9d3ea867 makes in the six hours of
-// TestMergeStateResolverRESTOverSixHours: a listing for the three topics at every UnresolvedWait.
-const mainResolverListings = 37
-
 // TestMergeStateResolverRESTOverSixHours: three topics on acme that no repository of its installation
 // matches wait six hours, through an `added` event for another repository at one hour and one for
-// the first topic's repository at three hours. The installation's repository listings over those
-// six hours stay at or below main's count for the same six hours. The App's installation lists and
-// its lookups of one repository's installation are App-scope calls, counted apart.
+// the first topic's repository at three hours. The installation's repositories are listed at most
+// twice in those six hours: once for the new subscriptions, and once for the event that names the
+// first topic's repository. The App's installation lists and its lookups of one repository's
+// installation are App-scope calls, counted apart.
 func TestMergeStateResolverRESTOverSixHours(t *testing.T) {
 	t.Parallel()
 	app, base := newMergeStateApp(t, "other")
@@ -453,8 +442,8 @@ func TestMergeStateResolverRESTOverSixHours(t *testing.T) {
 	if counted[appListings] == 0 {
 		t.Fatal("UNKNOWN: the topics were never listed")
 	}
-	if counted[appListings] > mainResolverListings {
-		t.Fatalf("six hours listed the installation's repositories %d times, want at most main's %d", counted[appListings], mainResolverListings)
+	if counted[appListings] > 2 {
+		t.Fatalf("six hours listed the installation's repositories %d times, want at most 2: at the subscriptions and at the added event for the first topic's repository", counted[appListings])
 	}
 }
 
