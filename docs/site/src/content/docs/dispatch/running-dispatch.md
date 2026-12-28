@@ -716,12 +716,10 @@ counts.
 It serves counters and gauges in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
-grant, `refused` one NATS refuses however often it is retried, `holder` a copy the outbox holds
-for a mention whose send did not settle, unsent because of the state of its role's holder,
+grant, `refused` one NATS refuses however often it is retried,
 `unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
 whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event,
-`dispatch outbox: publish fallback copy` for a mention's fallback copy, and
+publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_role_forwards_held_total` counts a role-routed event the outbox held
@@ -732,23 +730,28 @@ the holder keeps its claim, and the event is retried until the session answers -
 here rather than with the failures above, and its event's back-off is logged at INFO
 (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
-holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
-event that reaches the dead-letter threshold logs at ERROR however it was held.
+holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that its recipient may
-take first has been published, so the recipient takes them in order. The recipient is the
-mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
-role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
-session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle, and
-`envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
-These gauges carry no label: an issue key is private,
-and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
-that names the owner, the earlier event and that event's last publish error. The cause is the
-earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
-attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+A comment's mention waits until every earlier event of its issue that its recipient may take first
+has been published, so the recipient takes them in order. The recipient is the mentioned session,
+or, for a mention of a role, that role: such a mention waits behind an earlier event the outbox
+still owes the issue's topics, any session, or the role itself, and, where the listener keeps the
+mention for a role no live session holds, the first session that holds the role live takes the
+role's kept copies in the order they were kept. The wait ends a day after the mention was written
+at the latest: the mention then ends `failed`. The cause of a long wait is the earlier event's
+failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
+`envoy_dispatch_outbox_publish_failures_total`.
+
+A server process with the role `worker` looks at its start for copies of comments that a build
+without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
+on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
+sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
+so a session that already has the mention can see the comment twice. Nothing settles a held copy any
+more, so each such start logs the ERROR again until this statement gives those copies up:
+
+```sql
+update comment_fallback_copies set settled_at = now() where settled_at is null;
+```
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -1247,7 +1250,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 | Role | HTTP routes | Jobs, by the names `dispatch: jobs` logs |
 | --- | --- | --- |
-| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
+| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up`, `recipients' catch-up` and `GitHub rate reading`. |
 | `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
 | `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
 
@@ -1255,6 +1258,7 @@ Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the 
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
+The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.

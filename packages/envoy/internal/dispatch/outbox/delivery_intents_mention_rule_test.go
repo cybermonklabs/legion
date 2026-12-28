@@ -38,20 +38,14 @@ import (
 // drops a session that left it (addAuthorRoutes.considerCredit, threadLeave.keeps). Each keeps
 // such a session where a mention of the comment decides its copy, which for an event that has
 // delivery intents is what that event's session: intent targets say
-// (destinations.mentionDecidesCopy): the build reads no mention attempts for such an event, so a
-// rule that asked mentionDeliveries alone would drop the session before D4's rule is ever asked,
-// and the comment its mention failed to reach it with would reach it by no road at all.
+// (destinations.mentionDecidesCopy). A rule that dropped the session before that was asked would
+// leave the comment its mention failed to reach it with no road at all.
 //
 // Each row reads what the event recorded beside what the session's subject holds: the copy the
 // mention's intent delivered is skipped, and a skipped copy is sent to nobody, so the event's
 // published_destinations must not name the session's own subject. That record is what says the
-// session was sent the comment - the session answers read lists the event for it
-// (sessionanswers.destinationPredicate), the delivery audit reports it addressed
-// (deliveryaudit/README.md) and the batch states a delivered_to tuple of it (deliveredGraph) - so
-// a skipped copy recorded there is the comment reaching that session twice, once by the mention
-// and once by the record, which is what the api package's
-// TestACommentDuringAListenerTakeOverReaches{TheClaimant,ThePrimaryDocumentAuthor}Once and
-// TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce read as well.
+// session was sent the comment, so recording a skipped copy would count the same delivery twice.
+// Session answers instead list committed recipients and intents, once per comment.
 func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	t.Parallel()
 	const session = "s-d4"
@@ -221,11 +215,11 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 }
 
 // A copy of a comment whose mention's intent is still pending waits for that mention's outcome,
-// and that wait is a hold and not a failure: the event settles blocked, as it does for a mention
-// the base is still sending (settleEvent, batchEvent.mentionPending), so no attempt is counted
-// toward the dead-letter threshold the scan logs at (retry.DeadLetterAttempts, backOffAttempt),
-// no publish failure is counted on the metric an operator alerts on, and no ERROR line is
-// written for a copy nothing of the bus ever refused (dispatch://INFRA-7343, D4).
+// and that wait is a hold and not a failure: the event settles blocked (settleEvent, sendState
+// waiting), so no attempt is counted toward the dead-letter threshold the scan logs at
+// (retry.DeadLetterAttempts, backOffAttempt), no publish failure is counted on the metric an
+// operator alerts on, and no ERROR line is written for a copy nothing of the bus ever refused
+// (dispatch://INFRA-7343, D4).
 //
 // The wait is reached through a Retry: it opens attempt 2, so attempt 1's intent waits under D2's
 // newest rule and attempt 2's is the intent pass's, and the comment's event carries no intent
