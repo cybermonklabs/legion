@@ -325,7 +325,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 			messages = append(messages, hit.ID)
 		}
 	}
-	_, err := s.deps.Store.Pool.Exec(ctx, `
+	return s.execRecord(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
@@ -336,7 +336,6 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		union all
 		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
 	`, requestID, kinds, ids, comments, messages)
-	return err
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {
