@@ -332,9 +332,8 @@ func TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed(t *testing.T) {
 		testwait.Eventually(t, "the finish written again after the write whose answer was lost", func() bool {
 			return records.finishWrites() >= 2
 		})
-		testwait.Holds(10*releaseRetry, testwait.Poll, func() bool { return records.finishWrites() != 2 })
-		if writes := records.finishWrites(); writes != 2 {
-			t.Fatalf("the finish was written %d times, want twice: the one whose answer was lost and the one refused as finished", writes)
+		if testwait.Holds(10*releaseRetry, testwait.Poll, func() bool { return records.finishWrites() != 2 }) {
+			t.Fatalf("the finish was written %d times, want twice: the one whose answer was lost and the one refused as finished", records.finishWrites())
 		}
 	})
 }

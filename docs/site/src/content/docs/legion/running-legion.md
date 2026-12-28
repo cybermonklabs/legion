@@ -2690,7 +2690,7 @@ the controller does through its `legion` tool's `set_status`. Read the issue fir
 reading, and pass its `last_seq` as `--sequence`:
 
 ```sh
-dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
+dispatch api --path '/api/v1/issues/WIDGETS-12?referenced_by_count=none' | jq '{status, last_seq}'
 legion issue status WIDGETS-12 backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
 ```
 
