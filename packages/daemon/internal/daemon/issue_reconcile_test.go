@@ -93,7 +93,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
 }
 
-func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *droppingDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
 	d.mu.Lock()
 	if d.logReads == nil {
 		d.logReads = map[string]int{}
@@ -119,7 +119,11 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 	delay, hook := d.logDelay, d.onLog
 	d.onLog = nil
 	d.mu.Unlock()
-	time.Sleep(delay)
+	select {
+	case <-time.After(delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	if hook != nil {
 		hook(key)
 	}

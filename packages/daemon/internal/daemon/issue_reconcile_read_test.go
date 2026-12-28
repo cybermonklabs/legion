@@ -176,54 +176,60 @@ func (r *issueReconcileRig) release(t *testing.T) {
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
 }
 
-func heldDone(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
+// holdUnrecordedTodo gives up an unrecorded root's todo, then runs the repository recovery's listing while the
+// consumer is behind its stream. The recovery reads only issues the daemon has no record of
+// (recoveredOn, repositories.go:1336-1338), and its listing holds their rows until the consumer
+// catches up (reconcileListing, workflow.go:595-608): the one production path left that holds a row.
+// The give-up's read holds none: it hands admission no consumer position (task_admission.go:148).
+func holdUnrecordedTodo(t *testing.T, rig *issueReconcileRig) record.IntakeFailure {
 	t.Helper()
-	done := rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus }), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }), 12)
+	unrecordedRoot(t, rig)
+	todo := rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }), 11)
 	rig.leaveUnread(t)
-	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-	if !rig.w.admission.HoldsIssue(reconcileRunning) {
-		t.Fatalf("admission holds no row of %s after the give-up's read, so this case decides nothing", reconcileRunning)
+	rig.w.recoveringMu.Lock()
+	rig.w.recovering = map[string]bool{"acme/widgets": true}
+	rig.w.recoveringMu.Unlock()
+	rig.w.recoverRepositories(t.Context())
+	if !rig.w.admission.HoldsIssue(reconcileUnrecorded) {
+		t.Fatalf("admission holds no row of %s after the recovery's listing, so this case decides nothing", reconcileUnrecorded)
 	}
-	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
-	return done
+	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
+		t.Fatalf("%s after the recovery's listing = %+v, want it unrecorded while its row is held", reconcileUnrecorded, got)
+	}
+	return todo
 }
 
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	t.Parallel()
+	recorded := func(t *testing.T, rig *issueReconcileRig, what string) {
+		t.Helper()
+		if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
+			t.Fatalf("%s after %s = %+v, want it recorded at Dispatch's todo at 2", reconcileUnrecorded, what, got)
+		}
+	}
 	t.Run("the control, the replay during the hold with no hold wired in", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
-		done := heldDone(t, control)
-		if answer := control.replayOf(t, done, false); answer.Replayed[0].Outcome != intake.ReplayApplied {
-			t.Fatalf("the control's replay of the done answered %+v, want it applied", answer)
-		}
-		if got := viewOf(t, control.w.pool, reconcileRunning); got.Phase == phase.Implementing {
-			t.Fatalf("%s after the control's replay of the done = %+v, want it closed: the control cannot fail", reconcileRunning, got)
+		todo := holdUnrecordedTodo(t, control)
+		if answer := control.replayOf(t, todo, false); answer.Replayed[0].Outcome != intake.ReplayApplied || answer.Remaining != 0 {
+			t.Fatalf("the control's replay of the todo answered %+v, want it applied with no give-up left: the control cannot fail", answer)
 		}
 	})
 
 	rig := newIssueReconcileRig(t)
-	done := heldDone(t, rig)
-	answer := rig.replayOf(t, done, true)
+	todo := holdUnrecordedTodo(t, rig)
+	answer := rig.replayOf(t, todo, true)
 	if got := answer.Replayed[0]; got.Outcome != intake.ReplayFailed || answer.Remaining != 1 ||
-		!strings.Contains(got.Error, (&intake.ReplayHeldError{Issue: reconcileRunning}).Error()) {
-		t.Fatalf("the replay of the done during the hold answered %+v, want it failed on the hold of %s with the give-up left open", answer, reconcileRunning)
+		!strings.Contains(got.Error, (&intake.ReplayHeldError{Issue: reconcileUnrecorded}).Error()) {
+		t.Fatalf("the replay of the todo during the hold answered %+v, want it failed on the hold of %s with the give-up left open", answer, reconcileUnrecorded)
 	}
-	if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.DispatchStatus != "in_progress" || got.LastDispatchSeq != 1 || !got.Slot {
-		t.Fatalf("%s after the replay during the hold = %+v, want it at work as it stood", reconcileRunning, got)
+	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
+		t.Fatalf("%s after the replay during the hold = %+v, want it unrecorded while its row is held", reconcileUnrecorded, got)
 	}
 
 	rig.release(t)
-	kept := func(what string) {
-		t.Helper()
-		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
-			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 || !got.Slot {
-			t.Fatalf("%s after %s = %+v, want it at work with Dispatch's todo recorded at 3 and its status kept", reconcileRunning, what, got)
-		}
-	}
-	kept("the release")
-	rig.replay(t, done)
-	kept("the replay of the done after the release")
+	recorded(t, rig, "the release")
+	rig.replay(t, todo)
+	recorded(t, rig, "the replay of the todo after the release")
 }
 
 func TestAQueuedMoveALevelReadPassedStopsNothing(t *testing.T) {
