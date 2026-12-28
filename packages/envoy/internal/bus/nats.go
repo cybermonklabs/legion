@@ -1254,7 +1254,13 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 
 func (c *Client) subscribeCore(next recoverableSubscription) (*nats.Subscription, error) {
 	if !c.awaitingFirstConnection() {
-		if err := c.ensureConn(); err != nil {
+		ctx, cancel := c.untilStopped()
+		err := c.ensureConnWithContext(ctx)
+		cancel()
+		if c.stopped() {
+			return nil, errStopped
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -1781,10 +1787,6 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 		c.stopMode = clientDrainCollected
 	}
 	return delivering
-}
-
-func (c *Client) ensureConn() error {
-	return c.ensureConnWithContext(context.Background())
 }
 
 const reconnectRecheck = time.Second
