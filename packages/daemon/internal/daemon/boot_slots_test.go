@@ -346,8 +346,8 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	handlers := bootHandlers(t, records, 2)
 	applyFact(t, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...)
 	working := slotHolders(t, pool)
-	if want := []string{spec, building, testing}; !reflect.DeepEqual(working, want) {
-		t.Fatalf("the slots after the first boot = %v, want %v: the spec's root and the two children at work, above the cap of 2, with the root in accepting and the two in merging holding none",
+	if want := []string{spec, running, building, testing}; !reflect.DeepEqual(working, want) {
+		t.Fatalf("the slots after the first boot = %v, want %v: the spec's root, the root in accepting, which keeps the slot it held at the release before while it waits on its open children (R58), and the two children at work, above the cap of 2, with the two in merging holding none",
 			working, want)
 	}
 	if len(working) <= 2 {
@@ -357,18 +357,18 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		t.Fatalf("admission.waiting after the first boot = %v, want the root that never ran", waiting)
 	}
 
-	finish(t, pool, records, heldReady)
-	finish(t, pool, records, merging)
-	finish(t, pool, records, building)
+	finishListed(t, pool, records, seeded, heldReady)
+	finishListed(t, pool, records, seeded, merging)
+	finishListed(t, pool, records, seeded, building)
 	tick(t, pool, handlers, "tick-at-the-cap")
-	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, testing}) {
-		t.Fatalf("the slots at the cap = %v, want the two still at work and nothing new started", holders)
+	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, running, testing}) {
+		t.Fatalf("the slots after the first drain = %v, want the two still at work and the root that waits on its open child (R58), above the cap of 2, and nothing new started", holders)
 	}
 
-	finish(t, pool, records, testing)
+	finishListed(t, pool, records, seeded, testing)
 	tick(t, pool, handlers, "tick-under-the-cap")
 	if holders := slotHolders(t, pool); !reflect.DeepEqual(holders, []string{spec, queued}) {
-		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the drain freed", holders)
+		t.Fatalf("the slots under the cap = %v, want the root that never ran admitted into the row the drain freed: with no open child left, the root in accepting goes back from its wait and holds no slot", holders)
 	}
 }
 
@@ -379,6 +379,23 @@ func bootListing(issues []record.Issue) []dispatch.IssueSummary {
 			Rank: issue.Rank, HandedOver: true, Labels: []string{"legion"}, LastSeq: 1, Eligible: new(true)}
 	}
 	return listed
+}
+
+// finishListed finishes key as finish does and writes Dispatch's reading of it at done, as the
+// mirror does when Dispatch's issue.updated reaches the daemon: its parent's wait on its children
+// reads the child's status from the copy of Dispatch (record.ChildOpen).
+func finishListed(t *testing.T, pool *store.Pool, records record.Store, seeded []record.Issue, key string) {
+	t.Helper()
+	finish(t, pool, records, key)
+	done := seeded[slices.IndexFunc(seeded, func(issue record.Issue) bool { return issue.Key == key })]
+	done.DispatchStatus = "done"
+	listed := bootListing([]record.Issue{done})
+	listed[0].LastSeq = 2
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return blockers.Reconcile(ctx, tx, records, bootProject, listed, nil)
+	}); err != nil {
+		t.Fatalf("write Dispatch's reading of %s at done into the copy: %v", key, err)
+	}
 }
 
 func slotHolders(t *testing.T, pool *store.Pool) []string {
