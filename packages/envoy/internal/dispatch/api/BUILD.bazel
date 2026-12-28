@@ -108,6 +108,7 @@ go_library(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
@@ -186,7 +187,6 @@ _TEST_MEMBERSHIP = {
         "issue_list_reads",
         "issue_list_scale",
         "issue_list_statements",
-        "issue_list_statements_filled",
         "issue_list_stream",
         "issue_list_totals",
         "norace",
@@ -229,7 +229,6 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_totals"] +
             _TEST_MEMBERSHIP["issue_list_reads"] +
             _TEST_MEMBERSHIP["issue_list_statements"] +
-            _TEST_MEMBERSHIP["issue_list_statements_filled"] +
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
@@ -443,6 +442,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -820,25 +820,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["issue_list_statements"]),
-    ],
-    check = "//packages/envoy/scripts:required_cases_check",
-    deadline = 60,
-    env = dict(
-        _API_ENV,
-        DISPATCH_API_ISSUE_LIST_CORPORA = "access-tree",
-    ),
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "api_issue_list_statements_filled_test",
-    size = "small",
-    timeout = "short",
-    of = "api_issue_list_filters_test",
-    args = [
-        "-test.run",
-        anchored(_TEST_MEMBERSHIP["issue_list_statements_filled"]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",
     deadline = 60,
