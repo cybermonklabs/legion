@@ -599,8 +599,12 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 | Target | Rows |
 | --- | --- |
-| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
+| `e2e_cross_build_previous` | Rollback, lazy loads, current comment editing, references, and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Preservation across pages, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_residuals` | Read-only pruning and writable deduplication of saved rows, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_refusals` | Saved edits after removed and hidden document responses, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_recovery` | Rollback and login isolation, with v40.2.0 |
+| `e2e_cross_build_previous_before_comment_body` | Comment edits (a)–(d), with v35.150.1 |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
 | `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
@@ -609,15 +613,21 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
 
-All take the earlier server and web app from
-`//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
-Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
-you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+Each target checks the declared Build B commit before Playwright and uses that release's
+server, web bundle and PostgreSQL template. The ordinary comparison uses
+`PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless you pass
+`--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`. The saved-edit and historical comment
+targets keep their own pins.
+
+`//packages/dispatch:e2e_multiprocess_dashboard_newer_content` runs the newer-content case with
+both servers from this tree. The regular dashboard shards exclude that case.
+`//packages/dispatch:e2e_cross_build_roster` checks that each of the 35 cases has one target.
+
 To supply B yourself outside Bazel:
 
 ```bash
 DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
-  bun run e2e:multiprocess -- cross-build.multiprocess
+  bun run e2e:multiprocess -- --grep 'works against the server' cross-build.multiprocess
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
@@ -830,7 +840,7 @@ Every existing compatibility, migration, roll and rollback assertion still runs.
 | Cross-build main direction, both directions | Initial project-list page on its page/API split, then the opposite build's read-back context on its first spec page. |
 | Kept write, both directions | Initial page and the first reload into the other build in the same tab. |
 | Retired tab | Initial B tab and the notice's reload into A. |
-| Newer-content hook | First spec page on each process when that row is applicable; it still skips with a historical B binary. |
+| Newer-content hook | First spec page on each process in the same-build dashboard selection. |
 | Comment edit (a) | A's page against B's API. No B browser is opened by this row. |
 | Comment edits (b), (c) | First B page and first reload into A. Row (b)'s later rollback keeps its original B-body measurement and its existing rollback assertions. |
 | Comment edit (d) | First A page and first rollback into B against A's API. Its final roll back to A keeps the original A-body measurement and its existing save/ETag assertions. |
@@ -861,7 +871,7 @@ With dependencies, dashboard builds, browsers and the isolated Postgres provider
 ```bash
 DISPATCH_E2E_BINARY_B="$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" \
 DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
-  bun run e2e:multiprocess:run -- --workers=1 \
+  bun run e2e:multiprocess:run -- --workers=1 --grep 'works against the server' \
   --output e2e/test-results/consumption-previous cross-build.multiprocess
 
 env -u DISPATCH_E2E_BINARY_B \
