@@ -1430,16 +1430,17 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 
 // ───── (5) the base's search and reads give no text of a direct post ────────
 
-// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: search_items holds no row of a moved or a new
-// direct post after the base's queue drain; with the direct posts stored, search_items_fill reset
-// (done false, cursor at the start) and the base's fill run, search_items again holds none and the
-// base finds none by words. The base's search, under a person outside the conversation, finds no
-// moved and no new direct post by words or by meaning, with both builds' embedder the fixture that
-// answers the word-hash vector, so a query sharing a word with the post would find it by meaning
-// where a base read let it through. The base's by-id, reference and prefix reads, and its PUT
-// /api/v2/comments/{id}/state with the present state, refuse a direct post with no text of it, and
-// its event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units
-// and more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
+// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message, a broadcast copy
+// and a message to a role with no issue, which are comments now, and release 1 wrote a direct post.
+// search_items holds no row of any of them after the base's queue drain; with them stored,
+// search_items_fill reset (done false, cursor at the start) and the base's fill run, search_items
+// again holds none and the base finds none by words. The base's search, under a person outside the
+// conversation, finds none of them by words or by meaning, with both builds' embedder the fixture
+// that answers the word-hash vector, so a query sharing a word with the post would find it by meaning
+// where a base read let it through. The base's by-id, reference and prefix reads of each comment, and
+// its PUT /api/v2/comments/{id}/state with the present state, are refused with no text of it, and its
+// event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units and
+// more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
 func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -1453,12 +1454,22 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	s := releaseOneSessionID()
 	word := "zygomorphic" + strings.ToLower(uniqueProjectKey(t, "W"))
 	moved := releaseOneDirectMessage(t, base, s, "A moved direct post the base must not find: "+word+".", "steer", nil)
+	_, copies := releaseOneBroadcast(t, base, "A moved broadcast copy the base must not find: "+word+".", s)
+	toRole := releaseOneRoleMessage(t, roll.database, "r-sr-"+strings.ToLower(uniqueProjectKey(t, "R")), "A moved message to a role the base must not find: "+word+".", true)
 	fresh := releaseOneDirectPost(t, head, s, "A new direct post the base must not find: "+word+".", "steer", nil)
 	long := releaseOneDirectPost(t, head, s, strings.Join(slices.Repeat([]string{strings.Repeat("A long direct post. ", 700)}, 3), "\n\n"), "steer", nil)
+	private := map[string]string{
+		"the old direct message": moved, "the old broadcast copy": copies[s], "the old message to a role": toRole, "the new direct post": fresh,
+	}
+	for what, id := range private {
+		if !releaseOneMovedPost(t, roll.database, id) {
+			t.Fatalf("%s %s is no comment, so the row proves nothing of it", what, id)
+		}
+	}
 	sentinel := releaseOneMention(t, base, issue, "The sentinel the base's queue indexes after the direct posts: "+word+".")
 	countRows := func() int {
 		return releaseOneCount(t, roll.database, "count the direct posts' search rows",
-			`select count(*) from search_items where id = any($1)`, []string{moved, fresh, long})
+			`select count(*) from search_items where id = any($1)`, append(slices.Collect(maps.Values(private)), long))
 	}
 	testwait.Until(t, "the base's queue to index the sentinel written after the direct posts", func() (int, bool) {
 		held := releaseOneCount(t, roll.database, "count the sentinel's search rows", `select count(*) from search_items where id = $1`, sentinel)
@@ -1481,15 +1492,21 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 		t.Errorf("after the base's fill search_items holds %d rows of the direct posts, want none", rows)
 	}
 	outsider := releaseOneReader{name: "a person outside the conversation", header: asUser("bob")}
-	for _, q := range []string{word, "moved direct post the base must not find " + word} {
+	if hits := releaseOneSearch(t, base, word, outsider); !slices.ContainsFunc(hits, func(hit releaseOneSearchHit) bool { return hit.ID == sentinel }) {
+		t.Errorf("the base's search for %q does not find the issue comment that holds the word, so it proves nothing: %+v", word, hits)
+	}
+	for _, q := range []string{word, "moved direct post the base must not find " + word, "broadcast copy the base must not find " + word, "message to a role the base must not find " + word} {
 		hits := releaseOneSearch(t, base, q, outsider)
-		for _, id := range []string{moved, fresh, long} {
+		for what, id := range private {
 			if hit, found := releaseOneFound(hits, id); found {
-				t.Errorf("the base's search for %q finds the direct post %s: %+v", q, id, hit)
+				t.Errorf("the base's search for %q finds %s %s: %+v", q, what, id, hit)
 			}
 		}
+		if hit, found := releaseOneFound(hits, long); found {
+			t.Errorf("the base's search for %q finds the long direct post %s: %+v", q, long, hit)
+		}
 	}
-	for _, id := range []string{moved, fresh} {
+	for what, id := range private {
 		for read, path := range map[string]string{
 			"by id":        "/api/v1/comments/" + id,
 			"by prefix":    "/api/v2/comments/" + id[:13],
@@ -1497,12 +1514,12 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 		} {
 			answer := releaseOneCall(t, base, http.MethodGet, path, nil, asUser("bob"))
 			if answer.status < 400 || strings.Contains(string(answer.body), word) {
-				t.Errorf("the base's read of the direct post %s %s answered %s, want a refusal with no text of it", id, read, answer)
+				t.Errorf("the base's read of %s %s %s answered %s, want a refusal with no text of it", what, id, read, answer)
 			}
 		}
 		state := releaseOneCall(t, base, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{"state": "open"}, asUser("bob"))
 		if state.status < 400 || strings.Contains(string(state.body), word) {
-			t.Errorf("the base's PUT of the direct post %s's present state answered %s, want a refusal with no text of it", id, state)
+			t.Errorf("the base's PUT of the present state of %s %s answered %s, want a refusal with no text of it", what, id, state)
 		}
 	}
 	log := requireReleaseOneStatus(t, "the base's event log", releaseOneCall(t, base, http.MethodGet, "/api/v1/events/log?limit=1000", nil, asReleaseOnePerson()), http.StatusOK)
