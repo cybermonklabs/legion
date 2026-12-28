@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1025,11 +1026,15 @@ func issueReferencesV2ETag(relation string, answer page[referenceRowV2]) (string
 }
 
 func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueReferencesV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	shape.members = append(shape.members, readShapeMember{"offset", strconv.Itoa(query.Offset)})
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
 	}
-	query := v2Query[issueReferencesV2Query](r)
 	links, err := s.issueReferenceRowsV2(r.Context(), s.requestReader(r), key, query.Relation)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
