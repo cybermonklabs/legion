@@ -78,6 +78,11 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
 		return Workspace{}, err
 	}
+	if source.issue != nil {
+		if err := migrateIssueAgentMaintenance(ctx, run, workspace); err != nil {
+			return Workspace{}, err
+		}
+	}
 	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
 		return Workspace{}, err
 	}
@@ -114,11 +119,6 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	}
 	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
-	}
-	if source.issue != nil {
-		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
-			return Workspace{}, err
-		}
 	}
 	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
@@ -555,7 +555,7 @@ func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, b
 			return Workspace{}, err
 		}
 		if !checkedOut {
-			if _, present, err := Created(task.Dir); err != nil {
+			if present, err := creationRecorded(task.Dir); err != nil {
 				return Workspace{}, err
 			} else if !present {
 				if err := RecordCreated(task.Dir, time.Now()); err != nil {
