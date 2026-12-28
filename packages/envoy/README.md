@@ -99,7 +99,7 @@ The tests that run the query files of `docs/queries`, those of `internal/lineque
 Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
 Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
 
-`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports and lib's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
 CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and over the files that build under `testhooks` as `subject_order_testhooks_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
