@@ -258,7 +258,7 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 }
 
 func (w *callerWorld) leavesTheCallerUnread(mount callerMount, asked *http.Request) string {
-	presents, _ := w.served.credentialOf(asked)
+	presents, _ := presentedCredential(&w.served.deps, asked)
 	switch presents {
 	case credentialBrokerToken, credentialPersonalToken:
 		return ""
