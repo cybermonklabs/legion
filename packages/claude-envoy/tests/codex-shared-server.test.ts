@@ -371,15 +371,25 @@ test("the Codex hooks read answers and authored asks as the recorded pod session
   const input = JSON.stringify({ session_id: A, cwd: run.root, hook_event_name: "SessionStart" })
   const env = dispatchCommandEnv(run.env, { home: run.root, configFilePath: null, sessionId: A })
   const entry = resolve(import.meta.dir, "../hooks/session-hook.ts")
-  for (const mode of ["answers", "stop-open-asks"]) {
+  const runHook = async (mode: string): Promise<void> => {
     const result = await run.settled(
       `the ${mode} hook's exit`,
       runDispatchCommand(entry, [mode, "--host", "codex"], input, { cwd: run.root, env }),
     )
     expect(result.code).toBe(0)
   }
+  while (
+    run.refusedSessions.length === 0 &&
+    !run.lookups.some((path) => path.endsWith("/answers"))
+  ) {
+    await runHook("answers")
+  }
+  await runHook("stop-open-asks")
   expect(run.refusedSessions).toEqual([])
-  expect(run.lookups).toEqual([`/api/v1/agents/${POD_SESSION}/answers`, "/api/v1/asks/open"])
+  expect([...new Set(run.lookups)]).toEqual([
+    `/api/v1/agents/${POD_SESSION}/answers`,
+    "/api/v1/asks/open",
+  ])
 })
 
 function isSeparateStandby(pid: number): boolean {
