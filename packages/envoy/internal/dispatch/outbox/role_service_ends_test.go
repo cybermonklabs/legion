@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -33,14 +37,57 @@ const (
 	deadLetter      = "dispatch outbox: event reached dead-letter threshold"
 )
 
+// contractRoles answers Dispatch's real sender with what told says, in the bytes of the role service's
+// contract. An answer that nobody knows is no answer in time.
+type contractRoles struct {
+	told       *toldRoles
+	maxPayload int64
+}
+
+func (s *contractRoles) MaxPayload() int64 { return s.maxPayload }
+
+func (s *contractRoles) Request(ctx context.Context, body []byte) (envoybus.RoleServiceAnswer, error) {
+	sent, err := native.DecodeRoleSendRequest(body)
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
+	}
+	request := rolesend.Request{
+		PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
+	}
+	if err := json.Unmarshal(sent.Envelope, &request.Envelope); err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read the envelope %s: %w", sent.Envelope, err)
+	}
+	request.Role = strings.TrimPrefix(request.Envelope.Topic, contracts.RoleTopicPrefix)
+	told := s.told.Send(ctx, request)
+	if told.Reason == rolesend.MaybeStored {
+		return envoybus.RoleServiceAnswer{}, context.DeadlineExceeded
+	}
+	answer := map[string]any{"publication_id": sent.PublicationID, "outcome": told.Outcome}
+	if told.EventID != "" {
+		answer["event_id"] = told.EventID
+	}
+	if told.Reason != "" {
+		answer["reason"] = told.Reason
+	}
+	if told.Holder != "" {
+		answer["holder"] = map[string]any{"session": told.Holder}
+	}
+	if told.Outcome == rolesend.Unavailable {
+		answer["retry_after_ms"] = native.RoleUnavailableRetryMS
+	}
+	encoded, err := json.Marshal(answer)
+	return envoybus.RoleServiceAnswer{Body: encoded}, err
+}
+
 // servedRig is Dispatch's outbox and API server on one database and a real stream. At service both
-// send to told, which puts what it answers stored on the role's kept lane, as the listener does. The
-// test moves the stored times (age) and makes the passes (pass), so no row waits.
+// send through one real sender to told, which puts what it answers stored on the role's kept lane, as
+// the listener does. The test moves the stored times (age) and makes the passes (pass), so no row waits.
 type servedRig struct {
 	*roleRig
 	handler  http.Handler
 	listener *standInListener
 	told     *toldRoles
+	service  *contractRoles
 	outbox   *Outbox
 	logs     *storetest.LockedLog
 	mention  string
@@ -50,24 +97,40 @@ type servedRig struct {
 
 func newServedRig(t *testing.T, service bool, change ...func(*Deps)) *servedRig {
 	t.Helper()
+	if !service {
+		return newRigSending(t, nil, change...)
+	}
+	return newRigSending(t, func(rig *servedRig) rolesend.Sender {
+		caller, err := dispatchenvoy.NewRoleCaller("example-dispatch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dispatchenvoy.NewRoleSender(caller, rig.service, clock.Real(), slog.New(slog.DiscardHandler))
+	}, change...)
+}
+
+// newRigSending is the rig at service with sender's Sender, or at listener where sender is nil.
+func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change ...func(*Deps)) *servedRig {
+	t.Helper()
 	rig := &servedRig{
 		roleRig: newRoleRig(t), listener: newStandInListener(t, nil, nil), told: &toldRoles{}, logs: &storetest.LockedLog{},
 		mention: legionclaim.RoleToken("t", relayIssue, "planner"), route: legionclaim.RoleToken("t", relayIssue, "reviewer"),
 	}
 	rig.told.stores = rig.client
+	rig.service = &contractRoles{told: rig.told}
+	var sends rolesend.Sender
+	if sender != nil {
+		sends = sender(rig)
+	}
 	seedIssue(t, rig.database, relayIssue, nil)
 	handler, background := relayAPI(t, rig.database, rig.broker, rig.listener.url, func(input *api.DepsInput) {
-		if service {
-			input.RoleSender = rig.told
-		}
+		input.RoleSender = sends
 	})
 	rig.handler = handler
 	deps := rig.deps()
 	deps.Intents, deps.QueueUndelivered = background.RelayIntent, background.QueueUndelivered
 	deps.Logger = slog.New(slog.NewTextHandler(rig.logs, nil))
-	if service {
-		deps.RoleSender = rig.told
-	}
+	deps.RoleSender = sends
 	for _, set := range change {
 		set(&deps)
 	}
@@ -298,6 +361,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total", "Destinations that were not reached")
 		})
 		event := rig.event(t)
+		rig.age(t, 2*time.Hour)
 		rig.told.tell(unavailable, maybeStored)
 		for range 12 {
 			rig.pass(t)
@@ -378,6 +442,21 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			t.Errorf("the event was sent %d times, want twice", len(asked))
 		}
 		rig.requireEventTold(t, event, notDelivered, "(`too_large`)", written(event))
+
+		rig.service.maxPayload = 64 << 10
+		event = rig.event(t)
+		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('a', 100000))) where id = $1`, event.ID)
+		rig.told.tell(stored)
+		rig.pass(t)
+		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 || !payloadLeftOut(t, asked[0]) {
+			t.Fatalf("the event that the connection cannot carry was sent by %+v, want once and without its payload", asked)
+		}
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Error("the event is still owed after its small copy arrived")
+		}
+		if told := undeliveredComments(t, rig.database); len(told) != 1 {
+			t.Errorf("the undelivered comments are %+v, want that of the refused event alone", told)
+		}
 	})
 
 	t.Run("controller-feed", func(t *testing.T) {
@@ -669,7 +748,7 @@ func TestTheRoleIsHeldByWhomTheRoleServiceNames(t *testing.T) {
 
 func TestASendPastTheHoldsDeadlineCountsAsNoTry(t *testing.T) {
 	t.Parallel()
-	rig := newServedRig(t, true)
+	rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent})
 	post := rig.comment(t)
 	event := rig.event(t)
