@@ -956,12 +956,6 @@ api.editMessageInput actor.service none
 api.editMessageInput body none
 api.fileRoundTripInput file none
 api.fileRoundTripInput new_document none
-api.githubAgeInput age_ms none
-api.githubAgeInput expires_in_ms none
-api.githubAgeInput github_user_id none
-api.githubAgeInput kind none
-api.githubAgeInput person none
-api.githubAgeInput repository none
 api.goingCancelInput reason none
 api.goingReviewInput decision none
 api.goingReviewInput plan none
@@ -2052,6 +2046,12 @@ api.userIssueStateInput dismissed[] none
 api.userIssueStateInput last_read_seq none
 api.userIssueStateInput pinned none
 api.userIssueStateInput seq none
+github.GithubAgeInput age_ms none
+github.GithubAgeInput expires_in_ms none
+github.GithubAgeInput github_user_id none
+github.GithubAgeInput kind none
+github.GithubAgeInput person none
+github.GithubAgeInput repository none
 path acks/{store} none
 path agent-tokens/{id} none
 path agents/{session_id} none
