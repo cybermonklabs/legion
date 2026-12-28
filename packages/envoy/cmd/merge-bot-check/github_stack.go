@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,44 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
+
+func githubStackCommand() subcommand {
+	command := newSubcommand("github-stack", "Checks that the bot lands a group of one plain pull request and a native GitHub stack, as three identities: an agent profile's token of an App other than App 5341240 opens every pull request, App 5341240 approves each at its tested head through its GITHUB_LEGION_REVIEWER profile, and App 5341240 then, after a read of main, posts merge-bot on the plain pull request's head and squash-merges it at that head, and posts merge-bot on every layer's head and makes one merge-async call on the top layer with merge_method squash and sha at its tested head. It passes when main took the plain pull request's squash commit, then one squash commit per layer in stack order, each with one parent and the first on the tested main, every pull request was opened by another login than App 5341240's and reads merged by that App with its approval at its merged head from before its merge call, GitHub closed the stack, and main's tree is the staging tree, and when GitHub refuses each negative case, each on its own two-layer stack: a call with no merge_method (or one that leaves no merge commit), a lower layer without merge-bot, and a top head moved after its test, refused by the pinned sha.\nRules: main's rules must be the route's: linear history, squash as the one merge method, no merge_queue rule, no requirement that branches be up to date, merge-bot required from App 5341240, and exactly one approving review with a code owner's review (required_approving_review_count 1, require_code_owner_review true), as ruleset 12331919 holds, with no CODEOWNERS line that owns the run's files; anything else refuses the run before its first write.\nFaults: --no-merge-method, --lower-unposted, --moved-layer or --wrong-staging plants one fault in a live run's group, alone, and opens no negative case: the group's call names no merge_method, the lowest layer gets no merge-bot, the top layer's head moves after its test and before the call (GitHub's 400 or 409 for that stale sha refuses the call), or the staging holds a file no pull request holds. The check must then fail; a record that names a fault it does not show is UNKNOWN.\nTokens: GH_AUTHOR_TOKEN holds the agent profile's token, GH_REVIEWER_TOKEN App 5341240's reviewer-profile token, and GH_TOKEN App 5341240's installation token; the run refuses before any write when one is empty, and no flag takes them. Before any write, GH_TOKEN must read current_user_can_bypass never on each ruleset that applies main's linear history, pull_request or required-check rule; any other value, or none, is UNKNOWN, since a token that may bypass a ruleset merges past its rules.\nEvidence: the repository's name as GitHub answers it, the rules GitHub applies to main, current_user_can_bypass on each of their rulesets as GH_TOKEN reads it, the read of CODEOWNERS at main's head, the App's login from its own check run, each pull request's author, each layer's stack object, the staging commit, each approval, every read of main and every post, the merge answers and results, each pull request's merge with its commit's parents, the stack's open, main's head and tree at the end, and every write the run sent.\nWrites to the scratch repository.",
+		collectGithubStack, checkGithubStack)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.IntVar(&o.layers, "layers", 3, "number of stack layers, 2 through 30")
+		fs.Func("profile", "the rules main must hold, from the one profile: cutover (the default), the rules main holds from the cutover: linear history, squash alone, no merge_queue rule, one approving review with a code owner's review, and merge-bot from App 5341240 alone", func(profile string) error {
+			if profile != stackProfileCutover {
+				return fmt.Errorf("github-stack has one profile, %s, not %q", stackProfileCutover, profile)
+			}
+			return nil
+		})
+		for _, fault := range stackFaults {
+			fs.BoolFunc(fault, "plant the fault "+fault+" in a live run's group, alone; the check must then fail", func(string) error {
+				if o.fault != "" && o.fault != fault {
+					return fmt.Errorf("a run plants one fault at most, and --%s is set", o.fault)
+				}
+				o.fault = fault
+				return nil
+			})
+		}
+	}
+	command.args = func(o *options) error {
+		if o.layers < 2 || o.layers > 30 {
+			return errors.New("--layers must be from 2 through 30: a stack has two layers or more, and the merge window walks at most 30 (mergewindow.maxChain)")
+		}
+		return nil
+	}
+	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+		repoNamed := false
+		fs.Visit(func(f *flag.Flag) { repoNamed = repoNamed || f.Name == "repo" })
+		if strings.EqualFold(o.repo, productionRepo) || !repoNamed {
+			return errors.New("github-stack requires --repo naming a scratch repository, not cybermonklabs/legion")
+		}
+		return nil
+	}
+	return command
+}
 
 const mergeAsyncWait = 5 * time.Minute
 

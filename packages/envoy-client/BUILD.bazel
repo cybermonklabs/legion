@@ -37,7 +37,6 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
         "src/__tests__/dispatch-config-cli.test.ts",
-        "src/__tests__/dispatch-config-shapes.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
         "src/__tests__/dispatch-next-issue.test.ts",
@@ -98,6 +97,7 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/nats-stall.test.ts",
     "src/__tests__/newer-subject-delivery.test.ts",
     "src/__tests__/standalone-nkey.test.ts",
+    "test/dispatch-stack-ready.test.ts",
 ]
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
@@ -174,13 +174,16 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = True,
+        api = files != _DISPATCH_CONFIG_SHAPES,
         bun_args = [
             "--timeout",
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files == _DISPATCH_CONFIG_SHAPES else []),
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+        } if files == _DISPATCH_CONFIG_SHAPES else {},
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -489,6 +492,9 @@ envoy_bun_test(
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
+        # The only target that runs test/dispatch-stack-ready.test.ts, so it checks that the file's
+        # temporary-directory hooks and rows leave $TMPDIR empty.
+        tmpdir_left_empty = lane == "dispatch_stack_ready",
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
@@ -606,7 +612,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()
