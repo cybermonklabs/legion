@@ -21,7 +21,7 @@ import { errorClass, requestForText } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { z } from "zod";
 import { credentialDeadline, type RequestCredential } from "./bearer";
-import { messageFor, reachedNothing } from "./errors";
+import { connectionSentNothing, messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
 import { taskSubagentOwner } from "./task-subagent-address";
@@ -490,7 +490,6 @@ export type SetRoleInput = {
   readonly soft?: boolean;
   readonly previousSessionID?: string;
   readonly clientInstanceID?: string;
-  /** Cancels this role claim's request and retries without stopping the Envoy client. */
   readonly signal?: AbortSignal | undefined;
 };
 
@@ -836,13 +835,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         redirect: "manual",
       });
     } catch (error) {
-      if (reachedNothing(error)) return { reachedNothing: error };
-      withoutNotice?.();
+      if (reachedNothing(error, init.method ?? "GET")) return { reachedNothing: error };
+      if (!connectionSentNothing(error)) withoutNotice?.();
       return { unanswered: noAnswer(init.method, url, error, EnvoyUnansweredError) };
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
-      // Keep the mint error out of the cause: it can quote a setting's value.
       return {
         notSent: new Error(
           `${init.method ?? "GET"} ${shown(url)} answered ${response.status}, and ${unmintedText(unminted)}`

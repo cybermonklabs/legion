@@ -179,9 +179,16 @@ import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, reachedNothing } from "./errors";
+import {
+  certificateRefused,
+  fetchFailed,
+  LoggableError,
+  reachedNothing,
+  sentAgainByBun,
+} from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import { noProxyEntry } from "./no-proxy";
 import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
@@ -207,7 +214,6 @@ export interface ArtifactFileVersion {
   readonly bytes: Uint8Array;
 }
 
-/** The members a caller reads of Dispatch's answer to `acceptCommentDelivery`. */
 export interface AcceptedCommentDelivery {
   readonly comment_id: string;
   readonly attempt: number;
@@ -822,7 +828,9 @@ function unansweredClause(
     case "cancelled-in-flight":
       return `${request} was stopped by its caller with no definitive answer`;
     default:
-      return `${request} failed on its last attempt (${last.message})`;
+      return last instanceof AirlockTunnelRefusedError
+        ? `${request} failed on its last attempt: the airlock proxy refused the connection for it (${last.status === 0 ? last.reason : `${last.status} ${last.reason}`.trimEnd()})`
+        : `${request} failed on its last attempt (${last.message})`;
   }
 }
 
@@ -1368,7 +1376,7 @@ export class DispatchClient {
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
-              reachedNothing(error),
+              reachedNothing(error, init?.method ?? "GET"),
               errorClass(error)
             );
           }
@@ -2257,21 +2265,6 @@ export class DispatchClient {
     );
   }
 
-  /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
-   *  session records that it took that attempt of a post of its direct conversation as its user's
-   *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
-   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
-   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
-   *  build without the route answers no route, and the take goes again after each of
-   *  `NO_ROUTE_RETRY_DELAYS_MS`. After a lost answer or a 5xx it goes again under its key, and
-   *  Dispatch answers the session that already took the attempt with what it stored. Optional
-   *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
-   *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
-   *  attempt older than a minute that the listener saw this session receive in time. The take goes
-   *  to /api/v2 because Dispatch keys a PUT only there: at /api/v1 the key is dropped and such a
-   *  late take is refused. `beforeSend` runs before each send while none can have reached
-   *  Dispatch, and nothing more is sent once it throws. A take that may be stored is sent to its
-   *  end without it, since its answer is what lets a session that closed tell the person. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
@@ -3372,7 +3365,7 @@ export class DispatchClient {
       if (
         stop === "cancelled-in-flight" ||
         (error instanceof DispatchUnreachableError && error.reachedNothing) ||
-        error instanceof AirlockTunnelRefusedError
+        (error instanceof AirlockTunnelRefusedError && !sentAgainByBun(method))
       ) {
         throw error;
       }
@@ -3506,7 +3499,7 @@ export class DispatchClient {
           event:
             stoppedEvent(limit, true, error) ??
             (error instanceof AirlockTunnelRefusedError
-              ? proxyEvent(error.status, false)
+              ? proxyEvent(error.status, sentAgainByBun(method))
               : error instanceof WriteAttemptSilent
                 ? "silence"
                 : error instanceof DispatchUnreachableError && error.reachedNothing
@@ -3882,10 +3875,29 @@ export class DispatchClient {
     failure: DispatchUnreachableError,
     state: WriteState
   ): DispatchUnreachableError {
+    const dispatch = urlForText(this.#baseUrl, DISPATCH_URL_SETTING);
+    const proxy = originOf(via.init.proxy);
+    const target = new URL(this.#baseUrl);
+    const skipped = noProxyEntry(target);
+    if (skipped !== undefined) {
+      const again =
+        state === "nothing-sent"
+          ? ` Nothing reached Dispatch: change no_proxy and NO_PROXY so that no entry of either covers ${target.hostname}, then send the review again.`
+          : "";
+      return new DispatchUnreachableError(
+        `Dispatch at ${dispatch} is unreachable: ${failure.failure}. Bun sends nothing to ${target.hostname} through Cipher's proxy at ${proxy}, since ${skipped.variable} holds ${JSON.stringify(skipped.entry)}, and the review reaches Dispatch only through that proxy.${again}`,
+        failure.reachedNothing,
+        failure.failure
+      );
+    }
     const again =
-      state === "nothing-sent" ? " The review can be sent again once the broker answers." : "";
+      state !== "nothing-sent"
+        ? ""
+        : certificateRefused(failure.failure)
+          ? " Nothing reached Dispatch."
+          : " The review can be sent again once the broker answers.";
     return new DispatchUnreachableError(
-      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
+      `Dispatch at ${dispatch}, through Cipher's proxy at ${proxy}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
       failure.reachedNothing,
       failure.failure
     );

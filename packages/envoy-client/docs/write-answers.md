@@ -66,14 +66,19 @@ The client sends a person's review straight to Dispatch when the box sign-in's t
 For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
 Otherwise the broker refuses the placeholder trade, and the client sends no review.
 The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
+Bun skips the proxy that the client names for a host that `no_proxy` covers, or `NO_PROXY` when `no_proxy` is unset, empty, `""` or `''`, so such a review goes to Dispatch directly and fails there: Dispatch takes no placeholder, and the review trusts only the proxy's certificate authority.
+Its transport failure then names the entry that covered Dispatch's host and says that the review reaches Dispatch only through that proxy, not that the proxy failed (`noProxyEntry`, which follows Bun 1.4.4's reading of the lists).
+When nothing reached Dispatch, it also says to change both lists so that no entry of either covers the host, since Bun reads `NO_PROXY` once `no_proxy` is empty, then send the review again.
 The proxy can refuse the write itself, and then the write reached no service and stored nothing.
 Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
 
 A tunnel that the proxy refuses at the `CONNECT` reaches the client as Bun's `ERR_PROXY_TUNNEL`, whose message carries the proxy's status line, with the answer's headers and no body.
 The write loop reads it as an `AirlockTunnelRefusedError`, with code `AIRLOCK_TUNNEL_REFUSED`, the `status`, the `reason` phrase, and the proxy's `Cipher-Proxy-Code` as `proxyCode`.
-Its message says that the proxy refused the connection and that nothing was sent to Dispatch.
+For a POST or a PATCH, its message says that the proxy refused the connection and that nothing was sent to Dispatch.
 An outage, such as a 503, is a connection that never opened, so the write asks again on its schedule, and ends with that error when the schedule runs out.
 Every other status ends the write at once, a 407 for a grant that ended among them.
+A PUT or a DELETE may have reached Dispatch before the refusal: Bun 1.4.4 keeps tunnels open for reuse, and it sends such a request again, through a new tunnel, when a reused one closes before the answer.
+So an unkeyed PUT or DELETE that meets a refused tunnel ends as `DispatchWriteUnsettledError`, which says to check whether the write took effect, and a keyed one counts the refusal as `proxy-unsettled`: it is asked again under its key, and at the end it is unsettled.
 
 An answer that the proxy gives itself inside an open connection, before any byte of the request left it, carries `Cipher-Proxy-Forwarded: false` and a `Cipher-Proxy-Code`.
 It is an `AirlockRefusedError`, with the status, that code, or `HTTP_<status>` where it names none, and the proxy's words as `body`, quoted through the client's bounded excerpt, as every answer that the proxy gives itself is: one line, cut at the excerpt's length, read from the body's first 64 KiB, each piece of a token the client presented redacted.
@@ -142,6 +147,10 @@ It does for a `DispatchWriteUnsettledError`, for a gateway's answer with `mayHav
 A transport failure after an attempt that may have reached Dispatch is wrapped in `DispatchWriteUnsettledError` as well.
 A connection that never opened reached nothing: the host refused it, its name did not resolve, or no route reached the host.
 So did a tunnel that a proxy refused to open, which Bun reports as `ERR_PROXY_TUNNEL`.
+So did a TLS handshake that refused the server's certificate, such as `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, since a request goes out only after its handshake.
+`EPROTO` is not one of them: Bun 1.4 also reports it for a TLS session that failed after its request went out.
+Those transport failures prove nothing for a GET, HEAD, PUT or DELETE: Bun 1.4 sends such a request again on a new connection when a kept-alive one closes before the answer, so a refused or failed retry can follow a request Dispatch read.
+Only a POST or a PATCH reads them as reaching nothing.
 A request that Dispatch's check of its broker token turned away before any handler ran reached nothing too.
 Those answers are `429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE` and `503 PROOF_STORE_UNAVAILABLE` (`tokenNotChecked`).
 Dispatch's own `503 CHECK_STATES_UNSETTLED` is no unknown outcome either: it is a test handoff's definite refusal, which recorded nothing, and Dispatch's keyed layer stores it as the key's answer (`isStoredKeyAnswer`).

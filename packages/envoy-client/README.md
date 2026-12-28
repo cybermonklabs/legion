@@ -810,8 +810,12 @@ cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_w
 `inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
 not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
 
-A call each attempt of which met a name that did not resolve or a connection nothing took throws
-`EnvoyUnreachedError`, with the message such a call has always had: the listener saw none of it.
+A POST each attempt of which met a name that did not resolve, a connection nothing took or a TLS
+handshake that refused the listener's certificate throws `EnvoyUnreachedError`, with the message such
+a call has always had: the listener saw none of it, since a request goes out only after its handshake.
+A GET, HEAD, PUT or DELETE never counts as unreached: Bun 1.4 sends such a request again on a new
+connection when a kept-alive one closes before the answer, so a refused retry can follow a request
+the listener read.
 A call an attempt of which may have reached the listener throws `EnvoyUnansweredError` when it got
 no answer, or the listener's own error when it answered 5xx: the call decides the class as it ends,
 from whether any attempt went unanswered. A conditional `setRole` keeps that history independently
@@ -1242,8 +1246,10 @@ An attempt may have landed when it got a 5xx, a 408 (`mayHaveReachedServer`: a h
 front of Dispatch can answer 408 after it forwarded the write) or `409 KEY_IN_FLIGHT`, was cut off
 for silence (an upload's included), failed in transport after it went out (a reset after Dispatch
 read it), its answer's body broke off or was ended by the deadline or the caller's stop, or it was
-ended by either while it was in flight; a refused connection, a name that did not resolve and a
-429 reached nothing.
+ended by either while it was in flight. A POST or a PATCH whose connection was refused, whose name
+did not resolve, or whose TLS handshake refused Dispatch's certificate, and any request answered 429,
+reached nothing. A PUT or a DELETE never counts as reaching nothing on a transport error, since Bun
+1.4 sends it again on a new connection when a kept-alive one closes before the answer.
 Every answer's body is read inside its attempt, so a 2xx settles only once its body is read whole.
 From "may have landed", only a 2xx Dispatch wrote, read whole (not an empty,
 untyped or non-JSON one; a bodiless 204 or 205 is one; not one that names no key back or another
@@ -1462,9 +1468,12 @@ message says to check whether it took effect before retrying it, with no words o
 lost so names the request and the status
 ("lost the body of its <status> answer (<the failure's class>)"), as a keyed write's does. A
 gateway's 5xx to it stays a `DispatchGatewayError`, whose advice already says the write may or may
-not have reached Dispatch, and its caller's cancellation in flight and a transport failure that
-reached no server, such as a refused connection or a CONNECT the airlock proxy refused
-(`AirlockTunnelRefusedError`), are thrown as they are.
+not have reached Dispatch, and its caller's cancellation in flight is thrown as it is. A transport
+failure that reached no server, such as a refused connection or a CONNECT the airlock proxy refused
+(`AirlockTunnelRefusedError`), is thrown as it is for a POST or a PATCH; for a PUT or a DELETE it
+is unsettled too, since Bun 1.4.4 sends such a request again on a new connection, or through a new
+tunnel, when a reused one closes before the answer, so the refusal can follow a request Dispatch
+read.
 A GET and the read-only `deliveryRank` and `deliveryRankAcross` POSTs are never unsettled.
 Those POSTs return Dispatch's 5xx and 408 as read refusals, without GET's extra 503 retries.
 The keyed POSTs whose routes store nothing (`rowStores`), the markdown round trip, the related search and a result's
@@ -3139,6 +3148,7 @@ The client reads `DISPATCH_TOKEN_FILE`, `DISPATCH_TOKEN` or envoy.json's `dispat
 When the box sign-in's token holds `approve`, the client sends the review straight to Dispatch.
 Every other box sign-in uses Cipher's proxy if the broker serves the approve capability.
 The client trades that sign-in for a placeholder, and the broker spends an approve-only token without releasing it to the box.
+Bun skips that proxy for a Dispatch host that `no_proxy` covers, or `NO_PROXY` when `no_proxy` is unset, empty, `""` or `''`, and such a review fails: the command names the entry, says that the review reaches Dispatch only through that proxy, and, when nothing reached Dispatch, says to change both lists so that no entry of either covers the host, since Bun reads `NO_PROXY` once `no_proxy` is empty.
 If the broker serves no approve capability, it refuses that trade with `400 invalid_request`, and no review reaches Dispatch.
 The command tells the person to run `agent-secrets login --approve` and confirm the request in Dispatch.
 A personal token whose owner gave it `approve` also goes straight to Dispatch.
