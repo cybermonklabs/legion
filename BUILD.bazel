@@ -460,10 +460,8 @@ tool_harness_test(
     data = [
         ".github/changelog-packages",
         "//packages/claude-envoy:changelog",
-        "//packages/contracts:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
-        "//packages/envoy-client:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],
