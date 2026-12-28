@@ -13,6 +13,8 @@ import (
 
 type SuperviseOp string
 
+func OutboxDeliveryID(row int64) string { return fmt.Sprintf("outbox:%d", row) }
+
 type SuperviseRequest struct {
 	Op                   SuperviseOp    `json:"op"`
 	Tree                 string         `json:"tree"`
@@ -40,6 +42,7 @@ type SuperviseRequest struct {
 	NeedsSlot            bool           `json:"needsSlot,omitempty"`
 	Relaunch             bool           `json:"relaunch,omitempty"`
 	Assignment           string         `json:"assignment,omitempty"`
+	DeliveredReview      bool           `json:"deliveredReview,omitempty"`
 	FreshSession         bool           `json:"freshSession,omitempty"`
 	Readmission          *Readmission   `json:"readmission,omitempty"`
 	Agent                plan.AgentID   `json:"agent,omitempty"`

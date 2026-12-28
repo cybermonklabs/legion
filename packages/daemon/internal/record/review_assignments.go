@@ -22,6 +22,7 @@ type ReviewAssignment struct {
 	Head           string
 	AssignedBy     string
 	AssignedAt     time.Time
+	Delivered      *DeliveredReview
 }
 
 var ErrReviewAssignmentStale = errors.New("the issue left the generation, or its tree the run, the assignment was authorized at")
@@ -41,14 +42,14 @@ func (s *Postgres) PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned 
 	case strings.TrimSpace(assigned.AssignedBy) == "" || assigned.AssignedAt.IsZero():
 		return fmt.Errorf("record the review assignment of %s: it names the architect that assigned it and when", assigned.Issue)
 	}
-	tag, err := tx.Exec(ctx, `insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9 from issues i join issues r on r.key = i.tree
+	tag, err := tx.Exec(ctx, `insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at, delivered_review)
+		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 from issues i join issues r on r.key = i.tree
 		where i.key = $1 and i.generation = $2 and r.tree_generation = $3 for share of i, r
 		on conflict (issue) do update set generation = excluded.generation, tree_generation = excluded.tree_generation,
 			own_pull_request = excluded.own_pull_request, repo = excluded.repo, number = excluded.number,
-			head = excluded.head, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at`,
+			head = excluded.head, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at, delivered_review = excluded.delivered_review`,
 		assigned.Issue, int64(assigned.Generation), int64(assigned.TreeGeneration), assigned.OwnPullRequest, assigned.Repo, assigned.Number,
-		assigned.Head, assigned.AssignedBy, assigned.AssignedAt.UTC())
+		assigned.Head, assigned.AssignedBy, assigned.AssignedAt.UTC(), assigned.Delivered)
 	if err != nil {
 		return fmt.Errorf("record the review assignment of %s: %w", assigned.Issue, err)
 	}
@@ -74,12 +75,12 @@ func (s *Postgres) CompleteReviewAssignment(ctx context.Context, tx pgx.Tx, assi
 func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
 	assigned := ReviewAssignment{Issue: issue}
 	var generation, treeGeneration int64
-	err := tx.QueryRow(ctx, `select a.generation, a.tree_generation, a.own_pull_request, a.repo, a.number, a.head, a.assigned_by, a.assigned_at
+	err := tx.QueryRow(ctx, `select a.generation, a.tree_generation, a.own_pull_request, a.repo, a.number, a.head, a.assigned_by, a.assigned_at, a.delivered_review
 		from review_assignments a
 		join issues i on i.key = a.issue and i.generation = a.generation
 		join issues r on r.key = i.tree and r.tree_generation = a.tree_generation
 		where a.issue = $1`, issue).
-		Scan(&generation, &treeGeneration, &assigned.OwnPullRequest, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt)
+		Scan(&generation, &treeGeneration, &assigned.OwnPullRequest, &assigned.Repo, &assigned.Number, &assigned.Head, &assigned.AssignedBy, &assigned.AssignedAt, &assigned.Delivered)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

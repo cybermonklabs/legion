@@ -283,6 +283,21 @@ func (w *workflowRuntime) recordedReviewPR(ctx context.Context, issue string, ro
 		if err != nil {
 			return err
 		}
+		if held != nil && role == claim.RoleReviewer {
+			assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
+			if err != nil {
+				return err
+			}
+			if assignment != nil && assignment.Delivered != nil && token == assignment.Delivered.Worker {
+				current, err := record.CurrentDeliveredReview(ctx, w.records, tx, *held, *assignment)
+				if err != nil || current == nil {
+					return err
+				}
+				pull := assignment.PullRequest()
+				pr, reviews, assigned = &pull, true, true
+				return nil
+			}
+		}
 		var run record.Run
 		var ran bool
 		if held != nil {
@@ -382,7 +397,7 @@ func (w *workflowRuntime) reviewsPinnedInput(ctx context.Context, tx pgx.Tx, iss
 
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
 	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
-	if err != nil || assignment == nil {
+	if err != nil || assignment == nil || assignment.Delivered != nil {
 		return selected, false, err
 	}
 	assignedPR := assignment.PullRequest()

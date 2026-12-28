@@ -1070,6 +1070,7 @@ type HandoffComplete struct {
 	Entry           int64
 	FailedTasks     []string
 	AttestationRead *AttestationRead
+	AssignedReview  bool
 
 	Serving    uint64
 	ClaimHolds string

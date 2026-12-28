@@ -30,6 +30,16 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
+		if d.Phase == phase.Reviewing && d.Entry > 0 && d.ID == record.OutboxDeliveryID(d.Entry) {
+			assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, c.Issue)
+			if err != nil {
+				return err
+			}
+			if assignment != nil && assignment.Delivered != nil && assignment.Delivered.Entry == d.Entry {
+				stands, err = standsForDeliveredReview(ctx, w.records, tx, *issue, assignment, c.Token, d.Entry)
+				return err
+			}
+		}
 		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
@@ -75,6 +85,30 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+func (r *outbox) deliveredReviewForStart(ctx context.Context, issue record.Issue, token claim.Token, entry int64) (*record.DeliveredReview, error) {
+	var delivered *record.DeliveredReview
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
+		assignment, err := record.ActiveReviewAssignment(ctx, r.records, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		holds, err := standsForDeliveredReview(ctx, r.records, tx, issue, assignment, token, entry)
+		if holds {
+			delivered = assignment.Delivered
+		}
+		return err
+	})
+	return delivered, err
+}
+
+func standsForDeliveredReview(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue,
+	assignment *record.ReviewAssignment, token claim.Token, entry int64) (bool, error) {
+	if assignment == nil || assignment.Delivered == nil || assignment.Delivered.Entry != entry || assignment.Delivered.Worker != token {
+		return false, nil
+	}
+	current, err := record.CurrentDeliveredReview(ctx, records, tx, issue, *assignment)
+	return current != nil, err
 }
 
 func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {

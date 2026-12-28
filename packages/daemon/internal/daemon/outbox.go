@@ -2806,6 +2806,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
+	var deliveredReview *record.DeliveredReview
+	if payload.DeliveredReview {
+		deliveredReview, err = r.deliveredReviewForStart(ctx, issue, token, row.ID)
+		if err != nil || deliveredReview == nil {
+			return err
+		}
+	}
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return err
 	}
@@ -2957,6 +2964,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 	}
+	if payload.DeliveredReview {
+		payload.Phase, payload.Entry = phase.Reviewing, row.ID
+	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
@@ -3053,12 +3063,29 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		var held supervise.Claim
 		if found {
 			held = machine.Claim()
+			if deliveredReview != nil {
+				// StartedBy can record this row before the retry discards the old session.
+				newReview := held.LastStartRow != row.ID || held.Session != "" && held.Session == deliveredReview.PriorSession
+				payload.FreshSession = newReview && held.Session != ""
+				if newReview && !held.RunsNothing() {
+					ended, err := endClaim(ctx, machine, supervise.RequestEnd{Claim: token, Reason: "a new delivered review needs its own session"})
+					if err != nil {
+						return err
+					}
+					if !ended.RunsNothing() {
+						return wait.Routine(wait.Errorf("the new delivered review of %s waits for %s to end its turn", issue.Key, token))
+					}
+				}
+			}
 		}
 		agent, err := r.startAgent(ctx, issue.Key, token, payload.Agent, held)
 		if err != nil {
 			return err
 		}
 		work := supervise.StartWork{Phase: payload.Phase, Generation: payload.Generation, Agent: agent, PlanTask: payload.PlanTask}
+		if payload.DeliveredReview {
+			work.Phase = ""
+		}
 		if payload.Obligation != nil {
 			work.Obligation = supervise.StartObligation{
 				Project: issue.Project, Issue: issue.Key, Generation: payload.ObligationGeneration,
@@ -3108,7 +3135,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err != nil {
 				return err
 			}
-			generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
+			generation, id := payload.Generation, record.OutboxDeliveryID(row.ID)
 			if payload.RetroWake {
 				generation, id = 0, supervise.RetroWakeTaskID(id)
 			}
@@ -3126,7 +3153,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				run := supervise.OwnerStepRun(*step)
 				task.OwnerStep = &run
 			}
-			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
+			task.PhaseAssignment = payload.Phase != "" && !payload.DeliveredReview && !payload.News && payload.WakeKind == "" &&
 				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
 				(payload.Entry > 0 || payload.LevelResume())
 			if task.PhaseAssignment {
@@ -4136,7 +4163,7 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
 		return startNews{}, false, err
 	}
-	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
+	if payload.DeliveredReview || !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {

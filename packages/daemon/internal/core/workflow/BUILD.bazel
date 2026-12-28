@@ -4,6 +4,7 @@ go_library(
     name = "workflow",
     srcs = [
         "agent_wait.go",
+        "assigned_review.go",
         "attest.go",
         "doc.go",
         "held.go",

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/commitid"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type ReviewAssignRequest struct {
@@ -30,6 +30,8 @@ type ReviewAssignRequest struct {
 }
 
 const ReviewAssignCaller = "review_assign"
+
+var errReviewTreeLingering = errors.New("the tree of the assigned review is lingering")
 
 func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var req ReviewAssignRequest
@@ -64,14 +66,54 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assigned := record.ReviewAssignment{Issue: issue.Key, Generation: issue.Generation, TreeGeneration: treeRun, Repo: repository.String(),
-		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: time.Now().UTC()}
-	err = store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		Number: req.PullRequest, Head: req.Head, AssignedBy: string(grant.Claim), AssignedAt: s.now().UTC()}
+	err = store.TransactScoped(r.Context(), s.pool, "record a review assignment", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		own, err := s.records.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
 		if own != nil {
 			assigned.OwnPullRequest = own.Number
+		}
+		current, err := s.records.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Generation != issue.Generation || current.Tree != issue.Tree {
+			return record.ErrReviewAssignmentStale
+		}
+		owned, err := record.ArchitectOfTree(ctx, s.records, tx, grant.Claim, *current)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			return record.ErrReviewAssignmentStale
+		}
+		assigned.Delivered, err = record.ReviewOfDelivery(ctx, s.records, tx, *current, assigned, s.renames)
+		if err != nil {
+			return err
+		}
+		if d := assigned.Delivered; d != nil {
+			root, err := s.records.Issue(ctx, tx, current.Tree)
+			if err != nil {
+				return err
+			}
+			if root == nil || root.TreeRun() != assigned.TreeGeneration {
+				return record.ErrReviewAssignmentStale
+			}
+			if root.Lingers() {
+				return errReviewTreeLingering
+			}
+			row, err := record.NewOutboxRow(issue.Key, record.SuperviseRequest{Op: "start", Tree: current.Tree,
+				Role: claim.RoleReviewer, Claim: d.Worker, Agent: d.SessionAgent(), Generation: assigned.Generation, DeliveredReview: true,
+				Task: fmt.Sprintf("Review the delivered head %s of %s#%d and its joined inputs. Submit your review at that head, then complete the review handoff at the same head.", assigned.Head, assigned.Repo, assigned.Number)}, assigned.AssignedAt)
+			if err != nil {
+				return err
+			}
+			d.Entry, err = s.records.EnqueueID(ctx, tx, row)
+			if err != nil {
+				return err
+			}
 		}
 		return s.records.PutReviewAssignment(ctx, tx, assigned)
 	})
@@ -81,6 +123,11 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 			issue.Key, issue.Generation, treeRun))
 		return
 	}
+	if errors.Is(err, errReviewTreeLingering) {
+		s.writeFailure(w, r, http.StatusConflict, "TREE_LINGERING", fmt.Sprintf(
+			"The tree %s is lingering. Assign the review of %s after its tree can run again.", issue.Tree, issue.Key))
+		return
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: record a review assignment", "issue", issue.Key)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review assignment; nothing was recorded")
@@ -88,7 +135,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
 		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
-	if stopping := s.retryFailedReviewer(r, issue.Key, grant.Claim); stopping != "" {
+	if stopping := s.retryAssignedReviewer(r, issue.Key, grant.Claim, assigned.Delivered != nil); stopping != "" {
 		s.writeFailure(w, r, http.StatusServiceUnavailable, "DAEMON_STOPPING", fmt.Sprintf(
 			"%s's assignment of %s#%d at %s is recorded, and its reviewer, which failed on a moved head, was not started again (%s): assign it again once the daemon is back",
 			issue.Key, assigned.Repo, assigned.Number, assigned.Head, stopping))
@@ -127,6 +174,13 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 		return credential.Grant{}, record.Issue{}, 0, false
 	}
 	return grant, *recorded, root.TreeRun(), true
+}
+
+func (s *server) retryAssignedReviewer(r *http.Request, issue string, architect claim.Token, delivered bool) string {
+	if delivered {
+		return ""
+	}
+	return s.retryFailedReviewer(r, issue, architect)
 }
 
 func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {

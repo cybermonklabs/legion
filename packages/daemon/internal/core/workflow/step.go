@@ -12,6 +12,9 @@ import (
 func Step(s State, e Event) (State, []Effect) {
 	switch e.Kind {
 	case EventReport:
+		if e.Report.AssignedReview {
+			return assignedReviewReport(s, e.At, e.Report)
+		}
 		return report(s, e.At, e.Report)
 	case EventDelivered:
 		st := &stepping{s: s}

@@ -171,6 +171,19 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
 		return
 	}
+	if req.CheckOpenedAt == nil {
+		assignment, err := s.assignedReviewOfClaim(r.Context(), grant, *issue, c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the assigned review of a handoff", "issue", issue.Key)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the assigned review")
+			return
+		}
+		if assignment != nil {
+			at.place, at.entry = "assigned review", assignment.Delivered.Entry
+			wrote = s.completeAssignedReview(w, r, req, grant, *issue, c, *assignment, receivedAt)
+			return
+		}
+	}
 	if req.CheckOpenedAt != nil {
 		if len(req.FailedTasks) > 0 {
 			s.writeFailure(w, r, http.StatusBadRequest, "FAILED_TASKS_UNEXPECTED", "a production check reports no failed implementation inputs; nothing was recorded")

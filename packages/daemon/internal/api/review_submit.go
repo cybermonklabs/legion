@@ -119,18 +119,36 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	role := position.stepRole(grant.Role)
+	assigned, err := s.assignedReviewOfClaim(ctx, grant, *position.issue, c)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the assigned review", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the assigned review")
+		return
+	}
+	if assigned != nil {
+		role = claim.RoleReviewer
+	}
 	if role != claim.RoleReviewer && plan.Type(position.run.Kept.Type) != plan.TypeReview {
 		s.writeFailure(w, r, http.StatusForbidden, "REVIEW_ROLE_FORBIDDEN", fmt.Sprintf(
 			"the %s of %s submits no review through the daemon: only the reviewer and a role whose step is of the type review do; nothing was posted", role, grant.Issue))
 		return
 	}
-	target, refusal, err := s.reviewTarget(ctx, position, role, req.PullRequest)
+	var target reviewSubmissionTarget
+	var refusal *intake.Refusal
+	if assigned != nil {
+		target, refusal, err = s.assignedReviewTarget(ctx, *position.issue, c, *assigned, req)
+	} else {
+		target, refusal, err = s.reviewTarget(ctx, position, role, req.PullRequest)
+	}
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the pull request a review is of", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the pull request the review is of")
 		return
 	}
 	_, entry := c.ServingAt(position.issue.Generation, position.phase, role)
+	if assigned != nil {
+		entry = assigned.Delivered.Entry
+	}
 	if role == claim.RoleReviewer && req.PullRequest != nil &&
 		(refusal == nil || refusal.Code == "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
 		answer, err := s.completedNamedReview(ctx, &req, &c, entry, target.HeadSHA)
@@ -164,9 +182,21 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: asked}
 	submitted.Request = reviewRequestKey(submitted, req)
+	if assigned != nil {
+		submitted.Request = assignedReviewRequestKey(submitted)
+	}
 	defer s.reviewSubmissions.Lock(strings.ToLower(target.Repo) + ":" + fmt.Sprint(target.Number))()
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
+		if assigned != nil {
+			current, err := s.records.ReviewAssignmentOf(ctx, tx, grant.Issue)
+			if err != nil {
+				return err
+			}
+			if current == nil || current.Delivered == nil || current.Delivered.Entry != assigned.Delivered.Entry {
+				return errAssignedReviewReplaced
+			}
+		}
 		submitted, err = s.records.StartSubmittedReview(ctx, tx, submitted)
 		if assigned := target.assignment; err == nil && submitted.ReviewID != 0 && assigned != nil &&
 			submitted.Entry == entry && submitted.Number == assigned.Number && submitted.Head == assigned.Head &&
@@ -175,6 +205,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	}); err != nil {
+		if errors.Is(err, errAssignedReviewReplaced) {
+			s.writeFailure(w, r, http.StatusConflict, "REVIEW_ASSIGNMENT_STALE", "The assigned review was replaced before submission.")
+			return
+		}
 		s.logRequestFailure(r, err, "api: record a review submission", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not record the review submission; nothing was posted, so send the same review again")
 		return
@@ -332,6 +366,9 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
 		case role == claim.RoleReviewer:
 			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
+		}
+		if assigned != nil && assigned.Delivered != nil {
+			assigned = nil
 		}
 		if named == nil || target != nil && target.State == record.PullRequestMerged {
 			if assigned != nil && assigned.Number == own.Number && strings.EqualFold(assigned.Repo, own.Repo) {
