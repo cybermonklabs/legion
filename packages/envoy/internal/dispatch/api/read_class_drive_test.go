@@ -712,6 +712,10 @@ func driveReadPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, driveParts, driveReadTests())
 	all, drives := drivenRows(t, readWritesNothing)
+	planted := drives[all[len(all)-2]]
+	planted.statement = regexp.MustCompile(`plant-never-sent`)
+	drives[all[len(all)-2]] = planted
+	t.Logf("PLANT: %s expects a statement nobody sends", all[len(all)-2])
 	var rows []string
 	for at, name := range all {
 		dealt := driveReadPartOf(at)

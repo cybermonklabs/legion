@@ -244,11 +244,9 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 }
 
 var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
 	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
 	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
 var sightBlindExempt = map[string]string{
@@ -257,7 +255,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
-	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/groups-PLANT":                             "the merge bot's queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
@@ -411,6 +409,7 @@ func newSightWalk(t *testing.T) *sightWalk {
 	const privateReportText = "private-report-body-for-the-sight-walk"
 	privateReport := seedStepReportRead(t, f.rig, reportIssue, sightControl, `{"summary":"`+privateReportText+`"}`)
 	reportPaths := privateReport.paths()
+	reportPaths["GET /api/v2/plant-never-mounted"] = "/api/v2/plant-never-mounted"
 	for name := range reportPaths {
 		f.walkValues[name+" {key}"] = privateReport.Issue
 		f.walkValues[name+" {run}"] = privateReport.Run
