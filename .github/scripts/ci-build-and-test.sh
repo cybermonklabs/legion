@@ -54,7 +54,7 @@ ci_lint_every_package() {
   # The query loads packages with the build's own settings, so that Bazel does not load them again. The
   # workspace's lines for --config=ci are for builds, so the one that loading reads stands above.
   for flag in "$@"; do
-    if [[ $flag == --config=* || $flag == --repo_env=* ]]; then loading+=("$flag"); fi
+    if [[ $flag == --config=* || $flag == --repo_env=* || $flag == --repository_cache=* ]]; then loading+=("$flag"); fi
   done
   state=$every-targets ci_bazel_run query "${loading[@]}" "//... except kind('^($ci_unlinted_kinds) rule\$', //...)" \
     > "$RUNNER_TEMP/lint-targets.txt" || lint=$?

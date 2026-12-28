@@ -111,7 +111,7 @@ run() {
     if [[ $status == 0 ]]; then bazel test --jobs=1 "--build_event_json_file=$BEP_DIR/bep.json" || status=$?; fi
     # A slow machine takes longer to get here, and must not take that from the lint of these cases.
     ci_bazel_deadline=$((SECONDS + $2))
-    ci_lint_every_package "$status" --config=ci --repo_env=BASE=1 --jobs=1 || status=$?
+    ci_lint_every_package "$status" --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 || status=$?
     exit "$status"' _ "$script_dir/ci-build-and-test.sh" "$seconds" 2>&1) || status=$?
   env RUNNER_TEMP="$root" BEP_DIR="$root/bep" TESTED_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
     bash "$script_dir/ci-build-and-test.sh" record producer run
@@ -136,11 +136,11 @@ check "passes" "$(is "$status" 0)"
 check "says that the lint is whole" \
   "$(contains "$out" "$complete, 0 of them with a finding or a failure below; 2 validations ran, 0 of them with findings; 1 of the 1 tests of findings that ran passed (exits 0 and 0)")"
 check "names the targets with the build's settings for loading" \
-  "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-6)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 //... except')"
+  "$(is "$(sed -n 3p "$root/calls" | cut -d' ' -f1-7)" 'query --lockfile_mode=error --config=ci --repo_env=BASE=1 --repository_cache=/cache //... except')"
 check "runs the validations of every package" \
-  "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
+  "$(contains "$(sed -n 4p "$root/calls")" "build --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 --target_pattern_file=$root/lint-targets.txt"' --build_tag_filters=-manual --config=test-env --test_env=LEGION_TEST_SANDBOX=linux-sandbox-0123456789ab --config=ci-test-env --run_validations --output_groups=_validation')"
 check "runs the tests of findings" \
-  "$(contains "$(sed -n 5p "$root/calls")" 'test --config=ci --repo_env=BASE=1 --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
+  "$(contains "$(sed -n 5p "$root/calls")" 'test --config=ci --repo_env=BASE=1 --repository_cache=/cache --jobs=1 //... --build_tests_only --test_tag_filters=lint-findings')"
 check "records the tests before it" "$(is "$(events)|$(recorded command)|$(recorded tests_judged)|$(recorded failed_targets)" 'test|"test"|1|[]')"
 
 echo "case: a finding where every test passed"
