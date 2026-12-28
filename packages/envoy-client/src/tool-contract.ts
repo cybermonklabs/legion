@@ -71,7 +71,7 @@ const TOPIC_GUIDE =
   "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
   "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
-  "Use `agent.<session_id>` only for your own inbox. To receive `notifications.role.<role>` messages, claim the role with `envoy_role_set`.\n" +
+  "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
   "- GitHub: replace dots with `_` in owner, repository, branch, tag and workflow file names. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
