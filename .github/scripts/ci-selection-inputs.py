@@ -10,9 +10,11 @@ while no target declares it, so a change to it must select every target: any *.b
 files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
 MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
 changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins and their reader,
-the platform identity, the isolated test Docker, the staged change base, the selector helpers and
-the division of main's selection into parts.
+the files their steps read outside Bazel: the setup-bazel action, the CI tool pins' reader, the
+platform identity, the isolated test Docker, the staged change base, the selector helpers and the
+division of main's selection into parts. The CI tool pins count where a row that those steps fetch,
+or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
+holds it or uses a tool that a repository rule fetches by it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -25,11 +27,15 @@ cannot be followed, the mode prints //... to select every target.
 """
 
 import ast
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import PurePosixPath
 
+import yaml
+
+CI_TOOLS = '.github/ci-tools.yaml'
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
@@ -43,7 +49,7 @@ SHARED_FILES = {
     'go.work',
     '.github/workflows/ci.yaml',
     '.github/workflows/main-cache.yaml',
-    '.github/ci-tools.yaml',
+    CI_TOOLS,
     '.github/scripts/ci-build-and-test.sh',
     '.github/scripts/ci-selection-inputs.py',
     '.github/scripts/ci-tools.sh',
@@ -53,6 +59,10 @@ SHARED_FILES = {
     'bazel/stage-change-base.py',
 }
 SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+
+# How a shared file loads the reader of CI_TOOLS, and the forms in which it then names a row.
+CI_TOOLS_LOAD = re.compile(r'^\s*(?:\.|source) .*/ci-tools\.sh', re.MULTILINE)
+CI_TOOLS_ROW = re.compile(r"""(?:row=|ci_tools_\w+ )["']?([\w.-]+)""")
 
 
 def git(*args):
@@ -249,8 +259,45 @@ def run_under(head):
                    for label in rc_run_under(text)})
 
 
+def ci_tools_step_rows(commit):
+    """The names of the rows that the job's own steps fetch."""
+    names = set()
+    paths = git('ls-tree', '-r', '--name-only', commit, '--', *SHARED_FILES, *SHARED_DIRECTORIES)
+    for path in paths.decode().splitlines():
+        text = read_config(commit, path)
+        if CI_TOOLS_LOAD.search(text):
+            named = CI_TOOLS_ROW.findall(text)
+            if not named:
+                raise ValueError(f'{path} names no row of {CI_TOOLS} in a form this script reads')
+            names.update(named)
+    if not names:
+        raise ValueError(f'no shared file names a row of {CI_TOOLS} in a form this script reads')
+    return names
+
+
+def ci_tools_step_pins(commit, names):
+    """What CI_TOOLS says to the job's own steps: the named rows and the keys beside the row lists."""
+    manifest = yaml.safe_load(read_config(commit, CI_TOOLS))
+    if not isinstance(manifest, dict):
+        raise ValueError(f'{CI_TOOLS} is no mapping at {commit}')
+    tools, unread = (manifest.pop(section, None) for section in ('tools', 'no_second_source'))
+    for rows in (tools, unread):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError(f'{CI_TOOLS} holds a section that is no list of rows at {commit}')
+    named = [row.get('name') for row in tools]
+    if not all(isinstance(name, str) for name in named) or len(set(named)) != len(named):
+        raise ValueError(f'{CI_TOOLS} holds a tool without a name of its own at {commit}')
+    # The steps read a value as text, and 2, 2.0 and True differ there though 2 == 2.0.
+    return repr((manifest, [row for row in tools if row['name'] in names]))
+
+
 def shared(base, head):
     paths = changed(base, head)
+    if CI_TOOLS in paths:
+        # A change to the files that name the rows selects every target by itself, so HEAD's do.
+        names = ci_tools_step_rows(head)
+        if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
+            paths.remove(CI_TOOLS)
     named = (SHARED_FILES | module_files(base) | module_files(head)
              | rc_files(base).keys() | rc_files(head).keys())
     return sorted(
@@ -266,7 +313,7 @@ def main():
     function, _ = modes[sys.argv[1]]
     try:
         lines = function(*sys.argv[2:])
-    except (SyntaxError, ValueError) as error:
+    except (SyntaxError, ValueError, yaml.YAMLError) as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         lines = ['//...']
     for line in lines:
