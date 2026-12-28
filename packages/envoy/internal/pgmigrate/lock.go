@@ -50,8 +50,8 @@ const FirstLockTimeout = 2 * time.Second
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
 // deadline: the deploy's apply reports a roll whose build or drop runs past it as failed, and a
 // drop goes on up to its statement_timeout (buildStatementTimeout: the bound the migration
-// declares, else IndexBuildStatementTimeout), a build until it ends (indexBuildSettings). Where
-// that is longer than what is left of the app container's startup probe of 30 minutes
+// declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
+// (indexBuildSettings). Where that is longer than what is left of the app container's startup probe of 30 minutes
 // (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
 // packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: its stop
 // ends the boot's context, and pgx sends a cancel when the statement's read breaks (pgconn's
@@ -59,19 +59,20 @@ const FirstLockTimeout = 2 * time.Second
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
-// and of the runner's own statements in that migration's transaction: Pin sets it
-// transaction-local beside lock_timeout, and a migration that needs longer raises its own bound
-// with SET LOCAL statement_timeout or Migration.StatementTimeout. A statement in the runner's
-// transaction keeps its locks until that transaction ends, so this stops an unexpected long scan
-// or rewrite from holding a table for an hour while leaving room for ordinary migrations on a
-// busy database. A non-transactional concurrent drop uses IndexBuildStatementTimeout instead,
-// unless the migration declares its own bound, and a concurrent build runs with none
-// (indexBuildSettings).
+// and of the runner's own statements in that migration's transaction, under the zero Locking's
+// StatementTimeout: Pin sets it transaction-local beside lock_timeout, and a migration that needs
+// longer raises its own bound with SET LOCAL statement_timeout or Migration.StatementTimeout.
+// A statement in the runner's transaction keeps its locks until that transaction ends, so this
+// stops an unexpected long scan or rewrite from holding a table for an hour while leaving room
+// for ordinary migrations on a busy database. A non-transactional concurrent drop uses
+// IndexBuildStatementTimeout instead, unless the migration declares its own bound or Locking sets
+// StatementTimeout, and a concurrent build runs with none (indexBuildSettings).
 const MigrationStatementTimeout = 5 * time.Minute
 
 // IndexBuildStatementTimeout is the statement_timeout ExecNonTransactional sets for the session of
-// a concurrent index drop where the migration declares no bound of its own
-// (Migration.StatementTimeout): twice IndexBuildLockTimeout, ten minutes, since a statement's first
+// a concurrent index drop where neither the migration nor Locking declares a bound.
+// Migration.StatementTimeout takes precedence over Locking.StatementTimeout.
+// The default is twice IndexBuildLockTimeout, ten minutes, since a statement's first
 // lock wait alone may take IndexBuildLockTimeout. In Dispatch's database the session would
 // otherwise start at the role's default (store.RoleStatementTimeout), which a statement waiting
 // behind serving pods outlasts. Ten minutes is under Dispatch's startup probe of 30 minutes, so a
@@ -103,6 +104,7 @@ const queryCanceled = "57014"
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
+	StatementTimeout  time.Duration
 	RetryBudget       time.Duration
 	Deadline          clock.Deadline
 	Clock             clock.Clock
@@ -130,15 +132,17 @@ const maxLockTimeout = math.MaxInt32 * time.Millisecond
 var errUnpinnableTimeout = fmt.Errorf("a timeout bound is zero, for its default, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
 
 func (l Locking) timeoutRefusal() error {
-	name, refused := "Timeout", l.Timeout
+	name, setting, refused := "Timeout", "lock_timeout", l.Timeout
 	switch {
 	case !pinnable(l.Timeout):
 	case !pinnable(l.IndexBuildTimeout):
 		name, refused = "IndexBuildTimeout", l.IndexBuildTimeout
+	case !pinnable(l.StatementTimeout):
+		name, setting, refused = "StatementTimeout", "statement_timeout", l.StatementTimeout
 	default:
 		return nil
 	}
-	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
+	return fmt.Errorf("%w; its %s is %v: Postgres takes %s in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, setting, maxLockTimeout.Milliseconds())
 }
 
 // statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
@@ -178,6 +182,10 @@ func (l Locking) firstLockTimeout() time.Duration { return min(l.timeout(), Firs
 
 func (l Locking) firstLockTimeoutSetting() string {
 	return millisecondsSetting(l.firstLockTimeout())
+}
+
+func (l Locking) statementTimeout() time.Duration {
+	return cmp.Or(l.StatementTimeout, MigrationStatementTimeout)
 }
 
 func millisecondsSetting(d time.Duration) string {
@@ -422,7 +430,7 @@ func (l Locking) pin(ctx context.Context, db execer, local bool) error {
 		reset = resetLocal
 		settings = withTextSettings(
 			setting{"lock_timeout", l.timeoutSetting()},
-			setting{"statement_timeout", millisecondsSetting(MigrationStatementTimeout)},
+			setting{"statement_timeout", millisecondsSetting(l.statementTimeout())},
 		)
 	} else {
 		settings = l.pinSettings()
@@ -477,7 +485,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Exec is how a runner applies one migration's statements in tx. It first pins tx (Pin):
 // session_authorization, role and search_path at the values that RESET gives them
 // (resetSettings), so the migration resolves its names as it would on a new connection, then tx's
-// lock_timeout at l's Timeout and statement_timeout at MigrationStatementTimeout. The text
+// lock_timeout at l's Timeout and statement_timeout at l's StatementTimeout. The text
 // settings (textSettings) make Postgres read the migration's text as libpg_query reads it.
 // All eight settings are transaction-local: they end with tx, and they apply
 // whatever the connection's session carries, a setting an earlier migration left on a pooled
