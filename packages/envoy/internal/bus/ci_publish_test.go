@@ -24,9 +24,9 @@ var ciTestEnvelope = contracts.Envelope{
 	IssuedAt: 1, PayloadSummary: "workflow_job completed", TraceID: "trace-ci",
 }
 
-func ciCountedClient(t *testing.T, options ...ConnectOption) (*Client, *countedPublisher) {
+func ciCountedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, counted := countedClient(t, options...)
+	client, counted := countedClient(t)
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
 			config := store.Config()
@@ -99,8 +99,9 @@ func (p noStreamPauses) Sleep(ctx context.Context, d time.Duration) error {
 
 func TestACIPublishNoStreamTakesEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
+	client, counted := ciCountedClient(t)
 	bounds := &endedBounds{}
-	client, counted := ciCountedClient(t, WithPublishAcknowledgementClock(bounds))
+	client.publishAcknowledgementClock = bounds
 	pauses := noStreamPauses{Fake: clocktest.New(time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)), asked: make(chan time.Duration)}
 	ctx, stop := context.WithCancel(context.WithValue(context.WithValue(context.Background(), firstReadLimitKey{}, time.Hour), noStreamClockKey{}, pauses))
 	defer stop()
