@@ -7,9 +7,8 @@ func main() {
 func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
-	closeStream, closeNATS := startup.connectMessageBus()
+	closeNATS := startup.connectMessageBus()
 	defer closeNATS()
-	defer closeStream()
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
 	startup.openDatabase()
