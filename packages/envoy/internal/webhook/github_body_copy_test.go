@@ -245,12 +245,14 @@ func (b *refusingStoredRead) PublishHeldWithin(ctx context.Context, item contrac
 	return contracts.Envelope{}, errors.New("the stream's stored message cannot be read")
 }
 
-// A retry of a delivery that owes no body copy completes on the stream's duplicate verdict, as it
-// did before the body copy: the webhook reads what the stream holds only for the delivery's own
-// envelope, and only where a body copy must carry that envelope's identity, so a read that fails
-// cannot refuse any other delivery. The rows are a pull request with bodies off and a comment that
-// mentions @legion with bodies on (a comment carries no body, so it has no copy). The control is a
-// pull request whose body copy failed: its retry needs the read, and the failed read answers 503.
+// A retry of a delivery that can owe no body copy completes on the stream's duplicate verdict, as
+// it did before the body copy: the webhook reads what the stream holds only for the delivery's own
+// envelope, and only where a body copy may have to carry that envelope's identity, so a read that
+// fails cannot refuse any other delivery. The rows are a comment that mentions @legion, with
+// bodies off and with bodies on (a comment carries no body, so it has no copy). The controls need
+// the read, and the failed read answers 503: a pull request whose body copy failed, and a pull
+// request retried with bodies off, since an attempt with bodies on may have stored its own envelope
+// with a body and owe its copy.
 func TestARetryThatOwesNoBodyCopyReadsNothingTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -274,7 +276,7 @@ func TestARetryThatOwesNoBodyCopyReadsNothingTheStreamHolds(t *testing.T) {
 		body        []byte
 		bodies      bool
 	}{
-		{"a pull request with bodies off", "pull_request", pullRequest, false},
+		{"a comment that mentions @legion, with bodies off", "issue_comment", comment, false},
 		{"a comment that mentions @legion, with bodies on", "issue_comment", comment, true},
 	} {
 		delivery := uuid.NewString()
@@ -297,6 +299,16 @@ func TestARetryThatOwesNoBodyCopyReadsNothingTheStreamHolds(t *testing.T) {
 	reads := refusing.reads
 	if rec := serveSigned(handler(retrying(), true), "pull_request", delivery, pullRequest, "", ""); rec.Code != http.StatusServiceUnavailable || refusing.reads-reads != 1 {
 		t.Errorf("control: the retry that owes the body copy, with the stream's read refused: HTTP %d %q after %d reads, want 503 after 1",
+			rec.Code, rec.Body.String(), refusing.reads-reads)
+	}
+
+	delivery = uuid.NewString()
+	if rec := serveSigned(handler(production(), false), "pull_request", delivery, pullRequest, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("control: a pull request with bodies off, the first attempt: HTTP %d %q, want 200", rec.Code, rec.Body.String())
+	}
+	reads = refusing.reads
+	if rec := serveSigned(handler(retrying(), false), "pull_request", delivery, pullRequest, "", ""); rec.Code != http.StatusServiceUnavailable || refusing.reads-reads != 1 {
+		t.Errorf("control: a pull request retried with bodies off, which may owe its copy, with the stream's read refused: HTTP %d %q after %d reads, want 503 after 1",
 			rec.Code, rec.Body.String(), refusing.reads-reads)
 	}
 }
