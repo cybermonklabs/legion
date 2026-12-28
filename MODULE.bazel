@@ -39,6 +39,7 @@ single_version_override(
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
+        "//bazel/patches:rules_go-nogo-types-in-facts.patch",
     ],
     version = "0.65.0",
 )
