@@ -17,7 +17,7 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name: "copyrule",
 	Doc: "reports a name of a statement of the mention copy rule, or a fragment of its SQL in a string, in a non-test file outside the rule's definitions in package internal/dispatch/model " +
-		"and the body of copyrule.Holder, and a file of the two roads of a mention's copy (internal/dispatch/outbox/intents.go, internal/dispatch/outbox/mentions.go) that names no copyrule.Holder",
+		"and the body of copyrule.Holder, and the file of the road a mention's copy takes outside its owner's chains (internal/dispatch/outbox/intents.go) where it names no copyrule.Holder",
 	Run: run,
 }
 
@@ -26,7 +26,7 @@ const (
 	HolderFile  = "internal/dispatch/outbox/copyrule/copyrule.go"
 )
 
-var Callers = []string{"internal/dispatch/outbox/intents.go", "internal/dispatch/outbox/mentions.go"}
+var Callers = []string{"internal/dispatch/outbox/intents.go"}
 
 var ruleNames = []string{"MentionCopyHolderSQL", "MentionCopyRolesSQL", "MentionCopyRuleSQL"}
 
@@ -82,14 +82,14 @@ func run(pass *analysis.Pass) (any, error) {
 			return true
 		})
 		if slices.Contains(Callers, site.Path) && !calls {
-			report.Reportf(pass, file.Package, "%s calls no copyrule.Holder: each road of a mention's copy reads the copy rule through Holder (%s), so both read it in one snapshot",
+			report.Reportf(pass, file.Package, "%s calls no copyrule.Holder: the road a mention's copy takes outside its owner's chains reads the copy rule through Holder (%s), in one snapshot",
 				site.Path, HolderFile)
 		}
 	}
 	return nil, nil
 }
 
-const readThroughHolder = "Read the copy rule through copyrule.Holder, which both roads of a mention's copy call, so the rule is read in one snapshot on both and a second copy of it cannot drift from it"
+const readThroughHolder = "Read the copy rule through copyrule.Holder, so the rule is read in one snapshot and a second copy of it cannot drift from it"
 
 func ownSpans(name string, file *ast.File) []ast.Node {
 	var own []ast.Node
