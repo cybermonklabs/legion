@@ -135,7 +135,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   After restart, the same authenticated session can use Dispatch's retained response, after checking the accepted message, attempt, and session.
   If Dispatch answers that request only with "already accepted", the message comes as a card, once.
   Nobody was shown it, and more tries would end in a notice with its summary.
-  A kept handoff serves only the event that it was made for.
+  A kept handoff serves only the attempt that it was made for, under whichever event that attempt comes back.
+  One without an attempt, which an earlier release stored, serves only its own event.
   So a Retry of a taken message, which Dispatch refuses, comes as a card of its own.
   A message that comes back as a card finds its kept handoff only by the take that comes with the card.
   A restarted server submits a kept handoff only once its host records are open, because the run that they record is what later says whose words the conversation shows.
@@ -179,6 +180,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A follow is saved before its registration as well as after it, since a session that changes during the registration skips the later save.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
+
+- In a Codex pod, Envoy registration, NATS subjects and Dispatch use the pod's recorded session because Cipher trades only for that session.
+  The launcher names the Codex process that may register, including when Codex runs its app server in that process instead of using a shared daemon.
+  A second Codex can use Dispatch without taking over message delivery.
+  A shared app server gives the registration to one loaded thread at a time, preferring its previously registered thread on owner takeover.
+  The inbox, transcript and Codex queue still use the recipient thread's Codex id.
 
 - The Codex server and its standby have one stop, `beginStop` (`src/codex/codex-process-reads.ts`): stdin's end, each signal, a throw and each way out begin it, and it kills each `ps` they started in the background before the rest of their teardown runs.
   From then on `psLater` starts no `ps`, and its answer, `the process is stopping`, is no process gone.

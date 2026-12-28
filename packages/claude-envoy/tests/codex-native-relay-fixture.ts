@@ -2147,6 +2147,9 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
           : []
       })
       expect(completions).toEqual([expect.objectContaining({ kind: "conversation", shown: true })])
+      expect(cards()[0]?.item.content.map(({ text }) => text).join("\n")).toContain(
+        `\n    attempt: ${attempt}\n`,
+      )
     }
     if (lostAccept) {
       if (earlierTurn === undefined) throw new Error("the lost accept needs a held turn")
@@ -2312,6 +2315,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
           JSON.stringify({
             session_id: threadId,
             turn_id: earlierTurn,
+            transcript_path: transcript,
             hook_event_name: "PostToolUse",
             tool_name: "Bash",
           }),

@@ -571,7 +571,7 @@ describe("a Stop names a message by where it is, and only once that is saved", (
     },
   )
 
-  test.each(FORMS)(
+  test.each([...FORMS])(
     "a message that went to the bridge %s, and comes again after a Stop took its first copy there, is refused to its person when the bridge withdraws it with no Stop of this session",
     async (form) => {
       const { machine, process, raw, again } = await waitingOnce(form)

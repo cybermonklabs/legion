@@ -225,7 +225,7 @@ const routing =
     session: RouterOptions["session"],
     inbox?: RouterOptions["inbox"],
   ): NonNullable<ChannelSessionOptions["router"]> =>
-  (state, reply, taken, records) =>
+  (state, reply, taken, tell, records) =>
     createUserTurnRouter({
       state,
       reply,
@@ -233,6 +233,7 @@ const routing =
       session,
       dispatch: around.dispatch,
       sessionId: () => around.identity.id,
+      tell,
       ...(records === undefined ? {} : { records }),
       ...(inbox === undefined ? {} : { inbox }),
       refreshSettings: () => undefined,

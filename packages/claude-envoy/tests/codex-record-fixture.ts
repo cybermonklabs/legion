@@ -491,10 +491,12 @@ exit "$(cat "$call/exit")"
       await server?.exited
     })
 
+    let transcriptPath: string | undefined
     const start = async (
       transcript: Rollout,
       launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
     ): Promise<void> => {
+      transcriptPath = transcript.path
       const started = processStarted(process.pid)
       if (started === undefined) throw new Error("this process's start cannot be read")
       await writeCodexSessionRecord(codexSessionRecordFile(state, process.pid), {
@@ -669,7 +671,9 @@ exit "$(cat "$call/exit")"
           ...NO_TRANSPILER_CACHE,
           ...env,
         },
-        stdin: new TextEncoder().encode(JSON.stringify({ session_id: thread, turn_id: TURN })),
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ session_id: thread, turn_id: TURN, transcript_path: transcriptPath }),
+        ),
         stdout: "pipe",
         stderr: "inherit",
       })

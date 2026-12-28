@@ -962,7 +962,7 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
       ...extra,
-      router: (_state, _reply, _taken, records) => {
+      router: (_state, _reply, _taken, _tell, records) => {
         runtime = records
         return {
           prepare: async () => undefined,
