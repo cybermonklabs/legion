@@ -1050,7 +1050,9 @@ function keepFocusOfWrite(from: Element | null): FocusOfWrite | null {
   document.addEventListener(
     "pointerdown",
     ({ target }) => {
-      if (!(target instanceof Node && element?.contains(target))) drop();
+      if (!(target instanceof Element && pressedControl(nativePressTarget(target)) === element)) {
+        drop();
+      }
     },
     options
   );

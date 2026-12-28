@@ -1060,7 +1060,7 @@ function Unarmed({
   });
   if (failed) return <Failed key="failed" />;
   return (
-    <main {...(inInbox ? FOCUS_ENDS_WITH_PRESS : {})}>
+    <main tabIndex={-1} {...(inInbox ? FOCUS_ENDS_WITH_PRESS : {})}>
       <button ref={trigger} type="button">
         Actions
       </button>
@@ -1292,6 +1292,15 @@ const UNARMED_WRITES: Record<
       await answer();
     },
   },
+  "after the reader clicked into a box while the write of a key pressed on the page's main was out": {
+    from: "main",
+    key: "2",
+    lands: "the page",
+    happens: async ({ answer, user }) => {
+      await user.click(screen.getByRole("textbox", { name: "Title" }));
+      await answer();
+    },
+  },
   "after a write of a key pressed with the focus on the page": {
     from: "",
     key: "2",
@@ -1355,8 +1364,10 @@ test.each(Object.keys(UNARMED_WRITES))(
       const user = userOnFakeClock();
       if (from !== "") {
         const control =
-          screen.queryByRole("textbox", { name: from }) ??
-          screen.getByRole("button", { name: from });
+          from === "main"
+            ? screen.getByRole("main")
+            : (screen.queryByRole("textbox", { name: from }) ??
+              screen.getByRole("button", { name: from }));
         act(() => control.focus());
       }
       if (click === undefined) await user.keyboard(key);

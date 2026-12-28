@@ -211,42 +211,53 @@ async function closeFromMenu(page: Page): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
-const SAVES: Record<string, (page: Page, key: string) => Promise<void>> = {
-  "Close issue in the actions menu": closeFromMenu,
-  "Move them with it, in the dialog that closing a parent opens,": async (page, key) => {
-    await createIssue({ parent: key, project: "CORE", title: "Trim the wicks" });
-    await closeFromMenu(page);
-    const choice = page.getByRole("button", { exact: true, name: "Move them with it" });
-    await expect(choice, "the dry run leaves the choice ready").toBeEnabled();
-    await choice.focus();
-    await page.keyboard.press("Enter");
+interface PageSave {
+  readonly child?: boolean;
+  readonly oldPage?: boolean;
+  readonly press: (page: Page, key: string) => Promise<void>;
+}
+
+const SAVES: Record<string, PageSave> = {
+  "Close issue in the actions menu": { press: closeFromMenu },
+  "Move them with it, in the dialog that closing a parent opens,": {
+    child: true,
+    press: async (page) => {
+      await closeFromMenu(page);
+      const choice = page.getByRole("button", { exact: true, name: "Move them with it" });
+      await expect(choice, "the dry run leaves the choice ready").toBeEnabled();
+      await choice.focus();
+      await page.keyboard.press("Enter");
+    },
   },
-  "The key 1 for a priority": pressPriorityKey,
-  "The key 1 for a priority on the old page": pressPriorityKey,
-  "Tab out of an edited due date": async (page, key) => {
-    await openDetails(page);
-    await page.getByRole("button", { exact: true, name: `None, Due date of ${key}` }).focus();
-    await page.keyboard.press("Enter");
-    const box = page.getByLabel(`Due date of ${key}`, { exact: true });
-    await box.fill("2027-03-04");
-    for (
-      let part = 0;
-      part < 4 && (await box.evaluate((own) => own === document.activeElement));
-      part++
-    )
-      await page.keyboard.press("Tab");
-    await expect(box, "Tab leaves the box").not.toBeFocused();
+  "The key 1 for a priority": { press: pressPriorityKey },
+  "The key 1 for a priority on the old page": { oldPage: true, press: pressPriorityKey },
+  "Tab out of an edited due date": {
+    press: async (page, key) => {
+      await openDetails(page);
+      await page.getByRole("button", { exact: true, name: `None, Due date of ${key}` }).focus();
+      await page.keyboard.press("Enter");
+      const box = page.getByLabel(`Due date of ${key}`, { exact: true });
+      await box.fill("2027-03-04");
+      for (
+        let part = 0;
+        part < 4 && (await box.evaluate((own) => own === document.activeElement));
+        part++
+      )
+        await page.keyboard.press("Tab");
+      await expect(box, "Tab leaves the box").not.toBeFocused();
+    },
   },
 };
 
-for (const [what, press] of Object.entries(SAVES)) {
+for (const [what, { child, oldPage, press }] of Object.entries(SAVES)) {
   // SLOW(>=2s): Open the issue page, then wait for the real write and the refused read.
   test(`${what} hands the focus to the error's Back to inbox when Dispatch refuses the read that the live event of the save starts`, async ({
     page,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
     const { key } = await createIssue({ project: "CORE", spec: "The plan.", title: TITLE });
-    if (!what.endsWith("old page")) await withIssuePage(page.context(), "alice");
+    if (child) await createIssue({ parent: key, project: "CORE", title: "Trim the wicks" });
+    if (!oldPage) await withIssuePage(page.context(), "alice");
     const reads = await refuseReadsAfterWrite(
       page,
       new RegExp(`^/api/v1/issues/${key}(/status-change)?$`)
