@@ -798,6 +798,14 @@ case $verb in
       exit 0
     fi
     case $c in
+      'sh -c kill -QUIT 1')
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
+        printf '%s\n' "$pod" >>"$FAKE_DIR/quits"
+        for f in "$FAKE_DIR/pods.json" "$FAKE_DIR/pods.role.dispatch.json"; do
+          jq --arg p "$pod" '(.items[] | select(.metadata.name == $p) | .status.containerStatuses[] | select(.name == "envoy-dispatch") | .restartCount) += 1' "$f" >"$f.$$" &&
+            mv -f -- "$f.$$" "$f"
+        done
+        ;;
       'date +%s%N')
         date +%s%N
         ;;
@@ -1185,6 +1193,9 @@ case $verb in
         # outbox_publisher is true only for FAKE_OUTBOX_HOLDER's pod (the exec names the pod right
         # after "exec "), so replay-mix --kill outbox-holder finds the lease holder by its /healthz.
         # commit is the run's dispatch_commit, or FAKE_HEALTHZ_COMMIT's JSON value where that is set.
+        # FAKE_HEALTHZ_OUTBOX is the outbox's fields (outbox_inbox, outbox_one_at_a_time) as a JSON
+        # fragment, none where it is unset, as an older build answers; a read that asks for the
+        # status (curl -w '%{http_code}') gets 200 on a line of its own.
         oh_pub=false
         [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
         hz_commit=null
@@ -1193,13 +1204,23 @@ case $verb in
         elif [ -f "$FAKE_DIR/lock.json" ]; then
           hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
         fi
-        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
+        printf '{"ok":true,"nats":true,%s"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "${FAKE_HEALTHZ_OUTBOX:+$FAKE_HEALTHZ_OUTBOX,}" "$oh_pub" "${hz_commit:-null}"
+        [[ $* != *'%{http_code}'* ]] || echo 200
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
             printf '{"at":"%s","role":"dispatch","pod":"dispatch-5d9c","container":"envoy-dispatch","usage_usec":5000000,"throttled_usec":0,"cpu_max":"1600000 100000","memory_current":1048576,"inactive_file":0,"memory_max":"34359738368","error":""}\n' \
               "$at" >>"$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/cgroup.jsonl"
           done
+        fi
+        ;;
+      # A Dispatch pod's /metrics: FAKE_DIR/metrics.POD where a part writes one, else nothing.
+      *"http://127.0.0.1:8766/metrics")
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "exec") { print $(i + 1); exit } }' <<<"$*")
+        [ ! -f "$FAKE_DIR/metrics.$pod" ] || cat -- "$FAKE_DIR/metrics.$pod"
+        if [ -n "${FAKE_OUTBOX_SENDS_MOVE:-}" ]; then
+          printf '%s\n' "$(($(cat "$FAKE_DIR/sends.$pod" 2>/dev/null || echo 0) + 1))" >"$FAKE_DIR/sends.$pod"
+          printf 'envoy_dispatch_outbox_send_seconds_count %s\n' "$(<"$FAKE_DIR/sends.$pod")"
         fi
         ;;
       # The run's bus stream holds allow_atomic and its generation, which replay-mix records, and
@@ -1295,7 +1316,7 @@ case $verb in
         cat "$FAKE_DIR/restore-source"
         ;;
       *"select pg_database_size('dispatch')"*) echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
-      psql*) ;;
+      psql* | "env PGOPTIONS=-c statement_timeout=0 psql "*) ;;
       *cpuinfo*) printf 'model name\t: Fake CPU @ 2.00GHz\n' ;;
       # Dispatch's container keeps its 16-core limit; Postgres's reads FAKE_DIR/cpu.max.
       "cat /sys/fs/cgroup/cpu.max") if [ "$ctr" = envoy-dispatch ]; then echo '1600000 100000'; else cat "$FAKE_DIR/cpu.max"; fi ;;
@@ -1516,8 +1537,16 @@ case $verb in
         fi
         printf 'start %s %s\n' "$$" "${*: -1}" >>"$FAKE_DIR/pg-log-follows"
         echo '2026-12-20 10:00:00.000 UTC [70] LOG:  duration: 1500.000 ms  statement: commit'
-        trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
+        if [ -n "${FAKE_PG_LOG_FOLLOW_KEEPS:-}" ]; then
+          trap 'printf "kept %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"' TERM
+        else
+          trap 'printf "stop %s %s\n" "$$" "$(job_line)" >>"$FAKE_DIR/pg-log-follows"; exit 143' TERM
+        fi
         while [ -d "$FAKE_DIR" ]; do read -r -t 1 || :; done <>"$FAKE_DIR/sample-hold"
+        ;;
+      *" -c envoy-dispatch --previous "*)
+        pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
+        printf 'SIGQUIT: quit\ngoroutine 1 [running]: %s\n' "$pod"
         ;;
       *) echo 'fake log line' ;;
     esac
@@ -2253,7 +2282,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_SETTINGS_OMIT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -3226,7 +3255,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "OIDC_KEY_X=$(printf 'x%.0s' {1..43})" "OIDC_KEY_Y=$(printf 'y%.0s' {1..43})"
     "DSN_HOST=postgres.loadtest.svc" DSN_PORT=5432 DSN_LOGIN_SECRET=postgres-credentials DSN_SSLMODE=disable
     DSN_INSTANCE=postgres DSN_DBNAME=dispatch DATABASE_URL_KEY=DATABASE_URL PG_COMPUTE_CLASS=dispatch-scratch-db
-    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1
+    DISPATCH_SERVICE=dispatch DISPATCH_API=true DISPATCH_ROLES= DISPATCH_CPU=16 DISPATCH_REPLICAS=0 DISPATCH_MIGRATE_STEP= DISPATCH_FINAL_METRICS_LOG=1 DISPATCH_OUTBOX_LANE_WINDOW=
     READY_PATH=/healthz READY_DELAY=5 READY_PERIOD=10 READY_TIMEOUT=3 GRACE_SECONDS=35 PRESTOP_SECONDS=5 MIGRATE_NAME=migrate-dispatch MIGRATE_DEADLINE=1800)
   for setting in "${POOL_SETTINGS[@]}"; do
     values+=("$setting=")
@@ -4913,7 +4942,7 @@ jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true an
   fail "replay-mix wrote no bus-stream.json of the stream's info as made, with no allow_batched and no mark of the run's setup: $(cat "$run_dir/steps/smoke/bus-stream.json" 2>/dev/null)"
 ! grep -q 'stream edit ENVOY_NOTIFICATIONS' "$fake/kubectl.log" || fail "a run without --bus-allow-batched edited ENVOY_NOTIFICATIONS"
 cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus-stream.json" || fail "replay-mix did not put bus-stream.json into the runner's step directory"
-grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream,ci_lane ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
+grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream,ci_lane,outbox ' || fail "replay-mix's run does not declare the bus_stream and outbox parts: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
@@ -5182,7 +5211,7 @@ replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
 FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill outbox-holder
 ((RC == 0)) || fail "replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
-hz=$(rline2 'exec dispatch-5d9c' /healthz)
+hz=$(rline2 'exec dispatch-5d9c' 'curl -fsS --max-time 5 http://127.0.0.1:8766/healthz')
 [ -n "$hz" ] || fail "--kill outbox-holder did not read a Dispatch pod's /healthz to find the holder: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
 kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
 [ -n "$kill" ] || fail "--kill outbox-holder did not delete the holder pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
@@ -6492,7 +6521,7 @@ local -A classes=(
   [up_run]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [redeploy_apply]="exempt: it renders each Deployment at 0 replicas once the probe of the build's image has set the render's migrate step setting and readiness path; dispatch_start runs the migrate step before it scales any of them"
   [github_fake_start]="exempt: it renders each Deployment at 0 replicas again with the merge window, of the build state.json names, whose probe set its migrate step setting and readiness path; dispatch_start, which its callers run next, runs the migrate step before it scales any of them"
-  [stub_embed_start]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
+  [stub_embed_up]="exempt: it rolls the run's own Deployments, of the build whose probe and migrate step ran before its servers first started, to a render that adds the stub embedder"
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
 )
@@ -7040,6 +7069,90 @@ grep -qF "the image $oldimg lists no DISPATCH_FINAL_METRICS_LOG" "$tmp/out" ||
 pass "each build's Deployment and migrate Job of tenfold --seed --seed-image carry DISPATCH_FINAL_METRICS_LOG only where that build's own probe lists it, so an older build whose migrate step refuses the setting makes the seed, and the log names that build"
 }
 
+part_seed_embed() {
+
+local envimg oldimg mix_args incluster_args seed_fake_args run_dir stub stub_at roll_at seed_at fin_at rename_at base psql_lines
+tenfold_seed_setup
+export FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_COPY_SOURCE=seed
+export "${pod_dsn_env[@]}"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+((RC == 0)) || fail "tenfold --seed exited $RC: $(tail -n 5 "$tmp/out")"
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+stub=$(grep '^stub-embed-seed ' "$fake/runner-starts") || fail "tenfold --seed started no stub embedder for the seed: $(cut -d' ' -f1 "$fake/runner-starts" | tr '\n' ' ')"
+[[ $stub == *"/work/loadgen stub-embed -listen 0.0.0.0:8443 -host stub-embed.$ns.svc -cert-out /work/stub-embed/seed/cert.pem -no-record no record of production's embedding calls holds the test's day -latency 250ms -documents-latency 100ms -key-file /work/secrets/stub-embed-seed."*"/stub-embed-key"* ]] ||
+  fail "the seed's stub embedder does not answer at the run's stated times: $stub"
+stub_at=$(grep -n -m1 ' sh stub-embed-seed ' "$fake/kubectl.log" | cut -d: -f1)
+roll_at=$(awk -v s="${stub_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
+seed_at=$(grep -n -m1 ' sh seed ' "$fake/kubectl.log" | cut -d: -f1)
+fin_at=$(grep -n -m1 ' sh seed-finish ' "$fake/kubectl.log" | cut -d: -f1)
+rename_at=$(grep -n -m1 'alter database dispatch rename to dispatch_seed' "$fake/kubectl.log" | cut -d: -f1)
+{ [ -n "$stub_at" ] && [ -n "$roll_at" ] && [ -n "$seed_at" ] && [ -n "$fin_at" ] && [ -n "$rename_at" ] &&
+  ((stub_at < roll_at && roll_at < seed_at && seed_at < fin_at && fin_at < rename_at)); } ||
+  fail "the order is not the stub embedder, Dispatch's roll to it, the seed, seed-finish, the template (kubectl.log lines: stub ${stub_at:-none}, roll ${roll_at:-none}, seed ${seed_at:-none}, seed-finish ${fin_at:-none}, template ${rename_at:-none})"
+grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- ' -timeout 15m -embed-drain 3600s' ||
+  fail "the seed's seed-finish does not wait up to 1 h for the embedding queue to drain: $(grep '^seed-finish ' "$fake/runner-starts")"
+! grep -q '^stub-embed-ts ' "$fake/runner-starts" || fail "replay-mix started a second stub embedder beside the seed's"
+grep -qF "replay-mix ts: the copy's Dispatch embeds through the run's running stub embedder (runner job stub-embed-seed)" "$tmp/out" ||
+  fail "replay-mix does not say it reuses the seed's stub embedder: $(grep -F 'stub embedder' "$tmp/out")"
+grep -qx 'stub-embed-seed' "$fake/runner-stops" || fail "the seed's stub embedder was not stopped at the run's end: $(cat "$fake/runner-stops" 2>/dev/null)"
+jq -e '.stub_embed_job == null and .stub_embed.latency == "250ms" and .stub_embed_documents.latency == "100ms"' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not keep the seed's stub embedder's answer times with its job cleared once stopped: $(jq -c '{stub_embed, stub_embed_documents, stub_embed_job}' "$run_dir/state.json")"
+pass "tenfold --seed starts the stub embedder at the run's stated answer times and rolls Dispatch to it before the seed writes anything, waits in seed-finish up to 1 h for the embedding queue to drain before the template is taken, and its replay-mix reuses that stub embedder, starting no second one, and stops it at the run's end"
+psql_lines=$(grep -F 'exec postgres-0 -c postgres -- ' "$fake/kubectl.log" | grep -F ' psql -X -U dispatch ' | grep -vF -- '-c set statement_timeout') || true
+{ [ -n "$psql_lines" ] && ! grep -qvF -- '-- env PGOPTIONS=-c statement_timeout=0 psql -X -U dispatch ' <<<"$psql_lines"; } ||
+  fail "a psql of the Postgres pod as the server's role that sets no statement_timeout of its own keeps that role's 30 s: $(grep -vF -- '-- env PGOPTIONS=-c statement_timeout=0 psql ' <<<"$psql_lines" | head -n 3)"
+pass "each psql of the Postgres pod as the server's role that sets no statement_timeout of its own starts with none (PGOPTIONS), as loadgen's sessions do"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed-undrained
+FAKE_RC_FAIL_JOB=seed-finish run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
+{ ((RC != 0)) && grep -qF "loadgen seed-finish ended with 1: fake runner log (see " "$tmp/out"; } ||
+  fail "a seed-finish whose drain stopped did not stop tenfold with its log's last line (exit $RC): $(tail -n 3 "$tmp/out")"
+{ ! grep -qF 'rename to dispatch_seed' "$fake/kubectl.log" && ! grep -q '^copy-multiply ' "$fake/runner-starts"; } ||
+  fail "tenfold took the template or copied it after a seed-finish whose drain stopped"
+pass "a seed-finish whose wait for the drain stops ends tenfold --seed before the template, naming its last log line"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-seed-embed-plain
+run_cluster up "${incluster_args[@]}"
+((RC == 0)) || fail "in-cluster up exited $RC: $(tail -n 5 "$tmp/out")"
+set +e
+FAKE_PG_LOG_FOLLOW_KEEPS=1 timeout -s KILL 300 bash "$cluster" seed --namespace "$ns" >"$tmp/out" 2>&1
+RC=$?
+set -e
+((RC == 0)) || fail "cluster.sh seed with no stub embedder's flags, whose follower of postgres-0's log keeps on after a TERM, exited $RC (137: still waiting for that follower at 300 s): $(tail -n 5 "$tmp/out")"
+{ grep -q '^kept ' "$fake/pg-log-follows" && ! pg_followers_alive; } ||
+  fail "the seed did not end its follower of postgres-0's log that kept on after the TERM: $(cat "$fake/pg-log-follows" 2>/dev/null)"
+{ ! grep -q '^stub-embed-' "$fake/runner-starts" && ! grep '^seed-finish ' "$fake/runner-starts" | grep -qF -- '-embed-drain' &&
+  grep -qF 'seed: no stub embedder'"'"'s flags, so no embedder runs' "$tmp/out"; } ||
+  fail "cluster.sh seed with no stub embedder's flags started one or waited for a drain, or did not say so: $(grep -E '^(stub-embed|seed-finish)' "$fake/runner-starts")"
+run_cluster seed --namespace "$ns" --stub-embed-documents-latency 100ms
+{ ((RC != 0)) && grep -qF 'seed: give --embed-sample FILE' "$tmp/out"; } || fail "cluster.sh seed took a partial set of the stub embedder's flags (exit $RC): $(tail -n 3 "$tmp/out")"
+pass "cluster.sh seed with no stub embedder's flags, as all runs it, starts none and waits for no drain, saying so, refuses a partial set of those flags, and ends a follower of postgres-0's log that keeps on after its TERM"
+
+run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
+jq --arg k "$(printf 'e%.0s' {1..64})" '.stub_embed_job = "stub-embed-seed" | .secrets.stub_embed_key = $k
+  | .stub_embed = {answer_time: "fallback", latency: "300ms", why: "the seed'"'"'s words"}
+  | .stub_embed_documents = {answer_time: "fallback", latency: "100ms", why: "production logs no line of a document embedding call"}' \
+  "$run_dir/state.json" >"$tmp/seed-embed-state.json" && mv "$tmp/seed-embed-state.json" "$run_dir/state.json"
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) &&
+  grep -qF "replay-mix other: the run's running stub embedder (runner job stub-embed-seed) answers at a meaning search's answer time the fallback 300ms, since the seed's words" "$tmp/out" &&
+  grep -qF "this replay-mix states a meaning search's answer time the fallback 250ms, since no record of production's embedding calls holds the test's day" "$tmp/out" &&
+  grep -qF 'Give replay-mix the answer times that stub embedder was started with; nothing was started' "$tmp/out"; } ||
+  fail "replay-mix reused a running stub embedder at answer times other than its own, or its refusal does not name both (exit $RC): $(tail -n 3 "$tmp/out")"
+{ [ ! -d "$run_dir/steps/other" ] && ! grep -qE '^[a-z-]+-other ' "$fake/runner-starts" &&
+  ! awk -v b="$base" 'NR > b && / (create|apply) /' "$fake/kubectl.log" | grep -q .; } ||
+  fail "replay-mix made its step, started a runner job or applied something before refusing the running stub embedder's answer times: $(grep -E -- '-other ' "$fake/runner-starts")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(tail -n 5 "$tmp/out")"
+pass "replay-mix refuses to reuse a running stub embedder at answer times other than its own, naming both, and starts nothing"
+}
+
 cat >"$tmp/cluster-override.sh" <<EOF
 source "$cluster"
 eval "\$CLUSTER_TEST_OVERRIDE"
@@ -7476,8 +7589,8 @@ jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-star
   fail "pods-window-start.json does not hold the Dispatch pod running as the window opened"
 ! jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-end.json" >/dev/null ||
   fail "pods-window-end.json holds the Dispatch pod the kill deleted in the window, so it was not listed at the window's end"
-grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane ' "$fake/runner-starts" ||
-  fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in and bus stream parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
+grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox ' "$fake/runner-starts" ||
+  fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in, bus stream and outbox parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
 jq -e '[.pods[].pod] == ["nats-0", "nats-1", "nats-2"] and .stop_pct == 80' "$sdir/hub-store.json" >/dev/null ||
   fail "replay-mix wrote no hub-store.json of the three hub pods: $(cat "$sdir/hub-store.json" 2>/dev/null)"
 cmp -s "$sdir/hub-store.json" "$fake/runner/work/steps/wp/hub-store.json" || fail "replay-mix did not put hub-store.json into the runner's step directory"
@@ -7823,7 +7936,7 @@ pass "up reads the run's hub claims after its applies and, with any missing afte
 
 part_bus_allow_batched() {
 
-local listener_at edit_at dispatch_at sdir
+local listener_at edit_at dispatch_at sdir dep doc f lane
 reset_fake
 # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
 export LOADTEST_CLUSTER_ROOT=$tmp/root-bus-allow-batched FAKE_FAST_SLEEP=$replay_fast_sleep
@@ -7847,6 +7960,12 @@ sdir=$run_dir/steps/bab
 jq -e '.config.allow_batched == true and .allow_batched_set_by_setup == true' "$sdir/bus-stream.json" >/dev/null ||
   fail "the step's bus-stream.json does not say the run's setup set allow_batched true: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
 cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/bab/bus-stream.json" || fail "replay-mix did not put the marked bus-stream.json into the runner"
+! grep -q 'DISPATCH_OUTBOX_LANE_WINDOW' "$fake/applied.yaml" ||
+  fail "up with no --outbox-lane-window rendered DISPATCH_OUTBOX_LANE_WINDOW: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW "$fake/applied.yaml")"
+jq -e '.outbox_lane_window == null' "$run_dir/state.json" >/dev/null ||
+  fail "state.json records an outbox lane window for an up given none: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+jq -e '(has("outbox_lane_window_set_by_setup") | not) and .dispatch_pods == [{pod: "dispatch-5d9c", outbox_lane_window: null}]' "$sdir/bus-stream.json" >/dev/null ||
+  fail "the bus-stream.json of a run given no --outbox-lane-window does not read its one Dispatch pod back unset: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up --bus-allow-batched exited $RC: $(cat "$tmp/out")"
 reset_fake
@@ -7862,6 +7981,181 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
   fail "up --database cloudsql --bus-allow-batched was not refused naming why (exit $RC): $(tail -n 5 "$tmp/out")"
 ! grep -q -- ' apply ' "$fake/kubectl.log" 2>/dev/null || fail "up --database cloudsql --bus-allow-batched applied something before it refused"
 pass "up --bus-allow-batched edits ENVOY_NOTIFICATIONS with --allow-fast after the listener makes it and before Dispatch starts, reads allow_batched true back, records it in state.json, and replay-mix's bus-stream.json says the run's setup set it; a read-back of false stops the run before Dispatch starts; --database cloudsql refuses the flag"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-outbox-lane-window-all
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --outbox-lane-window 1000
+((RC == 0)) || fail "up --outbox-lane-window 1000 exited $RC: $(tail -n 5 "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+{ grep -qxF '            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "1000"}' <<<"$(doc_of Deployment dispatch)" && [ -z "$(doc_of Deployment dispatch-worker)" ]; } ||
+  fail "up --outbox-lane-window 1000 did not render DISPATCH_OUTBOX_LANE_WINDOW=1000 on layout all's one Deployment: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW "$fake/applied.yaml")"
+jq -e '.outbox_lane_window == 1000' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record up --outbox-lane-window 1000: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --outbox-lane-window 1000 exited $RC: $(cat "$tmp/out")"
+replay_mix_setup "$tmp/root-outbox-lane-window" --layout split --outbox-lane-window 1
+for dep in dispatch dispatch-worker; do
+  doc=$(doc_of Deployment "$dep")
+  { [ -n "$doc" ] && grep -qxF '            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "1"}' <<<"$doc"; } ||
+    fail "up --layout split --outbox-lane-window 1 did not render DISPATCH_OUTBOX_LANE_WINDOW=1 on the Deployment $dep: $(grep -F DISPATCH_OUTBOX_LANE_WINDOW <<<"$doc")"
+done
+jq -e '.outbox_lane_window == 1' "$run_dir/state.json" >/dev/null ||
+  fail "state.json does not record up --outbox-lane-window 1: $(jq -c '{outbox_lane_window}' "$run_dir/state.json")"
+split_pods
+for f in pods.json pods.role.dispatch.json; do
+  jq '.items |= map(if .metadata.name == "dispatch-a1" or .metadata.name == "dispatch-worker-w1"
+    then .spec.containers |= map(if .name == "envoy-dispatch" then . + {env: [{name: "DISPATCH_OUTBOX_LANE_WINDOW", value: "1"}]} else . end)
+    else . end)' "$fake/$f" >"$fake/$f.new" && mv -- "$fake/$f.new" "$fake/$f"
+done
+FAKE_HEALTHZ_OUTBOX='"outbox_inbox":"confirmed","outbox_one_at_a_time":true' run_cluster replay-mix --namespace "$ns" lw --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix after up --outbox-lane-window 1 exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/lw
+jq -e '.outbox_lane_window_set_by_setup == 1 and .dispatch_pods == [{pod: "dispatch-a1", outbox_lane_window: "1"},
+  {pod: "dispatch-a2", outbox_lane_window: null}, {pod: "dispatch-worker-w1", outbox_lane_window: "1"}]' "$sdir/bus-stream.json" >/dev/null ||
+  fail "the step's bus-stream.json does not give the run's window and each Dispatch pod's own, null for the pod without one: $(cat "$sdir/bus-stream.json" 2>/dev/null)"
+cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/lw/bus-stream.json" || fail "replay-mix did not put the bus-stream.json of the pods' windows into the runner"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --layout split --outbox-lane-window 1 exited $RC: $(cat "$tmp/out")"
+for lane in 0 1001; do
+  reset_fake
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --outbox-lane-window "$lane"
+  { ((RC != 0)) && grep -qF -- "up: --outbox-lane-window '$lane' is not a whole number from 1 to 1000" "$tmp/out"; } ||
+    fail "up took --outbox-lane-window $lane (exit $RC): $(tail -n 5 "$tmp/out")"
+  no_create || fail "up created something before it refused --outbox-lane-window $lane"
+done
+pass "up --outbox-lane-window N renders DISPATCH_OUTBOX_LANE_WINDOW=N on every Dispatch Deployment, the one under layout all and dispatch and dispatch-worker under layout split, and records N in state.json; replay-mix's bus-stream.json carries N and each Dispatch pod's own value, null for a pod without one; the up --bus-allow-batched run above, given no --outbox-lane-window, renders none, records null and reads its pod back unset; up refuses 0 and 1001 before it creates anything"
+}
+
+part_outbox_prewindow() {
+
+local sdir hz watch_first watch_last run_at stopped case_name frag words
+replay_mix_setup "$tmp/root-outbox-prewindow" --outbox-lane-window 200
+printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 4' 'envoy_dispatch_outbox_send_seconds_count 12' \
+  'envoy_dispatch_outbox_windows_total{outcome="batch"} 3' 'envoy_dispatch_outbox_windows_total{outcome="one_at_a_time"} 1' >"$fake/metrics.dispatch-5d9c"
+FAKE_HEALTHZ_OUTBOX='"outbox_inbox":"confirmed","outbox_one_at_a_time":false' run_cluster replay-mix --namespace "$ns" ok --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix at DISPATCH_OUTBOX_LANE_WINDOW 200 on a pod that answers the outbox's fields as it should exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/ok
+jq -e '.checked and .lane_window == 200 and .problems == [] and [.pods[].pod] == ["dispatch-5d9c"]
+  and .pods[0].status == 200 and .pods[0].healthz.outbox_inbox == "confirmed" and .pods[0].healthz.outbox_one_at_a_time == false and .pods[0].no_fast_batch_line == false' \
+  "$sdir/outbox-healthz.json" >/dev/null || fail "the step's outbox-healthz.json does not hold the pod's /healthz and a passed check at 200: $(cat "$sdir/outbox-healthz.json" 2>/dev/null)"
+cmp -s "$sdir/outbox-healthz.json" "$fake/runner/work/steps/ok/outbox-healthz.json" || fail "replay-mix did not put outbox-healthz.json into the runner"
+jq -se 'length >= 2 and all(.pod == "dispatch-5d9c" and .oldest_unsent_seconds == 4 and .sent == 12 and .windows == {batch: 3, one_at_a_time: 1} and (.at | type) == "number")' \
+  "$sdir/outbox-watch.jsonl" >/dev/null || fail "the step's outbox-watch.jsonl does not hold the pod's outbox series each round: $(cat "$sdir/outbox-watch.jsonl" 2>/dev/null)"
+cmp -s "$sdir/outbox-watch.jsonl" "$fake/runner/work/steps/ok/outbox-watch.jsonl" || fail "replay-mix did not put outbox-watch.jsonl into the runner"
+hz=$(rline2 'exec dispatch-5d9c' '%{http_code}')
+watch_first=$(rline 'http://127.0.0.1:8766/metrics')
+watch_last=$(awk -v b="$base" 'NR > b && index($0, "http://127.0.0.1:8766/metrics") { n = NR } END { print n }' "$fake/kubectl.log")
+run_at=$(rline 'run -source mix')
+stopped=$(rline 'scale deployment dispatch --replicas 0')
+{ [ -n "$hz" ] && [ -n "$watch_first" ] && [ -n "$run_at" ] && [ -n "$stopped" ] && ((hz < watch_first && watch_first < run_at && run_at < watch_last && watch_last < stopped)); } ||
+  fail "replay-mix did not read /healthz before any load, then the outbox series from before the window to Dispatch's stop (healthz ${hz:-none}, metrics ${watch_first:-none}..${watch_last:-none}, run ${run_at:-none}, stop ${stopped:-none})"
+for case_name in pending batches older warned; do
+  rm -f -- "$fake/podlog.dispatch-5d9c"
+  case $case_name in
+    pending) frag='"outbox_inbox":"pending","outbox_one_at_a_time":false' words='dispatch-5d9c: outbox_inbox "pending"' ;;
+    batches) frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":true' words='dispatch-5d9c: outbox_one_at_a_time true' ;;
+    older) frag='' words='dispatch-5d9c: outbox_inbox null, no outbox_one_at_a_time (a build older than the field)' ;;
+    warned)
+      frag='"outbox_inbox":"confirmed","outbox_one_at_a_time":false'
+      words='dispatch-5d9c: its log holds "dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"'
+      printf '%s\n' '2026-12-28T00:00:01.000000000Z time=2026-12-28T00:00:01.000Z level=WARN msg="dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time"' >"$fake/podlog.dispatch-5d9c"
+      ;;
+  esac
+  base=$(wc -l <"$fake/kubectl.log")
+  FAKE_HEALTHZ_OUTBOX=$frag run_cluster replay-mix --namespace "$ns" "stop-$case_name" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+  { ((RC != 0)) && grep -qF "the outbox's pre-window check stopped the run before any load" "$tmp/out" && grep -qF -- "$words" "$tmp/out"; } ||
+    fail "replay-mix at 200 on a pod whose /healthz or log reads $case_name did not stop naming it (exit $RC): $(tail -n 3 "$tmp/out")"
+  [ -z "$(rline 'run -source mix')" ] && ! grep -q "^replay-mix-stop-$case_name " "$fake/runner-starts" && [ -z "$(rline 'http://127.0.0.1:8766/metrics')" ] ||
+    fail "replay-mix at 200 on a pod that reads $case_name started its load or its outbox watch before it stopped"
+  jq -e --arg w "$words" '.checked and (.problems | index($w)) != null' "$run_dir/steps/stop-$case_name/outbox-healthz.json" >/dev/null ||
+    fail "the stopped step's outbox-healthz.json does not name what stopped it: $(cat "$run_dir/steps/stop-$case_name/outbox-healthz.json" 2>/dev/null)"
+done
+rm -f -- "$fake/podlog.dispatch-5d9c"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the outbox's pre-window checks exited $RC: $(cat "$tmp/out")"
+replay_mix_setup "$tmp/root-outbox-prewindow-unchecked"
+run_cluster replay-mix --namespace "$ns" older --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix of a run given no --outbox-lane-window, on a build without the outbox's fields, exited $RC: $(tail -n 5 "$tmp/out")"
+jq -e '(.checked | not) and .lane_window == null and .problems == null and (.pods[0].healthz | has("outbox_one_at_a_time") | not)' \
+  "$run_dir/steps/older/outbox-healthz.json" >/dev/null || fail "the unchecked run's outbox-healthz.json does not report the older build's answer unchecked: $(cat "$run_dir/steps/older/outbox-healthz.json" 2>/dev/null)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the unchecked replay-mix exited $RC: $(cat "$tmp/out")"
+pass "replay-mix reads each Dispatch pod's /healthz and its log before any load into outbox-healthz.json; at DISPATCH_OUTBOX_LANE_WINDOW 200 it runs on outbox_inbox confirmed and outbox_one_at_a_time false and reads the pods' outbox series from then to Dispatch's stop into outbox-watch.jsonl, and stops before any load, naming what it read, on a pending inbox, outbox_one_at_a_time true, a build without the field or the log's no-fast-batch line; a run given no --outbox-lane-window reports an older build's answer and stops nothing"
+}
+
+part_outbox_dump() {
+
+local sdir pod role case_name stopped first_quit last_quit
+replay_mix_setup "$tmp/root-outbox-dump"
+split_pods
+printf '%s\n' \
+  '2026-12-28T00:00:01.000000000Z time=2026-12-28T00:00:01.000Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-a2 started=2026-12-28T00:00:01Z' \
+  '2026-12-28T00:00:09.500000000Z time=2026-12-28T00:00:09.500Z level=INFO msg="dispatch outbox: lost the publisher hold" instance=i-a2 stopped=2026-12-28T00:00:09Z' >"$fake/podlog.dispatch-a2"
+printf '%s\n' \
+  '2026-12-28T00:00:05.25Z time=2026-12-28T00:00:05.250Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-a1 started=2026-12-28T00:00:05Z' >"$fake/podlog.dispatch-a1"
+printf '%s\n' \
+  '2026-12-28T00:00:02Z time=2026-12-28T00:00:02.000Z level=INFO msg="dispatch outbox: took the publisher hold" instance=i-w1 started=2026-12-28T00:00:02Z' \
+  '2026-12-28T00:00:03Z time=2026-12-28T00:00:03.000Z level=INFO msg="dispatch outbox: released the publisher hold" instance=i-w1 reason=stopped' >"$fake/podlog.dispatch-worker-w1"
+for case_name in young moving; do
+  for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+    if [ "$case_name" = young ]; then
+      printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 59' 'envoy_dispatch_outbox_send_seconds_count 12' >"$fake/metrics.$pod"
+    else
+      printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 90' >"$fake/metrics.$pod"
+    fi
+  done
+  FAKE_OUTBOX_SENDS_MOVE=${case_name#young} run_cluster_fake_clock replay-mix --namespace "$ns" "$case_name" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+  ((RC == 0)) || fail "replay-mix whose outbox reads $case_name exited $RC: $(tail -n 5 "$tmp/out")"
+  jq -se '(map(.at) | max - min) >= 60' "$run_dir/steps/$case_name/outbox-watch.jsonl" >/dev/null ||
+    fail "the $case_name step's outbox rounds do not span 60 s, so it proves nothing: $(cat "$run_dir/steps/$case_name/outbox-watch.jsonl")"
+  { [ ! -e "$fake/quits" ] && [ ! -e "$run_dir/steps/$case_name/outbox-dump.json" ] && [ ! -e "$run_dir/outbox-dump.step" ]; } ||
+    fail "replay-mix sent SIGQUIT to Dispatch on an outbox that reads $case_name: $(cat "$fake/quits" 2>/dev/null)"
+done
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  printf '%s\n' 'envoy_dispatch_outbox_oldest_unsent_seconds 90' 'envoy_dispatch_outbox_send_seconds_count 12' >"$fake/metrics.$pod"
+done
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster_fake_clock replay-mix --namespace "$ns" still --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
+sdir=$run_dir/steps/still
+[ "$(paste -sd' ' "$fake/quits" 2>/dev/null)" = "dispatch-a2 dispatch-worker-w1 dispatch-a1" ] ||
+  fail "replay-mix did not send SIGQUIT to each Dispatch pod once, the standbys first and the holder dispatch-a1 last: $(paste -sd' ' "$fake/quits" 2>/dev/null)"
+jq -e '.why.oldest_unsent_seconds == 90 and .why.sent == 36 and .why.at - .why.unchanged_since >= 60
+  and .holder == {pod: "dispatch-a1", instance: "i-a1"}
+  and [.pods[] | [.pod, .role, .sent, .log]] == [["dispatch-a2", "standby", true, "goroutines-dispatch-a2.log"],
+    ["dispatch-worker-w1", "standby", true, "goroutines-dispatch-worker-w1.log"], ["dispatch-a1", "holder", true, "goroutines-dispatch-a1.log"]]
+  and all(.pods[]; .at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))' "$sdir/outbox-dump.json" >/dev/null ||
+  fail "the step's outbox-dump.json does not name why, the holder and each pod's role, time and log: $(cat "$sdir/outbox-dump.json" 2>/dev/null)"
+cmp -s "$sdir/outbox-dump.json" "$fake/runner/work/steps/still/outbox-dump.json" || fail "replay-mix did not put outbox-dump.json into the runner"
+for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
+  { grep -qxF "goroutine 1 [running]: $pod" "$sdir/goroutines-$pod.log" && cmp -s "$sdir/goroutines-$pod.log" "$fake/runner/work/steps/still/goroutines-$pod.log" &&
+    [ -n "$(rline "logs $pod -c envoy-dispatch --previous")" ]; } ||
+    fail "replay-mix did not save $pod's log of its dumped container (kubectl logs --previous) into the step and the runner: $(cat "$sdir/goroutines-$pod.log" 2>/dev/null)"
+  role=standby
+  [ "$pod" != dispatch-a1 ] || role=holder
+  grep -qE "^[a-z.-]+: replay-mix still: SIGQUIT to $pod's envoy-dispatch, the $role, at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: sent$" "$tmp/out" ||
+    fail "the run's log does not name $pod, the $role, and the time of its SIGQUIT: $(grep -F 'SIGQUIT to' "$tmp/out")"
+done
+first_quit=$(rline 'kill -QUIT 1')
+last_quit=$(awk -v b="$base" 'NR > b && index($0, "kill -QUIT 1") { n = NR } END { print n }' "$fake/kubectl.log")
+stopped=$(rline 'scale deployment dispatch --replicas 0')
+{ [ -n "$first_quit" ] && [ -n "$stopped" ] && ((last_quit < stopped)); } ||
+  fail "replay-mix sent SIGQUIT after it began to stop Dispatch (first ${first_quit:-none}, last ${last_quit:-none}, stop ${stopped:-none})"
+grep -qE 'job-files .*outbox-dump\.json goroutines-\*\.log' "$fake/kubectl.log" || fail "job-files did not ship outbox-dump.json and the goroutines logs"
+run_cluster_fake_clock replay-mix --namespace "$ns" again --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "a second replay-mix whose outbox stands still exited $RC: $(tail -n 5 "$tmp/out")"
+{ [ "$(wc -l <"$fake/quits")" = 3 ] && [ ! -e "$run_dir/steps/again/outbox-dump.json" ]; } ||
+  fail "a second step of the run sent SIGQUIT again: $(paste -sd' ' "$fake/quits")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the outbox dumps exited $RC: $(cat "$tmp/out")"
+pass "replay-mix sends SIGQUIT to each Dispatch pod's envoy-dispatch, standbys first and the holder last (the pod whose newest hold line is the latest took, so a standby's later lost hides it not), once its outbox's oldest unsent event is 60 s old or more with the sends summed over the pods unchanged for 60 s, before it stops Dispatch; it saves each dumped container's log and outbox-dump.json into the step and the runner for job-files and names each pod, its role and time in its log; a gauge under 60 s or a moving send counter dumps nothing, and a run dumps once"
 }
 
 # shellcheck source=packages/envoy/loadtest/cluster/test-standins.sh disable=SC1091 # followed under shellcheck -x

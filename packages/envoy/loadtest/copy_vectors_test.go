@@ -163,3 +163,36 @@ func TestEachReplicaOfAnEmbeddingHoldsItsOwnVectorNearItsSource(t *testing.T) {
 		t.Errorf("the copy holds %d replicas of the embedding and %d distinct vectors, want 2 replicas and 3 vectors", replicas, distinct)
 	}
 }
+
+// A copy multiplies a source whose every embeddings row holds its vector, as a seed embedded
+// before its template does: each replica keeps its source row's content hash beside its embedded
+// hash and a vector of its own, so the copy's embedding queue holds no pending row and the
+// copy's server embeds none of them again.
+func TestTheCopysReplicasOfEmbeddedRowsAreNotPending(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeSmallCopySource(t, database, "EMB", 2)
+	if _, err := database.Pool.Exec(ctx, `update embeddings set embedded_hash = content_hash, model = 'm', embedded_at = now(), embedding = $1::vector`, copyTestVector(1)); err != nil {
+		t.Fatal(err)
+	}
+	count := func(where string) (n int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where `+where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	source := count("not dead")
+	if source == 0 {
+		t.Fatal("the source holds no embeddings row, so the test proves nothing")
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+		Multiple: 3, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
+	}
+	if copied, pending := count("not dead"), count("embedded_hash is distinct from content_hash and not dead"); copied != 3*source || pending != 0 {
+		t.Errorf("the copy holds %d embeddings rows, %d of them pending, want 3 times the source's %d and none pending", copied, pending, source)
+	}
+}

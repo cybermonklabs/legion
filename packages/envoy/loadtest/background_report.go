@@ -24,6 +24,8 @@ type prewindowRecord struct {
 	Multiple      int                         `json:"multiple"`
 	Duration      string                      `json:"duration"`
 	EmbedPending  int64                       `json:"embed_pending"`
+	EmbedFloor    int64                       `json:"embed_floor"`
+	EmbedFloorWhy string                      `json:"embed_floor_why"`
 	StubEmbed     *standIn                    `json:"stub_embed"`
 	Cutoff        time.Time                   `json:"cutoff"`
 	Clock         phaseCoordinatorClock       `json:"clock"`
@@ -94,6 +96,8 @@ type reportPrewindow struct {
 	Duration            string                      `json:"duration"`
 	WritesSeconds       float64                     `json:"writes_seconds"`
 	EmbedPending        int64                       `json:"embed_pending"`
+	EmbedFloor          int64                       `json:"embed_floor"`
+	EmbedFloorWhy       string                      `json:"embed_floor_why,omitempty"`
 	StubEmbed           *standIn                    `json:"stub_embed,omitempty"`
 	Offered             int64                       `json:"offered"`
 	Sent                int64                       `json:"sent"`
@@ -411,7 +415,7 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 			return nil, fmt.Errorf("%s: the stub embedder's record %s", path, why)
 		}
 	}
-	p := &reportPrewindow{Multiple: rec.Multiple, Duration: rec.Duration, EmbedPending: rec.EmbedPending, StubEmbed: rec.StubEmbed}
+	p := &reportPrewindow{Multiple: rec.Multiple, Duration: rec.Duration, EmbedPending: rec.EmbedPending, EmbedFloor: rec.EmbedFloor, EmbedFloorWhy: rec.EmbedFloorWhy, StubEmbed: rec.StubEmbed}
 	for _, f := range []struct {
 		name  string
 		phase string
@@ -640,7 +644,11 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
 	}
 	renderSetupMarkdown(b, setupOf(p.Before))
-	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows. %s\n", p.EmbedPending, stubEmbedSentence(p.StubEmbed))
+	floor := ""
+	if p.EmbedFloorWhy != "" {
+		floor = fmt.Sprintf("; floor %d: %s", p.EmbedFloor, p.EmbedFloorWhy)
+	}
+	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows%s. %s\n", p.EmbedPending, floor, stubEmbedSentence(p.StubEmbed))
 	if p.Before != nil && p.Before.Embedding != nil {
 		fmt.Fprintf(b, "Embedding queue at step 0: %d pending, %d embedded.\n", p.Before.Embedding.Pending, p.Before.Embedding.Embedded)
 	}

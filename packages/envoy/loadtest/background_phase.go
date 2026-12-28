@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -130,7 +133,7 @@ func runBackgroundSetup(ctx context.Context, conn *pgx.Conn, js nats.JetStreamCo
 		}
 	}
 	if pending > 0 {
-		if _, err := waitEmbeddingPending(ctx, conn, pending, floor, wait, sleep); err != nil {
+		if _, err := waitEmbeddingPending(ctx, conn, pending, floor, wait, time.Now, sleep, newLogger("background")); err != nil {
 			return nil, err
 		}
 	}
@@ -155,35 +158,52 @@ func setupBegins() string {
 	return strings.Join(out, ", ")
 }
 
-func countEmbedding(ctx context.Context, conn *pgx.Conn) (*backgroundEmbedding, error) {
+const sqlEmbeddedCount = `select count(*) from embeddings where embedded_hash = content_hash and not dead and embedding is not null`
+
+func countEmbedding(ctx context.Context, db store.Queryer) (*backgroundEmbedding, error) {
 	var e backgroundEmbedding
-	if err := conn.QueryRow(ctx, embeddingQueueCount()).Scan(&e.Pending); err != nil {
+	if err := db.QueryRow(ctx, embeddingQueueCount()).Scan(&e.Pending); err != nil {
 		return nil, fmt.Errorf("embedding queue: count its pending rows: %w", err)
 	}
-	if err := conn.QueryRow(ctx, `select count(*) from embeddings where embedded_hash = content_hash and not dead and embedding is not null`).Scan(&e.Embedded); err != nil {
+	if err := db.QueryRow(ctx, sqlEmbeddedCount).Scan(&e.Embedded); err != nil {
 		return nil, fmt.Errorf("embedding queue: count its embedded rows: %w", err)
 	}
 	return &e, nil
 }
 
-func waitEmbeddingPending(ctx context.Context, conn *pgx.Conn, target, floor int64, wait time.Duration, sleep func(context.Context, time.Duration) bool) (int64, error) {
-	deadline := time.Now().Add(wait)
-	for {
-		var pending int64
-		if err := conn.QueryRow(ctx, embeddingQueueCount()).Scan(&pending); err != nil {
-			return 0, fmt.Errorf("embedding queue: count its pending rows: %w", err)
+func waitEmbeddingPending(ctx context.Context, db store.Queryer, target, floor int64, wait time.Duration, now func() time.Time,
+	sleep func(context.Context, time.Duration) bool, lg *log.Logger) (int64, error) {
+	start := now()
+	deadline, logged := start.Add(wait), start
+	first, err := countEmbedding(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+	lg.Printf("embedding queue: %d pending and %d embedded as the wait for at most %d pending begins (floor %d, bound %s)", first.Pending, first.Embedded, target, floor, wait)
+	for queue := first; ; {
+		if queue.Pending < floor {
+			return queue.Pending, fmt.Errorf("embedding queue: it holds %d pending rows, below the floor of %d its standing backlog needs: the stub embedder drained it past the target %d between two reads, or the copy holds too little to embed", queue.Pending, floor, target)
 		}
-		if pending < floor {
-			return pending, fmt.Errorf("embedding queue: it holds %d pending rows, below the floor of %d its standing backlog needs: the stub embedder drained it past the target %d between two reads, or the copy holds too little to embed", pending, floor, target)
+		if queue.Pending <= target {
+			return queue.Pending, nil
 		}
-		if pending <= target {
-			return pending, nil
+		at := now()
+		rate := 0.0
+		if elapsed := at.Sub(start).Minutes(); elapsed > 0 {
+			rate = float64(queue.Embedded-first.Embedded) / elapsed
 		}
-		if time.Now().After(deadline) {
-			return pending, fmt.Errorf("embedding queue: it still holds %d pending rows after %s, above the target %d: the stub embedder did not embed the seed down to it", pending, wait, target)
+		if at.After(deadline) {
+			return queue.Pending, fmt.Errorf("embedding queue: it still holds %d pending rows after %s, above the target %d, at %.0f embedded a minute since the wait began: the stub embedder did not embed the seed down to it", queue.Pending, wait, target, rate)
+		}
+		if at.Sub(logged) >= time.Minute {
+			lg.Printf("embedding queue: %d pending and %d embedded after %s, %.0f embedded a minute since the wait began", queue.Pending, queue.Embedded, at.Sub(start), rate)
+			logged = at
 		}
 		if !sleep(ctx, time.Second) {
-			return pending, ctx.Err()
+			return queue.Pending, ctx.Err()
+		}
+		if queue, err = countEmbedding(ctx, db); err != nil {
+			return 0, err
 		}
 	}
 }

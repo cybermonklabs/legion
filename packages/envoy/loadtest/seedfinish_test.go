@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,4 +159,51 @@ func count(ran []string, sql string) int {
 		}
 	}
 	return n
+}
+
+// With -embed-drain, seed-finish waits after its other waits for the embedding queue to hold no
+// pending row, logging its first count, and only then deletes the seed's keys and vacuums; a queue
+// still pending at the bound stops it naming the count left and the rate, before the keys and the
+// vacuum, and a run without the flag reads no count of the queue.
+func TestSeedFinishDrainsTheEmbeddingQueueBeforeItSettles(t *testing.T) {
+	t.Parallel()
+	drain := func(bound time.Duration, pending, embedded []int64) (*fakeSeedDB, string, error) {
+		var logged logtest.Buffer
+		f, _ := fakeFinisher(15*time.Minute, &logged)
+		f.embedDrain = bound
+		db := &fakeSeedDB{keyed: true, counts: map[string][]int64{
+			sqlUnpublishedEvents: {0}, sqlRequestKeysCount: {0}, embeddingQueueCount(): pending, sqlEmbeddedCount: embedded,
+		}}
+		err := f.finish(context.Background(), db)
+		return db, logged.String(), err
+	}
+	db, logged, err := drain(time.Hour, []int64{300, 120, 0}, []int64{100, 280, 400})
+	if err != nil {
+		t.Fatalf("a queue that drains within the bound answered %v", err)
+	}
+	lastRead := -1
+	for i, sql := range db.ran {
+		if sql == embeddingQueueCount() {
+			lastRead = i
+		}
+	}
+	if reads, keys := count(db.ran, embeddingQueueCount()), slices.Index(db.ran, sqlRequestKeysDel); reads != 3 || keys < lastRead {
+		t.Errorf("read the queue %d times and deleted the keys at %d of %q, want 3 reads, then the keys", reads, keys, db.ran)
+	}
+	if want := "embedding queue: 300 pending and 100 embedded as the wait for at most 0 pending begins (floor 0, bound 1h0m0s)"; !strings.Contains(logged, want) {
+		t.Errorf("the log lacks %q:\n%s", want, logged)
+	}
+	db, _, err = drain(5*time.Second, []int64{300}, []int64{100})
+	if err == nil || !strings.Contains(err.Error(), "embedding queue: it still holds 300 pending rows after 5s, above the target 0, at 0 embedded a minute since the wait began") {
+		t.Errorf("a queue still pending at the bound answered %v, want a stop naming the count left", err)
+	}
+	if count(db.ran, sqlRequestKeysDel) != 0 || count(db.ran, sqlVacuumAnalyze) != 0 {
+		t.Errorf("a stopped drain went on to the keys or the vacuum: %q", db.ran)
+	}
+	if db, logged, err = drain(0, nil, nil); err != nil || count(db.ran, embeddingQueueCount()) != 0 || !strings.Contains(logged, "no -embed-drain") {
+		t.Errorf("a run without -embed-drain answered %v after %d reads of the queue, logging %q; want no read", err, count(db.ran, embeddingQueueCount()), logged)
+	}
+	if _, err := seedFinishResolve(t, "-pg", "postgres://dispatch@127.0.0.1/dispatch", "-embed-drain", "-1s"); err == nil || !strings.Contains(err.Error(), "-embed-drain must be 0") {
+		t.Errorf("-embed-drain -1s answered %v, want a refusal", err)
+	}
 }

@@ -117,7 +117,15 @@ var loadgenCommands = []struct {
 	{"schedule-check", "Check a saved-mix run's schedule against its mix and flags without a copy record or a stack", func(args []string) error { return runScheduleCheck(args, os.Stdout) }},
 }
 
+func liftDefaultStatementTimeout() error {
+	return os.Setenv("PGOPTIONS", strings.TrimSpace("-c statement_timeout=0 "+os.Getenv("PGOPTIONS")))
+}
+
 func main() {
+	if err := liftDefaultStatementTimeout(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code, _ := runLoadgen(os.Args[1:], os.Stdout, os.Stderr)
 	os.Exit(code)
 }

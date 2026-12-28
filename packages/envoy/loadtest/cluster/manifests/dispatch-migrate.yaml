@@ -129,6 +129,7 @@ spec:
               value: http://__DISPATCH_SERVICE__.__NAMESPACE__.svc:8766
             - name: DISPATCH_PPROF_PORT
               value: "6060"
+            - {name: DISPATCH_OUTBOX_LANE_WINDOW, value: "__DISPATCH_OUTBOX_LANE_WINDOW__"}
             # Only the copy logs its final envoy_dispatch_ prefix on clean shutdown so the judge
             # retains the last observations of processes that exit between scrapes. The line is
             # left out for a build whose envoy-dispatch settings does not list it (cluster.sh's
@@ -138,6 +139,11 @@ spec:
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
               value: "1"
+            # One machine id for every Dispatch pod of the run, as production's one hostname for its
+            # Deployment and its migrate Job: the outbox takes its NATS inbox under it, which the
+            # copy's unauthenticated NATS admits, and sends no fast batch where it is unset.
+            - name: ENVOY_MACHINE_ID
+              value: __RUN_ID__
             - name: ENVOY_NATS_REPLICAS
               value: "3"
             - name: ENVOY_URL

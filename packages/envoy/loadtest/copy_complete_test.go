@@ -9,20 +9,46 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestCheckCompletePassesAFinishedCopy runs a whole small copy, then `loadgen copy -check-complete`
-// on its copy id (through copyDatabase, so the target guard runs first) and finds it complete.
+// on its copy id (through copyDatabase, so the target guard runs first) and finds it complete. The
+// copy's source holds no setting of the server's role, as a restored dump holds none, and the
+// finished copy's sessions of that role start at production's limit.
 func TestCheckCompletePassesAFinishedCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeSmallCopySource(t, database, "DONE", 3)
+	limit := func() (shown string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		if err := conn.QueryRow(ctx, "show statement_timeout").Scan(&shown); err != nil {
+			t.Fatal(err)
+		}
+		return shown
+	}
+	const reset = `do $$ begin execute format('alter role %I in database %I reset statement_timeout', current_user, current_database()); end $$`
+	if _, err := database.Pool.Exec(ctx, reset); err != nil {
+		t.Fatal(err)
+	}
+	if shown := limit(); shown != "0" {
+		t.Fatalf("the source's role starts at a statement_timeout of %s, want none, as on a restored dump", shown)
+	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		CopyID: "done-copy", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
+	}
+	if shown := limit(); shown != "30s" {
+		t.Errorf("the copy's server starts its sessions at a statement_timeout of %s, want production's 30s", shown)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		CheckComplete: true, CopyID: "done-copy",

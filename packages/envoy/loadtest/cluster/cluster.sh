@@ -13,7 +13,7 @@
 #                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--runner-memory 16Gi] [--attribute-spend]
-#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched]
+#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched] [--outbox-lane-window N]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
@@ -191,6 +191,26 @@
 #       bus_allow_batched_set then records that the run's setup set it, which each replay-mix step's
 #       bus-stream.json carries (allow_batched_set_by_setup) to the report's bus.stream line. Off by
 #       default.
+#   cluster.sh up ... --outbox-lane-window N
+#       Every Dispatch pod of the run, api and worker alike under either layout, runs with
+#       DISPATCH_OUTBOX_LANE_WINDOW=N: how many of one lane's topic publishes the outbox sends as one
+#       JetStream fast batch, 1 sending one publish at a time, each after the one before it is
+#       acknowledged. Each migrate Job carries it too, as it carries the rest of Dispatch's env. N
+#       is a whole number from 1 to 1000, the range the server takes: up refuses any other N before
+#       it creates anything, since the server refuses it and does not start. Without the flag no
+#       pod has the setting, and the server's default, 200, applies. state.json keeps N
+#       (outbox_lane_window, null without the flag), which each replay-mix step's bus-stream.json
+#       carries (outbox_lane_window_set_by_setup) beside the value it reads back from each Dispatch
+#       pod's spec before the window (dispatch_pods). The report's bus.stream line prints both,
+#       unset for a pod that has none, so a pod that runs at the server's default shows there.
+#       Every Dispatch pod of the run runs with ENVOY_MACHINE_ID set to the run's id, one value for
+#       them all as production's hostname is, under which the outbox takes its NATS inbox; unset, it
+#       sends no fast batch. Before any load, each replay-mix reads every Dispatch pod's /healthz and
+#       counts its log's line "dispatch outbox: the stream takes no fast batch, so each lane sends one
+#       publish at a time" into <step>/outbox-healthz.json; under --outbox-lane-window N it stops the
+#       run, naming what it read, unless each pod answers 200 with ok true, outbox_inbox "confirmed"
+#       and outbox_one_at_a_time true at N 1 and false above it, and, above 1, its log holds no such
+#       line. A run without the flag stops on none of it and reports an older build's answer.
 #   cluster.sh up ... --chat-sample FILE | --chat-no-record WHY, --gateway-sample FILE | --gateway-no-record WHY,
 #                     --broker-sample FILE | --broker-no-record WHY [--merge-window-sample FILE | --merge-window-no-record WHY]
 #                     --identity-sample FILE | --identity-no-record WHY
@@ -259,11 +279,17 @@
 #       --gateway-sample, --broker-sample, --merge-window-sample, --identity-sample, --legion-sample,
 #       --file-store-sample) of another day, naming it, its day and the mix's; it keeps each
 #       sample's day in state.json (named_days), against which replay-mix holds its own mix.
-#   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
-#                                             database dispatch_seed. A database in the pod follows its
-#                                             log from the seed's start to its end into
-#                                             stage-logs/postgres-seed.log, with its span
-#                                             (postgres-seed.json), as copy does.
+#   cluster.sh seed --namespace NS [--embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
+#                   --stub-embed-documents-latency D]
+#       loadgen seed, seed-refs and seed-finish, then the template database dispatch_seed. A
+#       database in the pod follows its log from the seed's start to its end into
+#       stage-logs/postgres-seed.log, with its span (postgres-seed.json), as copy does. Given the
+#       stub embedder's flags (replay-mix's, below), as tenfold --seed always gives them, it first
+#       starts the stub embedder at those answer times (runner job stub-embed-seed, state.json
+#       stub_embed_job) and rolls Dispatch to it, so Dispatch embeds the seed as it is written, and
+#       seed-finish then waits up to 1 h (-embed-drain) for the embedding queue to hold no pending
+#       row, stopping the seed with the count left, so the template, and each copy of it, holds the
+#       seed's vectors. The stub embedder keeps running; replay-mix reuses it.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
 #                   [--reads-only] [--typing [--typing-peers 2] [--typing-rate 5] [--typing-docs 20]]
 #                   [--open-docs M]
@@ -503,7 +529,9 @@
 #       and end (loadgen background -phase start|end -multiple M, 1 without --background-multiple, in the runner, on the copy's DSN and
 #       its NATS, into <step>/background-start.json and background-end.json), and each file lists
 #       each loop it leaves out, with its reason. Every run first starts the copy's stub embedder,
-#       before the start's count: loadgen stub-embed in the runner pod, with the run's throwaway key
+#       before the start's count, unless the run's seed started it (cluster.sh seed above), which
+#       replay-mix reuses where the run states the same answer times and refuses otherwise:
+#       loadgen stub-embed in the runner pod, with the run's throwaway key
 #       (state.json secrets.stub_embed_key, the run's Secret STUB_EMBED_KEY, on the job's standard
 #       input), answering each meaning search's embeddings call at times drawn from --embed-sample
 #       FILE (Dispatch's request lines of meaning searches of the named day, at most 1 MiB), or,
@@ -514,13 +542,14 @@
 #       in ConfigMap stub-embed-cert; and rolls each Dispatch Deployment to the embedder
 #       (DISPATCH_EMBEDDER=azure at https://<host>, of <deployment>, SSL_CERT_FILE its certificate),
 #       so the window embeds in production's form. Every run first counts the copy's vectors by the
-#       embedder that made them (loadgen copy-vectors, before the roll, into
+#       embedder that made them (loadgen copy-vectors, before the roll or the reuse, into
 #       <step>/vectors-before.json); the copy's first run takes <host> and <deployment> from that
-#       count (the stand-in's own name for a copy with none), since Dispatch clears each vector
-#       another embedder made; each Dispatch pod resolves <host> to the Service by a host alias, and
-#       no load starts until each running one does. After the window copy-vectors counts them again
-#       (vectors-after.json) for the judge's void.embed.vectors_dropped. The stub embedder stops at the
-#       run's end. A run of a copy with --github-fake holds, from before the pre-window phase to the
+#       count (the stand-in's own name for a copy with none and for a seed's embedder), since
+#       Dispatch clears each vector another embedder made; each Dispatch pod resolves <host> to the
+#       Service by a host alias, and no load starts until each running one does. After the window
+#       copy-vectors counts them again (vectors-after.json) for the judge's void.embed.vectors_dropped.
+#       The stub embedder stops at the run's end. A run of a copy with --github-fake holds, from
+#       before the pre-window phase to the
 #       run's end, the copy's sessions subscribed to pull request topics, whose pull requests the
 #       listener owes merge-state reads of: loadgen pr-subscribers in the runner pod, on the
 #       listener's token by file, holding production's peak of subscribed pull requests and their
@@ -554,7 +583,8 @@
 #       loop beginning within its step 1 bound, or its begin bound where the server holds the work
 #       back until it is due (the compaction sweep's documents), and then within twice the time its
 #       first minute of draining's rate gives its work, then waits for the embedding queue to come down to N
-#       pending rows, above step 0's floor (-embed-floor): 1,000 rows, or, with --background-base,
+#       pending rows, above step 0's floor (-embed-floor): on a copy of a seed, whose seed was
+#       embedded before the copy (cluster.sh seed above), 0; on a copy of a restored dump, 1,000 rows, or, with --background-base,
 #       the larger of that and four times --phase-pending P, the pending rows the base's phase
 #       added to the queue at multiple 1 for T. P is the base run's background-start.json's
 #       embedding_at_raise.pending less its background-held.json's embedding.pending, given by
@@ -578,7 +608,8 @@
 #       each re-mark loop by M × max(B, R) − R and step 6 counts the start (-phase start -before
 #       -held -multiple M, the start's count of the window); step 7 scales dispatch-worker back up
 #       and the Legion stand-in's publishing to the run's multiple (mode=window),
-#       and the window starts. <step>/phase.json keeps M, T, N and the stub embedder's answer time
+#       and the window starts. <step>/phase.json keeps M, T, N, the floor and why (embed_floor,
+#       embed_floor_why) and the stub embedder's answer time
 #       as state.json records it (stub_embed), with an empty list of pods and no cutoff, so the
 #       judge emits no stop or room line; --background-base FILE (a run at
 #       multiple 1's background-start.json, for M above 1) goes into <step>/background-base.json,
@@ -736,8 +767,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
-#                  --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window,
+#                  --merge-window-sample, --merge-window-no-record and --mix> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -807,8 +838,9 @@
 #       Each outside service production calls, including GitHub, uses a stand-in in the copy.
 #       --merges-per-day is optional for production's data. --seed requires both --github-fake and --merges-per-day.
 #       --seed is the source that copies nothing of production: in place of the restore, the
-#       harness's seed in the copy's Postgres pod (what cluster.sh seed does: loadgen seed, seed-refs
-#       and seed-finish in the runner, the template database dispatch_seed), then database dispatch
+#       harness's seed in the copy's Postgres pod (what cluster.sh seed does with the stub
+#       embedder's flags: the stub embedder first, loadgen seed, seed-refs and seed-finish in the
+#       runner, the wait for the seed's vectors, the template database dispatch_seed), then database dispatch
 #       made again from it with the head's build serving it, then copy at --seed-multiple (default
 #       1) with -private-projects none, recording the seed's created_at (seed.meta.json) as its
 #       snapshot and its build's start, so the run gives no time of its own; its write targets are
@@ -1103,7 +1135,8 @@
 # pools}), grace_seconds and prestop_seconds, migrate_step (whether the running image carries
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
 # DISPATCH_FINAL_METRICS_LOG), settings_table (the names its envoy-dispatch settings lists, null
-# for a build with no settings subcommand), migrate_job (false under --no-migrate-job), seed_image (tenfold
+# for a build with no settings subcommand), migrate_job (false under --no-migrate-job), outbox_lane_window
+# (up --outbox-lane-window's N, else null), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
 # stub-chat -describe gives it for --chat-sample or --chat-no-record), stub_model_gateway (Rewrite
 # and Define's stand-in's, for --gateway-sample or --gateway-no-record, likewise), stub_broker (the
@@ -1115,10 +1148,11 @@
 # secrets.stub_chat_token and secrets.stub_broker_token (the stand-ins' throwaway tokens),
 # secrets.sign_in_client_secret (the sign-in client's throwaway secret), secrets.push_vapid_key (the
 # run's Web Push key, 32 random bytes as unpadded base64url, production's form) and, once a
-# replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its answer times,
-# likewise), secrets.stub_embed_key, stub_embed_host and stub_embed_deployment (the embedder that
-# made the copy's vectors, read by the copy's first run) and stub_embed_ip (the cluster IP of Service
-# stub-embed, which each Dispatch pod resolves stub_embed_host to).
+# seed or a replay-mix has started the stub embedder, stub_embed and stub_embed_documents (its
+# answer times, likewise), secrets.stub_embed_key, while it runs stub_embed_job (its runner job),
+# stub_embed_host and stub_embed_deployment (the embedder that made the copy's vectors, read at the
+# stub embedder's first start) and stub_embed_ip (the cluster IP of Service stub-embed, which each
+# Dispatch pod resolves stub_embed_host to).
 # The directory has the binaries staged in the runner (loadgen and, when built, envoy-dispatch
 # and browsertype), seed.json, and Postgres's settings and version.
 # seed.meta.json records migration (highest version), build_commit (Dispatch commit; null for a
@@ -1171,8 +1205,22 @@
 # attribution-passes -h`); bus-stream.json, `nats stream info ENVOY_NOTIFICATIONS --json` read
 # through nats-box once the copy is up, whose allow_batched, allow_atomic and
 # dispatch.stream-generation metadata the report names, with allow_batched_set_by_setup: true where
-# up --bus-allow-batched set allow_batched (a failed read leaves none, which the judge finds
-# unmeasured);
+# up --bus-allow-batched set allow_batched, outbox_lane_window_set_by_setup: N where up
+# --outbox-lane-window set N, and dispatch_pods [{pod, outbox_lane_window}], each Dispatch pod's
+# DISPATCH_OUTBOX_LANE_WINDOW as its spec gives it, null where it has none, which the report names
+# too (a failed read of the stream or of the pods leaves none, which the judge finds unmeasured);
+# outbox-healthz.json, each Dispatch pod's /healthz before any load (up --outbox-lane-window above),
+# and outbox-watch.jsonl, each pod's envoy_dispatch_outbox_oldest_unsent_seconds, sends
+# (envoy_dispatch_outbox_send_seconds_count) and lane runs by outcome
+# (envoy_dispatch_outbox_windows_total), read every 10 s from then to Dispatch's stop after the
+# window, which the report's outbox lines read; outbox-dump.json, once a run, where a read of those
+# series (each round, and once more before Dispatch's stop or a failed step's teardown) finds the
+# oldest unsent event 60 s old or more and the sends, summed over the pods that answered, unchanged
+# for 60 s (a change in those pods counts as a send): replay-mix then sends SIGQUIT to each Dispatch
+# pod's envoy-dispatch, standbys first and last the holder, the pod whose newest "dispatch outbox:
+# took|released|lost the publisher hold" line is the latest took, and saves each dumped container's
+# log (kubectl logs --previous once it restarts) as goroutines-<pod>.log, naming each pod, its role
+# and the time in outbox-dump.json, the report's outbox.dump line and the run's log;
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
@@ -1371,6 +1419,8 @@ LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
 RUNNER_RUN_SLACK_SECONDS=900
+SEED_EMBED_DRAIN_SECONDS=3600
+PG_LOG_FOLLOW_STOP_SECONDS=10
 RUNNER_WORK_SPARE_BYTES=$((1 << 30))
 RUN_LABEL=dispatch-loadtest/run
 ROLE_LABEL=dispatch-loadtest/role
@@ -1382,6 +1432,7 @@ ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 PG_IMAGE=mirror.gcr.io/library/postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
 PG_EXTENSIONS_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 PRODUCTION_MAX_CONNECTIONS=2000
+PG_POD_PSQL=(env "PGOPTIONS=-c statement_timeout=0" psql -X -U dispatch)
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3@sha256:beb4a68d9e4fe6b0f21ea774a0fde6c31f580dde6368939ed70100c5385b015e
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 IN_CLUSTER=${LOADTEST_CLUSTER_IN_CLUSTER:-}
@@ -1418,9 +1469,9 @@ HUB_PODS=(nats-0 nats-1 nats-2)
 HUB_DATA_MOUNT=/data
 HUB_STORE_POLL_SECONDS=20
 HUB_STORE_STOP_PCT=80
-HUB_STORE_READINGS=hub-store.jsonl
-HUB_STORE_STOP=hub-store-stop.txt
-HUB_STORE_FILE=hub-store.json
+HUB_STORE_READINGS="hub-store.jsonl"
+HUB_STORE_STOP="hub-store-stop.txt"
+HUB_STORE_FILE="hub-store.json"
 HUB_STORE_STOPPED=""
 HUB_WRITE_BYTES_PER_SECOND=364140
 HUB_WARMUP_SECONDS=30
@@ -1649,6 +1700,7 @@ valid() {
     roles) re='^(api,rooms|worker)$' ;;
     api_flag) re='^(true|false)$' ;;
     pool_size) re='^[1-9][0-9]{0,4}$' ;;
+    lane_window) re='^([1-9][0-9]{0,2}|1000)$' ;;
     step_on) re='^on$' ;;
     one) re='^1$' ;;
     ready_path) re='^/(healthz|readyz)$' ;;
@@ -1888,7 +1940,7 @@ declare -A PLACEHOLDER_KIND=(
   [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
   [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
   [DISPATCH_SERVICE]=pod [DISPATCH_API]=api_flag [DISPATCH_ROLES]=roles [DISPATCH_CPU]=dispatch_cpu
-  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [READY_PATH]=ready_path
+  [DISPATCH_REPLICAS]=replicas [DISPATCH_MIGRATE_STEP]=step_on [DISPATCH_FINAL_METRICS_LOG]=one [DISPATCH_OUTBOX_LANE_WINDOW]=lane_window [READY_PATH]=ready_path
   [READY_DELAY]=seconds [READY_PERIOD]=seconds [READY_TIMEOUT]=seconds
   [GRACE_SECONDS]=seconds [PRESTOP_SECONDS]=seconds [MIGRATE_NAME]=pod [MIGRATE_DEADLINE]=migrate_deadline
   [STUB_EMBED_KEY]=hex [STUB_MERGE_WINDOW_ANSWER_TIME]=answer_time [STUB_MERGE_WINDOW_NO_RECORD]=words [STUB_CHAT_KEY]=hex [STUB_BROKER_KEY]=hex [GITHUB_WEBHOOK_SECRET]=hex
@@ -1902,7 +1954,7 @@ for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; d
 unset setting
 
 LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS "
-OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
+OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG DISPATCH_OUTBOX_LANE_WINDOW ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS "
 BILLING_LABEL_MARKER='^([[:blank:]]*)[-A-Za-z0-9_.\/]+: __OMP_SESSION__$'
 
@@ -2017,6 +2069,7 @@ manifest_values() {
     "MIGRATE_COMMAND=\(if .database == "cloudsql" then "[/bin/sh, -ec]" else "[/usr/local/bin/envoy-dispatch, migrate]" end)",
     "DISPATCH_MIGRATE_STEP=\(if .migrate_step == true then "on" else "" end)",
     "DISPATCH_FINAL_METRICS_LOG=\(if .final_metrics_log == true then "1" else "" end)",
+    "DISPATCH_OUTBOX_LANE_WINDOW=\(.outbox_lane_window // "")",
     "READY_PATH=\(if .migrate_step == true then "/readyz" else "/healthz" end)",
     ((if .migrate_step == true then $readyz else $healthz end) as $probe
       | "READY_DELAY=\($probe[0])", "READY_PERIOD=\($probe[1])", "READY_TIMEOUT=\($probe[2])"),
@@ -2675,10 +2728,10 @@ sampler_wait() {
 
 
 psql_at() {
-  kube_read exec postgres-0 -c postgres -- psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_write() {
-  postgres_exec psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
+  postgres_exec "${PG_POD_PSQL[@]}" -d "$1" -v ON_ERROR_STOP=1 -At -c "$2"
 }
 psql_maintenance() {
   postgres_exec -t "$COPY_EXEC_SECONDS" psql -X -U dispatch -d "$1" -v ON_ERROR_STOP=1 -At \
@@ -5936,7 +5989,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
 
@@ -6085,6 +6138,9 @@ up_run() {
   valid seconds "$prestop" || die "up: --prestop-seconds '$prestop' is not a whole number of seconds from 0 to 9999 (default $PRESTOP_SECONDS_DEFAULT, production's)"
   ((prestop <= grace)) ||
     die "up: --prestop-seconds $prestop is above --grace-seconds $grace: the kubelet spends the preStop wait inside the grace period, so a wait it does not cover ends in a kill"
+  local lane_window=${OPT[outbox-lane-window]:-}
+  [ -z "$lane_window" ] || valid lane_window "$lane_window" ||
+    die "up: --outbox-lane-window '$lane_window' is not a whole number from 1 to 1000, the range of Dispatch's DISPATCH_OUTBOX_LANE_WINDOW: the server refuses any other value and does not start"
   [ -n "$commit" ] || die "up: --dispatch-commit is required: the 40-hex commit whose envoy image Dispatch runs"
   valid commit "$commit" || die "up: --dispatch-commit '$commit' is not a full 40-hex commit sha"
   case $major in
@@ -6231,6 +6287,7 @@ up_run() {
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
     --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
     --argjson migrate_deadline "${OPT[migrate-deadline]:-$MIGRATE_DEADLINE_SECONDS}" \
+    --arg outbox_lane_window "$lane_window" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
@@ -6250,7 +6307,7 @@ up_run() {
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, runner_memory: $runner_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_deadline_seconds: $migrate_deadline, migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
-      bus_allow_batched: ($bus_allow_batched != ""),
+      bus_allow_batched: ($bus_allow_batched != ""), outbox_lane_window: (if $outbox_lane_window == "" then null else ($outbox_lane_window | tonumber) end),
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
@@ -6381,8 +6438,10 @@ print_resources() {
 }
 
 cmd_seed() {
-  parse "namespace run" "" "$@"
+  parse "namespace run embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency" "" "$@"
   positional 0 "no positional arguments"
+  [ -z "${OPT[embed-sample]:-}${OPT[embed-no-record]:-}${OPT[stub-embed-latency]:-}${OPT[stub-embed-documents-latency]:-}" ] ||
+    stub_embed_check_opts seed
   use_run
   trap pg_log_follow_cancel EXIT
   exit_on_signal
@@ -6393,11 +6452,17 @@ seed_run() {
   [ ! -f "$RUN_DIR/seed.json" ] || die "run $RUN is seeded already ($RUN_DIR/seed.json)"
   ! db_exists dispatch_seed || die "the copy's Postgres already holds the template database dispatch_seed"
   ensure_daemons
-  local started t0 rc
+  local started t0 rc drain_args=() finish_wait=2400
   started=$(utc_now) t0=$EPOCHREALTIME
   pg_log_follow_start "$RUN_DIR/stage-logs/postgres-seed.log" "$started"
   wait_dispatch_healthy
   put_loadgen
+  if [ -n "${OPT[stub-embed-documents-latency]:-}" ]; then
+    stub_embed_up seed seed
+    drain_args=(-embed-drain "${SEED_EMBED_DRAIN_SECONDS}s") finish_wait=$((2400 + SEED_EMBED_DRAIN_SECONDS))
+  else
+    note "seed: no stub embedder's flags, so no embedder runs and the template keeps each seeded text pending in its embedding queue"
+  fi
   endpoints seed
   note "seeding through Dispatch's Service from the runner (the harness's 4 projects: 1,000 open and 250 closed issues of 8 comments each, each closed one with status done, and on one issue in four a plan document, Verification checks with results, open questions and threads)"
   runner_start -c "$JOB_SECRETS" seed /work/loadgen seed -allow-foreign "${ENDPOINTS[@]}" -out /work/seed.json
@@ -6409,9 +6474,9 @@ seed_run() {
   rc=$(runner_wait seed-refs 5400)
   [ "$rc" = 0 ] || die "loadgen seed-refs ended with $rc; see $RUN_DIR/logs/seed-refs.log"
   endpoints seed-finish
-  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m
-  rc=$(runner_wait seed-finish 2400)
-  [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc; see $RUN_DIR/logs/seed-finish.log"
+  runner_start -c "$JOB_SECRETS" seed-finish /work/loadgen seed-finish -pg-file "$JOB_SECRETS/pg-url" -timeout 15m ${drain_args[@]+"${drain_args[@]}"}
+  rc=$(runner_wait seed-finish "$finish_wait")
+  [ "$rc" = 0 ] || die "loadgen seed-finish ended with $rc: $(tail -n 1 "$RUN_DIR/logs/seed-finish.log" 2>/dev/null) (see $RUN_DIR/logs/seed-finish.log)"
   pg_stage_log seed "$started"
   kube_read exec "$RUNNER_POD" -c runner -- cat /work/seed.json >"$RUN_DIR/seed.json.tmp" || die "copying seed.json back failed"
   mv -- "$RUN_DIR/seed.json.tmp" "$RUN_DIR/seed.json"
@@ -6735,7 +6800,7 @@ cmd_replay_mix() {
   use_run
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
-  trap 'replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
+  trap 'outbox_watch_end; replay_deleted_watch_cancel; pg_log_follow_cancel' EXIT
   exit_on_signal
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
@@ -6962,9 +7027,11 @@ replay_arm_rollout() {
   local name=$1 commit=${OPT[to-commit]} image job
   image=$(image_for_commit "$commit")
   if ! dispatch_rollout "$commit" "$image" "$RUN_DIR/steps/$name/rollout.json"; then
-    for job in "replay-mix-$name" "pg-$name" "scrape-$name" "stub-embed-$name"; do
+    outbox_watch_end
+    for job in "replay-mix-$name" "pg-$name" "scrape-$name"; do
       runner_stop "$job" TERM || note "replay-mix $name: stopping the runner job $job returned non-zero"
     done
+    stub_embed_stop "replay-mix $name"
     die "replay-mix $name: --rollout-at stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
   fi
   note "replay-mix $name: --rollout-at rolled Dispatch to $image (commit $commit) at offset ${OPT[rollout-at]}"
@@ -7213,7 +7280,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7261,6 +7328,17 @@ pg_log_follow_start() {
   note "following the Postgres pod's log from $since into ${file##*/} until the stage's end"
 }
 
+pg_log_follower_end() {
+  local pid=$1 waited
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((waited = 0; waited < PG_LOG_FOLLOW_STOP_SECONDS; waited++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
 pg_log_follow_stop() {
   local file=$1 pid=${PG_LOG_FOLLOW_PIDS[$1]:-} before=${PG_LOG_FOLLOW_RESTARTS[$1]:-} after
   unset 'PG_LOG_FOLLOW_PIDS[$file]' 'PG_LOG_FOLLOW_RESTARTS[$file]'
@@ -7269,8 +7347,7 @@ pg_log_follow_stop() {
     PG_LOG_WHY="the follower of postgres-0's log ended before the stage's end"
     return 1
   fi
-  kill -TERM "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  pg_log_follower_end "$pid"
   after=$(pg_restart_count) || after=""
   if [ -z "$before" ] || [ -z "$after" ]; then
     PG_LOG_WHY="postgres-0's restartCount was not read at the stage's start or end, so a restart during the stage, whose log would hold only the new container's lines, is not ruled out"
@@ -7285,8 +7362,7 @@ pg_log_follow_stop() {
 pg_log_follow_cancel() {
   local file
   for file in "${!PG_LOG_FOLLOW_PIDS[@]}"; do
-    kill -TERM "${PG_LOG_FOLLOW_PIDS[$file]}" 2>/dev/null || true
-    wait "${PG_LOG_FOLLOW_PIDS[$file]}" 2>/dev/null || true
+    pg_log_follower_end "${PG_LOG_FOLLOW_PIDS[$file]}"
   done
   PG_LOG_FOLLOW_PIDS=() PG_LOG_FOLLOW_RESTARTS=()
 }
@@ -7389,17 +7465,255 @@ replay_mix_fleet_up() {
 }
 
 replay_bus_stream() {
-  local name=$1 dir=$2
+  local name=$1 dir=$2 pods
   isolated nats_box stream info ENVOY_NOTIFICATIONS --json >"$dir/bus-stream.json"
-  if ((ISOLATED_RC == 0)) && state_is '.bus_allow_batched_set // false'; then
-    jq '. + {allow_batched_set_by_setup: true}' "$dir/bus-stream.json" >"$dir/bus-stream.json.new" &&
-      mv -- "$dir/bus-stream.json.new" "$dir/bus-stream.json" || ISOLATED_RC=1
+  if ((ISOLATED_RC != 0)); then
+    rm -f -- "$dir/bus-stream.json"
+    note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+    return 0
   fi
-  if ((ISOLATED_RC == 0)); then
+  # shellcheck disable=SC2016 # $pods, $batched and $window are jq's variables
+  if pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -c '[.items[] | select(.metadata.deletionTimestamp == null) | {pod: .metadata.name,
+      outbox_lane_window: ([.spec.containers[]? | select(.name == "envoy-dispatch") | .env[]? | select(.name == "DISPATCH_OUTBOX_LANE_WINDOW") | .value][0])}]
+      | sort_by(.pod)') &&
+    jq --argjson pods "$pods" --argjson batched "$(state '.bus_allow_batched_set // false')" --argjson window "$(state '.outbox_lane_window // null')" \
+      '. + (if $batched then {allow_batched_set_by_setup: true} else {} end)
+        + (if $window == null then {} else {outbox_lane_window_set_by_setup: $window} end) + {dispatch_pods: $pods}' \
+      "$dir/bus-stream.json" >"$dir/bus-stream.json.new" &&
+    mv -- "$dir/bus-stream.json.new" "$dir/bus-stream.json"; then
     runner_put "$dir/bus-stream.json" "/work/steps/$name/bus-stream.json"
   else
     rm -f -- "$dir/bus-stream.json" "$dir/bus-stream.json.new"
-    note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+    note "replay-mix $name: reading each Dispatch pod's DISPATCH_OUTBOX_LANE_WINDOW from its spec (kubectl get pods) into bus-stream.json failed, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+  fi
+}
+
+OUTBOX_HEALTHZ_FILE=outbox-healthz.json
+OUTBOX_WATCH_FILE=outbox-watch.jsonl
+OUTBOX_WATCH_SECONDS=10
+OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time'
+OUTBOX_WATCH_PID=""
+OUTBOX_WATCH_NAME="" OUTBOX_WATCH_DIR="" OUTBOX_WATCH_TERM=""
+OUTBOX_STALL_SECONDS=60
+OUTBOX_DUMP_FILE=outbox-dump.json
+OUTBOX_DUMP_DONE=outbox-dump.step
+OUTBOX_DUMP_WAIT_SECONDS=120
+OUTBOX_DUMP_POLL_SECONDS=5
+OUTBOX_HOLD_RE='dispatch outbox: (took|released|lost) the publisher hold"'
+
+# shellcheck disable=SC2016 # $1 and $2 are awk's fields
+OUTBOX_SERIES_AWK='
+  function number(v) { return v ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/ }
+  $1 == "envoy_dispatch_outbox_oldest_unsent_seconds" && number($2) { unsent = $2 }
+  ($1 == "envoy_dispatch_outbox_send_seconds_count" || index($1, "envoy_dispatch_outbox_send_seconds_count{") == 1) && number($2) { sent += $2; sends = 1 }
+  index($1, "envoy_dispatch_outbox_windows_total{") == 1 && number($2) && match($1, /outcome="[a-z_]+"/) {
+    windows = windows (windows == "" ? "" : ",") "\"" substr($1, RSTART + 9, RLENGTH - 10) "\":" $2
+  }
+  END {
+    printf "{\"at\":%s,\"pod\":\"%s\",\"oldest_unsent_seconds\":%s,\"sent\":%s,\"windows\":{%s}}\n", at, pod,
+      (unsent == "" ? "null" : unsent), (sends ? sent : "null"), windows
+  }'
+
+replay_outbox_healthz() {
+  local name=$1 dir=$2 window pod out rc status body error warned records='[]' problems
+  window=$(state '.outbox_lane_window // empty')
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    rc=0 error=""
+    out=$(kube_read exec "$pod" -c envoy-dispatch -- curl -sS --max-time 5 -w '\n%{http_code}' http://127.0.0.1:8766/healthz 2>&1) || rc=$?
+    status=${out##*$'\n'} body=${out%$'\n'*}
+    if ((rc != 0)) || [[ ! $status =~ ^[0-9]{3}$ ]] || ! jq -e 'type == "object"' <<<"$body" >/dev/null 2>&1; then
+      error=${out:-kubectl exec exited $rc} status=0 body=null
+    fi
+    warned=false
+    [ "$(kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | grep -cF -- "$OUTBOX_NO_FAST_BATCH_LINE" || true)" = 0 ] || warned=true
+    records=$(jq -c --arg p "$pod" --argjson s "$status" --argjson b "$body" --arg e "$error" --argjson w "$warned" \
+      '. + [{pod: $p, status: $s, healthz: $b, error: (if $e == "" then null else $e end), no_fast_batch_line: $w}]' <<<"$records")
+  done < <(replay_dispatch_pods)
+  # shellcheck disable=SC2016 # $w, $line and $pods are jq's variables
+  jq -n --argjson pods "$records" --argjson w "${window:-null}" --arg line "$OUTBOX_NO_FAST_BATCH_LINE" '
+    {lane_window: $w, checked: ($w != null), pods: $pods,
+     problems: (if $w == null then null else [$pods[] | . as $p | [
+       (if .healthz == null then "no answer (\(.error))" else
+         (if .status != 200 or .healthz.ok != true then "answered \(.status) with ok \(.healthz.ok | tojson)" else empty end),
+         (if .healthz.outbox_inbox != "confirmed" then "outbox_inbox \(.healthz.outbox_inbox | tojson)" else empty end),
+         (if (.healthz | has("outbox_one_at_a_time") | not) then "no outbox_one_at_a_time (a build older than the field)"
+          elif .healthz.outbox_one_at_a_time != ($w == 1) then "outbox_one_at_a_time \(.healthz.outbox_one_at_a_time | tojson)" else empty end) end),
+       (if $w > 1 and .no_fast_batch_line then "its log holds \"\($line)\"" else empty end)
+     ] | select(length > 0) | "\($p.pod): \(join(", "))"] end)}' >"$dir/$OUTBOX_HEALTHZ_FILE" ||
+    die "replay-mix $name: writing $OUTBOX_HEALTHZ_FILE, each Dispatch pod's /healthz before any load, failed"
+  runner_put "$dir/$OUTBOX_HEALTHZ_FILE" "/work/steps/$name/$OUTBOX_HEALTHZ_FILE"
+  # shellcheck disable=SC2016 # $f is jq's variable
+  note "replay-mix $name: each Dispatch pod's /healthz before any load: $(jq -r 'def field($f): (.healthz // {}) | if has($f) then .[$f] | tojson else "absent" end;
+    [.pods[] | "\(.pod) \(.status) outbox_inbox \(field("outbox_inbox")) outbox_one_at_a_time \(field("outbox_one_at_a_time"))\(if .no_fast_batch_line then ", its log holds the no-fast-batch line" else "" end)"] | join("; ")' "$dir/$OUTBOX_HEALTHZ_FILE")"
+  if [ -z "$window" ]; then
+    note "replay-mix $name: the run set no --outbox-lane-window, so the outbox's pre-window check stops nothing and $OUTBOX_HEALTHZ_FILE reports what it read"
+    return 0
+  fi
+  local one_at_a_time=false rule=""
+  ((window != 1)) || one_at_a_time=true
+  ((window == 1)) || rule=", and its log hold no \"$OUTBOX_NO_FAST_BATCH_LINE\""
+  problems=$(jq -r '.problems | join("; ")' "$dir/$OUTBOX_HEALTHZ_FILE")
+  [ -z "$problems" ] ||
+    die "replay-mix $name: the outbox's pre-window check stopped the run before any load: at DISPATCH_OUTBOX_LANE_WINDOW $window each Dispatch pod's /healthz must answer 200 with ok true, outbox_inbox \"confirmed\" and outbox_one_at_a_time $one_at_a_time$rule, and it read $problems ($OUTBOX_HEALTHZ_FILE)"
+  note "replay-mix $name: the outbox's pre-window check at DISPATCH_OUTBOX_LANE_WINDOW $window passed on every Dispatch pod"
+}
+
+outbox_watch_round() {
+  local dir=$1 at pod out
+  at=$(now)
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    if out=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/metrics 2>&1); then
+      awk -v at="$at" -v pod="$pod" "$OUTBOX_SERIES_AWK" <<<"$out"
+    else
+      jq -cn --argjson at "$at" --arg pod "$pod" --arg e "$out" '{at: $at, pod: $pod, error: ($e | .[-300:])}'
+    fi
+  done < <(replay_dispatch_pods 2>/dev/null) >>"$dir/$OUTBOX_WATCH_FILE"
+}
+
+outbox_watch() {
+  local name=$1 dir=$2
+  trap 'OUTBOX_WATCH_TERM=1' TERM
+  while [ -z "$OUTBOX_WATCH_TERM" ]; do
+    outbox_watch_round "$dir"
+    [ -n "$OUTBOX_WATCH_TERM" ] || outbox_stall_check "$name" "$dir"
+    [ -z "$OUTBOX_WATCH_TERM" ] || break
+    sleep "$OUTBOX_WATCH_SECONDS" &
+    wait "$!" || kill "$!" 2>/dev/null || true
+  done
+  exit 143
+}
+
+outbox_watch_start() {
+  local name=$1 dir=$2
+  : >"$dir/$OUTBOX_WATCH_FILE"
+  note "replay-mix $name: reading each Dispatch pod's outbox series (oldest unsent, sends, lane runs) every $OUTBOX_WATCH_SECONDS s into $OUTBOX_WATCH_FILE, from before any load to the window's end; once a run, a read that finds the outbox standing still ($OUTBOX_STALL_SECONDS s) sends each Dispatch pod's envoy-dispatch SIGQUIT for its goroutines"
+  OUTBOX_WATCH_NAME=$name OUTBOX_WATCH_DIR=$dir
+  outbox_watch "$name" "$dir" &
+  OUTBOX_WATCH_PID=$!
+}
+
+outbox_watch_cancel() {
+  [ -n "${OUTBOX_WATCH_PID:-}" ] || return 0
+  kill -TERM "$OUTBOX_WATCH_PID" 2>/dev/null || true
+  wait "$OUTBOX_WATCH_PID" 2>/dev/null || true
+  OUTBOX_WATCH_PID=""
+}
+
+outbox_watch_stop() {
+  local name=$1 dir=$2
+  outbox_watch_cancel
+  outbox_watch_round "$dir"
+  outbox_stall_check "$name" "$dir"
+  runner_put "$dir/$OUTBOX_WATCH_FILE" "/work/steps/$name/$OUTBOX_WATCH_FILE"
+}
+
+outbox_watch_end() {
+  [ -n "${OUTBOX_WATCH_PID:-}" ] || return 0
+  outbox_watch_cancel
+  outbox_watch_round "$OUTBOX_WATCH_DIR" || true
+  outbox_stall_check "$OUTBOX_WATCH_NAME" "$OUTBOX_WATCH_DIR"
+}
+
+outbox_stall() {
+  # shellcheck disable=SC2016 # $long, $rounds, $last, $moved and $since are jq's variables
+  jq -sc --argjson long "$OUTBOX_STALL_SECONDS" '
+    [group_by(.at)[] | {at: .[0].at, unsent: ([.[].oldest_unsent_seconds | numbers] | max),
+      sends: {sent: ([.[] | select(.sent | type == "number") | .sent] | add),
+        pods: ([.[] | select(.sent | type == "number") | .pod] | sort)}}] as $rounds
+    | ($rounds | last) as $last
+    | select($last != null and $last.unsent != null and $last.unsent >= $long and $last.sends.sent != null)
+    | ($rounds | map(.sends != $last.sends) | rindex(true)) as $moved
+    | (if $moved == null then $rounds[0].at else $rounds[$moved + 1].at end) as $since
+    | select($last.at - $since >= $long)
+    | {oldest_unsent_seconds: $last.unsent, sent: $last.sends.sent, unchanged_since: $since, at: $last.at}' "$1/$OUTBOX_WATCH_FILE"
+}
+
+outbox_stall_check() {
+  local name=$1 dir=$2 why
+  [ ! -e "$RUN_DIR/$OUTBOX_DUMP_DONE" ] || return 0
+  why=$(outbox_stall "$dir" 2>/dev/null) || return 0
+  [ -z "$why" ] || outbox_dump "$name" "$dir" "$why"
+}
+
+outbox_holder() {
+  local pod
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    kube_read logs "$pod" -c envoy-dispatch --timestamps 2>/dev/null | awk -v pod="$pod" -v re="$OUTBOX_HOLD_RE" '
+      $0 ~ re {
+        stamp = $1; sub(/Z$/, "", stamp); frac = ""
+        if (index(stamp, ".")) { frac = substr(stamp, index(stamp, ".") + 1); stamp = substr(stamp, 1, index(stamp, ".") - 1) }
+        newest = stamp "." substr(frac "000000000", 1, 9)
+        took = $0 ~ /took the publisher hold/
+        instance = "-"
+        if (match($0, / instance=("[^"]*"|[^ ]+)/)) { instance = substr($0, RSTART + 10, RLENGTH - 10); gsub(/"/, "", instance) }
+      }
+      END { if (took) print newest, pod, instance }' || true
+  done < <(replay_dispatch_pods 2>/dev/null) | sort | tail -n 1 | awk '{ print $2, ($3 == "-" ? "" : $3) }'
+}
+
+outbox_restart_count() {
+  jq -r --arg p "$2" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .restartCount][0] // 0' <<<"$1"
+}
+
+outbox_dispatch_listing() {
+  kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json 2>/dev/null || echo '{"items":[]}'
+}
+
+outbox_dump() {
+  local name=$1 dir=$2 why=$3 holder="" instance="" pod role at sent listing deadline file restarted what
+  local pods=() order=() previous=() records='[]'
+  local -A before=()
+  printf '%s\n' "$name" >"$RUN_DIR/$OUTBOX_DUMP_DONE"
+  read -r holder instance < <(outbox_holder) || true
+  mapfile -t pods < <(replay_dispatch_pods 2>/dev/null)
+  for pod in "${pods[@]}"; do [ -z "$pod" ] || [ "$pod" = "$holder" ] || order+=("$pod"); done
+  [ -z "$holder" ] || order+=("$holder")
+  note "replay-mix $name: the outbox stands still ($(jq -r '"its oldest unsent event \(.oldest_unsent_seconds) s old and its sends unchanged at \(.sent) since \(.unchanged_since | todate)"' <<<"$why")), so each Dispatch pod's envoy-dispatch is sent SIGQUIT for its goroutines, standbys first and the holder last (${holder:-none: no pod log names one})"
+  listing=$(outbox_dispatch_listing)
+  for pod in "${order[@]}"; do
+    before[$pod]=$(outbox_restart_count "$listing" "$pod")
+    role=standby
+    [ "$pod" != "$holder" ] || role=holder
+    at=$(utc_now) sent=false what="kubectl exec failed, so it was not sent"
+    if kube exec "$pod" -c envoy-dispatch -- sh -c 'kill -QUIT 1' >/dev/null 2>&1; then sent=true what=sent; fi
+    note "replay-mix $name: SIGQUIT to $pod's envoy-dispatch, the $role, at $at: $what"
+    # shellcheck disable=SC2016 # $p, $r, $a and $s are jq's variables
+    records=$(jq -c --arg p "$pod" --arg r "$role" --arg a "$at" --argjson s "$sent" '. + [{pod: $p, role: $r, at: $a, sent: $s, log: null}]' <<<"$records")
+  done
+  deadline=$(($(now) + OUTBOX_DUMP_WAIT_SECONDS))
+  for pod in "${order[@]}"; do
+    # shellcheck disable=SC2016 # $p is jq's variable
+    jq -e --arg p "$pod" 'any(.[]; .pod == $p and .sent)' <<<"$records" >/dev/null || continue
+    restarted=false
+    while :; do
+      listing=$(outbox_dispatch_listing)
+      if (($(outbox_restart_count "$listing" "$pod") > ${before[$pod]})); then restarted=true; break; fi
+      (($(now) < deadline)) || break
+      sleep "$OUTBOX_DUMP_POLL_SECONDS"
+    done
+    file=goroutines-$pod.log previous=() what="container, which did not restart within $OUTBOX_DUMP_WAIT_SECONDS s"
+    if [ "$restarted" = true ]; then previous=(--previous) what="dumped container (kubectl logs --previous)"; fi
+    if kube_read logs "$pod" -c envoy-dispatch ${previous[@]+"${previous[@]}"} >"$dir/$file" 2>/dev/null &&
+      (runner_put "$dir/$file" "/work/steps/$name/$file"); then
+      # shellcheck disable=SC2016 # $p and $f are jq's variables
+      records=$(jq -c --arg p "$pod" --arg f "$file" 'map(if .pod == $p then .log = $f else . end)' <<<"$records")
+      note "replay-mix $name: $pod's log of its $what is $dir/$file"
+    else
+      rm -f -- "$dir/$file"
+      note "replay-mix $name: $pod's log of its $what could not be read or put into the runner, so the report names none"
+    fi
+  done
+  # shellcheck disable=SC2016 # $why, $pods, $h and $i are jq's variables
+  if jq -n --argjson why "$why" --argjson pods "$records" --arg h "$holder" --arg i "$instance" \
+    '{why: $why, holder: (if $h == "" then null else {pod: $h, instance: (if $i == "" then null else $i end)} end), pods: $pods}' >"$dir/$OUTBOX_DUMP_FILE" &&
+    (runner_put "$dir/$OUTBOX_DUMP_FILE" "/work/steps/$name/$OUTBOX_DUMP_FILE"); then
+    note "replay-mix $name: the dump of ${#order[@]} Dispatch pods is in $dir/$OUTBOX_DUMP_FILE"
+  else
+    note "replay-mix $name: writing $OUTBOX_DUMP_FILE into the runner failed, so the report finds no dump"
   fi
 }
 
@@ -7559,6 +7873,7 @@ replay_mix_run() {
     die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
   ci_lane_run_check
+  stub_embed_reuse_check "$name"
   if [ -n "${OPT[schedule]:-}" ]; then
     local copy_record=$RUN_DIR/tmp/replay-mix-$name-copy.json
     kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" >"$copy_record" ||
@@ -7596,11 +7911,13 @@ replay_mix_run() {
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   stub_embed_resolves "replay-mix $name"
+  replay_outbox_healthz "$name" "$dir"
+  outbox_watch_start "$name" "$dir"
   file_store_rewrite "$name"
   replay_tree_fill_wait "$name" "$dir" "$duration"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
-  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"
+  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour" "$copy_source"
 
   replay_mix_hooks "$name"
 
@@ -7622,7 +7939,7 @@ replay_mix_run() {
     /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url"
 
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane,outbox
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
     probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
@@ -7681,6 +7998,7 @@ replay_mix_run() {
   local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
   note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
   sleep "$drain"
+  outbox_watch_stop "$name" "$dir"
 
   replay_pods_json "$name" "$dir"
   runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
@@ -7703,7 +8021,7 @@ replay_mix_run() {
     fi
   done
   replay_logs_stop
-  runner_stop "stub-embed-$name" TERM || note "replay-mix $name: stopping the stub embedder returned non-zero"
+  stub_embed_stop "replay-mix $name"
   runner_stop "stub-legion-$name" TERM || note "replay-mix $name: stopping the Legion daemons' stand-in returned non-zero"
   if [ -n "$(state '.github_fake // empty | .latency')" ]; then
     runner_stop "pr-subscribers-$name" TERM || note "replay-mix $name: stopping loadgen pr-subscribers returned non-zero"
@@ -8316,6 +8634,7 @@ tenfold_seed() {
 tenfold_exit() {
   local rc=$?
   trap - EXIT
+  outbox_watch_end
   replay_deleted_watch_cancel
   pg_log_follow_cancel
   checker_tmp_remove

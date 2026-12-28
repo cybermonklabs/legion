@@ -208,12 +208,15 @@ var copyRunShapes = []struct{ name, change string }{
 	{"--legion-sample", `.stub_legion_projects = [{project: "LGA"}]`},
 	{"migrate step", `.migrate_step = true`},
 	{"final metrics log", `.final_metrics_log = true`},
+	{"--outbox-lane-window", `.outbox_lane_window = 1`},
 }
 
 const copyTestNamespace = "loadtest"
 
+const copyTestRun = "lt-20261220t000000-abcd"
+
 func copyUpState(image, hex string) string {
-	return fmt.Sprintf(`{"namespace": %[3]q, "run": "lt-20261220t000000-abcd", "storage_class": "premium-rwo",
+	return fmt.Sprintf(`{"namespace": %[3]q, "run": %[5]q, "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77",
   "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
@@ -222,7 +225,7 @@ func copyUpState(image, hex string) string {
   "oidc_key": {"kid": %[4]q, "x": %[4]q, "y": %[4]q},
   "secrets": {"account_token": "header.claims.signature", "pg_password": %[2]q, "dispatch_token": %[2]q, "listener_token": %[2]q,
     "signing_key": %[2]q, "push_vapid_key": %[4]q, "stub_chat_token": %[2]q, "stub_broker_token": %[2]q, "sign_in_client_secret": %[2]q}}`,
-		image, hex, copyTestNamespace, strings.Repeat("k", 43))
+		image, hex, copyTestNamespace, strings.Repeat("k", 43), copyTestRun)
 }
 
 type copyRendered map[string]struct {
@@ -299,12 +302,14 @@ const (
 )
 
 var copyConditionalSettings = map[string]copyConditional{
-	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log"},
+	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step", "final metrics log", "--outbox-lane-window"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
 	"DISPATCH_MIGRATE_STEP": {[]string{"migrate step"},
 		"only a build whose image carries envoy-dispatch migrate (cluster.sh migrate_probe_result, state.json migrate_step) runs the migrate Job first and its servers with the step on, as production's pod with the migrate step; an older build migrates at boot and gets no line"},
 	"DISPATCH_FINAL_METRICS_LOG": {[]string{"final metrics log"},
 		"only a build whose envoy-dispatch settings lists it (cluster.sh migrate_probe_result, state.json final_metrics_log) gets the line, since a build stops its migrate step on a DISPATCH_* setting it does not define; the head's build lists it, an older --seed-image may not"},
+	"DISPATCH_OUTBOX_LANE_WINDOW": {[]string{"--outbox-lane-window"},
+		"only a run given up --outbox-lane-window N (state.json outbox_lane_window) gets the line, at N, on every Dispatch Deployment and its migrate Job; without the flag the line is left out and the server's default, 200, applies, as in production, which sets none"},
 	"DISPATCH_APP_CLIENT_ID":           {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_ID":                  {[]string{"--github-fake"}, whenFake},
 	"DISPATCH_APP_PEM_B64":             {[]string{"--github-fake"}, whenFake},
@@ -334,7 +339,7 @@ var copyConditionalSettings = map[string]copyConditional{
 }
 
 func copyClassifiedValue(value string) string {
-	return strings.ReplaceAll(value, "__NAMESPACE__", copyTestNamespace)
+	return strings.NewReplacer("__NAMESPACE__", copyTestNamespace, "__RUN_ID__", copyTestRun).Replace(value)
 }
 
 func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ copy, why string }) map[string]bool {
@@ -583,6 +588,8 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_LISTEN_HOST":    {"0.0.0.0", infraGCP + "974", "0.0.0.0", whyProductions},
 	"NATS_URLS":               {"production's hub in the cluster (URL at source)", agentInfra + "dispatch/Pulumi.prod.yaml:152; " + infraGCP + "975", "nats://nats.__NAMESPACE__.svc:4222", "the copy's own NATS"},
 	"ENVOY_ALLOW_REMOTE_NATS": {"1", infraGCP + "975", "1", whyProductions},
+	"ENVOY_MACHINE_ID": {"production's Dispatch hostname, where the stack sets ownReplyInbox (value at source)", infraGCP + "706-707", "__RUN_ID__",
+		"the run's id, one value for every Dispatch pod and migrate Job of the run, as production's one hostname for its whole Deployment; the copy's NATS runs without auth, so the id keys no grant and names only the inbox the outbox's connection takes, under which it sends fast batches"},
 	"DISPATCH_NATIVE_REMOVAL_STEP": {"off", agentInfra + "dispatch/Pulumi.prod.yaml, older than the nativeRemovalStep input; " + infraGCP + "1013-1019",
 		"off", whyProductions},
 	"DISPATCH_MIGRATE_STEP": {"on where the stack's migrateStep input is set", infraGCP + "994-996", "on",
@@ -700,6 +707,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_NATS_DISABLED":                       {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_LABEL":                     {"", whyDefault},
 	"DISPATCH_NEW_ISSUE_SESSION":                   {"", whyDefault},
+	"DISPATCH_OUTBOX_LANE_WINDOW":                  {"1", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default, 200, applies; the copy runs that default too but for a run given up --outbox-lane-window N, whose every Dispatch process gets N (copyConditionalSettings), as its run shape gets 1, one publish at a time"},
 	"DISPATCH_PORT":                                {"", whyDefault},
 	"DISPATCH_PRIVACY_STORES":                      {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, no caller is a privacy store, so GET /api/v2/projects/{key}/privacy-state and PUT /api/v2/projects/{key}/privacy-state/acks/{store} refuse every caller and record nothing (cmd/dispatch/settings_projects.go:12-13, internal/dispatch/api/project_privacy_state.go:51-73), in production and in the copy alike"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"", whyDefault},

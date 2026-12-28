@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -199,5 +200,35 @@ func TestSeedFinishReadsItsBootWorkAtOnceAfterEachTurn(t *testing.T) {
 	f, _ = fakeFinisher(10*time.Second, &logtest.Buffer{})
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatalf("a Work owed again and then settled refused: %v", err)
+	}
+}
+
+// A migration of the server ends each statement of its role at 30 s, and loadgen signs in to a copy
+// as that role, so each of loadgen's sessions starts with no default statement_timeout, keeping the
+// other options its caller gave.
+func TestLoadgensSessionsTakeNoDefaultStatementTimeout(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	settings := func() (timeout, memory string) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		if err := conn.QueryRow(ctx, "select current_setting('statement_timeout'), current_setting('work_mem')").Scan(&timeout, &memory); err != nil {
+			t.Fatal(err)
+		}
+		return timeout, memory
+	}
+	t.Setenv("PGOPTIONS", "-c work_mem=8MB")
+	if timeout, _ := settings(); timeout != "30s" {
+		t.Fatalf("the server's role starts at a statement_timeout of %s, want the 30s this test lifts", timeout)
+	}
+	if err := liftDefaultStatementTimeout(); err != nil {
+		t.Fatal(err)
+	}
+	if timeout, memory := settings(); timeout != "0" || memory != "8MB" {
+		t.Errorf("loadgen's sessions start at statement_timeout %s and work_mem %s, want none and the caller's own 8MB kept", timeout, memory)
 	}
 }

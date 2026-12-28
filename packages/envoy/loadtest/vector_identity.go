@@ -51,7 +51,7 @@ func copyVectorsCommand(ctx context.Context, args []string, stdout io.Writer) er
 			"loadgen judge reports "+measureVoidVectors+" from the two counts: the vectors cleared and those of another identity.")
 	pgFile := fs.String("pg-file", "", "file holding the copy's Postgres URL (required)")
 	step := fs.String("step", "", "the step directory the count is written in (required)")
-	phase := fs.String("phase", "", "before, with no embedder behind the servers yet, or after, past the window (required)")
+	phase := fs.String("phase", "", "before, ahead of the window, or after, past the window (required)")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
