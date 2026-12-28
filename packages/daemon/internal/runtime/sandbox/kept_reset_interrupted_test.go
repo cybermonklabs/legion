@@ -49,9 +49,9 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 	if s := g.sandbox(name); s == nil || s.UID != before.UID || s.mode() != modeSuspended || s.Annotations[volumeResetAnnotation] == "" {
 		t.Fatalf("after the first launch the issue's Sandbox is %+v, want %s Suspended, not yet replaced, and carrying the reset mark", s, before.UID)
 	}
-	if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 1 ||
-		!strings.Contains(suspended[0][volumeResetAnnotation], "in pod "+old.Sandbox.PodUID) {
-		t.Fatalf("the first launch asked to evict %v and sent suspensions %v, want no eviction and one suspension over only the failed pod %s", evicted, suspended, old.Sandbox.PodUID)
+	reset := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
+	if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 1 || suspended[0][volumeResetAnnotation] != reset {
+		t.Fatalf("the first launch asked to evict %v and sent suspensions %v, want no eviction and one suspension whose reset mark is %q, over only the failed pod %s", evicted, suspended, reset, old.Sandbox.PodUID)
 	}
 	g.eventually("the pod store to lose the failed pod once the suspension ended it", func() bool { return g.r.storedPod(name) == nil })
 
