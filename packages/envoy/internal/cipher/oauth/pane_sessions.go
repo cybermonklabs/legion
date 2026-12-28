@@ -160,9 +160,6 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	case p.fixedSession(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
 	}
-	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
-		return oauthstore.PaneSessionRegistration{}, err
-	}
 	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePerson}, session, jkt, generation)
 }
 
@@ -259,7 +256,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) || p.fixedSession(session) {
 		return exchange.Claims{}, refused
 	}
-	bound, person, err := p.store.PaneSessionRegistered(ctx, machine, session)
+	bound, _, err := p.store.PaneSessionRegistered(ctx, machine, session)
 	switch {
 	case err != nil:
 		return exchange.Claims{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
@@ -271,7 +268,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 		return exchange.Claims{}, refused
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if !paneEntry(listing, listed) || (person != "" && fold.Login(person) != fold.Login(listing.Person)) {
+	if !paneEntry(listing, listed) {
 		return exchange.Claims{}, refused
 	}
 	claims := exchange.Claims{Session: session, Principal: machine}
