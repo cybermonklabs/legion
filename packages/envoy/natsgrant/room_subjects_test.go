@@ -64,10 +64,10 @@ func roomGrantProblem(name string, grant natsgrant.Permissions, dispatch bool) e
 	for _, direction := range []struct {
 		name   string
 		allow  []string
-		admits func(grant natsgrant.Permissions, subject string) bool
+		admits func(subject string) bool
 	}{
-		{"publish", grant.Publish, publishes},
-		{"subscribe", grant.Subscribe, admitsPlain},
+		{"publish", grant.Publish, func(subject string) bool { return publishes(grant, subject) }},
+		{"subscribe", grant.Subscribe, func(subject string) bool { return admitsPlain(grant, subject) }},
 	} {
 		if !dispatch {
 			if reach := reachingEntries(direction.allow, "dispatch.rooms.>"); len(reach) > 0 {
@@ -76,7 +76,7 @@ func roomGrantProblem(name string, grant natsgrant.Permissions, dispatch bool) e
 			continue
 		}
 		for _, subject := range []string{"dispatch.rooms.d.k", "dispatch.rooms.d.k.r"} {
-			if !direction.admits(grant, subject) {
+			if !direction.admits(subject) {
 				return fmt.Errorf("%s: %s does not admit %q", name, direction.name, subject)
 			}
 		}

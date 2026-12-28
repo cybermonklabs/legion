@@ -22,16 +22,7 @@ func lateDropReport(t *testing.T, before func(*Client), opts ...ConnectOption) (
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	old, letGo = reconnectHoldingTheDropReport(t, client.Connection(), func() {
-		if before != nil {
-			before(client)
-		}
-	})
-	return client, old, letGo
-}
-
-func reconnectHoldingTheDropReport(t *testing.T, conn *nats.Conn, before func()) (old <-chan struct{}, letGo func()) {
-	t.Helper()
+	conn := client.Connection()
 	release := make(chan struct{})
 	held := make(chan struct{})
 	var heldOnce sync.Once
@@ -44,7 +35,9 @@ func reconnectHoldingTheDropReport(t *testing.T, conn *nats.Conn, before func())
 	life := lifeOf(conn)
 	life.reportTaken.Store(&hold)
 	old = life.current()
-	before()
+	if before != nil {
+		before(client)
+	}
 	reconnects := conn.Stats().Reconnects
 	if err := conn.ForceReconnect(); err != nil {
 		t.Fatalf("force the connection to reconnect: %v", err)
@@ -59,7 +52,7 @@ func reconnectHoldingTheDropReport(t *testing.T, conn *nats.Conn, before func())
 		t.Fatal("the drop's report ended the life while the drain held it")
 	default:
 	}
-	return old, letGo
+	return client, old, letGo
 }
 
 type lateTake struct {

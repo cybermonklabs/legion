@@ -165,7 +165,7 @@ func (kv KeyValue) Bucket() string {
 }
 
 func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
-	if err := kv.check(keys, watchOverhead(kv.Bucket()), widestSize); err != nil {
+	if err := kv.check(keys, watchOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
@@ -176,7 +176,7 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 
 func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (*KeyWatcher, error) {
 	for _, key := range keys {
-		if err := kv.check(key, watchOverhead(kv.Bucket()), widestSize); err != nil {
+		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
 			return nil, err
 		}
 	}
@@ -228,14 +228,8 @@ func watchOverhead(bucket string) int {
 	return len("$JS.API.CONSUMER.CREATE.KV_..00000000") + len(bucket) + putOverhead(bucket)
 }
 
-const widestSize = 999_999_999
-
-func (kv KeyValue) check(key string, overhead, size int) error {
-	prefix := len(nats.InboxPrefix) - len(".")
-	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
-		prefix = len(conn.Opts.InboxPrefix)
-	}
-	if limit := protocolLineLimit(prefix+int(muxReply), size, size) - overhead; len(key) > limit {
+func (kv KeyValue) check(key string, overhead int) error {
+	if limit := maxSubjectBytes - overhead; len(key) > limit {
 		return fmt.Errorf("%w: a key of %d bytes, past %d", ErrTooLarge, len(key), limit)
 	}
 	if !validSubject(key) {
@@ -244,16 +238,12 @@ func (kv KeyValue) check(key string, overhead, size int) error {
 	return nil
 }
 
-func (kv KeyValue) readCheck(key string) error {
-	return kv.check(key, getOverhead(kv.Bucket()), 0)
-}
-
 func (kv KeyValue) write(key string) error {
-	return kv.check(key, watchOverhead(kv.Bucket()), widestSize)
+	return kv.check(key, watchOverhead(kv.Bucket()))
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
-	return kv.check(key, putOverhead(kv.Bucket()), widestSize)
+	return kv.check(key, putOverhead(kv.Bucket()))
 }
 
 func invalidKey(key any, err error) error {
@@ -338,7 +328,7 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
 // session's next heartbeat registers again.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
-	if err := kv.readCheck(key); err != nil {
+	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
@@ -781,7 +771,7 @@ func watched[T any](kv KeyValue, call func() (T, error)) func() (T, error) {
 }
 
 func (kv KeyValue) RefusesRead(key string) error {
-	if err := kv.readCheck(key); err != nil {
+	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return err
 	}
 	if !natsKeyValid(key) {
@@ -879,7 +869,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 	if kv.readsFromLeader() {
 		return kv.GetFromLeader(ctx, key)
 	}
-	if err := kv.readCheck(key); err != nil {
+	if err := kv.check(key, getOverhead(kv.Bucket())); err != nil {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
@@ -1026,7 +1016,7 @@ type HeaderDeletes interface {
 }
 
 func (kv KeyValue) DeleteWithHeader(ctx context.Context, key string, revision uint64, header nats.Header) error {
-	if err := kv.deleteCheck(key); err != nil {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
 	if !natsKeyValid(key) {
@@ -1056,7 +1046,7 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 }
 
 func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	if err := kv.deleteCheck(key); err != nil {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
 	_, err := writtenWithin(kv, ctx, key, func(sends context.Context) (struct{}, error) {
@@ -1117,7 +1107,7 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 }
 
 func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.deleteCheck(key); err != nil {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
 	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
