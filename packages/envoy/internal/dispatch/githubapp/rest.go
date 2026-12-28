@@ -45,6 +45,7 @@ type restCall struct {
 	request *http.Request
 	route   string
 
+	refused       *restPermitRefusal
 	answer        *restAnswer
 	readErr       error
 	terminal      bool
@@ -97,7 +98,9 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 type restRequestPermitKey struct{}
 
 // WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
-// including retries, redirects and token requests. A refused permit sends nothing.
+// including retries, redirects and token requests. A refused permit sends nothing, and the call
+// answers the permit's error, also where the permit ended ctx: go-github answers an ended
+// context's own error in place of the transport's.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
@@ -167,7 +170,11 @@ func (c *Client) buildREST() error {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
-				return nil, &restPermitRefusal{err}
+				refused := &restPermitRefusal{err}
+				if call != nil {
+					call.refused = refused
+				}
+				return nil, refused
 			}
 		}
 		if call == nil {
@@ -576,9 +583,8 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
-	var refused *restPermitRefusal
-	if errors.As(err, &refused) {
-		return nil, 0, nil, refused
+	if call.refused != nil {
+		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {

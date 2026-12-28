@@ -88,7 +88,7 @@ kept for you before are moved over once, the first time you load Dispatch in it.
 ## Sending to one agent
 
 Choose an agent's title to open its row. The row shows your recent exchanges with that agent and a
-message box.
+message box. A message sent to a role shows the role after its author's name.
 
 By default the message goes straight to the agent, on no issue. Choose **Choose issue** to file it
 on an open issue instead; it is then posted on that issue as a comment that mentions the agent.

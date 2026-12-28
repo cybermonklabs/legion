@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -138,8 +139,13 @@ func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID in
 	if err != nil {
 		return fmt.Errorf("observe the jobs of run %d: %w", runID, err)
 	}
+	tx, err := beginWindowWrite(ctx, pool)
+	if err != nil {
+		return fmt.Errorf("begin observing the jobs of run %d: %w", runID, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	var found bool
-	if err := pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		with locked as materialized (
 			select repo, run_id, kind from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), relisted as (
@@ -155,6 +161,9 @@ func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID in
 	if !found {
 		return fmt.Errorf("observe the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
 	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the observed jobs of run %d: %w", runID, err)
+	}
 	return nil
 }
 
@@ -163,7 +172,7 @@ func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID in
 // attempt. A start it records is the attempt's whatever an answer for the run named before, and ends
 // a conflict; the read is never made again.
 func RecordAttemptRead(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt int, startedAt *time.Time) error {
-	_, err := pool.Exec(ctx, `insert into delivery_run_attempts as a (repo, run_id, attempt, started_at, read_at)
+	_, err := duty.ExecFenced(ctx, pool, `insert into delivery_run_attempts as a (repo, run_id, attempt, started_at, read_at)
 		values ($1, $2, $3, $4, now())
 		on conflict (repo, run_id, attempt) do update set
 			started_at = coalesce(excluded.started_at, a.started_at),

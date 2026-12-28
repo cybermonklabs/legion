@@ -1157,6 +1157,7 @@ type workerTakeover struct {
 	pull      string
 	unitTest  string
 	otherTest string
+	fenced    bool
 }
 
 const (
@@ -1195,7 +1196,7 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: earlierSweepLease},
-	{name: cireconcile.Lease},
+	{name: cireconcile.Lease, fenced: true},
 	{name: cireconcile.VerifyLease},
 	{name: mergeStateHold, otherTest: "TestMergeStateHoldHasOneHolder"},
 	{name: "merge-window-reconcile", unitTest: "TestARunOfAHolderThatLostItsLeaseKeepsItsSuccessorsQueue"},
@@ -1203,9 +1204,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "merge-window-github-readiness-sweep", unitTest: "TestAReadinessSweepASiblingHoldsRunsOnceTheLeaseIsFree"},
 	{name: "merge-window", unitTest: "TestALostPublicationLeaseCannotOverwriteItsSuccessor"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
-	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
+	{name: "delivery-reconcile", fenced: true, doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
 	{name: "delivery-consumer-" + bus.DispatchDeliveryDurable},
-	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, durable: bus.DispatchDeliveryDurable,
+	{name: "delivery-intake-" + bus.DispatchDeliveryDurable, fenced: true, durable: bus.DispatchDeliveryDurable,
 		doneSQL: `select exists (select from pull_request_heads where repo = 'acme/deploy' and number = 9 and state = 'merged')`},
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
@@ -1216,7 +1217,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-intake-" + bus.DispatchCINotificationsDurable, otherTest: "TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt"},
 	{name: takeoverPushHold, doneSQL: duePushSent},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
-	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
+	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, fenced: true, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
@@ -1376,6 +1377,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	revision := rig.requestVerify()
 	rig.publishIntakes()
+	generations := make(map[string]int64)
 	for _, row := range workerTakeovers {
 		switch {
 		case row.fill != "":
@@ -1414,6 +1416,13 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
+		}
+		if row.fenced {
+			generation := rig.leaseGeneration(row.name)
+			if generation < 1 {
+				t.Fatalf("%s: C did not advance the lease generation before SIGKILL", row.name)
+			}
+			generations[row.name] = generation
 		}
 	}
 	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -1511,6 +1520,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					return completed >= want
 				})
 			}
+			if row.fenced {
+				testwait.Eventually(t, "D to move the generation past C's", func() bool {
+					return rig.leaseGeneration(row.name) > generations[row.name]
+				})
+			}
 		})
 	}
 }
@@ -1546,6 +1560,17 @@ func (r *workerTakeoverRig) sqlBool(query string, args ...any) bool {
 		r.t.Fatalf("read %s: %v", query, err)
 	}
 	return yes
+}
+
+func (r *workerTakeoverRig) leaseGeneration(name string) int64 {
+	r.t.Helper()
+	var generation int64
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
+		select coalesce((select generation from duty_lease_generations where name = $1), 0)
+	`, name).Scan(&generation); err != nil {
+		r.t.Fatalf("read the generation of %s: %v", name, err)
+	}
+	return generation
 }
 
 func (r *workerTakeoverRig) pushHolder(live bool) string {
