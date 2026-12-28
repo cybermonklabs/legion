@@ -71,25 +71,67 @@ func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
 		{"the session", []*huma.Param{SessionParameter()}, []string{session}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if len(test.parameters) != len(test.want) {
-				t.Fatalf("%d parameters, want %d", len(test.parameters), len(test.want))
-			}
-			for index, parameter := range test.parameters {
-				written, err := json.Marshal(parameter)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var got, want any
-				if err := json.Unmarshal(written, &got); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal([]byte(test.want[index]), &want); err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(got, want) {
-					t.Errorf("parameter %d is %s, want %s", index, written, test.want[index])
-				}
-			}
+			requireParameters(t, test.parameters, test.want)
 		})
+	}
+}
+
+// windowQueryParams is the query of an operation the decoder leaves out: its own handler parses it,
+// so its struct states only what the document says.
+type windowQueryParams struct {
+	Window int64    `query:"window" min:"1" max:"720" default:"24"`
+	State  string   `query:"state" enum:"open,closed" required:"true"`
+	Before *int     `query:"before"`
+	Labels []string `query:"labels" enum:"a,b"`
+}
+
+func TestTheParametersOfAnUndecodedOperationAreItsStructs(t *testing.T) {
+	registry := NewRegistry(nil)
+	stated, err := UndecodedQueryParameters(registry, windowQueryParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireParameters(t, stated, []string{
+		`{"name":"window","in":"query","schema":{"type":"integer","minimum":1,"maximum":720,"default":24}}`,
+		`{"name":"state","in":"query","required":true,"schema":{"type":"string","enum":["open","closed"]}}`,
+		`{"name":"before","in":"query","schema":{"type":"integer"}}`,
+		`{"name":"labels","in":"query","schema":{"type":"array","items":{"type":"string","enum":["a","b"]}}}`,
+	})
+	for name, params := range map[string]any{
+		"no struct":           "window",
+		"a field with no key": struct{ Window int }{},
+		"a bound that is no integer": struct {
+			Window int `query:"window" min:"one"`
+		}{},
+		"a bound on a string": struct {
+			State string `query:"state" max:"3"`
+		}{},
+	} {
+		if _, err := UndecodedQueryParameters(registry, params); err == nil {
+			t.Errorf("%s is stated, want it refused", name)
+		}
+	}
+}
+
+func requireParameters(t *testing.T, parameters []*huma.Param, stated []string) {
+	t.Helper()
+	if len(parameters) != len(stated) {
+		t.Fatalf("%d parameters, want %d", len(parameters), len(stated))
+	}
+	for index, parameter := range parameters {
+		written, err := json.Marshal(parameter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		if err := json.Unmarshal(written, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(stated[index]), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("parameter %d is %s, want %s", index, written, stated[index])
+		}
 	}
 }

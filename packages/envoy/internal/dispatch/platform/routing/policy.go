@@ -1387,6 +1387,8 @@ type RequestBody struct {
 	Opaque      string
 	TextChecked bool
 	Sensitive   bool
+	// WritesContent says an upload writes a document's content, which its stated form says.
+	WritesContent bool
 }
 
 type BodyLimit struct {

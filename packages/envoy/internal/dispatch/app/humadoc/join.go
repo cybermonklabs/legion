@@ -1,0 +1,166 @@
+package humadoc
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+// Join is the document of the two parts: rendered, which the old emitter writes for the rows not
+// yet moved, with the operations and schemas of part in it. A document that part adds no operation
+// to keeps its bytes. It refuses an operation that both parts state, and a schema that both hold
+// with a difference a client reads, but for one at a place that places lists (a schema's name and
+// the JSON pointer in it); a schema that both hold is written once, from part.
+func Join(rendered []byte, part Part, places []string) ([]byte, error) {
+	if len(part.Paths) == 0 {
+		return rendered, nil
+	}
+	document, err := readObject(rendered)
+	if err != nil {
+		return nil, fmt.Errorf("read the old emitter's document: %w", err)
+	}
+	paths, err := document.object("paths")
+	if err != nil {
+		return nil, err
+	}
+	components, err := document.object("components")
+	if err != nil {
+		return nil, err
+	}
+	schemas, err := components.object("schemas")
+	if err != nil {
+		return nil, err
+	}
+
+	var refused []string
+	for _, path := range slices.Sorted(maps.Keys(part.Paths)) {
+		item, err := paths.object(path)
+		if err != nil {
+			return nil, err
+		}
+		for _, method := range slices.Sorted(maps.Keys(part.Paths[path])) {
+			if item.member(method) != nil {
+				refused = append(refused, fmt.Sprintf("%s %s is a row of the old emitter and a module's operation", method, path))
+				continue
+			}
+			item.set(method, part.Paths[path][method])
+		}
+		paths.set(path, item.encode())
+	}
+	for _, name := range slices.Sorted(maps.Keys(part.Schemas)) {
+		if held := schemas.member(name); held != nil {
+			for _, difference := range routing.ClientShapeDiff(held.value, part.Schemas[name]) {
+				pointer, _, _ := strings.Cut(difference, ":")
+				if !slices.Contains(places, name+pointer) {
+					refused = append(refused, fmt.Sprintf("both parts hold the schema %s, and they differ at %s%s", name, name, difference))
+				}
+			}
+		}
+		schemas.set(name, part.Schemas[name])
+	}
+	if len(refused) > 0 {
+		return nil, fmt.Errorf("the two parts of the document cannot be joined:\n\t%s", strings.Join(refused, "\n\t"))
+	}
+
+	// The old emitter writes each of its maps by its sorted keys.
+	paths.sort()
+	schemas.sort()
+	components.set("schemas", schemas.encode())
+	document.set("paths", paths.encode())
+	document.set("components", components.encode())
+	var joined bytes.Buffer
+	if err := json.Indent(&joined, document.encode(), "", "  "); err != nil {
+		return nil, fmt.Errorf("write the joined document: %w", err)
+	}
+	joined.WriteByte('\n')
+	return joined.Bytes(), nil
+}
+
+// object is a JSON object whose members keep their order and their values' bytes, since encoding a
+// decoded value again would write its strings with other escapes.
+type object struct {
+	members []member
+}
+
+type member struct {
+	name  string
+	value json.RawMessage
+}
+
+func readObject(encoded []byte) (*object, error) {
+	decoder := json.NewDecoder(bytes.NewReader(encoded))
+	if opening, err := decoder.Token(); err != nil || opening != json.Delim('{') {
+		return nil, fmt.Errorf("it is no JSON object: %v", err)
+	}
+	read := &object{}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		read.members = append(read.members, member{name: name.(string), value: value})
+	}
+	return read, nil
+}
+
+func (o *object) member(name string) *member {
+	for index := range o.members {
+		if o.members[index].name == name {
+			return &o.members[index]
+		}
+	}
+	return nil
+}
+
+// object is the object that name holds, and an empty one where the member is absent.
+func (o *object) object(name string) (*object, error) {
+	held := o.member(name)
+	if held == nil {
+		return &object{}, nil
+	}
+	read, err := readObject(held.value)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", name, err)
+	}
+	return read, nil
+}
+
+func (o *object) set(name string, value json.RawMessage) {
+	if held := o.member(name); held != nil {
+		held.value = value
+		return
+	}
+	o.members = append(o.members, member{name: name, value: value})
+}
+
+func (o *object) sort() {
+	slices.SortFunc(o.members, func(a, b member) int { return strings.Compare(a.name, b.name) })
+}
+
+func (o *object) encode() json.RawMessage {
+	var written bytes.Buffer
+	written.WriteByte('{')
+	for index, member := range o.members {
+		if index > 0 {
+			written.WriteByte(',')
+		}
+		name, err := encode(member.name)
+		if err != nil {
+			panic(err) // a string always encodes
+		}
+		written.Write(name)
+		written.WriteByte(':')
+		written.Write(member.value)
+	}
+	written.WriteByte('}')
+	return written.Bytes()
+}

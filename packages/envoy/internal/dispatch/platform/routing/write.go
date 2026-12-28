@@ -36,10 +36,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 	slog.Error("dispatch: a handler's error reached no error writer of its server",
 		"method", r.Method, "route", r.Pattern, "error_type", fmt.Sprintf("%T", err), "site", refusalSite())
 	name, status := RenderCode(1, apicode.InternalError, 0)
-	WriteJSON(w, status, refusalBody{Code: name, Error: "internal server error"})
+	WriteJSON(w, status, ErrorBody{Code: name, Error: "internal server error"})
 }
 
-type refusalBody struct {
+// ErrorBody is the body of every refusal that gives no richer one.
+type ErrorBody struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 }

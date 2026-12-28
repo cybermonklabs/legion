@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "humadoc",
+    srcs = [
+        "humadoc.go",
+        "join.go",
+        "places.go",
+    ],
+    embedsrcs = ["huma-output-places.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "humadoc_test",
+    size = "small",
+    srcs = [
+        "humadoc_test.go",
+        "join_test.go",
+    ],
+    embed = [":humadoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

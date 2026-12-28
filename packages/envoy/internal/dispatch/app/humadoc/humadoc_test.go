@@ -1,0 +1,266 @@
+package humadoc
+
+import (
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/sjawhar/envoy/internal/dispatch/app/humaconfig"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+type noteQuery struct {
+	Format string `query:"format" enum:"text,html"`
+}
+
+type note struct {
+	ID   string   `json:"id"`
+	Tags []string `json:"tags"`
+	Meta noteMeta `json:"meta"`
+}
+
+type noteMeta struct {
+	Color string `json:"color"`
+}
+
+type newNote struct {
+	Title string   `json:"title" required:"true"`
+	Meta  noteMeta `json:"meta"`
+}
+
+type noteTip struct {
+	Tip string `json:"tip"`
+}
+
+type archiveNote struct {
+	State string `json:"state"`
+	Why   string `json:"why"`
+}
+
+type reopenNote struct {
+	State string `json:"state"`
+}
+
+type recipients struct {
+	Known bool `json:"known"`
+}
+
+type noteOutput struct {
+	Status int
+	Body   note
+}
+
+func init() {
+	humaconfig.SetErrors(func(_ huma.Context, status int, message string, _ ...error) huma.StatusError {
+		return routing.NewProblem(status, "", message, nil, nil)
+	})
+}
+
+func testInputs() Inputs {
+	set := routing.NewSet("notes", routing.Policy{})
+	routing.Declare(set, routing.Operation[routing.In[noteQuery, struct{}], noteOutput]{
+		Huma:  huma.Operation{Method: http.MethodGet, Path: "/notes/{id}", Description: "Read a note."},
+		Query: noteQuery{},
+	})
+	routing.Declare(set, routing.Operation[routing.In[struct{}, newNote], noteOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/notes", Description: "Add a note."},
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: newNote{}},
+	})
+	routing.Declare(set, routing.Operation[routing.In[struct{}, any], noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodPut, Path: "/notes/{id}/state", Description: "Move a note."},
+		Policy: routing.Policy{Versions: routing.OnlyV2, NoSession: true},
+		Body:   routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]any{"archived": archiveNote{}, "open": reopenNote{}}},
+	})
+	answers := [][]routing.ResponseEntry{
+		{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: note{}}}},
+			{Status: http.StatusBadRequest, Bodies: []routing.StatusBody{{Body: routing.QueryKeyUnknownBody{}}}, Plain: true, PlainAt: 1}},
+		{{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}, Advice: noteTip{}}}, Recipients: true}},
+		{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: []note{}}}, Recipients: true}},
+	}
+	inputs := Inputs{
+		Names: map[reflect.Type]string{reflect.TypeFor[recipients](): "WriteRecipients"},
+		Sets: routing.SchemaSets{
+			Requests:        []reflect.Type{reflect.TypeFor[newNote](), reflect.TypeFor[archiveNote](), reflect.TypeFor[reopenNote]()},
+			RequestOnly:     []reflect.Type{reflect.TypeFor[newNote](), reflect.TypeFor[archiveNote](), reflect.TypeFor[reopenNote]()},
+			WriteRecipients: reflect.TypeFor[recipients](),
+		},
+	}
+	for index, facts := range set.Operations() {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Extensions: map[string]any{"x-auth": "any"}, Responses: answers[index]})
+	}
+	return inputs
+}
+
+const (
+	sessionParameter = `{"name":"session","in":"query","description":"the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)","schema":{"type":"string"}}`
+	defaultRefusal   = `{"description":"A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorBody"}}}}`
+)
+
+func TestTheHumaPartStatesEachOperationAsItsFactsSay(t *testing.T) {
+	const idParameter = `{"name":"id","in":"path","required":true,"schema":{"type":"string"}}`
+	part, err := Build(2, testInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ path, method, want string }{
+		{"/api/v2/notes/{id}", "get", `{"operationId":"getApiV2NotesById","description":"Read a note.","x-auth":"any",
+			"parameters":[` + idParameter + `,{"name":"format","in":"query","schema":{"type":"string","enum":["text","html"]}},` + sessionParameter + `],
+			"responses":{
+				"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Note"}}}},
+				"400":{"description":"Bad Request","content":{"application/json":{"schema":{"anyOf":[{"$ref":"#/components/schemas/QueryKeyUnknownBody"},{"$ref":"#/components/schemas/ErrorBody"}]}}}},
+				"default":` + defaultRefusal + `}}`},
+		{"/api/v2/notes", "post", `{"operationId":"postApiV2Notes","description":"Add a note.","x-auth":"any",
+			"parameters":[` + sessionParameter + `],
+			"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewNote"}}}},
+			"responses":{
+				"201":{"description":"Created","content":{"application/json":{"schema":{"$ref":"#/components/schemas/NoteWithNoteTip"}}}},
+				"default":` + defaultRefusal + `}}`},
+		{"/api/v2/notes/{id}/state", "put", `{"operationId":"putApiV2NotesByIdState","description":"Move a note.","x-auth":"any",
+			"parameters":[` + idParameter + `],
+			"requestBody":{"required":true,"content":{"application/json":{"schema":{
+				"oneOf":[
+					{"allOf":[{"$ref":"#/components/schemas/ArchiveNote"},{"type":"object","required":["state"],"properties":{"state":{"enum":["archived"]}}}]},
+					{"allOf":[{"$ref":"#/components/schemas/ReopenNote"},{"type":"object","required":["state"],"properties":{"state":{"enum":["open"]}}}]}],
+				"discriminator":{"propertyName":"state","mapping":{"archived":"#/components/schemas/ArchiveNote","open":"#/components/schemas/ReopenNote"}}}}}},
+			"responses":{
+				"200":{"description":"OK","content":{"application/json":{"schema":{"anyOf":[
+					{"type":["array","null"],"items":{"$ref":"#/components/schemas/Note"}},
+					{"type":"object","additionalProperties":false,"required":["value"],"properties":{
+						"value":{"type":["array","null"],"items":{"$ref":"#/components/schemas/Note"}},
+						"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}}}]}}}},
+				"default":` + defaultRefusal + `}}`},
+	} {
+		requireJSON(t, test.method+" "+test.path, part.Paths[test.path][test.method], test.want)
+	}
+	if len(part.Paths) != 3 {
+		t.Errorf("the /api/v2 part states %d paths, want its 3", len(part.Paths))
+	}
+	first, err := Build(1, testInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, stated := first.Paths["/api/v1/notes/{id}/state"]; stated || len(first.Paths) != 2 {
+		t.Errorf("the /api/v1 part states %d paths, want the 2 of its operations and none of /api/v2's alone", len(first.Paths))
+	}
+}
+
+func TestTheHumaPartsSchemasKeepTodaysRules(t *testing.T) {
+	part, err := Build(2, testInputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"ErrorBody":           `{"type":"object","additionalProperties":false,"required":["code","error"],"properties":{"code":{"type":"string"},"error":{"type":"string"}}}`,
+		"QueryKeyUnknownBody": `{"type":"object","additionalProperties":false,"required":["code","error","key","declared"],"properties":{"code":{"type":"string"},"error":{"type":"string"},"key":{"type":"string"},"declared":{"type":["array","null"],"items":{"type":"string"}}}}`,
+		"Note":                `{"type":"object","additionalProperties":false,"required":["id","tags","meta"],"properties":{"id":{"type":"string"},"tags":{"type":["array","null"],"items":{"type":"string"}},"meta":{"$ref":"#/components/schemas/NoteMeta"}}}`,
+		"NoteMeta":            `{"type":"object","additionalProperties":false,"required":["color"],"properties":{"color":{"type":"string"}}}`,
+		"NoteTip":             `{"type":"object","additionalProperties":false,"required":["tip"],"properties":{"tip":{"type":"string"}}}`,
+		"NewNote":             `{"type":"object","required":["title"],"properties":{"title":{"type":"string"},"meta":{"$ref":"#/components/schemas/NoteMeta"}}}`,
+		"ArchiveNote":         `{"type":"object","properties":{"state":{"type":"string"},"why":{"type":"string"}}}`,
+		"ReopenNote":          `{"type":"object","properties":{"state":{"type":"string"}}}`,
+		"WriteRecipients":     `{"description":` + quoted(t, routing.WriteRecipientAnswerDescription) + `,"type":"object","additionalProperties":false,"required":["known"],"properties":{"known":{"type":"boolean"}}}`,
+		"NoteWithNoteTip": `{"type":"object","additionalProperties":false,"required":["id","tags","meta"],"properties":{"id":{"type":"string"},"tags":{"type":["array","null"],"items":{"type":"string"}},
+			"meta":{"$ref":"#/components/schemas/NoteMeta"},"advice":{"$ref":"#/components/schemas/NoteTip"},"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}}}`,
+	}
+	for name, schema := range want {
+		if part.Schemas[name] == nil {
+			t.Errorf("the part holds no schema %s", name)
+			continue
+		}
+		for _, difference := range routing.ClientShapeDiff(part.Schemas[name], []byte(schema)) {
+			t.Errorf("%s%s", name, difference)
+		}
+	}
+	for name := range part.Schemas {
+		if want[name] == "" {
+			t.Errorf("the part holds a schema %s that no operation states: %s", name, part.Schemas[name])
+		}
+	}
+}
+
+func quoted(t *testing.T, text string) string {
+	t.Helper()
+	encoded, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func requireJSON(t *testing.T, what string, got json.RawMessage, want string) {
+	t.Helper()
+	if got == nil {
+		t.Errorf("the part states no %s", what)
+		return
+	}
+	var stated, wanted any
+	if err := json.Unmarshal(got, &stated); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
+		t.Fatalf("%s: the wanted JSON: %v", what, err)
+	}
+	if !reflect.DeepEqual(stated, wanted) {
+		t.Errorf("the part states %s as\n%s\nwant\n%s", what, got, want)
+	}
+}
+
+type exportQuery struct {
+	Format string `query:"format"`
+	Rows   int    `query:"rows" required:"true" min:"1" max:"50"`
+}
+
+// TestTheHumaPartStatesWhatTheDecoderLeavesOut states an operation whose own handler parses its
+// query, whose bounds and requirement come from the struct's tags, and an upload that takes no
+// JSON body.
+func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
+	set := routing.NewSet("exports", routing.Policy{NoSession: true})
+	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/exports", Description: "Export."},
+		Policy: routing.Policy{Undecoded: true},
+		Query:  exportQuery{},
+	})
+	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/exports", Description: "Import."},
+		Body: routing.RequestBody{Kind: routing.BodyUpload},
+	})
+	inputs := testInputs()
+	inputs.Operations = nil
+	for _, facts := range set.Operations() {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
+	}
+	var part Part
+	func() {
+		defer func() {
+			if fault := recover(); fault != nil {
+				t.Fatalf("Build panicked: %v", fault)
+			}
+		}()
+		var err error
+		if part, err = Build(2, inputs); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	var read struct {
+		Parameters json.RawMessage `json:"parameters"`
+	}
+	if err := json.Unmarshal(part.Paths["/api/v2/exports"]["get"], &read); err != nil {
+		t.Fatal(err)
+	}
+	requireJSON(t, "the undecoded query", read.Parameters, `[{"name":"format","in":"query","schema":{"type":"string"}},
+		{"name":"rows","in":"query","required":true,"schema":{"type":"integer","minimum":1,"maximum":50}}]`)
+	var upload struct {
+		Body struct {
+			Content map[string]json.RawMessage `json:"content"`
+		} `json:"requestBody"`
+	}
+	if err := json.Unmarshal(part.Paths["/api/v2/exports"]["post"], &upload); err != nil {
+		t.Fatal(err)
+	}
+	if len(upload.Body.Content) != 1 || upload.Body.Content["multipart/form-data"] == nil {
+		t.Errorf("the upload states the bodies %s, want multipart/form-data alone", part.Paths["/api/v2/exports"]["post"])
+	}
+}

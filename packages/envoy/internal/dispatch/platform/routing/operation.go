@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"reflect"
@@ -71,6 +72,10 @@ type OperationFacts struct {
 	Generated           bool
 	DecisionBlockExempt string
 	GoingExempt         string
+
+	// Register registers the operation, as registered states it, on an API that serves nothing, for
+	// the document: its handler answers nothing.
+	Register func(api huma.API, registered huma.Operation)
 }
 
 func (op Operation[I, O]) Facts() OperationFacts {
@@ -78,6 +83,9 @@ func (op Operation[I, O]) Facts() OperationFacts {
 		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Query: op.Query, Body: op.Body,
 		Answers: op.Answers, Input: reflect.TypeFor[I](), Output: reflect.TypeFor[O](), Generated: op.generated,
 		DecisionBlockExempt: op.DecisionBlockExempt, GoingExempt: op.GoingExempt,
+		Register: func(api huma.API, registered huma.Operation) {
+			huma.Register(api, registered, func(context.Context, *I) (*O, error) { return nil, nil })
+		},
 	}
 }
 

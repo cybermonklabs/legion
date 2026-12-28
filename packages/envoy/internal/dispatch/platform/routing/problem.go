@@ -3,6 +3,9 @@ package routing
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
+
+	"github.com/danielgtaylor/huma/v2"
 )
 
 // Problem is one refusal as the server's refusal writer writes it: its status, the code's name,
@@ -44,3 +47,9 @@ func (p *Problem) Code() string { return p.code }
 func (p *Problem) Body() any { return p.body }
 
 func (p *Problem) MarshalJSON() ([]byte, error) { return json.Marshal(p.body) }
+
+// Schema is the plain refusal's: Huma states the error constructor's type for an operation that
+// states no refusal of its own, and a problem holds no member it could read.
+func (*Problem) Schema(registry huma.Registry) *huma.Schema {
+	return registry.Schema(reflect.TypeFor[ErrorBody](), true, "")
+}

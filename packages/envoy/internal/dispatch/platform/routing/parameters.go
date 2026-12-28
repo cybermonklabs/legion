@@ -1,8 +1,10 @@
 package routing
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -45,6 +47,42 @@ func QueryParameters(query QuerySchema, bounds ListBounds) []*huma.Param {
 		parameters[index] = parameter
 	}
 	return parameters
+}
+
+// UndecodedQueryParameters are the parameters the document states for the query of an operation
+// that the decoder does not read, one for each field of the struct params: Huma's schema of the
+// field, with the bounds of its min and max tags and without the null and the integer width, which
+// no query value has.
+func UndecodedQueryParameters(registry huma.Registry, params any) ([]*huma.Param, error) {
+	structure := reflect.TypeOf(params)
+	if structure.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("query parameters of %T are not a struct", params)
+	}
+	parameters := make([]*huma.Param, 0, structure.NumField())
+	for field := range structure.Fields() {
+		key, tagged := field.Tag.Lookup("query")
+		if !tagged {
+			return nil, fmt.Errorf("%s.%s carries no query tag", structure.Name(), field.Name)
+		}
+		schema := huma.SchemaFromField(registry, field, structure.Name()+field.Name)
+		schema.Nullable = false
+		if schema.Type == huma.TypeInteger {
+			schema.Format = ""
+		}
+		for tag, into := range map[string]**float64{"min": &schema.Minimum, "max": &schema.Maximum} {
+			raw, tagged := field.Tag.Lookup(tag)
+			if !tagged {
+				continue
+			}
+			bound, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || schema.Type != huma.TypeInteger {
+				return nil, fmt.Errorf("%s.%s: %s:%q requires an integer field and value", structure.Name(), field.Name, tag, raw)
+			}
+			*into = schemaBound(bound)
+		}
+		parameters = append(parameters, &huma.Param{Name: key, In: "query", Required: field.Tag.Get("required") == "true", Schema: schema})
+	}
+	return parameters, nil
 }
 
 func queryFieldSchema(field QueryField, bounds ListBounds) *huma.Schema {
