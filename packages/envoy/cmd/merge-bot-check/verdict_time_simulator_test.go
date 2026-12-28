@@ -153,10 +153,20 @@ type verdictSimRequest struct {
 	reply              verdictSimReply
 }
 
+type verdictSimActor uint8
+
+const (
+	verdictSimPerson verdictSimActor = iota
+	verdictSimBot
+	verdictSimOtherApp
+	verdictSimUnidentified
+)
+
 type verdictSimMutation struct {
 	at, delivery, sourceOffset time.Duration
 	pull, request              int
 	label                      string
+	actor                      verdictSimActor
 	add, unnamed               bool
 	missingDelivery            bool
 }
@@ -246,6 +256,9 @@ func (h *verdictSimHistory) push(pull int, at time.Duration) {
 }
 
 func (h *verdictSimHistory) schedule(m verdictSimMutation) time.Duration {
+	if m.request > 0 {
+		m.actor = verdictSimBot
+	}
 	if !h.options.allows(verdictSimSameSecond) {
 		for {
 			occupied := func(other verdictSimMutation) bool {
@@ -497,7 +510,7 @@ func (h *verdictSimHistory) truth(row verdictSimRow, githubRead time.Duration) v
 					break
 				}
 				if m.pull == d.pull && m.label == verdictSimHeldLabel {
-					if m.request == 0 {
+					if m.actor == verdictSimPerson || m.actor == verdictSimUnidentified {
 						return verdictSimOutcome{Status: verdictSimUnknown, Reason: "S1"}
 					}
 					break
@@ -556,10 +569,19 @@ func (h *verdictSimHistory) collect(githubRead, dispatchRead time.Duration) verd
 				Name string `json:"name"`
 			}{m.label}
 		}
-		if m.request > 0 {
+		switch m.actor {
+		case verdictSimBot:
 			e.App = &struct {
 				ID int64 `json:"id"`
 			}{verdictSimAppID}
+		case verdictSimOtherApp:
+			e.App = &struct {
+				ID int64 `json:"id"`
+			}{999}
+		case verdictSimUnidentified:
+			e.App = &struct {
+				ID int64 `json:"id"`
+			}{}
 		}
 		p := &r.PullRequests[m.pull]
 		p.IssueEvents = append(p.IssueEvents, e)
@@ -789,6 +811,36 @@ func verdictSimulateReversal(options verdictSimOptions) verdictSimulation {
 	}
 	h.pass(start+4*time.Second, 0, 0, 0, 0, false, free)
 	return h.collect(start+30*time.Second, start+31*time.Second)
+}
+func (h *verdictSimHistory) changeHeldLabel(at time.Duration, actor verdictSimActor, add bool) {
+	if actor == verdictSimBot {
+		verdict := "free"
+		if add {
+			verdict = "held"
+		}
+		const sendDelay = time.Millisecond
+		h.pass(at-sendDelay, 0, 0, 0, 0, false, []verdictSimPlan{
+			{verdict: verdict, applyAfter: sendDelay},
+		})
+		return
+	}
+	h.schedule(verdictSimMutation{at: at, actor: actor, label: verdictSimHeldLabel, add: add})
+}
+
+func verdictSimulateLabelChangeAndReversal(tamperAt, restoreAt, decideAt time.Duration, tamper, restore verdictSimActor, held bool) (verdictSimulation, verdictSimKey) {
+	h := newVerdictSimHistory(verdictSimOptions{}, 1)
+	want := "free"
+	if held {
+		want = "held"
+	}
+	plans := []verdictSimPlan{{verdict: want}}
+	h.pass(tamperAt-10*time.Second, 0, 0, 0, 0, false, plans)
+	h.changeHeldLabel(tamperAt, tamper, !held)
+	h.changeHeldLabel(restoreAt, restore, held)
+	eventAt := min(max(tamperAt, 0), verdictSimDay-time.Second)
+	h.source(0, h.gitHub(eventAt), decideAt-time.Millisecond, "github", "ready_for_review", "review", 0)
+	h.pass(decideAt, 0, 0, 0, 0, false, plans)
+	return h.collect(verdictSimLateRead, verdictSimLateRead+time.Second), verdictSimKey{1, h.process(decideAt)}
 }
 
 func verdictSimulateLateGapWrite(options verdictSimOptions) verdictSimulation {

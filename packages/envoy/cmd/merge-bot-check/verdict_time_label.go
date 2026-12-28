@@ -109,7 +109,7 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 			lastCertainRepair = i
 		}
 	}
-	possibleTamper, hiddenChangesMet := false, true
+	possibleTamper, hiddenChangesMet := true, true
 	for place := 0; place <= beforeHi; place++ {
 		if place > 0 {
 			event := events[place-1]
@@ -119,7 +119,7 @@ func decideLabel(events []labelTimelineEvent, covered labelMoment, row journalRo
 					after = 2
 				}
 				if event.add != want {
-					possibleTamper = event.maybeHuman || event.name == "" && possibleTamper
+					possibleTamper = !event.app || event.name == "" && possibleTamper
 				} else if possibleTamper && event.maybeHuman {
 					answer.reason = "S1: a person could have reversed a label-only change before the decision"
 					return answer

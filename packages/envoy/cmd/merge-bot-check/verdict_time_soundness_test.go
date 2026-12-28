@@ -80,6 +80,84 @@ func TestVerdictTimeSoundness(t *testing.T) {
 	t.Logf("%d generated days, %d decisions, %d met, %d missed, %d independent comparisons, %d precision losses", cases, tested, met, missed, compared, precisionLoss)
 }
 
+func TestVerdictTimeSimulatesActorAndUTCEdgeReversals(t *testing.T) {
+	check := func(t *testing.T, tamperAt, restoreAt, decideAt time.Duration, tamper, restore verdictSimActor, held bool) (verdictSimOutcome, labelDecisionAnswer) {
+		t.Helper()
+		history, key := verdictSimulateLabelChangeAndReversal(tamperAt, restoreAt, decideAt, tamper, restore, held)
+		truth := history.Truth[key]
+		got, ok := checkerLabelDecisions(history.Record, true)[labelDecisionKey{key.Number, key.DecidedAt}]
+		if !truth.InDay || !ok {
+			t.Fatalf("generated subject %v was not judged: simulator %+v, checker present %v", key, truth, ok)
+		}
+		if reference, seen := referenceLabelDecisions(history.Record, true)[key]; !seen || reference != verdictSimUnknown && reference != truth.Status {
+			t.Errorf("generated subject %v: reference %q (present %t), simulator %+v", key, reference, seen, truth)
+		}
+		return truth, got
+	}
+
+	for _, tc := range []struct {
+		name                          string
+		tamperAt, restoreAt, decideAt time.Duration
+		actor                         verdictSimActor
+		held                          bool
+	}{
+		{"other-app", 11*time.Hour + 30*time.Minute, 11*time.Hour + 30*time.Minute + 5*time.Second, 11*time.Hour + 30*time.Minute + 12*time.Second, verdictSimOtherApp, true},
+		{"across-opening-midnight", -2 * time.Second, time.Second, 6 * time.Second, verdictSimPerson, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truth, got := check(t, tc.tamperAt, tc.restoreAt, tc.decideAt, tc.actor, verdictSimPerson, tc.held)
+			if truth.Status != verdictSimUnknown || truth.Reason != "S1" {
+				t.Fatalf("generated history did not exercise a reversal before decision: %+v", truth)
+			}
+			if got.verdict != labelUnresolved {
+				t.Errorf("1 false definite result on 1 generated %s history: checker %s, simulator %s (%s)",
+					tc.name, verdictPlantAnswerName(got.verdict), truth.Status, truth.Reason)
+			}
+		})
+	}
+
+	actors := []verdictSimActor{verdictSimBot, verdictSimOtherApp, verdictSimPerson, verdictSimUnidentified}
+	eventPositions := []time.Duration{-2 * time.Second, 0, time.Second}
+	reversalPositions := []time.Duration{-time.Second, 125 * time.Millisecond, time.Second + 125*time.Millisecond}
+	for _, edge := range []time.Duration{0, verdictSimDay} {
+		t.Run("edge-"+edge.String(), func(t *testing.T) {
+			var cases, unresolved, falseMet, falseMissed int
+			for _, event := range eventPositions {
+				for _, reversal := range reversalPositions {
+					if reversal <= event {
+						continue
+					}
+					for _, tamperActor := range actors {
+						for _, restoreActor := range actors {
+							for _, held := range []bool{false, true} {
+								cases++
+								truth, got := check(t, edge+event, edge+reversal, edge+reversal+5*time.Second, tamperActor, restoreActor, held)
+								if truth.Status == verdictSimUnknown {
+									unresolved++
+								}
+								if got.verdict == labelMet && truth.Status != verdictSimMet {
+									falseMet++
+								}
+								if got.verdict == labelMissed && truth.Status != verdictSimMissed {
+									falseMissed++
+								}
+							}
+						}
+					}
+				}
+			}
+			if cases != 192 {
+				t.Fatalf("generated %d histories at %s, want 192", cases, edge)
+			}
+			t.Logf("%d histories at %s, %d simulator UNKNOWN, %d false met, %d false missed",
+				cases, edge, unresolved, falseMet, falseMissed)
+			if falseMet+falseMissed != 0 {
+				t.Fail()
+			}
+		})
+	}
+}
+
 func smallVerdictTimeReferenceCase(r verdictTimeRecord) bool {
 	counts := make(map[int]int)
 	for _, row := range r.Decisions {
@@ -283,7 +361,7 @@ func verdictPlantWitness(name string, enabled bool) (verdictSimulation, time.Dur
 			if enabled && name == "17-clock-skew" {
 				stamp = start - 5*time.Second
 			}
-			h.person(0, stamp, verdictSimHeldLabel, true, false, 0, 0, true)
+			h.schedule(verdictSimMutation{at: stamp, actor: verdictSimOtherApp, label: verdictSimHeldLabel, add: true, missingDelivery: true})
 		}
 		h.rank(0, start-time.Second)
 		at, want, truth = start, labelMet, verdictSimMet
@@ -304,7 +382,7 @@ func verdictPlantWitness(name string, enabled bool) (verdictSimulation, time.Dur
 }
 
 func verdictPlantAnchorAbsent(h *verdictSimHistory, at time.Duration) {
-	h.person(0, at-time.Second, verdictSimHeldLabel, true, false, 0, 0, true)
+	h.schedule(verdictSimMutation{at: at - time.Second, actor: verdictSimOtherApp, label: verdictSimHeldLabel, add: true, missingDelivery: true})
 	h.person(0, at, verdictSimHeldLabel, false, false, 0, 0, true)
 }
 
