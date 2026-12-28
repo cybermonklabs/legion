@@ -28,15 +28,13 @@ const PassEvery = 30 * time.Second
 // look and a read of the record, a pass takes 20 of its 30 seconds.
 const workers = 32
 
-// endAtOnceWithin bounds the look for the end of a suspend that was given up, since the reader's next values wait for
+// endAtOnceWithin bounds the end of a suspend that was given up, since the reader's next values wait for
 // it, a wake of another session among them. The record owes the end, so the next pass makes it otherwise.
 const endAtOnceWithin = time.Second
 
 const failuresNamed = 10
 
 var agentKinds = []string{native.MarkKindMark, native.MarkKindMail, native.MarkKindRoles}
-
-var errRepaired = errors.New("another process has put the marks right")
 
 // Options are what a program can set of a Loop. Each field may be left out.
 type Options struct {
@@ -86,6 +84,7 @@ func (n *note) about(markID, store string) *marks.Found {
 
 // write is this process's last write of a mark's key.
 type write struct {
+	store    string
 	revision uint64
 	at       time.Time
 }
@@ -247,10 +246,9 @@ func unlessFirst(err error) error {
 	return err
 }
 
-// pass makes the four steps of a pass: which store of marks there is, the marks and complete right in this store,
-// a look at each key of each agent that is not at rest, and the reader from its first number again. The sessions are
-// listed again after the marks are right, since a suspend that the program asked for meanwhile got no mark. The
-// reader comes last, because right after a loss of the store its restart can take long to answer.
+// pass looks at each key of each agent that is not at rest, the marks first, and then has the reader begin at its
+// first number again. The reader comes last, because right after a loss of the store its restart can take long to
+// answer.
 func (l *Loop) pass(ctx context.Context) error {
 	store, err := l.keys.Store(ctx)
 	l.mu.Lock()
@@ -258,27 +256,84 @@ func (l *Loop) pass(ctx context.Context) error {
 	maps.DeleteFunc(l.written, func(_ string, last write) bool { return time.Since(last.at) >= l.options.SecondLookAfter })
 	l.mu.Unlock()
 	failures := []error{err}
-	if store != "" {
-		failures = append(failures, l.putsRight(ctx, store))
-	}
 	sessions, err := l.records.Sessions(ctx)
+	if err == nil {
+		sessions = slices.Sorted(slices.Values(sessions))
+		err = l.looksAtMarks(ctx, store, sessions)
+	}
 	failures = append(failures, err)
-	sessions = slices.Sorted(slices.Values(sessions))
-	for _, kind := range agentKinds {
-		failures = append(failures, l.looksAtEach(ctx, kind, sessions))
+	for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		failures = append(failures, l.looksAtEach(ctx, kind, sessions, func(session string, unanswered *silence) error {
+			return l.looks(ctx, kind, session, nil, unanswered)
+		}))
 	}
 	return errors.Join(append(failures, l.keys.Restart(ctx))...)
 }
 
-// looksAtEach looks at one key of each session. It begins where the last pass stopped: keys that nobody answers would
+// looksAtMarks looks at the mark of each session. Where complete does not name store, it tries each mark until
+// nothing is due there, and then writes complete.
+func (l *Loop) looksAtMarks(ctx context.Context, store string, sessions []string) error {
+	looks := func(session string, unanswered *silence) error {
+		return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
+	}
+	if store == "" {
+		return l.looksAtEach(ctx, native.MarkKindMark, sessions, looks)
+	}
+	complete, err := l.keys.Look(ctx, native.MarkKindComplete, "")
+	if err != nil || marks.IsCompleteIn(store, complete.Data) {
+		return errors.Join(err, l.looksAtEach(ctx, native.MarkKindMark, sessions, looks))
+	}
+	err = l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {
+		return l.putsRight(ctx, session, unanswered)
+	})
+	return errors.Join(err, l.completes(ctx, store, complete))
+}
+
+// completes writes complete over what complete found, once every record allows it. The records decide and not how the
+// looks ended, since a look can end well and leave a mark to another process or to the next pass. A record that does
+// not allow it holds no other agent back.
+func (l *Loop) completes(ctx context.Context, store string, complete markstore.Look) error {
+	sessions, err := l.records.Sessions(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = sideBySide(ctx, sessions, never, func(session string) error {
+		_, agent, err := l.loads(ctx, session)
+		if err == nil && !agent.AllowsComplete(store) {
+			err = fmt.Errorf("the mark of %s was set in another store", session)
+		}
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("markowner: complete cannot name the store %s yet: %w", store, err)
+	}
+	if err := l.isStillIn(ctx, store); err != nil {
+		return err
+	}
+	_, err = l.keys.SetComplete(ctx, store, complete)
+	return unlessFirst(err)
+}
+
+// isStillIn returns an error where store is no longer the store of marks, as for a process that stood still. It
+// wraps ErrChanged: what the process found is judged again by the store that is there.
+func (l *Loop) isStillIn(ctx context.Context, store string) error {
+	now, err := l.keys.Store(ctx)
+	if err != nil || now == store {
+		return errors.Join(err, ctx.Err())
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.store = now
+	return fmt.Errorf("markowner: the store of marks is %s by now: %w", now, ErrChanged)
+}
+
+// looksAtEach does look for each session. It begins where the last pass stopped: keys that nobody answers would
 // otherwise hide those behind them in every pass.
-func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string) error {
+func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string, look func(string, *silence) error) error {
 	at, _ := slices.BinarySearch(sessions, l.next[kind])
 	sessions = slices.Concat(sessions[at:], sessions[:at])
 	var unanswered silence
-	begun, err := sideBySide(ctx, sessions, unanswered.isNoted, func(session string) error {
-		return l.looks(ctx, kind, session, nil, &unanswered)
-	})
+	begun, err := sideBySide(ctx, sessions, unanswered.isNoted, func(session string) error { return look(session, &unanswered) })
 	l.next[kind] = ""
 	if begun < len(sessions) {
 		l.next[kind] = sessions[begun]
@@ -286,91 +341,18 @@ func (l *Loop) looksAtEach(ctx context.Context, kind string, sessions []string) 
 	return err
 }
 
-// putsRight puts every mark of the record right in store, where the record names another one, then complete, and
-// the record last. One mark that is not right leaves complete and the record as they are, since nobody knows then
-// whether an agent sleeps without a mark, and the next pass begins again.
-func (l *Loop) putsRight(ctx context.Context, store string) error {
-	before, err := l.records.RightIn(ctx)
-	if err != nil {
-		return err
-	}
-	if before != store {
-		sessions, err := l.records.Sessions(ctx)
-		if err != nil {
-			return err
-		}
-		var unanswered silence
-		var isRepaired atomic.Bool
-		_, err = sideBySide(ctx, sessions, func() bool { return unanswered.isNoted() || isRepaired.Load() }, func(session string) error {
-			err := l.marksAnew(ctx, session, before, store)
-			unanswered.hears(err)
-			if errors.Is(err, errRepaired) {
-				isRepaired.Store(true)
-				return nil
-			}
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("markowner: not every mark is right in the store %s: %w", store, err)
-		}
-		if isRepaired.Load() || ctx.Err() != nil {
-			return ctx.Err()
-		}
-	}
-	complete, err := l.keys.Look(ctx, native.MarkKindComplete, "")
-	if err != nil {
-		return err
-	}
-	if !marks.IsCompleteIn(store, complete.Data) {
-		if err := l.isStillToRepair(ctx, before, store); err != nil {
-			if errors.Is(err, errRepaired) {
-				return nil
-			}
-			return err
-		}
-		if _, err := l.keys.SetComplete(ctx, store, complete); err != nil {
-			return unlessFirst(err)
-		}
-	}
-	if before == store {
-		return nil
-	}
-	return unlessFirst(l.records.SetRightIn(ctx, before, store))
-}
-
-// isStillToRepair says whether the record still names before, and the store of marks is still store. A process that
-// stood still would otherwise undo what another one has put right since.
-func (l *Loop) isStillToRepair(ctx context.Context, before, store string) error {
-	right, err := l.records.RightIn(ctx)
-	if err != nil {
-		return err
-	}
-	if right != before {
-		return errRepaired
-	}
-	now, err := l.keys.Store(ctx)
-	if err != nil {
-		return err
-	}
-	if now != store {
-		return fmt.Errorf("the store of marks is %s by now", now)
-	}
-	return nil
-}
-
-// marksAnew writes the mark of session under a new id. The second try after a refusal starts an agent whose mark
-// nobody can read, so that one such mark does not keep complete from the owner's other agents.
-func (l *Loop) marksAnew(ctx context.Context, session, before, store string) error {
+// putsRight looks at the mark of session until nothing is due there. The second try after a refusal starts an agent
+// whose mark nobody can read, so that one such mark does not keep complete from the owner's other agents.
+func (l *Loop) putsRight(ctx context.Context, session string, unanswered *silence) error {
 	var err error
 	for range 3 {
-		if err = l.isStillToRepair(ctx, before, store); err != nil {
-			return err
-		}
 		var look markstore.Look
-		if look, err = l.keys.Look(ctx, native.MarkKindMark, session); err != nil {
+		look, err = l.keys.Look(ctx, native.MarkKindMark, session)
+		unanswered.hears(err)
+		if err != nil {
 			return err
 		}
-		err = l.inTurn(ctx, session, func() error { return l.judgesMark(ctx, look, nil, true) })
+		err = l.inTurn(ctx, session, func() error { return l.judgesMark(ctx, look, nil) })
 		if !isStoreRefusal(err) && !errors.Is(err, ErrChanged) {
 			return err
 		}
@@ -437,7 +419,7 @@ func (l *Loop) judges(ctx context.Context, look markstore.Look, before *note) er
 
 func (l *Loop) judgesOnce(ctx context.Context, look markstore.Look, before *note) error {
 	if look.Key.Kind == native.MarkKindMark {
-		return l.judgesMark(ctx, look, before, false)
+		return l.judgesMark(ctx, look, before)
 	}
 	row, agent, err := l.loads(ctx, look.Key.Session)
 	if err != nil {
@@ -496,21 +478,20 @@ func (l *Loop) remembers(look markstore.Look, agent marks.Agent, act marks.Act) 
 
 // isBehind reports whether look found an older value than one that this process wrote since the last pass, as from a
 // server that is a moment behind. No mark is written on such a value: the next pass looks again.
-func (l *Loop) isBehind(look markstore.Look) bool {
+func (l *Loop) isBehind(look markstore.Look, store string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return look.Revision < l.written[look.Key.Session].revision
+	last := l.written[look.Key.Session]
+	return last.store == store && look.Revision < last.revision
 }
 
-func (l *Loop) wrote(session string, revision uint64) {
+func (l *Loop) wrote(session, store string, revision uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.written[session] = write{revision: revision, at: time.Now()}
+	l.written[session] = write{store: store, revision: revision, at: time.Now()}
 }
 
-// judgesMark does what is due after a look at a mark. isAnew says that each mark of the record has to be written
-// under a new id, also one that is there: the store is another one than that of the record.
-func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note, isAnew bool) error {
+func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note) error {
 	session := look.Key.Session
 	row, agent, err := l.loads(ctx, session)
 	if err != nil {
@@ -526,12 +507,9 @@ func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note
 	delete(l.refused, session)
 	store := l.store
 	l.mu.Unlock()
-	act := agent.JudgeMark(look.Found, before.about(agent.MarkID, store))
-	if isAnew && act == marks.ActNone && agent.State != marks.AgentRunning && !agent.IsMarkOver {
-		act = marks.ActMark
-	}
+	act := agent.JudgeMark(store, look.Found, before.about(agent.MarkID, store))
 	l.remembers(look, agent, act)
-	if (act == marks.ActMark || act == marks.ActStart) && !isAnew && l.isBehind(look) {
+	if (act == marks.ActMark || act == marks.ActStart) && l.isBehind(look, store) {
 		return nil
 	}
 	if _, err := native.DecodeMark(look.Data); err != nil && (look.Data != nil || act == marks.ActStart) {
@@ -539,15 +517,16 @@ func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note
 	}
 	switch act {
 	case marks.ActMark:
-		return l.sets(ctx, row, agent, look, store, isAnew)
+		return l.sets(ctx, row, agent, look, store)
 	case marks.ActEnd:
-		return l.ends(ctx, row, agent, look)
+		return l.ends(ctx, row, agent, look, store)
 	case marks.ActStart:
 		if agent.State != marks.AgentSuspending {
-			if err := l.sets(ctx, row, agent, look, store, isAnew); !isStoreRefusal(err) {
+			if err := l.sets(ctx, row, agent, look, store); !isStoreRefusal(err) {
 				return err
 			}
 		}
+		agent.MarkStore = store
 		return l.starts(ctx, row, agent, look, "mark: missing, and the store refuses it")
 	case marks.ActOver:
 		agent.IsMarkOver = true
@@ -560,16 +539,16 @@ func (l *Loop) judgesMark(ctx context.Context, look markstore.Look, before *note
 // sets writes the agent's mark over what look found. The record of an agent that is suspending takes the new id
 // before the store does, so that an answer to it is never one to another mark. Each other one takes it after
 // the store, so that the agent sleeps on under the old id until its mark stands again.
-func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markstore.Look, store string, isAnew bool) error {
-	if !isAnew {
-		right, err := l.records.RightIn(ctx)
-		if err != nil || store == "" || right != store {
-			return err
-		}
+func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markstore.Look, store string) error {
+	if store == "" {
+		return nil
+	}
+	if err := l.isStillIn(ctx, store); err != nil {
+		return err
 	}
 	session, recorded := look.Key.Session, agent.MarkID
 	isSuspending := agent.State == marks.AgentSuspending
-	agent.MarkID = newID()
+	agent.MarkID, agent.MarkStore = newID(), store
 	if isSuspending {
 		agent.Mail, agent.Roles = marks.Found{}, marks.Found{}
 		if agent.SuspendedAt.IsZero() {
@@ -591,7 +570,7 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look markst
 	if err != nil {
 		return err
 	}
-	l.wrote(session, revision)
+	l.wrote(session, store, revision)
 	if isSuspending {
 		return nil
 	}
@@ -608,7 +587,7 @@ func isStoreRefusal(err error) bool {
 }
 
 // ends ends the mark that look found over an agent that runs, or that the owner no longer has.
-func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look markstore.Look) error {
+func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look markstore.Look, store string) error {
 	reason := native.MarkEndResumed
 	switch {
 	case row == nil:
@@ -620,7 +599,7 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look markst
 	if err != nil {
 		return err
 	}
-	l.wrote(look.Key.Session, revision)
+	l.wrote(look.Key.Session, store, revision)
 	if agent.IsAtRest() {
 		return nil
 	}
@@ -631,10 +610,10 @@ func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look markst
 // starts saves the agent that a look starts. One that was still suspending goes on working, and its mark is ended
 // at once.
 func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look markstore.Look, why string) error {
-	next := agent.Start()
-	if next.State == agent.State {
+	next, was := agent.Start(), row.Agent()
+	if next.State == was.State {
 		why = ""
-		if !agent.IsMarkOver {
+		if next.IsMarkOver == was.IsMarkOver && next.MarkStore == was.MarkStore {
 			return nil
 		}
 	}
@@ -647,7 +626,7 @@ func (l *Loop) starts(ctx context.Context, row Row, agent marks.Agent, look mark
 	if err != nil {
 		return err
 	}
-	return l.judges(ctx, mark, nil)
+	return l.judges(soon, mark, nil)
 }
 
 func wordsOfAnswer(look markstore.Look) string {

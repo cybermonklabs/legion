@@ -56,10 +56,21 @@ module suspended_marks_owner_test {
     .then(steps("claim", 3))
     .expect(workingKeepsRole)
 
-  // The owner stops between two of its writes after a loss.
-  run completeBeforeTheMarksTest = from(asleep).then(loses("marks")).then(do(recover(w, "P", w.marks.get("a"))))
-    .then(steps("P", 1)).then(do(stop(w, "P"))).then(claims)
+  // A process comes to `complete` before the mark of its agent is written again, as after a look that nobody answered.
+  run completeBeforeTheMarksTest = from(asleep).then(loses("marks")).then(learns("P")).then(closes("P")).then(claims)
     .expect(markedKeepsRole)
+
+  // P has found that its agent works, and pauses. Q suspends the agent, and then the store of marks is lost.
+  run recordReadBeforeTheStoreTest = from(ready).then(loses("marks")).then(learns("P")).then(do(completes(w, "P"))).then(steps("P", 1))
+    .then(learns("Q")).then(freezes("Q")).then(loses("marks")).then(steps("P", 1)).then(claims)
+    .expect(markedKeepsRole)
+
+  // P read the store's identity before the loss, and the key after it. Q has put everything right and has suspended the
+  // agent again.
+  run storeIsNotAskedAgainTest = from(ready).then(loses("marks")).then(learns("Q")).then(closes("Q")).then(freezes("Q"))
+    .expect(w.knows.get("P") != w.ids.get("marks"))
+    .then(asks("P", "mark"))
+    .expect(startsForCause)
 
   // The servers lose the mark without a word. Under it lies nothing, or the end of an earlier mark.
   run ownerOnlyHearsItsReaderTest = from(ready).then(freezes("P")).then(do(loseQuietly(w, "a"))).then(rests)

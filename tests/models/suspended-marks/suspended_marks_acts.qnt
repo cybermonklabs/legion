@@ -17,7 +17,10 @@ module suspended_marks_acts {
   action hearsBoth(p: str): bool = asks(p, "mail").then(asks(p, "roles"))
   action gives(p: str): bool = do(giveUp(w, p))
   action freezes(p: str): bool = marks(p).then(answers("F")).then(hearsBoth(p))
-  action recovers(p: str): bool = whole(recover(w, p, w.marks.get("a")), p)
+  // After a loss of the store of marks, a process learns which one there is, writes its mark anew, and then `complete`.
+  action learns(p: str): bool = do(askStore(w, p))
+  action closes(p: str): bool = whole(completes(w, p), p)
+  action recovers(p: str): bool = learns(p).then(asks(p, "mark")).then(closes(p))
   action mails = do(publish(w, "a")).then(do(copy(w, "F")))
   // Another session claims a role of a's agent, which sends no heartbeat.
   action claims = do(goSilent(w, "a")).then(whole(claim(w, "a"), "claim"))

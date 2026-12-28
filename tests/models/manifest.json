@@ -1961,6 +1961,10 @@
           "kind": "hold"
         },
         {
+          "name": "startsForCause",
+          "kind": "hold"
+        },
+        {
           "name": "frozenHearsMail",
           "kind": "hold"
         },
@@ -2342,6 +2346,24 @@
           "tests": ["completeBeforeTheMarksTest"]
         },
         {
+          "name": "mark-of-a-lost-store-counts",
+          "patch": "tests/models/suspended-marks/faults/mark-of-a-lost-store-counts.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["completeBeforeTheMarksTest"]
+        },
+        {
+          "name": "record-read-before-the-store",
+          "patch": "tests/models/suspended-marks/faults/record-read-before-the-store.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["recordReadBeforeTheStoreTest"]
+        },
+        {
+          "name": "store-is-not-asked-again",
+          "patch": "tests/models/suspended-marks/faults/store-is-not-asked-again.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["storeIsNotAskedAgainTest"]
+        },
+        {
           "name": "starting-agent-is-not-marked-again",
           "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
           "violates": "holdsAtEachStep",
@@ -2386,15 +2408,24 @@
               "name": "loss-faults",
               "part": "scripted",
               "members": [
-                "mark-read-before-complete",
-                "silence-read-before-the-mark",
                 "owner-only-hears-its-reader",
                 "older-end-is-left",
                 "end-is-not-noted",
-                "complete-before-the-marks",
                 "starting-agent-is-not-marked-again",
                 "owed-end-is-dropped",
                 "suspend-forgets-an-owed-end"
+              ]
+            },
+            {
+              "name": "repair-faults",
+              "part": "scripted",
+              "members": [
+                "mark-read-before-complete",
+                "silence-read-before-the-mark",
+                "complete-before-the-marks",
+                "mark-of-a-lost-store-counts",
+                "record-read-before-the-store",
+                "store-is-not-asked-again"
               ]
             }
           ]

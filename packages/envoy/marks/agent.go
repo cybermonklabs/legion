@@ -72,14 +72,15 @@ func (s *AgentState) UnmarshalText(text []byte) error {
 	return fmt.Errorf("marks: %q is no state of an agent", text)
 }
 
-// Agent is what an owner's record holds of one agent. MarkID is the id of its mark, and IsMarkOver says that
-// the owner has seen this mark ended. SuspendedAt is the time of its first mark in this suspend, which each later
+// Agent is what an owner's record holds of one agent. MarkID is the id of its mark, MarkStore the identity of the
+// store in which the owner set it, or that refused it for good, and IsMarkOver says that the owner has seen this mark ended. SuspendedAt is the time of its first mark in this suspend, which each later
 // one keeps. An agent that runs with a mark that is not over is owed its end. Mail and Roles are the answers
 // "nothing waits" to this mark that the owner has kept, and on which it froze the agent.
 // The record can hold it as JSON: the zero Agent, of an agent that was never suspended, is {"state":"running"}.
 type Agent struct {
 	State       AgentState `json:"state"`
 	MarkID      string     `json:"mark_id,omitempty"`
+	MarkStore   string     `json:"mark_store,omitempty"`
 	IsMarkOver  bool       `json:"is_mark_over,omitempty"`
 	SuspendedAt time.Time  `json:"suspended_at,omitzero"`
 	Mail        Found      `json:"mail,omitzero"`
@@ -89,6 +90,12 @@ type Agent struct {
 // IsAtRest reports whether the owner has nothing to look at for the agent: it runs, and no mark is owed its end.
 func (a Agent) IsAtRest() bool {
 	return a.State == AgentRunning && (a.MarkID == "" || a.IsMarkOver)
+}
+
+// AllowsComplete reports whether the owner's complete key may name store as far as this agent goes: the agent works,
+// its mark is over, or its mark was set in store. From complete on, a missing mark counts as ended.
+func (a Agent) AllowsComplete(store string) bool {
+	return a.State == AgentRunning || a.MarkID == "" || a.IsMarkOver || a.MarkStore == store
 }
 
 // Suspend is the record of the agent once its owner wants to suspend it. Only one that is at rest changes: while
@@ -169,12 +176,14 @@ func (a Act) String() string {
 }
 
 // JudgeMark judges what the owner found under the key of the agent's mark. The owner has found it before it
-// read the record. before is what it found in an earlier look, else nil. For an agent that runs, that is the
+// read the record. store is the identity of the store of marks that is there now: a mark that was set in another
+// one is lost, also where a server that is behind still shows it. store is empty where nobody could read the
+// identity, and no mark counts as lost then. before is what it found in an earlier look, else nil. For an agent that runs, that is the
 // look at least SecondLookAfter ago for which it was told ActLookAgain. For each other one, it is the look
 // whose write the store refused. Told ActStart then, the owner first tries once more to write the mark of an
 // agent that is not suspending: only a key that holds nothing twice and refuses both writes holds a value that
 // nobody can read, and the owner does without that mark.
-func (a Agent) JudgeMark(found Found, before *Found) Act {
+func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
 	mark, err := native.DecodeMark(found.Data)
 	isKnown := found.Data != nil && err == nil
 	switch {
@@ -185,6 +194,9 @@ func (a Agent) JudgeMark(found Found, before *Found) Act {
 	case isKnown && mark.ID == a.MarkID:
 		if mark.State == native.MarkStateEnded {
 			return ActOver
+		}
+		if store != "" && a.MarkStore != store {
+			return ActMark
 		}
 		return ActNone
 	case found.Data == nil && before != nil && before.Data == nil:

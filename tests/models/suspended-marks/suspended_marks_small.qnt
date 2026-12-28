@@ -1,8 +1,8 @@
 // -*- mode: Bluespec; -*-
 /// The instance that is searched whole: session a, any number of suspends, both processes of its owner, one
 /// message and one loss, which is that of the store of marks or, without a word, that of its last mark. The
-/// owner's processes work side by side, and each can pause before each of its writes. Fan-out, the role service
-/// and a sign-in act in one step each. So does a soft claim, which finds the agent silent at every state.
+/// owner's processes work side by side, and each can pause or stop before each of its writes. Fan-out, the role
+/// service and a sign-in act in one step each. So does a soft claim, which finds the agent silent at every state.
 module suspended_marks_small {
   import suspended_marks as S from "./suspended_marks"
 
@@ -12,7 +12,10 @@ module suspended_marks_small {
   pure val OLD = -1
   pure def place(ids: Set[int], id: int): int = ids.filter(i => i > 0 and i <= id).size()
   // The mark before the present one matters while the servers can still lose the present one.
-  pure def before(x: S::World): S::Mark = if (x.losses > 0) S::NO_MARK else S::markBefore(x.oldMarks.get("a"))
+  pure def before(x: S::World): S::Mark = if (x.losses > 0) S::NO_MARK else S::markBefore(x.oldMarks.get("a"), x.marks.get("a").rev)
+  // A mark that was lost without a word matters until its number is given out again and used up.
+  pure def lost(x: S::World): Set[S::Mark] =
+    x.oldMarks.get("a").filter(m => x.losses > 0 and m.st != "missing" and m.rev >= x.marks.get("a").rev)
   pure def plainRev(x: S::World, rev: int): int = {
     val now = x.marks.get("a").rev
     val last = x.seqs.get("marks")
@@ -28,8 +31,8 @@ module suspended_marks_small {
       else { ...op.mark, rev: rev }
     if (op.kind == "idle") op
     else { ...op, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
-      id: if (op.verdict == "end" or op.at > 3) 0 else op.id, gen: 1,
-      was: if (Set("again", "end").contains(op.verdict) and op.at < 4 and op.was == x.records.get("a").id) op.was else 0 }
+      id: if (op.verdict == "end") 0 else op.id, gen: 1,
+      was: if (Set("again", "end").contains(op.verdict) and op.was == x.records.get("a").id) op.was else 0 }
   }
   // Answers of one content are told apart by their order alone.
   pure def plainAnswer(answers: Set[S::Answer], a: S::Answer): S::Answer =
@@ -39,7 +42,8 @@ module suspended_marks_small {
     answers.filter(a => r.st == "suspending" and r.id > 0 and a.st != "missing" and a.id == r.id)
   pure def plainRecord(r: S::Record): S::Record = {
     val isKept = r.st == "suspending" or r.st == "suspended"
-    { ...r, id: if (S::isAtRest(r)) 0 else r.id, isOver: r.isOver and not(S::isAtRest(r)),
+    val isStoreRead = r.st != "running" and not(r.isOver) and not(r.st == "suspending" and r.id == 0)
+    { ...r, store: if (isStoreRead) r.store else 0, id: if (S::isAtRest(r)) 0 else r.id, isOver: r.isOver and not(S::isAtRest(r)),
       mail: if (isKept) r.mail else S::NO_ANSWER, roles: if (isKept) r.roles else S::NO_ANSWER }
   }
   pure def plain(from: S::World): S::World = {
@@ -48,12 +52,13 @@ module suspended_marks_small {
     val cut = x.cut.get("a")
     val m = x.marks.get("a")
     val b = before(x)
+    val stale = lost(x)
     val ops = Set("P", "Q").mapBy(t => plainOp(x, x.ops.get(t)))
     val oldMail = older(r, x.oldMail.get("a"))
     val oldRoles = older(r, x.oldRoles.get("a"))
     val mails = oldMail.union(Set(x.mail.get("a"), r.mail))
     val roles = oldRoles.union(Set(x.roles.get("a"), r.roles))
-    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, m.id, b.id))
+    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, m.id, b.id)).union(stale.map(l => l.id))
       .union(Set("P", "Q").map(t => ops.get(t).id)).union(Set("P", "Q").map(t => ops.get(t).was)).union(Set("P", "Q").map(t => ops.get(t).mark.id))
       .filter(i => i > 0)
     pure def answer(answers: Set[S::Answer], a: S::Answer): S::Answer = { ...plainAnswer(answers, a), id: place(ids, a.id) }
@@ -68,7 +73,7 @@ module suspended_marks_small {
       serial: 2, since: S::ready.since, awake: S::ready.awake,
       cut: x.cut.set("a", 1), posts: x.posts.map(p => { ...p, sent: if (p.sent < cut) 0 else 1 }),
       marks: x.marks.set("a", { ...m, id: place(ids, m.id), rev: plainRev(x, m.rev) }),
-      oldMarks: x.oldMarks.set("a", if (b.st == "missing") Set() else Set({ ...b, id: place(ids, b.id), rev: 1 })),
+      oldMarks: x.oldMarks.set("a", (if (b.st == "missing") stale else stale.union(Set(b))).map(l => { ...l, id: place(ids, l.id), rev: plainRev(x, l.rev) })),
       complete: x.complete.setBy("a", c => { ...c, rev: if (c.rev > 0) 1 else 0 }),
       mail: x.mail.setBy("a", a => answer(mails, a)), roles: x.roles.setBy("a", a => answer(roles, a)),
       oldMail: x.oldMail.set("a", oldMail.map(a => answer(mails, a))), oldRoles: x.oldRoles.set("a", oldRoles.map(a => answer(roles, a))),
@@ -82,12 +87,16 @@ module suspended_marks_small {
   // The owner's processes are alike, so the one that begins an act is always called P. While P is within an act,
   // the other one can take its name, and with it its turn to begin.
   action changesTurn = all { S::w.ops.get("P").kind != "idle",
-    becomes({ ...S::w, ops: S::w.ops.set("P", S::w.ops.get("Q")).set("Q", S::w.ops.get("P")) }) }
+    becomes({ ...S::w, ops: S::w.ops.set("P", S::w.ops.get("Q")).set("Q", S::w.ops.get("P")),
+      knows: S::w.knows.set("P", S::w.knows.get("Q")).set("Q", S::w.knows.get("P")) }) }
   // A look and the owner's judgement of it are one step: what the key held before is among the older values. An
-  // older mark adds nothing: its number is refused, as is that of a look that brings nothing while a mark is there.
+  // older mark adds nothing, since its number is refused, unless the servers have lost it and give its number out again.
+  // A process that starts again has read no identity yet. It then does nothing that one with an older identity cannot.
   action ownerDoes(p: str): bool = any {
-    { nondet seen = Set(S::NO_MARK, S::w.marks.get("a")).oneOf()
-      any { becomes(S::advance(S::lookAtMark(S::w, p, seen), p)), becomes(S::advance(S::recover(S::w, p, seen), p)) } },
+    { nondet seen = lost(S::w).union(Set(S::NO_MARK, S::w.marks.get("a"))).oneOf()
+      becomes(S::advance(S::lookAtMark(S::w, p, seen), p)) },
+    becomes(S::askStore(S::w, p)),
+    becomes(S::advance(S::completes(S::w, p), p)),
     { nondet seen = S::w.oldMail.get("a").union(Set(S::NO_ANSWER, S::w.mail.get("a"))).oneOf()
       becomes(S::through(S::lookAtAnswer(S::w, p, "mail", seen), p)) },
     { nondet seen = S::w.oldRoles.get("a").union(Set(S::NO_ANSWER, S::w.roles.get("a"))).oneOf()
@@ -111,7 +120,7 @@ module suspended_marks_small {
   }
   action step = any {
     { nondet t = Set("P", "Q").oneOf()
-      becomes(S::advance(S::w, t)) },
+      any { becomes(S::advance(S::w, t)), becomes(S::drop(S::w, t)) } },
     ownerDoes("P"),
     changesTurn,
     becomes(S::through(S::look(S::lookAt(S::w, "F", Set("a")), "F", "a"), "F")),

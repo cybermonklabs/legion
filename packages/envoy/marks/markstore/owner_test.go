@@ -316,7 +316,7 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 			})
 			return found, found.Revision == revision
 		})
-		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark(older.Found, nil))
+		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark("identity-a", older.Found, nil))
 		_, err := follower.End(ctx, older, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged)
 		require.Equal(t, second, idIn(t, look(t, writer, native.MarkKindMark, "ses_behind")))
@@ -379,5 +379,5 @@ func TestAnOwnerFindsNothingForADamagedValueAndTheStoreTakesNoWriteOverIt(t *tes
 	_, err = side.Set(testwait.Context(t), "identity-a", damaged, standsAs(second))
 	require.ErrorIs(t, err, markstore.ErrChanged)
 	again := look(t, side, native.MarkKindMark, "ses_a")
-	require.Equal(t, marks.ActStart, marks.Agent{State: marks.AgentSuspended, MarkID: first}.JudgeMark(again.Found, &damaged.Found))
+	require.Equal(t, marks.ActStart, marks.Agent{State: marks.AgentSuspended, MarkID: first, MarkStore: "identity-a"}.JudgeMark("identity-a", again.Found, &damaged.Found))
 }

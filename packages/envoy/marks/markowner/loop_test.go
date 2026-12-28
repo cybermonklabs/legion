@@ -40,6 +40,7 @@ type hub struct {
 	isDeaf   bool
 	isDown   bool
 	silent   func(native.MarkKeyName) bool
+	isMute   bool
 	delay    time.Duration
 	restarts time.Duration
 	writes   []string
@@ -81,6 +82,14 @@ func (h *hub) Store(context.Context) (string, error) {
 	return h.store, nil
 }
 
+func (h *hub) waitsInVain(ctx context.Context) error {
+	select {
+	case <-time.After(bus.RequestTimeout):
+	case <-ctx.Done():
+	}
+	return &markstore.Outage{Op: "ask", Err: errDown}
+}
+
 func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, error) {
 	key := keyOf(kind, session)
 	h.mu.Lock()
@@ -88,11 +97,7 @@ func (h *hub) Look(ctx context.Context, kind, session string) (markstore.Look, e
 	delay, isSilent := h.delay, h.silent != nil && h.silent(key)
 	h.mu.Unlock()
 	if isSilent {
-		select {
-		case <-time.After(bus.RequestTimeout):
-		case <-ctx.Done():
-		}
-		return markstore.Look{}, &markstore.Outage{Op: "look", Err: errDown}
+		return markstore.Look{}, h.waitsInVain(ctx)
 	}
 	time.Sleep(delay)
 	h.mu.Lock()
@@ -175,8 +180,14 @@ func (h *hub) Set(_ context.Context, store string, at markstore.Look, mark nativ
 	return h.put(at, data, "mark of "+at.Key.Session+" in "+store)
 }
 
-func (h *hub) End(_ context.Context, at markstore.Look, reason string, when time.Time) (uint64, error) {
+func (h *hub) End(ctx context.Context, at markstore.Look, reason string, when time.Time) (uint64, error) {
 	defer h.act(at.Key.Session)()
+	h.mu.Lock()
+	isMute := h.isMute
+	h.mu.Unlock()
+	if isMute {
+		return 0, h.waitsInVain(ctx)
+	}
 	mark, err := native.DecodeMark(at.Data)
 	if err != nil {
 		mark.ID = older
@@ -202,7 +213,6 @@ func (h *hub) SetComplete(_ context.Context, store string, at markstore.Look) (u
 type record struct {
 	h       *hub
 	mu      sync.Mutex
-	right   string
 	title   string
 	agents  map[string]marks.Agent
 	version map[string]int
@@ -233,25 +243,6 @@ func (r *record) Load(_ context.Context, session string) (markowner.Row, bool, e
 	}
 	agent, isKnown := r.agents[session]
 	return &row{r: r, session: session, agent: agent, version: r.version[session]}, isKnown, nil
-}
-
-func (r *record) RightIn(context.Context) (string, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.right, nil
-}
-
-func (r *record) SetRightIn(_ context.Context, before, store string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.right != before {
-		return markowner.ErrChanged
-	}
-	r.right = store
-	r.h.mu.Lock()
-	defer r.h.mu.Unlock()
-	r.h.writes = append(r.h.writes, "record names "+store)
-	return nil
 }
 
 func (r *record) get() marks.Agent {
@@ -395,6 +386,12 @@ func (r *rig) stateOf(name string) marks.AgentState {
 	r.record.mu.Lock()
 	defer r.record.mu.Unlock()
 	return r.record.agents[name].State
+}
+
+func (r *rig) isComplete() bool {
+	r.hub.mu.Lock()
+	defer r.hub.mu.Unlock()
+	return marks.IsCompleteIn(r.store, r.values[keyOf(native.MarkKindComplete, "")].Data)
 }
 
 // losesTheStore puts an empty store of marks with another identity in the place of the present one.
@@ -607,7 +604,7 @@ func TestInAnotherStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
 			}
 			r.hub.mu.Unlock()
 			r.after(markowner.PassEvery)
-			require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two"}, r.wrote())
+			require.Equal(r, []string{"mark of a1 in two", "complete in two"}, r.wrote())
 			require.NotEqual(r, before.ID, r.mark().ID)
 			require.Equal(r, before.At, r.mark().At, "the time of the suspend")
 			require.Equal(r, marks.AgentStarting, r.record.get().State)
@@ -617,7 +614,7 @@ func TestInAnotherStoreEachMarkIsWrittenAnewBeforeComplete(t *testing.T) {
 }
 
 func TestInAnotherStoreCompleteWaitsForAMarkWhoseRowIsBusy(t *testing.T) {
-	inOrder := []string{"mark of a1 in two", "complete in two", "record names two"}
+	inOrder := []string{"mark of a1 in two", "complete in two"}
 	for busy, passes := range map[int]time.Duration{1: 1, 5: 2} {
 		begins(t, nil, func(r *rig) {
 			r.suspends()
@@ -657,16 +654,54 @@ func TestALostMarkOfAnAgentThatStillWorksIsWrittenAgainWithItsTime(t *testing.T)
 	})
 }
 
-func TestNoMarkIsWrittenWhileTheRecordNamesAnotherStore(t *testing.T) {
+func TestAgentsSleepOnBesideARowThatCannotBeRead(t *testing.T) {
 	begins(t, nil, func(r *rig) {
+		r.asleep(2)
+		r.losesTheStore()
 		r.record.mu.Lock()
-		r.record.right = "former"
+		r.record.badRow, r.record.loadErr = "b0", errors.New("the row cannot be decoded")
 		r.record.mu.Unlock()
-		r.suspends()
-		require.Empty(r, r.record.get().MarkID)
-		require.NotContains(r, r.wrote(), "mark of a1 in one")
 		r.after(markowner.PassEvery)
-		require.Equal(r, []string{"mark of a1 in one", "record names one"}, r.wrote()[len(r.wrote())-2:])
+		require.ElementsMatch(r, []string{"mark of a1 in two", "mark of b1 in two"}, r.wrote())
+		r.record.changes(marks.Agent.ReportBack)
+		r.after(markowner.PassEvery)
+		r.freezes()
+		slept, count := r.record.get(), len(r.wrote())
+		r.after(10 * markowner.PassEvery)
+		require.Equal(r, slept, r.record.get())
+		require.Len(r, r.wrote(), count)
+		require.False(r, r.isComplete())
+	})
+}
+
+func TestCompleteNamesNoStoreThatIsYoungerThanTheRecordsThatWereRead(t *testing.T) {
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.losesTheStore()
+		inside := &interrupted{hub: r.hub, record: r.record, interrupt: func() {
+			r.record.mu.Lock()
+			r.record.agents[session] = marks.Agent{State: marks.AgentSuspended, MarkID: older, MarkStore: "two"}
+			r.record.mu.Unlock()
+			r.hub.mu.Lock()
+			r.store = "three"
+			r.hub.mu.Unlock()
+		}}
+		r.beside(r.hub, inside, markowner.Options{}, func() {
+			require.Equal(r, "three", r.store)
+			require.False(r, r.isComplete(), "a1 sleeps without a mark in this store")
+		})
+	})
+}
+
+func TestTheNumberOfALostStoreHidesNoMissingMark(t *testing.T) {
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.after(markowner.PassEvery - time.Second)
+		r.suspends()
+		r.losesTheStore()
+		r.hub.mu.Lock()
+		r.revision = 0
+		r.hub.mu.Unlock()
+		r.after(2 * time.Second)
+		require.Equal(r, []string{"mark of a1 in two", "complete in two"}, r.wrote())
 	})
 }
 
@@ -702,9 +737,24 @@ func TestAnAgentDoesNotSleepUnderAMarkThatNobodyCanRead(t *testing.T) {
 			require.Equal(r, marks.AgentStarting, r.record.get().State)
 			require.Equal(r, []string{"mark: missing, and the store refuses it"}, r.record.whys)
 			require.Positive(r, r.unreadable)
-			require.Equal(r, r.store, r.record.right, "the other agents of the owner go on")
+			require.True(r, r.isComplete(), "the other agents of the owner go on")
 		})
 	}
+}
+
+func TestAStartingAgentWhoseMarkNobodyCanReadHoldsNoCompleteBack(t *testing.T) {
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.freezesByLooks()
+		r.record.changes(marks.Agent.Start)
+		r.finds(keyOf(native.MarkKindMark, session), slices.Repeat([]marks.Found{{}}, 100)...)
+		r.hub.mu.Lock()
+		r.store = "two"
+		r.hub.mu.Unlock()
+		r.after(2 * markowner.PassEvery)
+		require.Equal(r, marks.AgentStarting, r.record.get().State)
+		require.True(r, r.isComplete())
+		require.Empty(r, r.failures)
+	})
 }
 
 func TestAMarkOfNoAgentIsEndedUnlessTheRecordCannotBeRead(t *testing.T) {
@@ -742,7 +792,7 @@ func TestTwoProcessesOfAnOwnerDoNotFailBecauseOfEachOther(t *testing.T) {
 			r.losesTheStore()
 			r.after(markowner.PassEvery)
 			require.Equal(r, marks.AgentStarting, r.record.get().State)
-			require.Equal(r, "two", r.record.right)
+			require.True(r, r.isComplete())
 		})
 		require.Empty(r, r.failures)
 	})
@@ -801,23 +851,29 @@ func TestAStoreThatIsSilentHoldsNoWakeBack(t *testing.T) {
 }
 
 func TestTheEndOfASuspendThatWasGivenUpHoldsNoWakeBack(t *testing.T) {
-	begins(t, nil, func(r *rig) {
-		r.asleep(1)
-		r.record.mu.Lock()
-		r.record.agents["c0"] = marks.Agent{State: marks.AgentSuspending, MarkID: older, SuspendedAt: time.Now()}
-		r.record.mu.Unlock()
-		r.hub.mu.Lock()
-		r.silent = func(key native.MarkKeyName) bool { return key.Kind == native.MarkKindMark }
-		r.hub.mu.Unlock()
-		refused, err := native.EncodeAnswer(native.Answer{ID: older, State: native.AnswerStateRefused, Reason: "not_owner"})
-		require.NoError(r, err)
-		r.puts(keyOf(native.MarkKindMail, "c0"), refused)
-		r.after(0)
-		require.Equal(r, marks.AgentRunning, r.stateOf("c0"))
-		r.wakes("b0")
-		r.after(2 * time.Second)
-		require.Equal(r, marks.AgentStarting, r.stateOf("b0"))
-	})
+	for _, isMute := range []bool{false, true} {
+		begins(t, nil, func(r *rig) {
+			r.asleep(1)
+			r.record.mu.Lock()
+			r.record.agents["c0"] = marks.Agent{State: marks.AgentSuspending, MarkID: older, MarkStore: "one", SuspendedAt: time.Now()}
+			r.record.mu.Unlock()
+			mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: older, At: time.Now()})
+			require.NoError(r, err)
+			r.hub.mu.Lock()
+			r.isMute = isMute
+			r.silent = func(key native.MarkKeyName) bool { return !isMute && key.Kind == native.MarkKindMark }
+			r.values[keyOf(native.MarkKindMark, "c0")] = marks.Found{Data: mark, Revision: 1}
+			r.hub.mu.Unlock()
+			refused, err := native.EncodeAnswer(native.Answer{ID: older, State: native.AnswerStateRefused, Reason: "not_owner"})
+			require.NoError(r, err)
+			r.puts(keyOf(native.MarkKindMail, "c0"), refused)
+			r.after(0)
+			require.Equal(r, marks.AgentRunning, r.stateOf("c0"))
+			r.wakes("b0")
+			r.after(2 * time.Second)
+			require.Equal(r, marks.AgentStarting, r.stateOf("b0"))
+		})
+	}
 }
 
 func TestKeysThatAreSilentHereAndThereLeaveNoOtherOut(t *testing.T) {
@@ -863,8 +919,8 @@ func TestAPassOverManySessionsWorksOnThemSideBySide(t *testing.T) {
 		r.losesTheStore()
 		r.after(markowner.PassEvery)
 		require.Less(r, r.took, oneAfterTheOther/10)
-		require.Len(r, r.wrote(), count+2)
-		require.Equal(r, []string{"complete in two", "record names two"}, r.wrote()[count:])
+		require.Len(r, r.wrote(), count+1)
+		require.Equal(r, []string{"complete in two"}, r.wrote()[count:])
 		require.Empty(r, r.failures)
 	})
 }
@@ -919,8 +975,8 @@ func TestARowThatCannotBeReadHoldsOnlyCompleteBack(t *testing.T) {
 		r.record.mu.Unlock()
 		r.after(markowner.PassEvery + time.Second)
 		require.Len(r, r.wrote(), 100, "a mark for each session but one")
-		require.Equal(r, "one", r.record.right)
-		require.ErrorContains(r, r.failures[0], "not every mark is right in the store two: markowner: load the record of b0")
+		require.False(r, r.isComplete())
+		require.ErrorContains(r, r.failures[0], "complete cannot name the store two yet: markowner: load the record of b0")
 		require.Equal(r, marks.AgentSuspended, r.stateOf("b0"))
 		for i := range 99 {
 			require.Equal(r, marks.AgentStarting, r.stateOf(fmt.Sprintf("b%d", i+1)))
@@ -930,11 +986,11 @@ func TestARowThatCannotBeReadHoldsOnlyCompleteBack(t *testing.T) {
 		r.record.mu.Unlock()
 		r.after(markowner.PassEvery)
 		require.Equal(r, marks.AgentStarting, r.stateOf("b0"))
-		require.Equal(r, []string{"complete in two", "record names two"}, r.wrote()[len(r.wrote())-2:])
+		require.Equal(r, []string{"mark of b0 in two", "complete in two"}, r.wrote()[100:])
 	})
 }
 
-func TestASuspendThatBeginsDuringARepairGetsItsMarkInTheSamePass(t *testing.T) {
+func TestASuspendThatBeginsDuringARepairGetsItsMarkAtOnce(t *testing.T) {
 	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
 		r.freezesByLooks()
 		r.losesTheStore()
@@ -946,10 +1002,24 @@ func TestASuspendThatBeginsDuringARepairGetsItsMarkInTheSamePass(t *testing.T) {
 		r.record.agents["b0"] = marks.Agent{}.Suspend()
 		r.record.mu.Unlock()
 		require.NoError(r, r.loop.Look(r.Context(), "b0"))
-		require.NotContains(r, r.wrote(), "mark of b0 in two", "the record still names the store that is gone")
-		r.after(markowner.PassEvery - 5*time.Second)
-		require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two", "mark of b0 in two"}, r.wrote())
+		require.Contains(r, r.wrote(), "mark of b0 in two")
 	})
+}
+
+// interrupted is the record as a process reads it that stands still once it has the list for complete.
+type interrupted struct {
+	*hub
+	*record
+	lists     int
+	interrupt func()
+}
+
+func (i *interrupted) Sessions(ctx context.Context) ([]string, error) {
+	sessions, err := i.record.Sessions(ctx)
+	if i.lists++; i.lists == 2 {
+		i.interrupt()
+	}
+	return sessions, err
 }
 
 // late is a process that stood still after its first question to the store or the record.
@@ -989,11 +1059,28 @@ func TestALateProcessUndoesNoRepair(t *testing.T) {
 		r.freezes()
 		r.losesTheStore()
 		r.after(markowner.PassEvery)
-		require.Len(r, r.wrote(), 3)
-		fromBefore := &late{hub: r.hub, record: r.record, store: "one"}
-		r.beside(fromBefore, fromBefore, markowner.Options{}, func() {})
-		require.Len(r, r.wrote(), 3)
-		require.Equal(r, "two", r.record.right)
+		require.Len(r, r.wrote(), 2)
+		for _, isAtRest := range []bool{false, true} {
+			if isAtRest {
+				r.record.changes(marks.Agent.ReportBack)
+				r.after(markowner.PassEvery)
+				require.True(r, r.record.get().IsAtRest())
+			}
+			wrote := r.wrote()
+			fromBefore := &late{hub: r.hub, record: r.record, store: "one"}
+			r.beside(fromBefore, fromBefore, markowner.Options{}, func() {})
+			require.Equal(r, wrote, r.wrote())
+			require.True(r, r.isComplete())
+		}
+	})
+}
+
+func TestASuspendRightAfterALossGetsItsMarkBeforeTheNextPass(t *testing.T) {
+	begins(t, func(r *rig) { r.isDeaf = true }, func(r *rig) {
+		r.losesTheStore()
+		r.suspends()
+		require.Equal(r, []string{"mark of a1 in two"}, r.wrote())
+		require.Equal(r, "two", r.record.get().MarkStore)
 	})
 }
 
@@ -1025,7 +1112,7 @@ func TestARefusalInTheLostStoreLeavesNoMarkOut(t *testing.T) {
 		require.NoError(r, r.loop.Look(r.Context(), session))
 		r.losesTheStore()
 		r.after(markowner.PassEvery)
-		require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two"}, r.wrote())
+		require.Equal(r, []string{"mark of a1 in two", "complete in two"}, r.wrote())
 		require.Equal(r, marks.AgentStarting, r.record.get().State)
 	})
 }
@@ -1052,7 +1139,7 @@ func TestARefusalInTheLostStoreGivesNoSuspendUp(t *testing.T) {
 		require.Equal(r, native.MarkStateEnded, r.mark().State, "the store has refused the mark")
 		r.losesTheStore()
 		r.after(markowner.PassEvery)
-		require.Equal(r, []string{"mark of a1 in two", "complete in two", "record names two"}, r.wrote())
+		require.Equal(r, []string{"mark of a1 in two", "complete in two"}, r.wrote())
 		require.Equal(r, marks.AgentSuspending, r.record.get().State)
 	})
 }

@@ -14,6 +14,7 @@ import (
 const (
 	own   = "11111111111111111111111111111111"
 	older = "22222222222222222222222222222222"
+	here  = "identity-a"
 )
 
 var (
@@ -57,10 +58,10 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 	}
 	expect := func(record marks.Agent, rows ...row) {
 		for _, r := range rows {
-			require.Equal(t, r.want, record.JudgeMark(r.found, nil), "%s agent, %s", record.State, r.name)
+			require.Equal(t, r.want, record.JudgeMark(here, r.found, nil), "%s agent, %s", record.State, r.name)
 		}
 	}
-	for _, atRest := range []marks.Agent{{}, {MarkID: own, IsMarkOver: true}} {
+	for _, atRest := range []marks.Agent{{}, {MarkID: own, MarkStore: here, IsMarkOver: true}} {
 		expect(atRest,
 			row{"no mark", nothing, marks.ActNone},
 			row{"its last mark stands", stands, marks.ActEnd},
@@ -69,7 +70,7 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 			row{"its last mark is ended", ended, marks.ActNone},
 			row{"an older end", otherEnded, marks.ActNone})
 	}
-	expect(marks.Agent{State: marks.AgentRunning, MarkID: own},
+	expect(marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here},
 		row{"no mark", nothing, marks.ActLookAgain},
 		row{"its mark stands", stands, marks.ActEnd},
 		row{"a mark that an old process wrote late", otherStands, marks.ActEnd},
@@ -77,14 +78,22 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 		row{"its mark is ended", ended, marks.ActOver},
 		row{"an older end", otherEnded, marks.ActLookAgain})
 	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting} {
-		expect(marks.Agent{State: state, MarkID: own},
+		expect(marks.Agent{State: state, MarkID: own, MarkStore: here},
 			row{"no mark", nothing, marks.ActMark},
 			row{"its mark stands", stands, marks.ActNone},
 			row{"an older mark that came back", otherStands, marks.ActMark},
 			row{"a mark that cannot be decoded", later, marks.ActMark},
 			row{"somebody ended its mark", ended, marks.ActOver},
 			row{"an older end", otherEnded, marks.ActMark})
-		expect(marks.Agent{State: state, MarkID: own, IsMarkOver: true},
+		expect(marks.Agent{State: state, MarkID: own, MarkStore: "the store that was lost"},
+			row{"no mark", nothing, marks.ActMark},
+			row{"its mark on a server that is behind", stands, marks.ActMark},
+			row{"somebody ended its mark", ended, marks.ActOver})
+		require.Equal(t, marks.ActNone, marks.Agent{State: state, MarkID: own, MarkStore: here}.JudgeMark("", stands, nil), "nobody could read the identity")
+		expect(marks.Agent{State: state, MarkID: own, MarkStore: "the store that was lost", IsMarkOver: true},
+			row{"no mark", nothing, marks.ActNone},
+			row{"its mark on a server that is behind", stands, marks.ActNone})
+		expect(marks.Agent{State: state, MarkID: own, MarkStore: here, IsMarkOver: true},
 			row{"the end has expired", nothing, marks.ActNone},
 			row{"its mark is ended", ended, marks.ActNone},
 			row{"an older mark that came back", otherStands, marks.ActNone},
@@ -93,16 +102,27 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 	}
 }
 
+func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {
+	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting} {
+		require.True(t, marks.Agent{State: state, MarkID: own, MarkStore: here}.AllowsComplete(here))
+		require.False(t, marks.Agent{State: state, MarkID: own, MarkStore: "the store that was lost"}.AllowsComplete(here))
+		require.True(t, marks.Agent{State: state, MarkID: own, MarkStore: "the store that was lost", IsMarkOver: true}.AllowsComplete(here))
+	}
+	require.True(t, marks.Agent{}.AllowsComplete(here))
+	require.True(t, marks.Agent{}.Suspend().AllowsComplete(here), "a suspend that has no mark yet")
+	require.True(t, marks.Agent{MarkID: own, MarkStore: "the store that was lost"}.AllowsComplete(here), "an end that is owed")
+}
+
 func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
 	stands, otherEnded := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, older)
 	laterEnd := otherEnded
 	laterEnd.Revision++
-	owed := marks.Agent{State: marks.AgentRunning, MarkID: own}
-	require.Equal(t, marks.ActOver, owed.JudgeMark(nothing, &nothing))
-	require.Equal(t, marks.ActOver, owed.JudgeMark(otherEnded, &otherEnded))
-	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(nothing, &otherEnded))
-	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(laterEnd, &otherEnded))
-	require.Equal(t, marks.ActEnd, owed.JudgeMark(stands, &nothing))
+	owed := marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here}
+	require.Equal(t, marks.ActOver, owed.JudgeMark(here, nothing, &nothing))
+	require.Equal(t, marks.ActOver, owed.JudgeMark(here, otherEnded, &otherEnded))
+	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, nothing, &otherEnded))
+	require.Equal(t, marks.ActLookAgain, owed.JudgeMark(here, laterEnd, &otherEnded))
+	require.Equal(t, marks.ActEnd, owed.JudgeMark(here, stands, &nothing))
 }
 
 func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
@@ -110,10 +130,10 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 	require.True(t, working.IsAtRest())
 	suspending := working.Suspend()
 	require.Equal(t, marks.Agent{State: marks.AgentSuspending}, suspending)
-	suspending.MarkID = own
+	suspending.MarkID, suspending.MarkStore = own, here
 
 	gaveUp := suspending.Start()
-	require.Equal(t, marks.Agent{State: marks.AgentRunning, MarkID: own}, gaveUp)
+	require.Equal(t, marks.Agent{State: marks.AgentRunning, MarkID: own, MarkStore: here}, gaveUp)
 	require.False(t, gaveUp.IsAtRest())
 
 	suspended := suspending
@@ -121,7 +141,7 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 	require.Equal(t, suspended, suspended.Suspend(), "one suspend goes on")
 	require.Equal(t, suspended, suspended.ReportBack(), "a call from before the freeze is no start")
 	starting := suspended.Start()
-	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: own}, starting)
+	require.Equal(t, marks.Agent{State: marks.AgentStarting, MarkID: own, MarkStore: here}, starting)
 	require.Equal(t, starting, starting.Start())
 	require.Equal(t, starting, starting.Suspend(), "an agent that has not reported back cannot be frozen")
 	back := starting.ReportBack()
@@ -143,12 +163,12 @@ func TestTheOwnerStartsAnAgentWhoseMissingMarkTheStoreRefusesAgain(t *testing.T)
 	deleted := marks.Found{Revision: 8}
 	stands := markOf(t, native.MarkStateStands, own)
 	otherStands := markOf(t, native.MarkStateStands, older)
-	record := marks.Agent{State: marks.AgentSuspended, MarkID: own}
-	require.Equal(t, marks.ActStart, record.JudgeMark(nothing, &nothing))
-	require.Equal(t, marks.ActStart, record.JudgeMark(nothing, &deleted))
-	require.Equal(t, marks.ActMark, record.JudgeMark(nothing, &otherStands), "the first look found a value")
-	require.Equal(t, marks.ActMark, record.JudgeMark(otherStands, &nothing), "this look finds a value")
-	require.Equal(t, marks.ActNone, record.JudgeMark(stands, &nothing))
+	record := marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}
+	require.Equal(t, marks.ActStart, record.JudgeMark(here, nothing, &nothing))
+	require.Equal(t, marks.ActStart, record.JudgeMark(here, nothing, &deleted))
+	require.Equal(t, marks.ActMark, record.JudgeMark(here, nothing, &otherStands), "the first look found a value")
+	require.Equal(t, marks.ActMark, record.JudgeMark(here, otherStands, &nothing), "this look finds a value")
+	require.Equal(t, marks.ActNone, record.JudgeMark(here, stands, &nothing))
 }
 
 func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
@@ -169,7 +189,7 @@ func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, state := range []marks.AgentState{marks.AgentRunning, marks.AgentStarting} {
 				for _, found := range []marks.Found{nothing, none, waits, later} {
-					require.Equal(t, marks.ActNone, judge(marks.Agent{State: state, MarkID: own}, found, nil))
+					require.Equal(t, marks.ActNone, judge(marks.Agent{State: state, MarkID: own, MarkStore: here}, found, nil))
 				}
 			}
 
@@ -182,7 +202,7 @@ func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
 			require.Equal(t, marks.ActStart, judge(suspending, waits, nil))
 			require.Equal(t, marks.ActStart, judge(suspending, refused, nil))
 
-			suspended := marks.Agent{State: marks.AgentSuspended, MarkID: own}
+			suspended := marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}
 			if name == "mail" {
 				suspended.Mail, suspended.Roles = kept, none
 			} else {
@@ -216,12 +236,12 @@ func TestACompleteKeyNamesItsStore(t *testing.T) {
 }
 
 func TestARecordKeepsAnAgentAsWords(t *testing.T) {
-	const suspended = `{"state":"suspended","mark_id":"11111111111111111111111111111111",` +
+	const suspended = `{"state":"suspended","mark_id":"11111111111111111111111111111111","mark_store":"identity-a",` +
 		`"suspended_at":"2026-12-28T12:00:00Z","mail":{"data":"bWFpbA==","revision":7},"roles":{"data":"cm9sZXM=","revision":9}}`
 	records := map[string]marks.Agent{
 		`{"state":"running"}`: {},
 		`{"state":"running","mark_id":"11111111111111111111111111111111","is_mark_over":true}`: {MarkID: own, IsMarkOver: true},
-		suspended: {State: marks.AgentSuspended, MarkID: own, SuspendedAt: noon,
+		suspended: {State: marks.AgentSuspended, MarkID: own, MarkStore: here, SuspendedAt: noon,
 			Mail: marks.Found{Data: []byte("mail"), Revision: 7}, Roles: marks.Found{Data: []byte("roles"), Revision: 9}},
 	}
 	for text, agent := range records {
