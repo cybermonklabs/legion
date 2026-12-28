@@ -84,7 +84,11 @@ func (c *cluster) startCallout(t testing.TB, grants string, launches ...*launch)
 	for _, l := range launches {
 		services = append(services, l.process.service())
 	}
-	args := []string{"-account", runAccount, "-services", strings.Join(services, " "), "-service-tokens", launches[0].tokens}
+	account := runAccount
+	if c.elsewhere {
+		account = "OTHER"
+	}
+	args := []string{"-account", account, "-services", strings.Join(services, " "), "-service-tokens", launches[0].tokens}
 	if grants != "" {
 		args = append(args, "-service-grants", grants)
 	}

@@ -35,6 +35,7 @@ type user struct{ seed, public string }
 type cluster struct {
 	*processhub.Hub
 	admin, system user
+	elsewhere     bool
 }
 
 func startCluster(t testing.TB) *cluster {
@@ -49,6 +50,7 @@ func startCluster(t testing.TB) *cluster {
 		Name:     "storeaudit",
 		Keys:     keys,
 		Authorization: fmt.Sprintf(`accounts {
+  "OTHER" { jetstream: enabled }
   %q {
     users = [ { nkey: %q, permissions: { publish: { allow: ["$SYS._INBOX.>"] }, subscribe: { allow: ["$SYS.REQ.USER.AUTH"] } } } ]
   }

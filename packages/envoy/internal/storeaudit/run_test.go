@@ -67,6 +67,7 @@ func (c *cluster) execute(t testing.TB, r run) *report {
 	conn := c.connect(t, 0)
 	rep.Held = c.stores(t, conn)
 	heard, marks := c.listen(t), c.outputMarks()
+	c.elsewhere = true
 	c.startCallout(t, grants, l)
 	for i := range r.starts {
 		rep.Starts = append(rep.Starts, c.observe(t, r, rep, l, conn, i))
