@@ -1668,17 +1668,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.StatusChangeForm {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the authentication time (timeAuth), the mount and
-	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
-	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
-	// refused login, an early answer the drain held - and the caller the first of them resolved.
-	// Compression sits just inside it, with nothing between them but the conditional-read layer and
-	// the answers read's timing below, so every one of those answers is compressed for a caller that
-	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
-	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
-	// after it are the socket's (compressAnswers). The route and its version are put on the request
-	// before any of them, so every layer that refuses answers for the version, and the code behind
-	// reads the route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the authentication time (timeAuth), the mount and,
+	// on /api/v1, the Link writer (linkSuccessor), none of which answers anything itself, so it
+	// records what every layer answered - a keyed replay, a refused login, an early answer the
+	// drain held - and the caller the first of them resolved. Compression sits just inside it,
+	// with nothing between them but the conditional-read layer and the answers read's timing
+	// below, so every one of those answers is compressed for a caller that takes gzip and the line
+	// counts the bytes that went on the wire. The two websockets register mounts beside the table
+	// carry no compressed answer: the upgrade is not a body, and the frames after it are the
+	// socket's (compressAnswers). The route and its version are put on the request before any of
+	// them, so every layer that refuses answers for the version, and the code behind reads the
+	// route rather than the path (withMountedRoute).
 	served := compressAnswers(handler)
 	if route.tagsItsAnswers() {
 		// Just outside compression, so the ETag of a tagged read's JSON answer - each /api/v2
@@ -1700,9 +1700,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
 	if route.Version == apiV1 {
-		// Outermost of the writers but the caller's, so the Link it sets when the status is
-		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
-		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers, so the Link it sets when the status is written follows every
+		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
+		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
 	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, NameCaller(served))

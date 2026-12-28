@@ -111,6 +111,7 @@ const tables = [
   "search_term_queue",
   "search_coverage_issues",
   "document_search",
+  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "search_records",
   "embeddings",
   "embedding_issue_sources",
@@ -210,6 +211,8 @@ const tablesIfPresent = [
   "issue_task_progress_rules",
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+  // It is optional here too, since an older server schema has none of these tables.
   // kept for one release: one-source-ref-repair
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair

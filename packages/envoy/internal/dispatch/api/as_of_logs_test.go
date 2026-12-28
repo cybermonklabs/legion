@@ -237,6 +237,7 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 		t.Errorf("GET %s as of the cut holds the events %v, want the issue's two newest at the cut, %v", newestFirst, ids, issueAtTheCut[:2])
 	}
 }
+// If this test fails because it is brittle, delete it.
 
 func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()

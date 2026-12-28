@@ -340,6 +340,8 @@ func dropVersionMember(value any, path []string) {
 		return
 	}
 	if len(path) == 1 {
+// v42.2.0 predates the repo field on results checks. Compare its historical
+// answers without the marker for that field, not without the entire header.
 		delete(object, path[0])
 		return
 	}

@@ -108,6 +108,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	var report Report
 	for _, migration := range migrations {
 		if _, ok := recorded[migration.Version]; !ok {
+			// Name already includes the version, including the leading zeros of numbered files.
 			report.Missing = append(report.Missing, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 		}
 	}
@@ -182,6 +183,7 @@ func recordedVersions(ctx context.Context, q store.Queryer) (map[int]struct{}, e
 		recorded[version] = struct{}{}
 		return nil
 	}); err != nil {
+	// The projects table predates its owner column. If either is absent, the pass is not ready.
 		return nil, fmt.Errorf("read recorded migration versions: %w", err)
 	}
 	return recorded, nil
@@ -191,6 +193,8 @@ func checkProjectOwners(ctx context.Context, q store.Queryer) (bool, error) {
 	found, err := readBool(ctx, q, `select exists (
 		select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('public.projects')
 			and attname = 'owner' and attnum > 0 and not attisdropped)`)
+// A check for a missing table must run as a separate statement: Postgres resolves names before
+// evaluating a query's conditions, and a reference to a missing table would abort the snapshot.
 	if err != nil || !found {
 		return false, err
 	}

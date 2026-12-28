@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+// (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
+// a document holds it to the projects that credential reads (withinSeenDocument).
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 

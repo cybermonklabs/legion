@@ -133,6 +133,7 @@ func TestReadinessReadsTheDecisionsRecordNotTheOwedRows(t *testing.T) {
 		t.Fatalf("the older writer must leave graph backfill work: owed=%t, err=%v", owed, err)
 	}
 	requireMissing(t, database, build)
+// readyBuild starts with all the records and links the checker needs.
 
 	exec(t, database, noDecisions)
 	requireMissing(t, database, build, "pass decisions-phase-1")

@@ -75,6 +75,7 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 		from (values ($1::text, $2::boolean, $3::boolean, $4::text[]))
 			as credential(person, broker, agent, listed)
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
+// Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
 
 var visibleProjectsForCredential = `
 		with deployment as (
@@ -137,6 +138,16 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 	}
 	return json.Marshal(credential)
 }
+// The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
+// in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
+// "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes every
+// clause.
+//
+// Each clause answers true or false, never NULL. A viewer that names no person or session, or a
+// row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
+// but its negation is NULL as well, so a rule written as `not <clause>` ("no recipient the viewer
+// may not see") would admit the row. clause wraps each one so the negation fails closed too
+// (TestEveryClauseAnswersTrueOrFalseNeverNull).
 
 func clause(name, sql string) string { return fragment(name, "coalesce("+sql+", false)") }
 
@@ -150,6 +161,8 @@ func ViewerFlag(viewerParam, flag string) string {
 // ViewerPerson is the person of the visibility argument viewerParam binds, as text: null for a
 // viewer that names no person, so an equality with it is null and passes no row.
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
+// visibilityArgument is the visibility argument's shape: an empty person or session is null, so
+// a comparison with it is null and passes no row, and sees and lists are never null.
 
 type visibilityArgument struct {
 	Person  *string  `json:"person"`
@@ -178,6 +191,7 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	}
 	if argument.Lists == nil {
 		argument.Lists = []string{}
+	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	}
 	encoded, _ := json.Marshal(argument)
 	return encoded
@@ -418,9 +432,30 @@ const rosterSessionsSQL = Marker + "SessionClause */ " + `
 //     who sees that project too, and one with neither a list nor a tie by nobody.
 //
 // A listener list counts only from a stored listener answer (route_roster) that has not passed its
+// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
+// visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
+// SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
+// over accessrule.PersonSeesProjectSQLIn, and the migration holds it as this text renders it, as the
+// function's SQL-standard body (`begin atomic … end`), which PostgreSQL stores parsed:
+// TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database holds
+// differs from it, so a change of either rule here ships with a migration that replaces the
+// function. The function sets no search_path, which would save and restore the setting on every
+// call; its names bind once, when the migration creates it, under the runner's search_path, and
+// every table it reads is named by its schema besides, as session_clause_visible names its tables.
+//
+// The listener record it reads is the projection of route_roster's one row, which serves reads
+// only until its expires_at (routeRosterTTL past the listener's answer, by the database's clock).
+// A row past it is a listener answer nobody has asked again, whose lists may be older than a
+// session's credential is: a token traded again with a private project is still listed without
+// it. So a record past expires_at is no list at all: the session is judged as one whose listener
+// sent none, by the people its writes tied it to, and a session tied to nobody passes no viewer but
+// its own.
 // expires_at; a session of an expired answer is judged as one whose listener sent no list. The
 // reader a later slice adds, which asks this rule again over time, is to refresh the stored answer
 // first, and a refresh that fails leaves it expired, which fails closed.
+	// ownOnly is a restricted viewer's arm: the viewer's own person is tied to the session, and
+	// nobody else is.
 //
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, so those rows call nothing and read
@@ -429,6 +464,8 @@ const rosterSessionsSQL = Marker + "SessionClause */ " + `
 // sessionContentFunctionBody, once per row, as SessionClause asks session_clause_visible: its
 // declared cost keeps the statements that bind this clause on their indexes, which the same rule
 // written into the statement does not (refs.TestBacklinkCountStatementReadsEveryArmThroughAnIndex
+	// coversItsPerson is the restricted viewer's test of its own credential, for a session whose
+	// listener sent no list: every project the viewer's person sees is one the viewer sees.
 // names the arms such a statement moves off their indexes).
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[1]s) = %[2]s::jsonb->>'session'
@@ -465,6 +502,10 @@ func sessionContentFunctionBody() string {
 				offset 0)
 			and case when coalesce(%[2]s ? $1, false) then
 				(%[2]s->$1) <@ ($2->'sees')
+// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
+// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
+// upper-cased when that is a project key, and null for every other name. translate upper-cases the
+// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
 				and ((%[1]s
 						and exists (select 1 from public.session_projects_filled offset 0)
 						and (jsonb_array_length(%[2]s->$1) > 0
