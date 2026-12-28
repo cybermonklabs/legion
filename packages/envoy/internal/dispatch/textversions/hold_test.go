@@ -151,6 +151,7 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 	if live := liveHolder(t, database); live != got[1] {
 		t.Fatalf("the hold names %q; want the second's holder %s, which wrote the cursor row", live, got[1])
 	}
+	requireOneTake(t, second, "the standby")
 }
 
 // TestAStandbyTakesTheReleasedHoldAtOnce stops the holder as a serving process stops, by its
@@ -172,11 +173,14 @@ func TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds(t *testing.T)
 // delete its row and take the name again, so the read would meet a later take and the plant no
 // row. It holds the begin, not the check, since the batch's own idle bound (batchBoundsQuery)
 // would end a transaction held open, and the test lets the begin go only once it is waiting there,
-// so a standby that never begins one fails the test by name. Its events are woken only once it is
-// seen to hold the hold, so a standby that needs an event's wake to take it fails
-// (handOver.standbyTakes). Each wait is on its fact, bounded by the test binary's deadline alone: a
-// fixed span from the stop would include the pass's wait on the event horizon, which waits on the
-// database's open event writes (textversionstest.AwaitRows), not on the standby.
+// so a standby that never begins one fails the test by name. Once its rows are written, the
+// standby must have logged its take once and no loss of its hold (requireOneTake): a hold that
+// it freed and took again before the read, by whatever path, would otherwise hide what the take
+// wrote. Its events are woken only once it is seen to hold the hold, so a standby that needs an
+// event's wake to take it fails (handOver.standbyTakes). Each wait is on its fact, bounded by the
+// test binary's deadline alone: a fixed span from the stop would include the pass's wait on the
+// event horizon, which waits on the database's open event writes (textversionstest.AwaitRows), not
+// on the standby.
 func TestAStandbyTakesTheReleasedHoldAtOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -305,6 +309,7 @@ func (h *handOver) standbyTakes(t *testing.T, id int64, before time.Time) {
 	if got := readCursorRow(t, h.database).holder; got != standby {
 		t.Fatalf("the cursor row names holder %q; want the standby's, %s, which holds the hold", got, standby)
 	}
+	requireOneTake(t, h.second, "the standby")
 }
 
 // TestAStandbyTakesAFreeHoldWithNoNotification gives the standby a released wake that is never
@@ -385,6 +390,7 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	if got := readCursorRow(t, database).holder; got != standby {
 		t.Fatalf("the cursor row names holder %q; want the standby's, %s, which holds the hold", got, standby)
 	}
+	requireOneTake(t, second, "the standby")
 }
 
 // TestAStandbyOnTheRealClockTakesAFreeHoldAtItsTick runs the standby as cmd/dispatch runs the fill,
@@ -929,6 +935,13 @@ func awaitTakeOver(t testing.TB, database *store.Store, firstHolder string, befo
 		return holdRow(t, database), false
 	})
 	return holder
+}
+
+func requireOneTake(t testing.TB, fill *fillProcess, who string) {
+	t.Helper()
+	if took, lost := len(fill.Lines(t, tookHoldMessage)), len(fill.Lines(t, lostHoldMessage)); took != 1 || lost != 0 {
+		t.Fatalf("%s logged %q %d times and %q %d times; want once and never: a hold freed and taken again behind the gate would hide what the take wrote:\n%s", who, tookHoldMessage, took, lostHoldMessage, lost, fill.Log())
+	}
 }
 
 func transactionHeldStore(t testing.TB, database *store.Store) (*store.Store, func()) {
