@@ -242,7 +242,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		// An answer GitHub gave with a server error settles nothing and says nothing of the object, so its
 		// claim keeps its lease: the claim lapses and the object is read again. Any other stored answer
 		// ends the lease, so an object GitHub answers with 404 is not read again.
-		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs, a.Status < http.StatusInternalServerError)
+		ids, err = s.storeAnswers(ctx, d, claimedTo, subject, inputs, true)
 	}
 	if err == nil && s.stopBeforePublish != nil && s.stopBeforePublish() {
 		return true, nil
