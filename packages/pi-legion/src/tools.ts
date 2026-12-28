@@ -29,7 +29,7 @@ import {
   resolveIssueDocument,
   resolveIssueDocumentId,
 } from "@legion/envoy-client/dispatch-commands/document-targets";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { parseDispatchRef } from "@legion/envoy-client/dispatch-owner";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -38,7 +38,9 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
   type StateReader,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
+import { omittedRecords } from "@legion/pi-shared/goal-context";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -56,6 +58,7 @@ import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import type { z } from "zod";
 import pkg from "../package.json";
+import { GOAL_CONTEXT_DEADLINE_MS } from "./goal-context-hook";
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
 
@@ -102,6 +105,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "ready_for_update",
     "declare_wait",
     "read_build",
+    "read_goal_context",
   ],
   "phase-worker": [
     "request_backward_move",
@@ -142,6 +146,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
+  read_goal_context: ["part", "after"],
   set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
   confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
@@ -155,6 +160,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
+const GOAL_CONTEXT_PARTS = ["tasks", "headlines", "unlinked"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -553,6 +559,16 @@ function toolSchema(pi: PiApi): unknown {
       .string()
       .describe("The agent token from `read_state`, required for an agent action")
       .optional(),
+    part: z
+      .enum(GOAL_CONTEXT_PARTS)
+      .describe("Which omitted goal context records to read")
+      .optional(),
+    after: z
+      .string()
+      .describe(
+        "read_goal_context: copy the cursor from the goal context's omission line, if it names one"
+      )
+      .optional(),
     giveUp: z
       .number()
       .describe(
@@ -771,7 +787,7 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
 
 export function createLegionTool(deps: {
   readonly pi: PiApi;
-  readonly daemon: () => LegionDaemonClient;
+  readonly daemon: (signal?: AbortSignal) => LegionDaemonClient;
   readonly session: (context: SessionContext) => LegionToolSession;
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
 
@@ -780,7 +796,9 @@ export function createLegionTool(deps: {
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (
+    options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
+  ) => Promise<DispatchClient | undefined>;
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -878,6 +896,8 @@ export function createLegionTool(deps: {
         "Act on the children instead for a parent in `awaiting_children`. An experiment group that runs default steps refuses stops. " +
         "On `TASK_STALE_GENERATION`, read the issue again before deciding whether to stop a task.\n" +
         "  - Stopping a task does not free its step's admission slot. To pause work, ask the controller to move the issue to backlog under the deployment's status-write rules.\n" +
+        "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
+        "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
         "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
         "- `escalate (reason)`: Ask your project's controller to act on an agent or move a tree to backlog. " +
@@ -1118,6 +1138,41 @@ export function createLegionTool(deps: {
           return jsonSuccess(answer);
         }
         assertOperationInput(parameters, operation);
+        if (operation === "read_goal_context") {
+          if (
+            active.kind !== "architect" ||
+            active.issue !== active.tree ||
+            context.agent?.kind === "sub"
+          ) {
+            throw new Error("read_goal_context is available only to the registered root architect");
+          }
+          const { part } = parameters;
+          if (part !== "tasks" && part !== "headlines" && part !== "unlinked") {
+            throw new Error("read_goal_context requires part: tasks, headlines, or unlinked");
+          }
+          const after =
+            parameters.after === undefined
+              ? undefined
+              : requiredString(parameters, operation, "after");
+          const { claimToken, secret, tree: root } = active;
+          const lines = await withBound(async (deadline) => {
+            const reading = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+            const state = await daemon(reading).goalState({ claimToken, secret });
+            if (state.issues[root]?.goal === undefined) throw new Error(`${root} has no open goal`);
+            const board = await dispatch({
+              deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+              retryNoRoute: false,
+              signal: reading,
+            });
+            if (board === undefined) throw new Error("this session has no Dispatch configuration");
+            return await omittedRecords(
+              { root, state, dispatch: board, now: Date.now },
+              part,
+              after
+            );
+          }, GOAL_CONTEXT_DEADLINE_MS);
+          return toolSuccess(lines.join("\n"), { lines });
+        }
         const client = daemon();
         if (active.kind === "controller") {
           if (operation === "read_build") {

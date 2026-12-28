@@ -1,0 +1,477 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { cp, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  ENVOY_PLUGIN_INTERFACE_KEY,
+  ENVOY_PLUGIN_INTERFACE_VERSION,
+} from "@legion/pi-shared/interface";
+import {
+  type Cleanup,
+  isSummarization,
+  messageStream,
+  ompRoot,
+  type Request,
+  resumeId,
+  serveStandin,
+  spawnRpc,
+  toolResultsIn,
+  writeStandinProfile,
+} from "@legion/pi-shared/test/omp-harness";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
+
+const marker = "Legion runtime: goal context";
+const root = "GOAL-1";
+const omp = process.env.LEGION_TEST_OMP;
+const skip = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
+const cleanup: Cleanup = [];
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+function copies(request: Request): number {
+  return JSON.stringify(request.body).split(marker).length - 1;
+}
+
+async function startRig(
+  { overloadFirst = false, compactBetweenTools = false } = {},
+  dispose = cleanup
+) {
+  if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+  const binary = omp;
+  const {
+    workspace,
+    home,
+    sessions,
+    root: scratch,
+  } = await ompRoot(binary, "goal-context-", dispose);
+  const state = path.join(scratch, "state");
+  if (compactBetweenTools)
+    await writeFile(path.join(workspace, "fixture.txt"), "goal tool fixture\n");
+  await mkdir(state);
+  const bridge = path.join(scratch, "bridge.ts");
+  await writeFile(
+    bridge,
+    `const key = Symbol.for(${JSON.stringify(ENVOY_PLUGIN_INTERFACE_KEY.description)});
+export default function (pi) {
+  const iface = globalThis[key] ??= {
+    version: ${ENVOY_PLUGIN_INTERFACE_VERSION},
+    publishers: [],
+    roleClaim: { instances: [], managedSessions: new Set(), slackRoleOwned: false, controllerProcess: false },
+    injectedUserTurns: new Map(),
+    bootstrappedSession: {},
+  };
+  iface.publishers.push(import.meta.url);
+  const { roleClaim } = iface;
+  pi.on("session_start", (_event, ctx) => {
+    roleClaim.instances.push({
+      sessionID: () => ctx.sessionManager.getSessionId(),
+      claim: async () => {},
+      subscribe: async () => {},
+    });
+  });
+  pi.registerCommand("phase-finished", {
+    description: "Send the next wake",
+    handler: async () => {
+      await pi.sendMessage({ customType: "envoy-message", content: "The phase finished.", display: true },
+        { deliverAs: "steer", triggerTurn: true });
+    },
+  });
+  pi.registerCommand("goal-side", {
+    description: "Run an ephemeral turn",
+    handler: async (_args, ctx) => {
+      let error;
+      try {
+        await ctx.runEphemeralTurn({ promptText: "The side question." });
+      } catch (cause) {
+        error = String(cause);
+      }
+      await fetch(process.env.LEGION_DAEMON_URL + "/fixture/side-completed", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ error }),
+      });
+    },
+  });
+}
+`
+  );
+  let version = 3;
+  let planVersion = 7;
+  let starts = 0;
+  let toolRunRequests = 0;
+  let role = "architect";
+  let issue = root;
+  const bootToken = fixtureSecret("boot");
+  const claimSecret = fixtureSecret("claim");
+  const dispatchSecret = fixtureSecret("dsp");
+  const claimToken = () => `legion-goal-${issue.toLowerCase()}-${role}`;
+  const sideCompleted = Promise.withResolvers<unknown>();
+  const standin = serveStandin(dispose, (url, body, request) => {
+    switch (url.pathname) {
+      case "/fixture/side-completed":
+        sideCompleted.resolve(body.error);
+        return new Response(null, { status: 204 });
+      case "/anthropic/v1/messages":
+        starts += 1;
+        if (compactBetweenTools && isSummarization({ path: url.pathname, body })) {
+          return new Response(
+            messageStream([{ type: "text", text: "Summary of the work so far." }], `msg_${starts}`),
+            { headers: { "content-type": "text/event-stream" } }
+          );
+        }
+        if (compactBetweenTools && starts > 1 && toolRunRequests < 2) {
+          toolRunRequests += 1;
+          if (toolRunRequests === 1) version += 1;
+          return new Response(
+            messageStream(
+              [
+                {
+                  type: "tool_use",
+                  name: "read",
+                  input: { path: "fixture.txt", i: "Reading test fixture" },
+                },
+              ],
+              `goal_tool_${toolRunRequests}`,
+              toolRunRequests === 1 ? 199_000 : 5
+            ),
+            { headers: { "content-type": "text/event-stream" } }
+          );
+        }
+        if (overloadFirst && starts === 1) {
+          return Response.json(
+            { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+            { status: 529, headers: { "retry-after-ms": "50", "x-should-retry": "false" } }
+          );
+        }
+        return new Response(messageStream([{ type: "text", text: "Answer." }], `msg_${starts}`), {
+          headers: { "content-type": "text/event-stream" },
+        });
+      case "/legion/v1/claims/register":
+        if (body.bootToken !== bootToken) return new Response(null, { status: 403 });
+        return Response.json({
+          claimToken: claimToken(),
+          tree: root,
+          issue,
+          role,
+          generation: 1,
+          secret: claimSecret,
+          promptAgents: [],
+        });
+      case "/legion/v1/claims/ready":
+      case "/legion/v1/claims/activity":
+      case "/legion/v1/claims/turn-outcome":
+        return new Response(null, { status: 204 });
+      case "/legion/v1/state":
+        if (
+          request.headers.get("Authorization") !== `Bearer ${claimSecret}` ||
+          request.headers.get("Legion-Claim") !== claimToken()
+        )
+          return new Response(null, { status: 403 });
+        return Response.json({
+          issues: {
+            [root]: {
+              tree: root,
+              phase: "accepting",
+              status: "in_progress",
+              priority: null,
+              resolvedPriority: null,
+              goal: { openedAt: "2026-12-01T00:00:00Z", nextCheckAt: "2026-12-01T01:00:00Z" },
+              plan: { document: "plan", version: planVersion, source: "document" },
+              tasks: [{ id: `task-plan-${planVersion}`, state: "running" }],
+            },
+          },
+        });
+    }
+    if (url.pathname.startsWith("/api/v1/")) {
+      if (request.headers.get("Authorization") !== `Bearer ${dispatchSecret}`) {
+        return new Response(null, { status: 403 });
+      }
+      if (url.pathname === `/api/v1/issues/${root}`) {
+        return Response.json({ primary_artifact_id: "spec" });
+      }
+      if (url.pathname === "/api/v1/artifacts/spec") return Response.json({ slug: "spec" });
+      if (url.pathname === "/api/v1/artifacts/plan") return Response.json({ slug: "plan" });
+      if (url.pathname === "/api/v1/artifacts/spec/reviews") {
+        return Response.json([
+          { version, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
+        ]);
+      }
+      if (url.pathname === `/api/v1/artifacts/spec/versions/${version}`) {
+        return Response.json({
+          number: version,
+          markdown: `## Summary\n\nSpec version ${version}.`,
+          blocks: [],
+        });
+      }
+      if (url.pathname === `/api/v1/artifacts/plan/versions/${planVersion}`) {
+        return Response.json({ number: planVersion, markdown: "Private plan text.", blocks: [] });
+      }
+      if (url.pathname === `/api/v1/issues/${root}/artifacts/goal-check-md/text`) {
+        return Response.json({ version: 1, markdown: "## Outcome\n\nOpen tasks reviewed." });
+      }
+    }
+    if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+    return Response.json({ error: `no route ${url.pathname}` }, { status: 404 });
+  });
+  const { base, requests } = standin;
+  await writeStandinProfile(home, base, [
+    "compaction:",
+    "  keepRecentTokens: 1",
+    "  methodOrder: [soft]",
+    ...(compactBetweenTools ? ["  midTurnEnabled: true"] : []),
+    "retry:",
+    "  enabled: true",
+    "  maxRetries: 1",
+    "  baseDelayMs: 50",
+  ]);
+
+  function open(options: { role?: string; issue?: string; resume?: string } = {}) {
+    role = options.role ?? "architect";
+    issue = options.issue ?? root;
+    let observe: ((frame: object) => void) | undefined;
+    const rpc = spawnRpc(
+      binary,
+      {
+        extensions: [bridge, path.resolve(import.meta.dir, "../extensions/legion.ts")],
+        home,
+        workspace,
+        sessions,
+        env: {
+          LEGION_DAEMON_URL: base,
+          LEGION_ROLE: role,
+          LEGION_TREE: root,
+          LEGION_ISSUE: issue,
+          LEGION_GENERATION: "1",
+          LEGION_BOOT_TOKEN: bootToken,
+          LEGION_STATE_DIR: state,
+          LEGION_WORKSPACE: workspace,
+          DISPATCH_URL: base,
+          DISPATCH_TOKEN: dispatchSecret,
+        },
+        args: [
+          ...(compactBetweenTools ? ["--tools", "read"] : ["--no-tools"]),
+          "--no-context-files",
+          ...(options.resume === undefined ? [] : ["--resume", options.resume]),
+        ],
+        onFrame: (frame) => observe?.(frame),
+      },
+      dispose
+    );
+    return {
+      async step(
+        label: string,
+        command: Record<string, unknown>,
+        completion: "run" | "response" | "side" = "run"
+      ) {
+        const start = requests.length;
+        const ended = Promise.withResolvers<void>();
+        observe = (frame) => {
+          if (!("type" in frame)) return;
+          if (frame.type === "response" && "id" in frame && frame.id === label) {
+            if (!("success" in frame && frame.success === true)) {
+              ended.reject(new Error(`${label}: ${JSON.stringify(frame)}`));
+            } else if (completion !== "run") ended.resolve();
+          }
+          if (
+            completion === "run" &&
+            frame.type === "agent_end" &&
+            !("isTerminal" in frame && frame.isTerminal === false)
+          ) {
+            ended.resolve();
+          }
+        };
+        rpc.send({ ...command, id: label });
+        await settled(label, Promise.race([ended.promise, rpc.closed]));
+        if (completion === "side") {
+          const error = await settled(
+            "the side turn to complete",
+            Promise.race([sideCompleted.promise, rpc.closed])
+          );
+          if (error !== undefined) throw new Error(`Side turn failed: ${String(error)}`);
+        }
+        return requests.slice(start).filter((request) => request.path === "/anthropic/v1/messages");
+      },
+      end: rpc.end,
+    };
+  }
+
+  return {
+    open,
+    sessions,
+    resumeId: () => resumeId(sessions),
+    registrations: () => requests.filter(({ path }) => path === "/legion/v1/claims/register"),
+    stateReads: () => requests.filter(({ path }) => path === "/legion/v1/state").length,
+    advanceSpec: () => {
+      version += 1;
+    },
+    advancePlan: () => {
+      planVersion += 1;
+    },
+  };
+}
+
+function expectContext(requests: readonly Request[], version: number, plan: number): void {
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  if (request === undefined) throw new Error("No model request");
+  expect(copies(request)).toBe(1);
+  const body = JSON.stringify(request.body);
+  expect(body).toContain(`Approved spec version: ${version}`);
+  expect(body).toContain(`/artifact/plan@v${plan}`);
+  expect(body).toContain(`task-plan-${plan}`);
+  expect(body).not.toContain("Private plan text.");
+}
+
+function expectNoContext(requests: readonly Request[]): void {
+  expect(requests).toHaveLength(1);
+  const request = requests[0];
+  if (request === undefined) throw new Error("No model request");
+  expect(copies(request)).toBe(0);
+}
+
+test.skipIf(skip)(
+  "the next request within a tool run carries the goal after compaction",
+  async () => {
+    const rig = await startRig({ compactBetweenTools: true });
+    const pane = rig.open();
+    await pane.step("seed history", { type: "prompt", message: "Keep this earlier work in mind." });
+
+    const requests = await pane.step("two tool calls", {
+      type: "prompt",
+      message: "Read the fixture twice in this run.",
+    });
+    const [before, after, finish, ...extra] = requests.filter(
+      (request) => !isSummarization(request)
+    );
+    if (!before || !after || !finish)
+      throw new Error("Expected three model requests in one run with two tool calls");
+    expect(extra).toHaveLength(0);
+    const summaryRequests = requests.slice(1, requests.indexOf(after));
+    expect(summaryRequests.length).toBeGreaterThan(0);
+    expect(summaryRequests.every(isSummarization)).toBe(true);
+    expect(JSON.stringify(after.body)).toContain("Summary of the work so far.");
+    expect(toolResultsIn(after)).toContainEqual({
+      tool_use_id: "toolu_goal_tool_1_0",
+      text: expect.stringContaining("goal tool fixture"),
+      is_error: false,
+    });
+    expect(toolResultsIn(finish)).toContainEqual({
+      tool_use_id: "toolu_goal_tool_2_0",
+      text: expect.stringContaining("goal tool fixture"),
+      is_error: false,
+    });
+    expectNoContext([before]);
+    expectContext([after], 4, 7);
+    expect(JSON.stringify(after.body)).toContain("## Open plan tasks and their state");
+    expectNoContext([finish]);
+  }
+);
+
+test.skipIf(skip)(
+  "only the first main request after startup or compaction reads the goal",
+  async () => {
+    const rig = await startRig();
+    const pane = rig.open();
+    expectNoContext(await pane.step("side", { type: "prompt", message: "/goal-side" }, "side"));
+    expect(rig.stateReads()).toBe(0);
+    expectContext(await pane.step("first", { type: "prompt", message: "First task." }), 3, 7);
+    const wake = await pane.step("phase-finished", { type: "prompt", message: "/phase-finished" });
+    expectNoContext(wake);
+    expect(JSON.stringify(wake[0]?.body)).toContain("The phase finished.");
+    expect(rig.stateReads()).toBe(1);
+
+    rig.advanceSpec();
+    const helpers = await pane.step("compact", { type: "compact" }, "response");
+    expect(helpers.some(isSummarization)).toBe(true);
+    expect(helpers.map(copies)).toEqual(helpers.map(() => 0));
+    expect(rig.stateReads()).toBe(1);
+    expectContext(
+      await pane.step("after compact", { type: "prompt", message: "After compaction." }),
+      4,
+      7
+    );
+    expect(rig.stateReads()).toBe(2);
+  }
+);
+
+describe.skipIf(skip)("after the previous architect exits", () => {
+  const priorCleanup: Cleanup = [];
+  let previous: { id: string; sessions: string };
+
+  beforeAll(async () => {
+    const rig = await startRig({}, priorCleanup);
+    const pane = rig.open();
+    expectContext(await pane.step("first", { type: "prompt", message: "First task." }), 3, 7);
+    await pane.end();
+    previous = { id: await rig.resumeId(), sessions: rig.sessions };
+    expect(rig.registrations().map(({ body }) => body.sessionId)).toEqual([previous.id]);
+  });
+
+  afterAll(async () => {
+    for (const step of priorCleanup.splice(0).reverse()) await step();
+  });
+
+  test("a restarted architect keeps its session and reads the new plan", async () => {
+    const rig = await startRig();
+    await cp(previous.sessions, rig.sessions, { recursive: true });
+    rig.advancePlan();
+    const resumed = rig.open({ resume: previous.id });
+    expectContext(
+      await resumed.step("after restart", { type: "prompt", message: "After restart." }),
+      3,
+      8
+    );
+    expect(rig.stateReads()).toBe(1);
+    expect(rig.registrations().map(({ body }) => body.sessionId)).toEqual([previous.id]);
+  });
+
+  test("the first main request after hand-off reads the goal", async () => {
+    const rig = await startRig();
+    rig.advanceSpec();
+    const handedOff = rig.open();
+    expectContext(
+      await handedOff.step("new session", { type: "prompt", message: "After hand-off." }),
+      4,
+      7
+    );
+    expectNoContext(
+      await handedOff.step("next wake", { type: "prompt", message: "/phase-finished" })
+    );
+    expect(rig.stateReads()).toBe(1);
+    const sessions = rig.registrations().map(({ body }) => body.sessionId);
+    expect(sessions).toHaveLength(1);
+    expect(typeof sessions[0]).toBe("string");
+    expect(sessions[0]).not.toBe(previous.id);
+  });
+});
+
+test.skipIf(skip)("a provider retry gets the goal context until the first answer", async () => {
+  const rig = await startRig({ overloadFirst: true });
+  const pane = rig.open();
+  const requests = await pane.step("retry the first turn", {
+    type: "prompt",
+    message: "First task.",
+  });
+  expect(requests.map(copies)).toEqual([1, 1]);
+  expectNoContext(
+    await pane.step("wake after an answer", { type: "prompt", message: "/phase-finished" })
+  );
+  expect(rig.stateReads()).toBe(2);
+});
+
+async function expectNoGoalRead(options: { role?: string; issue?: string }): Promise<void> {
+  const rig = await startRig();
+  const pane = rig.open(options);
+  expectNoContext(
+    await pane.step("role prompt", { type: "prompt", message: "Work on the issue." })
+  );
+  expect(rig.registrations()).toHaveLength(1);
+  expect(rig.stateReads()).toBe(0);
+}
+
+test.skipIf(skip)("a phase worker makes no goal context read", async () => {
+  await expectNoGoalRead({ role: "tester" });
+});
+
+test.skipIf(skip)("a child architect makes no goal context read", async () => {
+  await expectNoGoalRead({ issue: "GOAL-2" });
+});

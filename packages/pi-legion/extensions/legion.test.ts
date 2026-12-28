@@ -840,6 +840,18 @@ async function claimPane(options: {
       grants += 1;
       return Response.json({ grantId: `grant-${grants}`, expiresAt: "2099-01-01T00:00:00Z" });
     }
+    if (url.pathname === "/legion/v1/state") {
+      // A real daemon always serves the state, and a root architect's first turn reads it for the
+      // goal context. This fixture's issues hold no REPO-42, so that read finds no open goal.
+      return Response.json(
+        JSON.parse(
+          await readFile(
+            path.join(import.meta.dir, "../../contracts/fixtures/daemon-api/state.json"),
+            "utf8"
+          )
+        )
+      );
+    }
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }

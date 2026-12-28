@@ -478,9 +478,16 @@ type Issue struct {
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
 	Tasks                 []TaskView             `json:"tasks,omitempty"`
+	Plan                  *PlanView              `json:"plan,omitempty"`
 	PodReleaseRecords     *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 
 	branchRefusedForCaller bool
+}
+
+type PlanView struct {
+	Document string `json:"document,omitempty"`
+	Version  int    `json:"version"`
+	Source   string `json:"source"`
 }
 
 type TaskView struct {
@@ -494,6 +501,9 @@ type TaskView struct {
 	Role           string           `json:"role,omitempty"`
 	Agent          string           `json:"agent,omitempty"`
 	Claim          claim.Token      `json:"claim,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
+	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { DispatchClient, type DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -16,8 +16,10 @@ import {
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
+import { readGoalContext } from "@legion/pi-shared/goal-context";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
@@ -65,7 +67,7 @@ import {
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
@@ -94,6 +96,7 @@ import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
 import { createControllerSession } from "../src/controller-session";
+import { createGoalContextHook, GOAL_CONTEXT_DEADLINE_MS } from "../src/goal-context-hook";
 import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
@@ -349,12 +352,16 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   let daemonClient: LegionDaemonClient | undefined;
-  const roleDaemon = (): LegionDaemonClient => {
-    daemonClient ??= createLegionDaemonClient(
-      requiredEnvironment(process.env, "LEGION_DAEMON_URL"),
-      { pluginContract: PLUGIN_CONTRACT }
-    );
-    return daemonClient;
+  const roleDaemon = (signal?: AbortSignal): LegionDaemonClient => {
+    if (signal === undefined && daemonClient !== undefined) return daemonClient;
+    const client = createLegionDaemonClient(requiredEnvironment(process.env, "LEGION_DAEMON_URL"), {
+      pluginContract: PLUGIN_CONTRACT,
+      ...(signal === undefined
+        ? {}
+        : { fetch: ((input, init) => fetch(input, { ...init, signal })) as typeof fetch }),
+    });
+    if (signal === undefined) daemonClient = client;
+    return client;
   };
 
   const turnOutcomes = createTurnOutcomeReporter({
@@ -389,7 +396,9 @@ export default function legionExtension(pi: PiApi): void {
     },
   });
 
-  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (
+    options: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal"> = {}
+  ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
@@ -401,6 +410,7 @@ export default function legionExtension(pi: PiApi): void {
     return config === null
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
+          ...options,
           userAgent: PI_LEGION_USER_AGENT,
         });
   };
@@ -770,13 +780,60 @@ export default function legionExtension(pi: PiApi): void {
     clearStartupTurn(context.sessionManager.getSessionId());
     stallWatch?.sessionChanged();
   });
-  pi.on("context", async (event) => {
-    if (resentNoticeId === undefined) return;
-    const messages = withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    return messages === undefined ? undefined : { messages };
+  const goalContext = createGoalContextHook();
+
+  pi.on("context", async (event, context) => {
+    const messages =
+      resentNoticeId === undefined
+        ? undefined
+        : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
+    const goal = await rereadArchitectGoal(messages ?? event.messages, context);
+    const sent = goal ?? messages;
+    return sent === undefined ? undefined : { messages: sent };
   });
 
+  const hostCompacting = async (sessionID: string): Promise<boolean> => {
+    try {
+      return liveSessionCompacting(sessionID);
+    } catch {
+      return false;
+    }
+  };
+
+  const rereadArchitectGoal = async (
+    messages: readonly unknown[],
+    context: SessionContext
+  ): Promise<unknown[] | undefined> => {
+    if (subagentEvent(context)) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim?.role !== "architect" || claim.issue !== claim.tree) return undefined;
+    const branch = context.sessionManager.getBranch?.() ?? [];
+    const result = await goalContext.read({
+      sessionID,
+      messages,
+      branch,
+      compacting: await hostCompacting(sessionID),
+      read: () =>
+        withBound(async (signal) => {
+          const { claimToken, secret, tree: root } = claim;
+          const state = await roleDaemon(signal).goalState({ claimToken, secret });
+          if (state.issues[root]?.goal === undefined) return { kind: "closed" };
+          const dispatch = await sessionDispatchClient({
+            deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+            retryNoRoute: false,
+            signal,
+          });
+          if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
+          return await readGoalContext({ root, state, dispatch, now: Date.now });
+        }, GOAL_CONTEXT_DEADLINE_MS),
+    });
+    return context.sessionManager.getSessionId() === sessionID ? result : undefined;
+  };
   pi.on("assistant_message", async (event, context) => {
+    if (!subagentEvent(context)) {
+      goalContext.replyCompleted(context.sessionManager.getSessionId(), event.message.stopReason);
+    }
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });
