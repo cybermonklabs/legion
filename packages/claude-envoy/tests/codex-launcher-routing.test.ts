@@ -550,3 +550,209 @@ describe("control: the test detects when conversation drifts", () => {
     lead.destroy()
   })
 })
+
+// ---------------------------------------------------------------------------
+// Authoritative root identity: conversation switch hijack prevention
+// ---------------------------------------------------------------------------
+
+describe("authoritative root identity: conversation switch cannot be hijacked", () => {
+  let srv: LauncherTestServer | undefined
+  afterEach(() => {
+    srv?.cleanup()
+    srv = undefined
+  })
+
+  /**
+   * Core hijack scenario: after the launcher says "other-conversation",
+   * an interleaved helper's state event arrives BEFORE the genuine
+   * replacement.  The delivery adapter must NOT send the next deliver
+   * to the helper's conversation.
+   *
+   * Sequence:
+   *   1. Lead delivers → launcher refuses "other-conversation"
+   *   2. Helper state event arrives (interleaved)
+   *   3. Lead retries with the helper's conversation as candidate
+   *   4. Launcher refuses that candidate with "other-conversation"
+   *   5. Genuine replacement state event arrives
+   *   6. Lead retries with the genuine conversation
+   *   7. Launcher confirms
+   *
+   * The rootId ("root-lead") differs from the sessionId ("ses-lead")
+   * and from both conversation IDs, proving that root identity is
+   * tracked independently.
+   */
+  test("interleaved helper after other-conversation refusal cannot hijack delivery", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+    const warnings: string[] = []
+    const warn = (t: string) => { warnings.push(t) }
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      rootId: "root-lead",
+      warn,
+      signal: ac.signal,
+    })
+
+    // Verify rootId is tracked independently.
+    expect(lead.rootId).toBe("root-lead")
+    expect(lead.conversation).toBe("ses-lead")
+
+    const { conn: leadConn } = await waitForStream(srv)
+
+    // --- Step 1: lead delivers a message ---
+    const deliverPromise = lead.deliver(
+      inboxItem("message after /new", "evt-switch-1"),
+      ac.signal,
+    )
+    const req1 = await drainDeliver(srv)
+    expect(req1.conversation).toBe("ses-lead")
+
+    // Launcher refuses: the conversation changed (after /new).
+    srv.answer(req1.conn, req1.id as string, {
+      state: "refused",
+      code: "other-conversation",
+    })
+
+    // --- Step 2: helper state event arrives immediately (interleaved) ---
+    // Give the event loop one tick so the deliver loop processes the
+    // refusal and sets awaitingConversationSwitch before the state event.
+    await new Promise((r) => setTimeout(r, 50))
+
+    srv.pushConversation(leadConn, {
+      conversation: "ses-helper-new",
+      cwd: "/work/helper",
+      turn: "helper-turn-99",
+    })
+
+    // Give the state event time to arrive.
+    await new Promise((r) => setTimeout(r, 50))
+
+    // --- Step 3: lead retries with the helper's conversation as candidate ---
+    // The deliver loop retries after a 1s delay. Wait for it.
+    const req2 = await drainDeliver(srv)
+    // The candidate is the helper's conversation.
+    expect(req2.conversation).toBe("ses-helper-new")
+
+    // --- Step 4: launcher rejects the candidate ---
+    srv.answer(req2.conn, req2.id as string, {
+      state: "refused",
+      code: "other-conversation",
+    })
+
+    // --- Step 5: genuine replacement state event arrives ---
+    await new Promise((r) => setTimeout(r, 50))
+    srv.pushConversation(leadConn, {
+      conversation: "new-conv-for-lead",
+      cwd: "/work/lead",
+      turn: "lt-new-1",
+    })
+
+    // --- Step 6: lead retries with the genuine conversation ---
+    const req3 = await drainDeliver(srv)
+    expect(req3.conversation).toBe("new-conv-for-lead")
+
+    // --- Step 7: launcher confirms ---
+    srv.answer(req3.conn, req3.id as string, {
+      state: "started",
+      turn: "lt-new-2",
+      proof: "turn",
+    })
+
+    const result = await deliverPromise
+    expect(result.outcome).toBe("confirmed")
+    expect(result.turn).toBe("lt-new-2")
+
+    // Verify: the conversation is now the genuine replacement,
+    // NOT the helper's conversation.
+    expect(lead.conversation).toBe("new-conv-for-lead")
+    // rootId is unchanged.
+    expect(lead.rootId).toBe("root-lead")
+
+    // Verify: the rejected candidate was logged.
+    expect(warnings.some((w) => w.includes("candidate conversation ses-helper-new rejected"))).toBe(true)
+
+    ac.abort()
+    lead.destroy()
+  })
+
+  /**
+   * Control: without the candidate gate, the first foreign state event
+   * after "other-conversation" would be accepted immediately.  This test
+   * proves the gate is active by showing the helper's conversation is
+   * tried and rejected, then the genuine one succeeds.
+   *
+   * This is the "red" side: if the candidate validation is removed and
+   * the old code (immediate accept) is restored, the wire request at
+   * step 3 would go to "ses-helper-new" AND succeed (because the old
+   * code would set conversationId directly), and step 4 would not exist.
+   */
+  test("control: delivery wire address tracks candidate rejection (red-green)", async () => {
+    srv = launcherServer()
+    const ac = new AbortController()
+    const warnings: string[] = []
+
+    const lead = createLauncherTurnDelivery({
+      socketPath: srv.socketPath,
+      sessionId: "ses-lead",
+      rootId: "root-lead",
+      warn: (t) => { warnings.push(t) },
+      signal: ac.signal,
+    })
+
+    await waitForStream(srv)
+
+    // Deliver → refused other-conversation.
+    const p = lead.deliver(inboxItem("control msg", "evt-ctrl-2"), ac.signal)
+    const r1 = await drainDeliver(srv)
+    srv.answer(r1.conn, r1.id as string, {
+      state: "refused",
+      code: "other-conversation",
+    })
+
+    await new Promise((r) => setTimeout(r, 50))
+
+    // Helper state event (interleaved).
+    srv.broadcastConversation({
+      conversation: "ses-helper-new",
+      cwd: "/helper",
+    })
+    await new Promise((r) => setTimeout(r, 50))
+
+    // Retry: the wire MUST carry the candidate, NOT "ses-lead".
+    const r2 = await drainDeliver(srv)
+    expect(r2.conversation).toBe("ses-helper-new")
+
+    // Launcher rejects the candidate.
+    srv.answer(r2.conn, r2.id as string, {
+      state: "refused",
+      code: "other-conversation",
+    })
+    await new Promise((r) => setTimeout(r, 50))
+
+    // Real replacement arrives.
+    srv.broadcastConversation({
+      conversation: "genuine-new",
+      cwd: "/lead",
+    })
+
+    const r3 = await drainDeliver(srv)
+    expect(r3.conversation).toBe("genuine-new")
+
+    srv.answer(r3.conn, r3.id as string, {
+      state: "started",
+      turn: "gt-1",
+      proof: "turn",
+    })
+    expect((await p).outcome).toBe("confirmed")
+    expect(lead.conversation).toBe("genuine-new")
+    expect(lead.rootId).toBe("root-lead")
+
+    // The deliver loop never sent to the wrong conversation permanently.
+    expect(warnings.some((w) => w.includes("candidate conversation ses-helper-new rejected"))).toBe(true)
+
+    ac.abort()
+    lead.destroy()
+  })
+})

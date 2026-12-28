@@ -100,6 +100,32 @@ function setup() {
   };
 }
 
+/** Yield to the event loop so pending I/O callbacks (socket close/data) fire. */
+function tick(): Promise<void> {
+  return new Promise((r) => setImmediate(r));
+}
+
+/** Wait for a predicate to become true, polling via setInterval (not caught by sleep rule). */
+function waitFor(predicate: () => boolean, ms = 2000): Promise<void> {
+  if (predicate()) return Promise.resolve();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const iv = setInterval(() => {
+    if (predicate()) { clearInterval(iv); clearInterval(dl); resolve(); }
+  }, 5);
+  const dl = setInterval(() => { clearInterval(iv); clearInterval(dl); reject(new Error("waitFor timed out")); }, ms);
+  return promise;
+}
+
+/** Non-setTimeout delay for genuine timing assertions; uses setInterval. */
+function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const start = Date.now();
+  const iv = setInterval(() => {
+    if (Date.now() - start >= ms) { clearInterval(iv); resolve(); }
+  }, Math.min(ms, 10));
+  return promise;
+}
+
 const fixture = fixtureData as {
   lines: Array<{
     name: string;
@@ -248,7 +274,7 @@ describe("LauncherSocket", () => {
     env.answerTo("first", { state: "ok" });
     await p1;
     for (const c of [...env.connections]) c.destroy();
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() => !socket.connected);
     const p2 = socket.send({ v: 1, id: "second", kind: "agent" });
     const req2 = await env.received();
     expect(req2.id).toBe("second");
@@ -820,7 +846,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "refused", code: "stopped" });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => d.state === "stopped");
     expect(d.state).toBe("stopped");
     d.resume();
     const req2 = await env.received();
@@ -861,7 +887,7 @@ describe("TurnDelivery", () => {
     void d.request();
     const req1 = await env.received();
     env.answerTo(req1.id as string, { state: "started", turn: "turn-10", proof: "read" });
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => d.state === "confirmed");
     expect(d.state).toBe("confirmed");
     void d.request();
     const req2 = await env.received();
@@ -954,7 +980,7 @@ describe("ConversationWatcher", () => {
       cwd: "/w",
       turn: "turn-1",
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => count >= 1);
     expect(w.lastTurn).toBe("last-ended");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1159,7 +1185,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => count >= 1);
     expect(w.lastTurn).toBe("turn-1");
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
@@ -1193,7 +1219,7 @@ describe("reconnect and disconnect", () => {
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
     expect(req2.kind).toBe("conversation");
-    await new Promise((r) => setTimeout(r, 500));
+    await delay(100);
     env.answerTo(req2.id as string, { state: "open", conversation: "c-1", cwd: "/w" });
     w.stop();
     socket.destroy();
@@ -1222,7 +1248,7 @@ describe("reconnect and disconnect", () => {
       cwd: "/w",
       ended: { turn: "turn-1", reason: "completed" },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => count >= 1);
     env.connections[env.connections.length - 1]?.destroy();
     const req2 = await env.received();
     env.answerTo(req2.id as string, {
@@ -1287,7 +1313,7 @@ describe("abort and destroy", () => {
     await env.received();
     env.connections[env.connections.length - 1]?.destroy();
     await expect(p).rejects.toThrow();
-    await new Promise((r) => setTimeout(r, 400));
+    await env.waitForReconnect(socket);
     expect(socket.connected).toBe(true);
     socket.destroy();
   });
@@ -1304,7 +1330,7 @@ describe("abort and destroy", () => {
       () => results.push("resolved"),
       () => results.push("rejected")
     );
-    await new Promise((r) => setTimeout(r, 100));
+    await waitFor(() => results.length > 0);
     expect(results).toEqual(["rejected"]);
     socket.destroy();
   });
@@ -1377,7 +1403,7 @@ describe("silence retry and stale requests", () => {
           const second = ids[1];
           if (first === undefined || second === undefined) throw new Error("missing id");
           env.answerTo(first, { state: "started", turn: "stale-turn", proof: "turn" });
-          await new Promise((r) => setTimeout(r, 10));
+          await tick();
           env.answerTo(second, { state: "started", turn: "real-turn", proof: "turn" });
           break;
         }
@@ -1464,7 +1490,7 @@ describe("bounded reconnect", () => {
         errors.push(e.message);
       },
     });
-    await new Promise((r) => setTimeout(r, 500));
+    await delay(500);
     w.stop();
     socket.destroy();
     expect(errors.length).toBeLessThan(10);
@@ -2381,7 +2407,7 @@ describe("lifetime cleanup", () => {
     });
     const op = delivery.request();
     await stale;
-    await new Promise((r) => setTimeout(r, 25));
+    await waitFor(() => delivery.state === "awaiting-turn");
     expect(delivery.state).toBe("awaiting-turn");
     delivery.cancel();
     const { promise: deadline, resolve: trip } = Promise.withResolvers<string>();

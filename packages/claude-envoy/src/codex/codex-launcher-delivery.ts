@@ -56,6 +56,9 @@ export interface LauncherTurnDelivery {
   /** The conversation ID the launcher reported, or the session ID used to open it. */
   readonly conversation: string
 
+  /** The authoritative root identity, constant across conversation switches. */
+  readonly rootId: string
+
   /** The current turn, if one is running. */
   readonly currentTurn: string | undefined
 
@@ -85,6 +88,16 @@ export interface LauncherTurnDeliveryResult {
 export interface LauncherTurnDeliveryOptions {
   readonly socketPath: string
   readonly sessionId: string
+  /**
+   * Authoritative root identity for this session, separate from the Envoy
+   * session ID and from the conversation ID.  The root stays constant across
+   * conversation switches (e.g. after /new).  When omitted, `sessionId` is
+   * used.  After the launcher says "other-conversation", only a conversation
+   * the launcher itself confirms (by accepting or returning "busy" on a
+   * deliver) replaces conversationId — the state stream alone cannot
+   * distinguish this session's new conversation from a helper thread's.
+   */
+  readonly rootId?: string
   readonly warn: (text: string) => void
   readonly signal: AbortSignal
 }
@@ -109,6 +122,7 @@ export function createLauncherTurnDelivery(
   options: LauncherTurnDeliveryOptions,
 ): LauncherTurnDelivery {
   const { socketPath, sessionId, warn, signal } = options
+  const rootId = options.rootId ?? sessionId
   let conversationId = sessionId
   let currentTurn: string | undefined
   let lastEndReason: LauncherEndReason | undefined
@@ -116,10 +130,17 @@ export function createLauncherTurnDelivery(
   // before the caller subscribed.
   const endedTurns = new Map<string, LauncherEndReason>()
   const stateListeners: Array<(state: ConversationState) => void> = []
-  // Set when the launcher says "other-conversation": the next open
-  // state from the stream replaces conversationId so the retry uses
-  // the real conversation.  Reset once a state is accepted.
+  // Set when the launcher says "other-conversation": state events with a
+  // new conversation go into candidateConversation instead of replacing
+  // conversationId directly.  The deliver loop validates the candidate by
+  // attempting a deliver; only a confirmed or busy response from the
+  // launcher promotes it.  This prevents an interleaved helper thread's
+  // state event from hijacking delivery.
   let awaitingConversationSwitch = false
+  // The candidate conversation observed from the state stream while
+  // awaitingConversationSwitch is true.  Set to undefined until the state
+  // stream delivers a conversation that differs from conversationId.
+  let candidateConversation: string | undefined
 
   const client = createLauncherClient({
     socketPath,
@@ -132,19 +153,21 @@ export function createLauncherTurnDelivery(
   // Guard: when several threads share the same launcher socket, the
   // subscription delivers state for EVERY conversation.  Only process
   // state for OUR conversation (the one whose ID matches our current
-  // conversationId, OR the next one after the launcher signals
-  // "other-conversation").  Without this filter the first foreign
-  // update rewrites conversationId and all subsequent delivers go to
-  // the wrong thread.
+  // conversationId).  When awaitingConversationSwitch is true, a
+  // different conversation becomes a candidate — it is not accepted
+  // until the deliver loop confirms it with the launcher.  Without
+  // this two-step gate the first foreign update would rewrite
+  // conversationId and all subsequent delivers would go to the wrong
+  // thread.
   const watcher = client.watchConversation((state) => {
     if (state.state === "open") {
       if (state.conversation !== conversationId) {
-        // Accept this conversation only if the launcher told us our
-        // conversation changed (awaitingConversationSwitch).  Otherwise
-        // this is a foreign thread's state — ignore it.
-        if (!awaitingConversationSwitch) return
-        conversationId = state.conversation
-        awaitingConversationSwitch = false
+        if (awaitingConversationSwitch) {
+          // Store as candidate; the deliver loop validates it.
+          candidateConversation = state.conversation
+        }
+        // Either way, do not process turn/ended for a foreign conversation.
+        return
       }
       if (state.turn !== undefined) {
         currentTurn = state.turn
@@ -220,9 +243,16 @@ export function createLauncherTurnDelivery(
     for (let attempt = 0; ; attempt++) {
       combined.throwIfAborted()
 
+      // When a conversation switch is pending and the state stream has
+      // offered a candidate, try the candidate — but only commit to it
+      // if the launcher confirms or returns busy.
+      const tryConversation = (awaitingConversationSwitch && candidateConversation !== undefined)
+        ? candidateConversation
+        : conversationId
+
       let outcome: LauncherDeliveryOutcome
       try {
-        outcome = await client.deliver(conversationId, messageId, blocks, existing)
+        outcome = await client.deliver(tryConversation, messageId, blocks, existing)
       } catch (error) {
         if (combined.aborted) throw error
         warn(`launcher: deliver error: ${messageFor(error)}`)
@@ -232,6 +262,13 @@ export function createLauncherTurnDelivery(
 
       switch (outcome.outcome) {
         case "confirmed":
+          // The launcher accepted; if we were trying a candidate,
+          // promote it to the authoritative conversation.
+          if (tryConversation !== conversationId) {
+            conversationId = tryConversation
+            candidateConversation = undefined
+            awaitingConversationSwitch = false
+          }
           currentTurn = outcome.turn
           return {
             outcome: "confirmed",
@@ -240,6 +277,13 @@ export function createLauncherTurnDelivery(
           }
 
         case "busy": {
+          // The launcher accepted the conversation (busy means it found
+          // our session's conversation).  Promote the candidate.
+          if (tryConversation !== conversationId) {
+            conversationId = tryConversation
+            candidateConversation = undefined
+            awaitingConversationSwitch = false
+          }
           // Another turn is running. Wait for it to end, then re-request.
           // Per draft9-v12: after EVERY end (including stopped), ask again.
           // Only the launcher's response to the re-request decides whether
@@ -269,11 +313,18 @@ export function createLauncherTurnDelivery(
             continue
           }
           if (outcome.code === "other-conversation") {
-            // The launcher says our conversation ID is stale.  Open the
-            // watcher guard so the next state update replaces it, then
-            // retry.  Without this, the guard would filter the
-            // replacement and the loop would spin.
-            awaitingConversationSwitch = true
+            if (awaitingConversationSwitch && candidateConversation !== undefined) {
+              // The candidate was wrong — it was a helper thread's
+              // conversation.  Discard it and wait for the next one.
+              warn(`launcher: candidate conversation ${candidateConversation} rejected, still waiting`)
+              candidateConversation = undefined
+            } else {
+              // First time, or no candidate yet.  Open the gate so the
+              // state stream stores the next different conversation as
+              // a candidate.
+              awaitingConversationSwitch = true
+              candidateConversation = undefined
+            }
             warn("launcher: conversation changed, waiting for updated conversation ID")
             await delay(NOT_OPEN_RETRY_MS)
             continue
@@ -308,6 +359,10 @@ export function createLauncherTurnDelivery(
 
     get conversation() {
       return conversationId
+    },
+
+    get rootId() {
+      return rootId
     },
 
     get currentTurn() {
