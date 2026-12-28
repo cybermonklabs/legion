@@ -1,13 +1,13 @@
 After a loss the owner writes `complete` before its marks.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -280,7 +280,8 @@
-   pure def recover(x: World, p: str): World = {
-     val c = x.complete.get(sessionOf(p))
-     if (not(owns(x, p)) or c.store == x.ids.get("marks")) x
--    else begin(x, p, { ...IDLE, kind: "recover", s: sessionOf(p), n: x.ids.get("marks"), complete: c })
-+    else begin(completeWrite(x, p, { ...IDLE, s: sessionOf(p), n: x.ids.get("marks"), complete: c }), p,
-+      { ...IDLE, kind: "recover", s: sessionOf(p), n: x.ids.get("marks"), complete: c })
+@@ -240,7 +240,8 @@
+   pure def recover(x: World, p: str, seen: Mark): World = {
+     val s = sessionOf(p)
+     if (x.records.get(s).store == x.ids.get("marks")) x
+-    else begin(x, p, { ...IDLE, kind: "recover", s: s, n: x.ids.get("marks"), mark: seen, complete: x.complete.get(s) })
++    else begin(writeComplete(x, { ...IDLE, s: s, n: x.ids.get("marks"), complete: x.complete.get(s) }), p,
++      { ...IDLE, kind: "recover", s: s, n: x.ids.get("marks"), mark: seen, complete: x.complete.get(s) })
    }
-   pure def recoverStep(x: World, p: str, op: Op): World = {
-     val r = x.records.get(op.s)
+   pure def writeComplete(x: World, op: Op): World = {
+     val rev = x.seqs.get("marks") + 1

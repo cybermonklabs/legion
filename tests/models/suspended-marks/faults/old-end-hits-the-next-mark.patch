@@ -1,10 +1,10 @@
 The model takes no notice of an end that lands on a later mark, since the servers gave the lost mark's number out again.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -134,7 +134,7 @@
+@@ -135,7 +135,7 @@
      val now = x.marks.get(s)
      val hitsAnother = now.rev == mark.rev and now.id != mark.id
-     putMark({ ...x, freed: x.freed.set(s, reason != "resumed"),
+     putMark({ ...x, freed: x.freed.set(s, reason != "resumed"), ended: x.ended.union(Set((x.ids.get("marks"), s, mark.id))),
 -      quiet: if (hitsAnother) x.quiet.union(Set(s)) else x.quiet }, s, { ...mark, st: "ended" })
 +      quiet: x.quiet }, s, { ...mark, st: "ended" })
    }
