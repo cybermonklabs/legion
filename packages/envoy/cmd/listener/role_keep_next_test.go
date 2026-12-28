@@ -180,11 +180,9 @@ func TestAClaimReadsTheCopiesTheSweepSawWaitWithNoWalk(t *testing.T) {
 	}
 }
 
-func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T) {
-	t.Parallel()
-	const role, holder = "kept-former-leader", "ses_kept_former_leader"
-	var newest atomic.Uint64
-	relay := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte) ([]byte, error) {
+func startFormerLeader(t *testing.T, newest *atomic.Uint64) string {
+	t.Helper()
+	return testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, func(request []byte) ([]byte, error) {
 		var read struct {
 			Last string `json:"last_by_subj"`
 		}
@@ -195,29 +193,64 @@ func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T)
 			return fmt.Appendf(nil, `{"seq":%d}`, seq), nil
 		}
 		return request, nil
-	})
-	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, relay.URL()))
-	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
-	keepEndedOnOtherRoles(t, harness.client, role+"-before", 1)
-	keys := lane.keep(t, role, role, 1)
-	sweep := newKeptRoleSweep()
-	sweepAgain(t, *lane.deps.delivery, sweep)
-	waiting := sweep.from
-	if waiting <= 1 {
-		t.Fatalf("the sweep's next walk starts at %d, want it held at the waiting copy, behind another role's", waiting)
-	}
-	keys = append(keys, lane.keep(t, role, role+"-later", 1)...)
-	newest.Store(waiting - 1)
-	sweepAgain(t, *lane.deps.delivery, sweep)
-	newest.Store(0)
-	lane.register(t, holder)
+	}).URL()
+}
 
-	lane.claim(t, holder, role)
-	for i, forwarded := range lane.await(t, len(keys)) {
-		if forwarded.key != keys[i] {
-			t.Fatalf("forward %d of the claim is %s, want %s: the sweep that read nothing hid the copy at %d", i+1, forwarded.key, keys[i], waiting)
+func TestASweepAnsweredByAFormerLeaderLeavesTheEarlierWalkStanding(t *testing.T) {
+	t.Parallel()
+	t.Run("below the walk's start", func(t *testing.T) {
+		t.Parallel()
+		const role, holder = "kept-former-leader", "ses_kept_former_leader"
+		var newest atomic.Uint64
+		harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, startFormerLeader(t, &newest)))
+		lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+		keepEndedOnOtherRoles(t, harness.client, role+"-before", 1)
+		keys := lane.keep(t, role, role, 1)
+		sweep := newKeptRoleSweep()
+		sweepAgain(t, *lane.deps.delivery, sweep)
+		waiting := sweep.from
+		if waiting <= 1 {
+			t.Fatalf("the sweep's next walk starts at %d, want it held at the waiting copy, behind another role's", waiting)
 		}
-	}
+		keys = append(keys, lane.keep(t, role, role+"-later", 1)...)
+		newest.Store(waiting - 1)
+		sweepAgain(t, *lane.deps.delivery, sweep)
+		newest.Store(0)
+		lane.register(t, holder)
+
+		lane.claim(t, holder, role)
+		for i, forwarded := range lane.await(t, len(keys)) {
+			if forwarded.key != keys[i] {
+				t.Fatalf("forward %d of the claim is %s, want %s: the sweep that read nothing hid the copy at %d", i+1, forwarded.key, keys[i], waiting)
+			}
+		}
+	})
+	t.Run("between the start and its mark", func(t *testing.T) {
+		t.Parallel()
+		const role, holder = "kept-former-leader-mark", "ses_kept_former_leader_mark"
+		var newest atomic.Uint64
+		harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, startFormerLeader(t, &newest)))
+		lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+		direct := setupPublishTestClient(t)
+		finished := keepUnended(t, direct, role)
+		waiting := keepUnended(t, direct, role)
+		snap, err := testnats.SnapshotStream(testwait.Context(t), direct.Conn, bus.Stream)
+		if err != nil {
+			t.Fatalf("take a snapshot of the stream: %v", err)
+		}
+		cursor := writeCursor(t, direct, role, bus.KeptRoleCursor{Kept: finished}, 0)
+		sweep := newKeptRoleSweep()
+		sweepAgain(t, *lane.deps.delivery, sweep)
+		if sweep.from != waiting || sweep.mark.seq != cursor {
+			t.Fatalf("the first sweep left its next walk's start at %d, resting on %d; want the waiting copy, %d, resting on the cursor at %d", sweep.from, sweep.mark.seq, waiting, cursor)
+		}
+		newest.Store(waiting)
+		sweepAgain(t, *lane.deps.delivery, sweep)
+		newest.Store(0)
+		restoreNotificationStream(t, direct, snap)
+
+		requireBothKeptCopiesForwarded(t, lane, direct, role, holder, finished)
+	})
 }
 
 func requireBothKeptCopiesForwarded(t *testing.T, lane *keptLaneUnderClaim, client *bus.Client, role, holder string, first uint64) {

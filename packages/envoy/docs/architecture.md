@@ -1680,7 +1680,9 @@ empty kept prefix costs no stored-message read. A walk
 that does not come to the message it read as the newest fails, as when the stream lost it meanwhile,
 and the next pass starts where this one did. So it does when the pass, after its last lane-head read,
 cannot read back that message, or a drain cursor past it that was the newest a head read had returned
-(at WARN): the walk and the heads could be of two states of the stream.
+(at WARN): the walk and the heads could be of two states of the stream. A pass whose newest message
+lies below its start, or below the message that start rests on, walks nothing: a server that lost the
+stream's lead answered it.
 Only the stream leader answers these reads. A
 read of a lane's head or cursor, and the read back below, loads the block that holds its message.
 Reading the head of every lane across the
@@ -1701,7 +1703,9 @@ rested on - a copy a pass set the walk start by, or a drain cursor a lane-head r
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). Before the walk, a pass checks the
+does once that message left at its age (the last two at WARN). One case stays unnoticed: a stream
+restored to an older state and then to the newer one again, both under one identity and both within
+one pass, holds every message that pass reads back, though a head was read between the two. Before the walk, a pass checks the
 stream identity and can read back a prior pass's mark even when the kept prefix is empty.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none

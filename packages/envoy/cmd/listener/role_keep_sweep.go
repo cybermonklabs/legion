@@ -51,9 +51,10 @@ func newKeptRoleSweep() *keptRoleSweep {
 // running pass holds other messages at the same sequences. A loss always takes the newest messages.
 // So the pass reads back the message its walk ended at, and each drain cursor past it that was the
 // newest when a lane-head read returned it. A loss before those reads fails one of them and leaves the
-// start as it was; a later one takes the newest of them, the mark, which the next pass checks. That
-// pass reads the newest kept message before the mark: the other way round, a mark that stood could
-// start a walk past copies of a refilled stream.
+// start as it was; a later one takes the mark, which the next pass checks, or only messages that the
+// start does not rest on. That pass reads the newest kept message before the mark: the other way round,
+// a mark that stood could start a walk past copies of a refilled stream. A newest message below a mark
+// that stands is a former leader's answer, and a walk to it would hide the copies before the start.
 func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	end, endErr := cfg.client.NewestKeptPosition(ctx)
 	err := sweep.begin(ctx, cfg)
@@ -65,7 +66,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if walked {
 		if endErr != nil {
 			err = fmt.Errorf("read the newest kept message: %w", endErr)
-		} else {
+		} else if end.Sequence >= sweep.mark.seq {
 			walk, err = walkKeptCopies(ctx, cfg.client, sweep.from, end)
 		}
 		cfg.roleKeptSweepWalked.Add(int64(walk.copies))
