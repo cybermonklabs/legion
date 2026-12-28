@@ -181,6 +181,11 @@ func checkTaskRunText(ctx context.Context, q store.Queryer, artifactID string, v
 		if checkRun || !verifyMaps || !errors.Is(documentSchemaError(err), ErrDocOutsideSchema) {
 			return false, nil
 		}
+		// A save reads no task from a text without plan_task and gives the version after it new
+		// runs, so such a predecessor ends every run whether it holds an empty value or none.
+		if !strings.Contains(version.Text, versions.PlanTaskBlockType) {
+			return true, nil
+		}
 		// The fill can leave an unreadable predecessor without a map
 		// and begin a new run on the next version. The failed parse
 		// establishes unreadability and the absent map permits a restart.

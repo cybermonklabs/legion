@@ -213,6 +213,52 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 	}
 }
 
+func TestALoadOfAnEarlierVersionComputesTheRunsOfTheLaterLoadedVersionsAgain(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := testwait.Context(t)
+	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
+	created := time.Now().UTC().Format(time.RFC3339Nano)
+	load := func(plan []any, numbers ...int) {
+		t.Helper()
+		for _, number := range numbers {
+			plan = append(plan, map[string]loadPlanVersion{"version": {ArtifactID: document, Number: number, Markdown: task, CreatedAt: created}})
+		}
+		steps, err := readLoadPlan(writeLoadPlan(t, plan))
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := db.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(conn.Release)
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != len(numbers) {
+			t.Fatalf("loaded %d versions, want %d: %v", loaded, len(numbers), err)
+		}
+	}
+	starts := func() string {
+		return migrateRead[string](t, db, `
+			select jsonb_object_agg(v.number, f.task_run_starts)::text
+			from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1`, document)
+	}
+	load(loadPlanDocument("CARD", document), 1, 3)
+	if got, want := starts(), `{"1": {"review": 1}, "3": {"review": 3}}`; got != want {
+		t.Fatalf("starts after the load of versions 1 and 3 = %s, want %s: version 2 is absent, so version 3 starts a run", got, want)
+	}
+	load(nil, 2, 4)
+	if got, want := starts(), `{"1": {"review": 1}, "2": {"review": 1}, "3": {"review": 1}, "4": {"review": 1}}`; got != want {
+		t.Fatalf("starts after the load of versions 2 and 4 = %s, want %s: version 2 joins the run of version 1, and versions 3 and 4 continue it", got, want)
+	}
+}
+
 func TestALoadedPlanGivesAMarkerlessVersionThatDoesNotParseTheSavesEmptyValue(t *testing.T) {
 	t.Parallel()
 	const document = "5b0c1a3e-8d4f-4c41-9a51-2f6d3c7e9a10"
