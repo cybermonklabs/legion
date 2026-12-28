@@ -486,6 +486,69 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	}
 }
 
+func TestARelaunchSentenceDeliveryWhoseResultIsStillToComeHandsItsSentenceToAPhaseWorkersResumeTask(t *testing.T) {
+	t.Parallel()
+	const ended = "Your previous process ended because the process died"
+	rig := newReadyWorkerRig(t)
+	guidance := phasePromptGuidance(t, rig.conn.Prompts(), "Test it.", 7)
+	rig.workTheTask()
+	rig.report("subagent")
+
+	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
+	rig.boot()
+
+	relaunch := rig.claim().Pending
+	if relaunch == nil || !relaunch.Relaunch() {
+		t.Fatalf("the relaunched tester holds %+v, want the daemon's own delivery of the relaunch's sentence", relaunch)
+	}
+	handleAll(t, rig.machine, supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token})
+	if c := rig.claim(); c.Pending == nil || c.Pending.ID != relaunch.ID || c.Pending.ConfirmedAt.IsZero() || !c.EndedWork.Told {
+		t.Fatalf("after the sentence's turn ended without its result the tester holds %+v with record %+v, want the taken delivery still pending and the record told", c.Pending, c.EndedWork)
+	}
+
+	sentBefore := len(rig.conn.Prompts())
+	rig.dueNow()
+	rig.run()
+	held := rig.claim().Pending
+	resume := resumeTaskOf(t, rig.pool, rig.engine, rig.issue.Key)
+	if held == nil || held.Task != resume || held.Relaunch() {
+		t.Fatalf("after the resume task's row the tester holds %+v, want the resume task in the place of the sentence's delivery", held)
+	}
+	prompts := rig.conn.Prompts()
+	if len(prompts) != sentBefore+1 {
+		t.Fatalf("the tester was sent %+v after the resume task's row, want the resume task alone", prompts[sentBefore:])
+	}
+	sent := prompts[sentBefore]
+	body, guided := strings.CutSuffix(sent.Message, guidance)
+	notice, task, separated := strings.Cut(body, "\n\n")
+	if sent.DeliveryID != held.ID || !guided || !separated || task != resume ||
+		!strings.HasPrefix(notice, ended) || strings.Count(sent.Message, ended) != 1 ||
+		!strings.Contains(notice, "Each subagent that you started stopped with that process.") {
+		t.Fatalf("the resume task was sent as %+v, want it under %s behind the relaunch's sentence", sent, held.ID)
+	}
+
+	handleAll(t, rig.machine, supervise.StreamPromptResult{Claim: rig.token, DeliveryID: relaunch.ID, AgentInvoked: true, Status: "completed"})
+	if c := rig.claim(); c.Pending == nil || c.Pending.ID != held.ID || !c.Pending.ConfirmedAt.IsZero() || c.EndedWork.Told {
+		t.Fatalf("after the late result of the sentence's delivery the tester holds %+v with record %+v, want the resume task still waiting for its turn and the record not told", c.Pending, c.EndedWork)
+	}
+	handleAll(t, rig.machine, supervise.StreamTurnStart{Claim: rig.token}, supervise.StreamTurnEnd{Claim: rig.token},
+		supervise.StreamPromptResult{Claim: rig.token, DeliveryID: held.ID, AgentInvoked: true, Status: "completed"})
+	if c := rig.claim(); c.Pending != nil || !c.EndedWork.Told || c.EndedWork.ToldBy != held.ID {
+		t.Fatalf("after the resume task's turn the tester holds %+v with record %+v, want nothing pending and the record told by %s", c.Pending, c.EndedWork, held.ID)
+	}
+	told := 0
+	after := rig.conn.Prompts()
+	for _, prompt := range after {
+		if prompt.DeliveryID == relaunch.ID {
+			told++
+		}
+	}
+	if told != 1 || len(after) != sentBefore+1 {
+		t.Fatalf("the tester was sent the sentence's own delivery %d times and %+v after it, want it once and then the resume task alone", told, after[sentBefore:])
+	}
+}
+
 func (r *readyWorkerRig) dueNow() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(), "update outbox set next_at = now() - interval '1 second'"); err != nil {

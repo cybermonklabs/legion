@@ -291,7 +291,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					http.Error(w, `{"message":"Server Error"}`, http.StatusInternalServerError)
 					return
 				}
-				_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
+				_, _ = fmt.Fprint(w, `{"total_count":1,"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 			case path == "/repos/acme/widgets/actions/runs/700":
 				_, _ = fmt.Fprint(w, `{"id":700,"path":".github/workflows/ci-main-record.yaml","head_branch":"main","head_repository":{"full_name":"acme/widgets"},"conclusion":"success"}`)
 			case path == "/repos/acme/widgets/actions/runs/201":
@@ -307,9 +307,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				}
 				_ = json.NewEncoder(w).Encode(fixture.Landed[0].Evidence.Run)
 			case path == "/repos/acme/widgets/actions/runs/201/attempts/1/jobs":
-				_ = json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs})
 			case path == "/repos/acme/widgets/actions/runs/201/artifacts":
-				_, _ = fmt.Fprint(w, `{"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
+				_, _ = fmt.Fprint(w, `{"total_count":1,"artifacts":[{"id":702,"name":"bazel-failed-99"}]}`)
 			case path == "/repos/acme/widgets/actions/artifacts/701/zip":
 				zipJSON(t, w, "main-record.json", fixture.Landed[0].Publications[0].Data)
 			case path == "/repos/acme/widgets/actions/artifacts/702/zip":
