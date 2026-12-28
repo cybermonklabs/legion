@@ -288,13 +288,13 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
-    from document_search d
+    from q cross join document_search d
     join artifacts a on a.id = d.artifact_id
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
+    left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true
+    join projects p on p.key = a.project_key
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
@@ -302,7 +302,8 @@ func searchAsOfDocumentLegs(cut string) string {
 
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
-  -- the keyword table, which its arm matched.
+  -- the keyword table, which its arm matched. offset 0 keeps the block one plan: without it
+  -- Postgres copies the block to each mention of txt.text, and plans each copy and all it reads.
   left join lateral (
     select case r.kind
       when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
@@ -311,6 +312,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
+    offset 0
   ) txt on true
 `
 
@@ -465,15 +467,9 @@ func searchAsOfHiddenNode(kind string, seen int) string {
 }
 
 func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
-	return `(
-      with item_tests as materialized (
-        select jsonb_object_agg(` + key + `::text, ` + kept + `) as kept` + check + `
-      )
-      select w.window_id, w.covers, w.item, w.distance, w.kept
-        from ` + searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
-                  from (select (select t.kept from item_tests t) -> (`+windowItemUUID+`)::text as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit) + `
-    ) w`
+	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
+                  from (select (select `+kept+check+` and `+key+` = `+windowItemUUID+` limit 1) as kept offset 0) entry, q
+                 where case when entry.kept is null then false else `+held+` end`, limit)
 }
 
 const (
