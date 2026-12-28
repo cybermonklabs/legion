@@ -77,6 +77,8 @@ func (s *simStorage) postgresCall(ctx context.Context, operation string) {
 		operation = "limit query"
 	case strings.Contains(operation, "from pull_request_heads w"):
 		operation = "head query"
+	case strings.Contains(operation, "idle_in_transaction_session_timeout"):
+		operation = "idle limit"
 	}
 	if at, answering := ctx.Value(takenUpKey{}).(time.Time); answering {
 		operation, _ = s.delay(ctx, operation, s.clock.Sleep)
@@ -448,7 +450,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 	}
 	wantReadNATS := map[string]int{"record read": 2, "record update": 2, "leader read": 1, "key scan": 1, "request delete": 1}
 	wantVerifyNATS := map[string]int{"record read": 3, "record update": 3, "leader read": 1, "key scan": 1, "request delete": 1, "stream metadata": 3}
-	wantPostgres := map[string]int{"head query": 2, "begin": 1, "head lock batch": 1, "rollback": 1, "limit query": 4}
+	wantPostgres := map[string]int{"head query": 2, "begin": 1, "head lock batch": 1, "idle limit": 1, "rollback": 1, "limit query": 4}
 	answeredReads, answeredVerifies := 0, 0
 	for _, request := range requests {
 		if _, answered := s.waitOf(request, s.clock.Now()); !answered {
@@ -477,7 +479,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 		}
 		key := readRequestKey(request.head)
 		wantNATS := wantReadNATS
-		wantCalls := 16
+		wantCalls := 17
 		if request.kind == readKind {
 			answeredReads++
 		} else {
@@ -488,7 +490,7 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			}
 			key = verifyRequestKey(request.head)
 			wantNATS = wantVerifyNATS
-			wantCalls = 21
+			wantCalls = 22
 		}
 		if _, err := s.kv.Get(key); err != nats.ErrKeyNotFound {
 			t.Fatalf("answered %s request #%d remains in the bucket: %v", request.kind, request.pull.number, err)
@@ -520,5 +522,5 @@ func answerStorageBurst(t *testing.T, olderKind simKind, storageCall time.Durati
 			t.Logf("%s request #%d delayed %d storage calls, minimum %d: NATS %+v; Postgres %+v", request.kind, request.pull.number, calls, wantCalls, natsCalls, postgresCalls)
 		}
 	}
-	t.Logf("answered %d read requests with at least 16 delayed storage calls each and %d verify requests with at least 21 delayed storage calls each; every call %s", answeredReads, answeredVerifies, storageCall)
+	t.Logf("answered %d read requests with at least 17 delayed storage calls each and %d verify requests with at least 22 delayed storage calls each; every call %s", answeredReads, answeredVerifies, storageCall)
 }
