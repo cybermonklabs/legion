@@ -1,0 +1,73 @@
+const { chromium, expect } = require('@playwright/test');
+const assert = require('node:assert/strict');
+const input = require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]();
+async function signal(action,id='') {
+ console.log(JSON.stringify({action,id}));
+ const message=await input.next();
+ assert.equal(message.value,'true');
+ console.error('PROOF',action,id);
+}
+(async()=>{
+ const cfg=JSON.parse((await input.next()).value);
+ const browser=await chromium.launch({headless:true});
+ console.error('CHROMIUM',browser.version());
+ const ctx=await browser.newContext({viewport:{width:1440,height:960}});
+ const page=await ctx.newPage();
+ const cdp=await ctx.newCDPSession(page);await cdp.send('Network.enable');
+ cdp.on('Network.eventSourceMessageReceived',({eventName})=>console.error('SSE',eventName));
+ page.setDefaultTimeout(32000);
+ page.on('pageerror',err=>console.error('PAGE ERROR',err.message));
+ page.on('console',msg=>{if(msg.type()==='error')console.error('CONSOLE',msg.text().slice(0,220));});
+ page.on('response',async res=>{const p=new URL(res.url()).pathname; if(p.includes('/going-')||p.includes('whoami')||res.status()>=400) console.error('HTTP',res.request().method(),p,res.status(),res.status()>=400?(await res.text().catch(()=>'' )).slice(0,190):'');});
+ const path='/api/v2/going-runs';
+ const panel=page.getByRole('complementary',{name:'Command conversation'});
+ const button=name=>panel.getByRole('button',{name,exact:true});
+ const eventFor=(tail,method)=>page.waitForResponse(r=>new URL(r.url()).pathname===path+tail&&r.request().method()===method);
+ async function start(click){const res=eventFor('','POST');await click();const reply=await res;assert.equal(reply.status(),201);return (await reply.json()).id;}
+ async function submit(words,action){await panel.getByLabel('Follow up').fill(words);return start(()=>button(action).click());}
+ async function act(id,label,route){const req=eventFor('/'+id+'/'+route,'PUT');await button(label).click();const r=await req;assert.equal(r.status(),200);return r.json();}
+ const verify=async (id,field)=>{const response=await page.request.get(cfg.url+path+'/'+id);assert.equal(response.status(),200);assert.equal((await response.json()).state,field);};
+ try {
+  const anon=await ctx.request.get(cfg.url+path);assert.equal(anon.status(),401);console.error('CONTROL anonymous history denied',anon.status());
+  await ctx.addCookies([{url:cfg.url,name:cfg.name,value:cfg.cookie,httpOnly:true,sameSite:'Lax'}]);
+  const who=await ctx.request.get(cfg.url+'/auth/whoami');assert.equal(who.status(),200);assert.equal((await who.json()).login,cfg.login);
+  await ctx.addInitScript(login=>localStorage.setItem('dispatch.search.answer-card:'+login,'on'),cfg.login);
+  await page.goto(cfg.url+'/issues/'+cfg.issue);
+  await page.getByText('Harbour access plan',{exact:true}).first().waitFor({state:'visible'});
+  await signal('signed');
+  await page.keyboard.press('Control+k');
+  const query=page.getByPlaceholder('Search Dispatch');
+  await query.fill('What is the title of '+cfg.issue+'?');
+  await page.getByRole('button',{name:'Propose changes',exact:true}).waitFor();
+  const first=await start(()=>query.press('Enter'));
+  await panel.getByText('The title is Harbour access plan.',{exact:true}).waitFor();await button('Ask').waitFor();await verify(first,'done');await signal('answer',first);
+  const follow=await submit('What is this issue about?','Ask');
+  await panel.getByText('The issue is about harbour access.',{exact:true}).waitFor();await button('Ask').waitFor();await verify(follow,'done');await signal('follow',follow);
+  for(const reject of [true,false]){
+   const id=await submit('Assign '+cfg.issue+' to me.','Propose changes');
+   await button('Approve selected').waitFor();await verify(id,'waiting');await signal(reject?'beforeReject':'review',id);
+   if(reject){await act(id,'Reject','plan-review');await button('Ask').waitFor();await signal('rejected',id);continue;}
+   await act(id,'Approve selected','plan-review');await button('Undo').waitFor();await verify(id,'done');await signal('applied',id);
+   const receipt=await act(id,'Undo','reversal');assert.equal(receipt.lines[0].fields[0].ok,true);await panel.getByText('assignee: reversed').waitFor();await signal('undone',id);
+  }
+  await signal('direct');
+  const edit=await submit(cfg.direct,'Propose changes');await panel.getByText('Show changes').click();await panel.getByText(/See the current ferry map/).last().waitFor();await signal('beforeEdit',edit);
+  await act(edit,'Approve selected','plan-review');await button('Ask').waitFor();await verify(edit,'done');await signal('edited',edit);
+  if(await button('Undo').isVisible()) {
+   const res=await act(edit,'Undo','reversal');assert.equal(res.lines[0].fields[0].ok,true);await panel.getByText('document: reversed').waitFor();await signal('restored',edit);
+   const again=await submit(cfg.direct,'Propose changes');await button('Approve selected').waitFor();
+   await act(again,'Approve selected','plan-review');await button('Undo').waitFor();await verify(again,'done');await signal('secondEdit',again);
+   const bob=await browser.newContext();await bob.addCookies([{url:cfg.url,name:cfg.name,value:cfg.bobCookie,httpOnly:true,sameSite:'Lax'}]);
+   const iden=await bob.request.get(cfg.url+'/auth/whoami');assert.equal((await iden.json()).login,cfg.bob);
+   const changed=await bob.request.post(cfg.url+'/api/v2/artifacts/'+cfg.artifact+'/edits',{headers:{Origin:cfg.url,'Idempotency-Key':require('node:crypto').randomUUID()},data:{ops:[{op:'replace',find:'Harbour access.',with:'Updated harbour access.'}],summary:'Independent update'}});
+   assert.equal(changed.status(),200,await changed.text());await bob.close();await signal('other',again);
+   const kept=await act(again,'Undo','reversal');const field=kept.lines[0].fields[0];assert.equal(field.ok,false);assert.equal(field.by.id,cfg.bob);
+   await panel.getByText(/document: kept/).filter({hasText:cfg.bob}).waitFor();await signal('conflict',again);
+  } else console.error('DIRECT_EDIT_UNDO_NOT_OFFERED');
+  await signal('revoke',first);
+  const deny=eventFor('/'+first,'GET');await panel.getByLabel('History').selectOption(first); const replay=await deny;assert.equal(replay.status(),404);
+  await panel.getByRole('alert').first().waitFor();assert.equal(await panel.getByText('The title is Harbour access plan.').count(),0);
+  const events=await page.request.get(cfg.url+path+'/'+first+'/events');assert.equal(events.status(),200);const frames=await events.text();assert.equal((frames.match(/event: /g)||[]).length,1);assert.match(frames,/event: end/);assert.ok(!frames.includes('Harbour access plan'));await signal('refused',first);
+ }catch(e){console.error('BROWSER BODY',(await page.locator('body').innerText().catch(()=>'' )).slice(-1800));const hist=await ctx.request.get(cfg.url+path);if(hist.ok())console.error('STORED HISTORY',await hist.text());throw e;}
+ finally{await browser.close()}
+})().then(()=>process.exit(0)).catch(err=>{console.error(err);process.exit(1)});
