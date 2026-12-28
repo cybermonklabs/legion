@@ -1,0 +1,7 @@
+[
+  {
+    "fingerprint": "6b81d94aa22ee48cd78fb191b983f9358f025764e1372d8413299943cb1be174",
+    "params": [["hosts", "['h1']"], ["observed", "1798373700000"], ["since", "1798371900000"]],
+    "ndjson": "{\"host\":\"h1\",\"sessionId\":\"A\",\"days\":[],\"whole\":1}\n{\"host\":\"h1\",\"sessionId\":\"B\",\"days\":[1798329600000],\"whole\":0}\n"
+  }
+]

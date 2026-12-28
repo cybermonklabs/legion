@@ -2,8 +2,14 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
 import { experimentMembershipMigrationSql } from "../../model/experiments";
-import type { Params, StoreReader } from "../../sources/store";
-import { migrations, planRead, refresh } from "./storage";
+import {
+  type BoundParameters,
+  type Recording,
+  recordSql,
+  replaySql,
+} from "../../sources/sql-workload";
+import { createReader, type Params, type StoreReader } from "../../sources/store";
+import { changesSql, migrations, planRead, refresh } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
 const to = at("2026-12-27T12:15:00Z");
@@ -80,6 +86,145 @@ function fakeStore(answers: Answers, reads: Read[]): StoreReader {
   } as StoreReader;
 }
 
+// Store rows for the changes read of a refresh after a read kept at 12:00, which reads the batches
+// loaded from 11:45 (the visibility margin before it) to the cut's observation at 12:15. Batch 2
+// of h1, loaded at 12:00, wrote sessions A and B: it reset A's file (no scope) and only B's usage
+// (scope 'usage'), and holds B's one tool call, on 27 December. C's reset is in batch 1, loaded at
+// 11:00, before the read; D's in batch 3, loaded at 12:20, after the observation; E's on host h2,
+// which the read does not name.
+const utc = (iso: string) => `fromUnixTimestamp64Milli(${at(iso)}, 'UTC')`;
+const changesRelations: Record<string, string> = {
+  "transcripts.loads FINAL": `values('host String, batch Int32, loaded_at DateTime64(3, \\'UTC\\')',
+    ('h1', 1, ${utc("2026-12-27T11:00:00Z")}), ('h1', 2, ${utc("2026-12-27T12:00:00Z")}),
+    ('h1', 3, ${utc("2026-12-27T12:20:00Z")}), ('h2', 2, ${utc("2026-12-27T12:00:00Z")}))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ('h1', 2, 'A'), ('h1', 2, 'B'), ('h1', 1, 'C'), ('h1', 3, 'D'), ('h2', 2, 'E'))`,
+  "transcripts.tool_calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3, \\'UTC\\')), ended_at Nullable(DateTime64(3, \\'UTC\\'))',
+    ('h1', 'B', 2, ${utc("2026-12-27T11:50:00Z")}, ${utc("2026-12-27T11:55:00Z")}),
+    ('h1', 'C', 1, ${utc("2026-12-26T09:00:00Z")}, ${utc("2026-12-26T09:05:00Z")}))`,
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('h1', 2, 'A', NULL), ('h1', 2, 'B', 'usage'), ('h1', 1, 'C', NULL), ('h1', 3, 'D', NULL),
+    ('h2', 2, 'E', NULL))`,
+};
+
+/** The changes read over `changesRelations`, its parameters bound: SQL that reads only inline rows. */
+function changesFixtureSql(sql: string, params: BoundParameters) {
+  if (!sql.startsWith("/* experiment:changes */"))
+    throw new Error("The changes fixture answers only the Experiment changes read.");
+  let bound = sql;
+  for (const [table, rows] of Object.entries(changesRelations))
+    bound = bound.replaceAll(table, `(SELECT * FROM ${rows})`);
+  const values = new Map(params);
+  bound = bound.replace(/\{(\w+):([^}]+)\}/g, (_, name: string, type: string) => {
+    const value = values.get(name);
+    const valid =
+      type === "Int64"
+        ? /^-?\d+$/
+        : type === "Array(String)"
+          ? /^\[(?:'[\w-]*'(?:,'[\w-]*')*)?\]$/
+          : undefined;
+    if (value === undefined || !valid?.test(value))
+      throw new Error(`Unexpected changes fixture parameter ${name}`);
+    return `CAST(${value}, '${type}')`;
+  });
+  // Outside string literals, no table is left but the inline rows.
+  const masked = bound.replace(/'(?:\\.|[^'\\])*'/g, "''");
+  if (/\b[a-z_]\w*\.[a-z_]\w*\b|;|\b(?:SETTINGS|FORMAT|INTO)\b/i.test(masked))
+    throw new Error("The changes fixture SQL names a store table.");
+  return bound;
+}
+
+/**
+ * The changes read's store: ClickHouse's answers over `changesRelations`, recorded in
+ * `testdata/experiment-changes-sql.json`. `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test
+ * server/surfaces/experiment/storage.test.ts` with a signed-in `tq` records them again.
+ */
+async function changesFixture() {
+  const file = new URL("./testdata/experiment-changes-sql.json", import.meta.url);
+  if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL !== "1") {
+    // The recording this test wrote; its shape is the recorder's.
+    const replay = replaySql((await Bun.file(file).json()) as Recording[]);
+    return { read: replay.read, done: async () => replay.assertUsed() };
+  }
+  const tq = Bun.which("tq");
+  if (!tq) throw new Error("Install tq and sign in to the transcript store to record.");
+  const recording = recordSql((sql, params) => {
+    const run = Bun.spawnSync(
+      [
+        tq,
+        "sql",
+        "--format",
+        "JSONEachRow",
+        `${changesFixtureSql(sql, params)} SETTINGS max_execution_time=10`,
+      ],
+      { stdout: "pipe", stderr: "pipe", timeout: 25_000 }
+    );
+    if (!run.success) throw new Error(`Synthetic ClickHouse read failed: ${run.stderr.toString()}`);
+    return run.stdout.toString();
+  });
+  return {
+    read: recording.read,
+    done: async () => {
+      await Bun.write(file, `${JSON.stringify(recording.recordings(), null, 2)}\n`);
+      // The repository's pinned formatter, as the Overview recorder runs it.
+      const formatted = Bun.spawnSync(
+        ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname],
+        { stdout: "pipe", stderr: "pipe" }
+      );
+      if (!formatted.success) {
+        throw new Error(`Biome could not format the recording: ${formatted.stderr.toString()}`);
+      }
+    },
+  };
+}
+
+/**
+ * Runs `run` with a store whose changes read goes through the store reader, over HTTP, to the
+ * changes fixture, and whose other reads `fakeStore` answers. `changes` collects the decoded rows
+ * of the changes read.
+ */
+async function withChangesFixture(
+  answers: Answers,
+  reads: Read[],
+  run: (store: StoreReader, changes: unknown[]) => Promise<void>
+) {
+  const fixture = await changesFixture();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+      form.delete("query");
+      const params = [...form].map(([key, value]): [string, string] => [
+        key.slice("param_".length),
+        String(value),
+      ]);
+      return new Response(await fixture.read(sql, params));
+    },
+  });
+  try {
+    const reader = createReader({ TRANSCRIPT_STORE_URL: server.url.href });
+    const fake = fakeStore(answers, reads);
+    const changes: unknown[] = [];
+    const store: StoreReader = async function* (sql, params, decode, signal, executionSeconds) {
+      if (sql !== changesSql) {
+        yield* fake(sql, params, decode, signal, executionSeconds);
+        return;
+      }
+      reads.push({ label: "experiment:changes", params });
+      for await (const row of reader(sql, params, decode, signal, executionSeconds)) {
+        changes.push(row);
+        yield row;
+      }
+    };
+    await run(store, changes);
+    await fixture.done();
+  } finally {
+    await server.stop(true);
+  }
+}
+
 /** A read model with the Experiment tables, one member host, and hours read before. */
 function model() {
   const db = new Database(":memory:");
@@ -124,10 +269,15 @@ function rows(db: Database) {
   };
 }
 
-async function prepare(db: Database, store: StoreReader, last: SurfacePreparation | null) {
+async function prepare(
+  db: Database,
+  store: StoreReader,
+  last: SurfacePreparation | null,
+  timeoutMs = 5_000
+) {
   const [step] = refresh(store);
   if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
-  const result = await step.prepare(cut, AbortSignal.timeout(5_000), {
+  const result = await step.prepare(cut, AbortSignal.timeout(timeoutMs), {
     db,
     last,
     budgetEndsAt: Date.now() + 60_000,
@@ -274,30 +424,42 @@ describe("an Experiment refresh after a kept read", () => {
     });
   });
 
+  // The changes read runs over the store rows of `changesRelations`. Fails if it drops its reset
+  // selection (A reads none of its days and keeps its old hours), counts a reset with a scope (B
+  // reads every day), or counts a reset of a batch outside the read (C, D) or of a host the read
+  // does not name (E).
   test("a reset of a session's file reads every day of that session in the window", async () => {
     const db = model();
     const reads: Read[] = [];
-    const store = fakeStore(
-      {
-        "experiment:changes": () => [{ host: "h1", sessionId: "A", days: [], whole: 1 }],
-        "experiment:tools": () => [],
-        "experiment:cost": () => [],
-      },
-      reads
-    );
-    await prepare(db, store, last);
-
-    expect(reads.find((r) => r.label === "experiment:tools")?.params).toMatchObject({
-      since: "2026-12-25 12:00:00",
-      until: "2026-12-27 12:14:59",
-      days: ["2026-12-25", "2026-12-26", "2026-12-27"],
-      keySessions: ["A", "A", "A"],
-      keyDays: ["2026-12-25", "2026-12-26", "2026-12-27"],
+    const answers = { "experiment:tools": () => [], "experiment:cost": () => [] };
+    await withChangesFixture(answers, reads, async (store, changes) => {
+      await prepare(db, store, last, 30_000);
+      // In any order: the store does not order the changed sessions.
+      expect(changes).toHaveLength(2);
+      expect(changes).toEqual(
+        expect.arrayContaining([
+          { host: "h1", sessionId: "A", days: [], whole: 1 },
+          { host: "h1", sessionId: "B", days: [day27], whole: 0 },
+        ])
+      );
     });
-    // The store holds no row of A any more, so none of A's hours is kept; B's are.
-    expect(rows(db).tools.map(({ session }) => session)).toEqual(["B"]);
-    expect(rows(db).costs.map(({ session }) => session)).toEqual(["B"]);
-  });
+
+    const tools = reads.find((r) => r.label === "experiment:tools")?.params;
+    expect(tools).toMatchObject({ since: "2026-12-25 12:00:00", until: "2026-12-27 12:14:59" });
+    const keySessions = (tools?.keySessions ?? []) as string[];
+    const keyDays = (tools?.keyDays ?? []) as string[];
+    expect(keySessions.map((session, i) => `${session} ${keyDays[i]}`).sort()).toEqual([
+      "A 2026-12-25",
+      "A 2026-12-26",
+      "A 2026-12-27",
+      "B 2026-12-27",
+    ]);
+    const cost = reads.find((r) => r.label === "experiment:cost")?.params;
+    const costSessions = (cost?.keySessions ?? []) as string[];
+    expect([...costSessions].sort()).toEqual(["A", "B"]);
+    // The answers hold no hour of A or B, so none of A's hours is kept, nor B's on the 27th.
+    expect(rows(db)).toEqual({ tools: [], costs: [] });
+  }, 60_000);
 
   test("a day the batches wrote outside the window is not read", async () => {
     const db = model();
