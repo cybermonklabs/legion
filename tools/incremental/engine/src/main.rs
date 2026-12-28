@@ -184,6 +184,8 @@ fn note_counts(engine: &Engine) {
     profile::note("answers_from_layers", counts.kept as u64);
     profile::note("layers_that_no_longer_held", counts.dropped as u64);
     profile::note("questions_to_the_plug_in", counts.asked as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    profile::note("paths_looked_at_again", engine.looked_again() as u64);
 }
 
 fn say_status(options: &Options) -> Result<()> {
