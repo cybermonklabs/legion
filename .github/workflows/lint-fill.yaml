@@ -1,0 +1,268 @@
+# Scratch: fill the shared Bazel cache with the results that a changed nogo needs, before a pull request
+# needs them. The parts and the build are main-cache.yaml's, on every target; no test runs.
+name: Lint fill
+
+on:
+  push:
+    branches: [scratch/infra-7291-lint-fill]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: legion-lint-fill-infra-7291
+  cancel-in-progress: false
+
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 10
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Divide every target into parts
+        id: parts
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          base=$(git rev-parse HEAD^)
+          mkdir "$RUNNER_TEMP/selection"
+          printf '//...\n' > "$RUNNER_TEMP/affected-targets.txt"
+          parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
+          {
+            printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_BASE_KIND=merged-range\n'
+            printf 'REGISTRY_MODE=merged-range\n'
+            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
+            printf 'TESTED_SHA=%s\n' "$head"
+            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$head"
+          } > "$RUNNER_TEMP/selection/run.env"
+          printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the selection for the parts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: selection
+          path: ${{ runner.temp }}/selection/
+          retention-days: 14
+          if-no-files-found: error
+
+  main-cache:
+    needs: select
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        part: ${{ fromJSON(needs.select.outputs.parts) }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 180
+    env:
+      BAZEL_REPOSITORY_CACHE: /tmp/legion-bazel/repository-cache
+    steps:
+      - name: Free disk space
+        id: free-disk
+        background: true
+        working-directory: .
+        run: |
+          df -h /
+          # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
+          # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
+          sudo rm -rf -- \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/{PyPy,Python,Ruby,node} \
+            /opt/{az,google,microsoft,pipx} \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/julia* \
+            /usr/local/share/chromium \
+            /usr/share/az_* \
+            /usr/share/miniconda \
+            /home/packer \
+            {/etc/skel,/home/runner}/.rustup
+          # The tests' own Docker keeps its images elsewhere.
+          sudo docker image prune --all --force || true
+          if ! fallocate -l 256M -- "$RUNNER_TEMP/ci-report-disk-reserve"; then
+            rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+            echo '::warning::Could not reserve disk space for CI reports.'
+          fi
+          df -h /
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.after }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+
+      - name: Fetch the run's selection
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: selection
+          path: ${{ runner.temp }}/selection
+
+      - name: Take this part of the selection
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          if ! grep -qx "TESTED_SHA=$(git rev-parse HEAD)" "$RUNNER_TEMP/selection/run.env"; then
+            echo '::error::The selection is of another commit than the one checked out.'
+            exit 1
+          fi
+          base=$(sed -n 's/^LEGION_BASE_SHA=//p' "$RUNNER_TEMP/selection/run.env")
+          git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "+$GITHUB_SHA:refs/remotes/origin/main" "$base"
+          cp -- "$RUNNER_TEMP/selection/parts/$PART.txt" "$RUNNER_TEMP/affected-targets.txt"
+          cat "$RUNNER_TEMP/selection/run.env" >> "$GITHUB_ENV"
+          printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          bazel-diff: 'true'
+          host-go: 'true'
+          export-go-env: 'true'
+          # A same-repository run without a cache setting fails and names it. A fork's run and a run
+          # Dependabot starts (its secret store holds no cache setting) run uncached, as forks do.
+          require-remote-cache: 'true'
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+
+      - name: Take this file out of the tree, so that no target reads it
+        run: rm -- .github/workflows/lint-fill.yaml
+
+      - name: Stage the base files used by sandboxed tests
+        run: |
+          set -euo pipefail
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I - "$GITHUB_WORKSPACE/bazel/stage-change-base.py" "$LEGION_BASE_SHA" "$snapshots" <<'PY'
+          from pathlib import Path
+          import runpy
+          import sys
+
+          stage = runpy.run_path(sys.argv[1])["stage"]
+          stage(Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)
+          PY
+          printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
+
+
+      - name: Locate Bazel test reports
+        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          set -euo pipefail
+          settings=$(bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" start)
+          if [[ -z "$settings" ]]; then
+            echo '::error::The GitHub runner did not start the isolated test Docker.' >&2
+            exit 1
+          fi
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          # with-tools.sh moves each requires-docker test into this cgroup to close its network,
+          # and linux-sandbox mounts /sys read-only, so the test may write this one directory.
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+
+      - wait: free-disk
+
+      - name: Report free space before build
+        run: df -h /
+
+      - name: Build and test
+        # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
+        timeout-minutes: 150
+        run: |
+          set -euo pipefail
+          trap 'rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"' EXIT
+          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
+            PATH="${BAZEL:+${BAZEL%/*}:}$PATH" ci_bazel_prepare 8990
+            bazel() { ci_bazel_run "$@"; }
+          else
+            mkdir -p "$BEP_DIR"
+            "$GITHUB_WORKSPACE/.github/scripts/ci-oom-kills.sh" > "$RUNNER_TEMP/oom-kills-before"
+            bazel() { command "${BAZEL:-bazel}" "$@"; }
+          fi
+          # A remote cache lookup holds a job slot without reserving local execution resources.
+          bazel_flags=(--config=ci --remote_download_minimal
+            --nobuild_runfile_links
+            --skip_incompatible_explicit_targets
+            "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+            "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+            "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+            "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+            "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+            "--repository_cache=$BAZEL_REPOSITORY_CACHE"
+            --jobs=64)
+          selected="$RUNNER_TEMP/affected-targets.txt"
+          # A selection that the selector step did not complete for this head may miss a test, and
+          # "no eligible tests" from it would pass. Without a complete one, test every target.
+          if [[ "${LEGION_SELECTION_COMPLETE:-}" != "$TESTED_SHA" || ! -f "$selected" ]]; then
+            echo '::warning::No complete selection of affected targets for this head; test every target.'
+            printf '//...\n' > "$selected"
+          fi
+          patterns="--target_pattern_file=$selected"
+          sandbox_line=$(grep -F LEGION_TEST_SANDBOX "$HOME/.bazelrc" || true)
+          if [[ ! "$sandbox_line" =~ ^test\ --test_env=LEGION_TEST_SANDBOX=linux-sandbox-[0-9a-f]{12}$ ]]; then
+            echo "::error::$HOME/.bazelrc needs exactly one test line with --test_env=LEGION_TEST_SANDBOX=linux-sandbox-<12 hex digits>, which setup-bazel writes."
+            exit 1
+          fi
+          # Affected labels can include native Arm tests not runnable on this x86 runner.
+          # Unlike //..., Bazel-diff's explicit labels can include manual fixtures.
+          # Preserve the invocation syntax read by the deadline inventory.
+          bazel build "${bazel_flags[@]}" "$patterns" --build_tag_filters=-manual --keep_going \
+            --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+            --build_event_json_file="$BEP_DIR/build.json" \
+            --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst"
+
+      - name: Release report disk reserve
+        if: always()
+        working-directory: .
+        run: |
+          rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          df -B1 /
+
+      - name: Stop isolated test Docker
+        if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
+        run: bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
+
+      - name: Record failed targets and how Bazel ended
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          CI_TEST_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
+            bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
+          elif [[ ! -f "$RUNNER_TEMP/bazel-bep/bep.json" && -f "$RUNNER_TEMP/bazel-bep/build.json" ]]; then
+            mv -- "$RUNNER_TEMP/bazel-bep/build.json" "$RUNNER_TEMP/bazel-bep/bep.json"
+          fi
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: bazel-bep-${{ matrix.part }}
+          path: ${{ runner.temp }}/bazel-bep/
+          retention-days: 14
+          if-no-files-found: warn
