@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func sendTextOfSize(t *testing.T, sessionID string, size int) string {
@@ -37,6 +38,16 @@ func sendTextOfSize(t *testing.T, sessionID string, size int) string {
 
 func storeSized(t *testing.T, rig *relayRig, subject string, size int, change ...func(*contracts.Envelope)) (contracts.Envelope, uint64) {
 	t.Helper()
+	return storeSizedFrom(t, rig, subject, "", size, change...)
+}
+
+func storeSizedFrom(t *testing.T, rig *relayRig, subject, origin string, size int, change ...func(*contracts.Envelope)) (contracts.Envelope, uint64) {
+	t.Helper()
+	msg := &natsgo.Msg{Subject: subject}
+	if origin != "" {
+		msg.Header = natsgo.Header{native.HeaderOriginSubject: {origin}}
+		size -= bus.MessageBytes(msg)
+	}
 	item := listenerTestEnvelope(subject, "relay-too-large-"+id.New())
 	for _, apply := range change {
 		apply(&item)
@@ -50,7 +61,8 @@ func storeSized(t *testing.T, rig *relayRig, subject string, size int, change ..
 	if len(data) != size {
 		t.Fatalf("UNKNOWN: the envelope takes %d bytes, want %d", len(data), size)
 	}
-	ack, err := rig.harness.client.JS().Publish(subject, data)
+	msg.Data = data
+	ack, err := rig.harness.client.JS().PublishMsg(msg)
 	if err != nil {
 		t.Fatalf("store a message of %d bytes on %s: %v", size, subject, err)
 	}
@@ -347,13 +359,16 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 		name, sessionID string
 		refuse          func(*sessionStandIn, relayedFrame)
 		older           bool
+		role, scope     string
 	}{
 		{"a session's nak", "ses_notice_epoch_naked",
 			func(standIn *sessionStandIn, frame relayedFrame) {
 				standIn.reply(frame, bus.RelayReplyNak)
-			}, false},
-		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), false},
-		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true},
+			}, false, "", ""},
+		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), false, "", ""},
+		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, "", ""},
+		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, "PRIV.notice-epoch", ""},
+		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -363,11 +378,24 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
 			rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-1"))
 			window.require(t, rig.consumers, row.sessionID)
-			_, bandSeq := storeSized(t, rig, agent, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) { item.HolderEpoch = new(int64(epoch)) })
+			origin := ""
+			if row.role != "" {
+				origin = contracts.RoleTopicPrefix + "PRIV.notice-epoch"
+				rig.post(t, "/v1/roles/set", `{"session_id":"`+row.sessionID+`","role":"`+row.role+`"}`)
+			}
+			_, bandSeq := storeSizedFrom(t, rig, agent, origin, int(rig.harness.client.Conn.MaxPayload()), func(item *contracts.Envelope) {
+				item.HolderEpoch = new(int64(epoch))
+				if row.role != "" {
+					item.Topic, item.Role = contracts.RoleTopicPrefix+row.role, row.role
+				}
+			})
 
 			first := standIn.receive(t, 1)[0]
 			if first.seq != bandSeq || first.item.Source != "envoy" || first.item.HolderEpoch == nil || *first.item.HolderEpoch != epoch {
 				t.Fatalf("the first send is %+v at sequence %d, want the notice of the message at %d naming the holder epoch %d", first.item, first.seq, bandSeq, epoch)
+			}
+			if scope := first.msg.Header.Get(scopeSubjectHeader); scope != row.scope {
+				t.Fatalf("UNKNOWN: the notice names scope %q, want %q, so the row does not test its case", scope, row.scope)
 			}
 			row.refuse(standIn, first)
 			again := standIn.receive(t, 1)[0]
@@ -381,6 +409,9 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 			}
 			if !reflect.DeepEqual(again.item, want) {
 				t.Errorf("the second send of the notice is %+v, want %+v", again.item, want)
+			}
+			if scope := again.msg.Header.Get(scopeSubjectHeader); scope != row.scope {
+				t.Errorf("the second send of the notice names scope %q, want %q as the first did", scope, row.scope)
 			}
 			if row.older {
 				standIn.reply(again, bus.RelayReplyNak)

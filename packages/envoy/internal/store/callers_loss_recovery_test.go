@@ -277,7 +277,7 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 // next renewal knows the claim it tried to write whenever the loss came: while the adoption waited
 // for an epoch above the claim's, or with its write sent. Control: an adoption that raises its epoch
 // inside the bounded call leaves the caller no claim to know, which refuses the first row's second
-// renewal as superseded, and the race detector reports the read of it.
+// renewal as superseded.
 func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testing.T) {
 	t.Parallel()
 	for _, inTheWait := range []bool{true, false} {

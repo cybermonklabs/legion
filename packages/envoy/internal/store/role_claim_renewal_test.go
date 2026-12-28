@@ -706,14 +706,25 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 			t.Fatalf("store the second process's adoption of %s: %v", role, err)
 		}
 	}
+	withoutEpoch := func(grantID string) func(*testing.T, *Registry) {
+		return func(t *testing.T, reg *Registry) {
+			t.Helper()
+			claim := storedRoleClaim(t, reg, role)
+			storeRoleClaim(t, reg.roleKV.Legacy(), role, RoleClaim{HolderSessionID: holder, ClaimedAt: claim.ClaimedAt, ClientInstanceID: roleClaimInstance, GrantID: grantID})
+		}
+	}
 	for _, row := range []struct {
 		name    string
+		from    func(*testing.T, *Registry)
 		lands   bool
 		then    []func(*testing.T, *Registry, RoleClaim)
 		refused bool
 	}{
 		{name: "the write landed", lands: true},
+		{name: "the write bound an epoch to the process's own claim of a build without epochs, and landed", lands: true, from: withoutEpoch("0123456789abcdef0123456789abcdef")},
+		{name: "the write bound an epoch to the process's own claim of a build without grant ids, and landed", lands: true, from: withoutEpoch("")},
 		{name: "the write did not land"},
+		{name: "the write bound an epoch to the process's own claim of a build without epochs, and did not land", from: withoutEpoch("0123456789abcdef0123456789abcdef")},
 		{name: "the write landed, and the same process lost the role and took it back", lands: true, refused: true,
 			then: []func(*testing.T, *Registry, RoleClaim){grant(winner, roleClaimSecondInstance), grant(holder, roleClaimInstance)}},
 		{name: "the write did not land, and another session was granted the role at the epoch it tried", refused: true,
@@ -729,8 +740,11 @@ func TestARenewalWhoseAnswerWasLostAcceptsTheClaimItTriedToWriteAlone(t *testing
 			t.Parallel()
 			reg, _ := renewableRoleClaim(t, role, holder, "")
 			ctx := testwait.Context(t)
+			if row.from != nil {
+				row.from(t, reg)
+			}
 			before := storedRoleClaim(t, reg, role)
-			stated := NewHolderStatement(HolderEpochs{role: before.HolderEpoch()}, nil)
+			stated := NewHolderStatement(HolderEpochs{role: max(before.HolderEpoch(), 1)}, nil)
 			following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
 			var tried RoleClaim
 			answering := reg.roleKV

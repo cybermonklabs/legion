@@ -447,10 +447,17 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		c.register(t, s, "the first registration", wantFullPath)
 		awaitPulled(t, c.a.consumers, []string{s.id})
 		granted := mustGrantEpochRole(t, registry, s.id, holdingProcess, role)
+		mustGrantEpochRole(t, registry, s.id, holdingProcess, infraRole)
 		c.fullThenUnchanged(t, s, "the grant of "+role)
 		before := epochLeaderClaim(t, registry, role)
+		judged := epochLeaderClaim(t, registry, infraRole)
 		if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() != granted.HolderEpoch() || before.HolderEpoch() <= 1 {
 			t.Fatalf("UNKNOWN: the leader holds %+v for %s, not %s's claim at the granted epoch %d, so the row tests nothing", before, role, s.id, granted.HolderEpoch())
+		}
+		for _, held := range []string{role, infraRole} {
+			if failure, failed := registry.RenewalFailedWithin(held, s.id, time.Hour); failed {
+				t.Fatalf("UNKNOWN: %s has the renewal failure %v before the outage, so the row tests nothing", held, failure.Err)
+			}
 		}
 		unlocked.set(func(string) { offset.Store(int64(privateProjectsStale + time.Minute)) })
 		accepted := strings.Count(c.a.harness.logs.String(), "listener registration accepted")
@@ -458,13 +465,22 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		var answer *httptest.ResponseRecorder
 
 		registerOnWire(t, c.wire, c.a.sessionConsumerRig, c.a.met, s, what, causeWant{path: causeUnchanged, status: http.StatusServiceUnavailable}, func() *httptest.ResponseRecorder {
-			answer = c.a.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()})), s.caller)
+			answer = c.a.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body.with("holder_epochs", map[string]uint64{role: before.HolderEpoch(), infraRole: judged.HolderEpoch()})), s.caller)
 			return answer
 		})
 
 		requirePrivateListOutage(t, answer, what)
 		if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, before) {
 			t.Errorf("after %s the leader holds %+v for %s, want %+v at its revision: the unjudged renewal writes no claim", what, after, role, before)
+		}
+		if failure, failed := registry.RenewalFailedWithin(role, s.id, time.Hour); !failed || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
+			t.Errorf("after %s the renewal failure of %s is %v (recorded %t), want the private-list outage", what, role, failure.Err, failed)
+		}
+		if after := epochLeaderClaim(t, registry, infraRole); after.Revision <= judged.Revision {
+			t.Fatalf("UNKNOWN: after %s %s stands at revision %d, %d before, so the heartbeat did not renew it", what, infraRole, after.Revision, judged.Revision)
+		}
+		if failure, failed := registry.RenewalFailedWithin(infraRole, s.id, time.Hour); failed {
+			t.Errorf("after %s %s has the renewal failure %v, want none: the renewal judged it, since the token names its project", what, infraRole, failure.Err)
 		}
 		if lines := strings.Count(c.a.harness.logs.String(), "listener registration accepted") - accepted; lines != 0 {
 			t.Errorf("%s wrote %d lines that the registration was accepted, want none: the 503 answers in place of the unchanged path's 200", what, lines)
