@@ -974,37 +974,73 @@ another caller's own, a `legion-daemon:` name, a person's pod's name or the sess
 machine's own entry fixes, `400 SESSION_INVALID`, since a pane that traded under it would act as
 that caller.
 
-A session name belongs, for good, to the machine that first registered it (the table
-`pane_session_registrars`, migration 0070). Another machine's registration of it is refused
-`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, naming the name and the holder, whether the holder's
-registration is live, lapsed, released or swept, and the broker logs `broker: a pane's session
-registration was refused: another machine holds the session name` at WARN. A write of a lower
-generation than the machine's live registration of the name changes nothing, is answered the
-registration as it stands and is logged `broker: a pane's session registration was not written:
-the registration holds a later generation` at WARN, so a write an old launch sent that lands after
-the new launch's leaves the new key in place. Every other write sets the registration whole, its
-key, its generation and an expiry 24 hours on, never earlier than the one it had, and clears a
-release; a lapsed or released registration carries nothing over. An applied write is logged
-`broker: registered a pane to trade under a session name` at INFO, naming the machine, the
-session, the thumbprint and generation sent and stored, and the thumbprint it replaced where it
-put another key on a live registration.
+A session name belongs, for good, to the person the machine that first registered it acts for: the
+person its exchange entry names (the table `pane_session_registrars`, migrations 0070 and 0073,
+which keeps that machine and that person). Any machine whose exchange entry names that person
+registers it, so each machine of one person registers that person's session names, and each machine
+keeps a registration of its own. A machine whose entry names another person is refused
+`409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, naming the name and not the person, whether the name's
+registrations are live, lapsed, released or swept, and writes nothing; the broker logs `broker: a
+pane's session registration was refused: the machine's person does not hold the session name` at
+WARN, naming the machine, the session, the machine that registered it first (`holder`) and the
+person it belongs to (`holder_person`). Persons compare without regard to ASCII case. A name
+registered by a broker before migration 0073 is bound to a machine and no person: it belongs to the
+person that machine's entry names now, and the first registration it lets through records that
+person on it. Where that machine's entry names no person now, only that machine registers the name,
+and the `409` names that machine. A machine is also refused that `409`, and writes nothing, when the
+name's live session binding (the table `oauth_session_bindings`) is held by an identity acting for
+another person: one whose exchange entry names that person, a pod's account among them, or that
+person's own principal or Dispatch sign-in. A holder that last claimed the name through a pane's
+trade acts for the person the name's registration records, whatever its entry names now, since a
+pane's trade is admitted only while its machine acts for that person. The WARN line then names
+that identity as `holder`, with `binding` true. A binding that has lapsed refuses nothing. A pod
+whose account no `BROKER_EXCHANGE_ACCOUNTS` entry lists acts for no person the broker knows, so its
+binding refuses no registration: another person's machine can still register a pane for that
+pod's name, and that registration then binds the name to that other person, refusing the pod's
+person's own machines. The pod's binding was not claimed through a pane's trade, so no pane takes
+the name from the pod. A write of a lower generation than
+the machine's live registration of the name changes nothing, is answered the registration as it
+stands and is logged `broker: a pane's session registration was not written: the registration
+holds a later generation` at WARN, so a write an old launch sent that lands after the new launch's
+leaves the new key in place. Every
+other write sets the registration whole, its key, its generation and an expiry 24 hours on, never
+earlier than the one it had, and clears a release; a lapsed or released registration carries nothing
+over. An applied write is logged `broker: registered a pane to trade under a session name` at INFO,
+naming the machine, the session, the thumbprint and generation sent and stored, and the thumbprint
+it replaced where it put another key on a live registration.
 
 The pane trades with `subject_token_type` `urn:envoy:params:oauth:token-type:pane-session`, the
 registration's `machine` as its `subject_token`, its `session` and a DPoP proof of the registered
-key. The exchange admits that trade only under a live, unreleased registration of that machine
-and session bound to that key, and only while an exchange entry lists the machine, names a person,
-gives no job list and fixes a session other than the pane's. The token is that session's own,
-built from the entry as a registered pod's trade is: the entry's person and project under the
-named scope, and never `legion-status`, the `issue-create` scope or a launcher credential. So a
-pane holds neither the machine's token nor any way to mint the daemon's own session's token. Every
-other pane trade is refused `400 invalid_grant`, in one sentence that names the session alone, so
-a caller cannot tell an unregistered session from a released one, a registration bound to another
-key, an entry that no longer qualifies, the entry's own fixed session or a `legion-daemon:` name.
-A trade proved with a key other than the registration's also logs `broker: the token exchange
-refused a pane's trade proved with a key other than the one its registration is bound to` at
-WARN, naming the machine, the session and both thumbprints. A pane trade that asks for `read`
-narrows as every other trade does, and one that asks for projects the entry does not give is
-refused as the entry's own trade refuses it.
+key. The exchange admits that trade only under a live, unreleased registration of that machine and
+session bound to that key, and only while an exchange entry lists the machine, names a person, gives
+no job list and fixes a session other than the pane's, and that person is the one the name belongs
+to, so a registration a machine wrote while its entry named another person admits nothing once the
+entry changes. The trade then claims the name as every trade does, under the machine's principal;
+where another machine holds the name and last claimed it through a pane's trade (the column `pane`
+of `oauth_session_bindings`, migration 0074, which each trade that makes or keeps its own principal
+the holder sets), the trade takes it from that machine when the name belongs to the pane's person
+(the person its registration records or, where it records none, the one its first machine's entry
+names now), whatever the holding machine's entry names now, and logs `broker: the token exchange
+took a session name for a pane from another machine of the pane's person` at INFO, so the panes of
+two machines of one person trade under one name in turn, and a machine whose entry an operator
+moves to another person leaves the names its panes held to the first person's other machines. A
+name that machine holds
+through any other trade, its pods' among them, stays with it until it trades under the name
+through a pane again, as does a name another person's identity holds or one the configuration
+fixes, and the trade is refused with the held-name `invalid_grant`. A binding written before
+migration 0074 counts as held through a pane's trade where its holder is the machine that first
+registered the name's panes and no pod-session registration names it. The token is that session's
+own, built from the entry as a registered pod's trade is: the entry's person and project under the
+named scope, and never `legion-status`, the `issue-create` scope or a launcher credential. So a pane
+holds neither the machine's token nor any way to mint the daemon's own session's token. Every other
+pane trade is refused `400 invalid_grant`, in one sentence that names the session alone, so a caller
+cannot tell an unregistered session from a released one, a registration bound to another key, an
+entry that no longer qualifies or names another person than the name's, the entry's own fixed
+session or a `legion-daemon:` name. A trade proved with a key other than the registration's also
+logs `broker: the token exchange refused a pane's trade proved with a key other than the one its
+registration is bound to` at WARN, naming the machine, the session and both thumbprints. A pane
+trade that asks for `read` narrows as every other trade does, and one that asks for projects the
+entry does not give is refused as the entry's own trade refuses it.
 
 The daemon releases a pane's registration as the pane ends, at
 `POST /v1/oauth/exchange/pane-sessions/release`, authenticated as at the registration. The body is
@@ -1014,21 +1050,21 @@ name when its generation is at most the one named, and answers `200 {"session", 
 `released` is 1 for a registration released after the call, by this call or an earlier one, and 0
 otherwise. A registration of a higher generation, which a later launch wrote, stays live and
 counts 0, so an old launch's release never ends its successor's trades. A repeat answers the
-same. Nothing is deleted, no expiry moves, the name stays bound to the machine, and only the
-machine's next registration of the name makes it live again. Any string is a name: one no
-registration could have taken is released with nothing to release. `BROKER_PANE_REGISTRARS` does
-not gate a release, so a machine taken off the list still releases what it registered. Each
-release is logged `broker: released a pane's session registration` at INFO. A release revokes no
-access token: one minted before the release commits lives to its own expiry, at most
-`BROKER_ACCESS_TOKEN_SECONDS` later.
+same. Nothing is deleted, no expiry moves, the name stays bound to its person, and only the
+machine's next registration of the name makes the machine's registration live again. Any string
+is a name: one no registration could have taken is released with nothing to release.
+`BROKER_PANE_REGISTRARS` does not gate a release, so a machine taken off the list still releases
+what it registered. Each release is logged `broker: released a pane's session registration` at
+INFO. A release revokes no access token: one minted before the release commits lives to its own
+expiry, at most `BROKER_ACCESS_TOKEN_SECONDS` later.
 
 The Legion daemon writes each pane's registration again every 6 hours while the pane runs, and a
 registration it does not write again lapses 24 hours after its last write. The token exchange
 does not read `BROKER_PANE_REGISTRARS`: it honours a registration written while its entry stood
 until the registration lapses or its machine releases it. So taking an entry out and redeploying
 the broker stops that machine's new registrations at once and its old ones within 24 hours, and
-the names it bound stay bound to it. A broker of a build without the route answers the daemon's
-registration `404`, and that daemon then starts no Oh My Pi pane.
+the names it bound stay bound to their person. A broker of a build without the route answers
+the daemon's registration `404`, and that daemon then starts no Oh My Pi pane.
 
 `BROKER_POD_REGISTRATION_AUDIENCE` (optional) is an audience the pod-session route accepts for the
 pod token in the body, beside the audiences `BROKER_K8S_OIDC_AUDIENCE` lists, one of which the pod
@@ -3745,6 +3781,7 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: released a grant grant=… request=… enrollment=… names=[<NAME> …] reason=<reason> call_reason=<reason> command=[<argument> …]` | At INFO, once for each release of a grant, after its `grant.used` audit row is written: what each grant was spent on, and why. `reason` is the reason the grant's request gave. A session's release adds `call_reason`, the `--reason` its own call gave, where that differs from the grant's: a session that asks again for secrets it holds a live grant of gets that grant back, and its new reason is in no request. The broker drops the characters a request's reason may not hold and cuts it to 400 characters. A session's release also adds `command`, the argument vector the `agent-secrets NAME -- <command>` form said the release starts: its first 32 arguments, each cut to 256 bytes. What the cut of a GitHub profile's permissions left out is not in this line: each entry has a line of its own (`broker: a profile's permission was left out …`, above). In the cut command the broker replaces with `[redacted]` each secret it can name: each value of eight bytes or more that the release handed out, each string of eight bytes or more inside a stored JSON value, each token inside a document a minter made, each placeholder of a name the airlock holds back, and every GitHub token, AWS access key id, Google OAuth access token, Slack token of any `xox` prefix and PEM private key, wherever it came from; an argument the cut ended loses any end that starts one of them. **A secret of no such kind — a value from another store, a password typed in, a value shorter than eight bytes — is logged as the session typed it, so pass secrets in the command's environment, as the exec form does, and never on its command line.** `call_reason` and `command` are the session's own word, which the broker records and does not check, and a client from before the fields names neither, which logs an empty `command`. The airlock proxy's release of a grant writes `airlock=true` in their place, since it starts no command. The `grant.used` row's `detail` holds the same fields, and `GET /v1/grant-log` answers that detail to every account with the power to read the grant log. While a client of this version meets a broker from before these fields, that broker refuses each release once with `400 INVALID_NARROWING` naming the unknown field, and the client sends it again without them: the older broker writes a `broker: answer refused … code=INVALID_NARROWING` line and counts `broker_answers_total{outcome="refused",code="INVALID_NARROWING"}` for each, which is expected until the broker is rolled. |
 | `broker: an enrollment took a session name from the account paired with its own session=<session> from=<principal> to=<principal> enrollment=<id>` | At WARN, once the enrollment has committed: a pod of an account `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the name's holder enrolled under that name while the holder's claim on it had not run out (90 days past its last lease or token), and took the name. `from` is the holder and `to` the enrolling pod's account, each a principal, `account:` and the service account. Where a login of the same account enrolled both pods, the enrollment also took what the holder's enrollments of that name held: their grants, pending requests and withheld names ([Concepts](/legion/broker/concepts/#requests-and-grants)). The line alone does not say that anything moved: where another daemon's login enrolled the new pod, the line is written and nothing moves, and the old enrollment keeps what it holds, dormant, until `BROKER_SESSION_CARRY_SECONDS` runs out or a pod its own daemon's login enrols takes it. It is expected while a deployment moves its pods to another account; outside such a move it is a pod of one account of a pair taking a session of the other's. |
 | `broker: the token exchange took a session name from the account paired with its own session=<session> from=<principal> to=<principal>` | At WARN, once the exchange has committed: the same take, made by a pod's token exchange rather than its enrollment. The pod's next enrollment under the name takes what the holder's enrollments of it hold that a login of the same account enrolled, and nothing where another daemon's login enrols it. |
+| `broker: the token exchange took a session name for a pane from another machine of the pane's person session=<session> from=<principal> to=<principal>` | At INFO, once the exchange has committed: a pane's trade (`urn:envoy:params:oauth:token-type:pane-session`) took the name from `from`, another machine that last claimed the name through a pane's trade, since the name belongs to the person the pane's machine `to` acts for (the person the name's registration records, whatever `from`'s entry names now) and any machine of a pane session name's person registers it (`BROKER_PANE_REGISTRARS` under [What to run](#what-to-run)). Only the name claim changes. The panes of two machines of one person that trade under one name in turn write this line at each turn. A name `from` holds through any other trade, its pods' among them, is never taken this way. |
 | `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares session=<session> from=<principal> to=<principal> registrar=<account>` | At INFO, only after the exchange commits a declared handover of a retained name. `from` is the replaced holder, `to` is the destination principal, and `registrar` is the ServiceAccount subject whose registration the exchange proved. Only the name claim changes. No grant, request, login or withheld name moves, and later trades by the same account write no second handover line. |
 | `broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares session=<session> declared_from=<principal> holder=<principal> to=<principal> registrar=<account>` | At WARN, when the destination and proved registrar match a declaration but the locked name claim refuses the take because its holder is not `from`. `declared_from` is the configured holder and `holder` is the actual holder read under the row lock. These principals stay in the operator log. The caller gets the held-name `invalid_grant` response, which names the holder by its kind alone (a pod's holder as a Kubernetes service account's pods), and no name or token changes. |
 | `broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it session=<session> holder=<principal> principal=<principal> enrollment=<id>` | At INFO, once for each such trade after it commits: a machine's own trade whose token names no person and no project, with a DPoP proof signed with the key of `holder`'s own live session enrollment `enrollment` of the name, was answered a token under it, though `holder` holds the name and the trade decided `principal`. A person's agent box trading its machine's identity under its session's name writes this line at each renewal of its token. The name stays `holder`'s, and the token names `principal` and its fleet, and is held to `holder`'s Dispatch hold at every introspection ([Concepts](/legion/broker/concepts/#requests-and-grants)). The key alone is the credential: `principal` may be any listed machine whose entry names no person, so a line whose `principal` is not the box's own machine names a key used from elsewhere. |

@@ -154,6 +154,14 @@ export function accountClaims(token: string): AccountClaims | undefined {
   };
 }
 
+export function exchangePerson(
+  config: ExchangeConfig | undefined,
+  token: string
+): string | undefined {
+  const subject = accountClaims(token)?.subject;
+  return subject === undefined ? undefined : config?.accounts.get(subject)?.person;
+}
+
 export function brokerError(status: number, code: string, error: string): Response {
   return Response.json({ code, error }, { status });
 }

@@ -393,6 +393,11 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	decided.HeldFor = heldFor
+	samePerson, err := p.samePersonHolder(ctx, subjectTokenType, session.Principal, decided)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
 	txCtx, err := p.store.BeginTX(ctx)
 	if err != nil {
@@ -493,7 +498,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			return
 		}
 	}
-	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved)
+	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -562,6 +567,9 @@ func logSessionClaim(name, principal, registrar string, take oauthstore.SessionT
 			"session", name, "from", take.From, "to", principal)
 	case take.From != "" && oauthstore.SignInOfPerson(take.From, principal):
 		slog.Warn("broker: the token exchange took a session name from a Dispatch sign-in of its own person",
+			"session", name, "from", take.From, "to", principal)
+	case take.SamePerson:
+		slog.Info("broker: the token exchange took a session name for a pane from another machine of the pane's person",
 			"session", name, "from", take.From, "to", principal)
 	case take.From != "":
 		slog.Warn("broker: the token exchange took a session name from the account paired with its own",
@@ -688,7 +696,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if err == nil {
 			asked := projects
 			if p.isPilotSubject(subjectTokenType, subjectToken) {
-				// The pilot's binding row, not its setting, holds its projects (actorBootstrap).
 				asked = nil
 			}
 			claims, err = provider.Decide(identity.Trade{
@@ -1062,7 +1069,7 @@ func machineUndecided(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Whether the machine this sign-in acts through may write under the session name could not be decided; try again.").WithWrap(err).WithDebugError(err)
 }
 
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name, keyHolder, proved string) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name, keyHolder, proved, samePerson string, pane bool) (take oauthstore.SessionTake, fixed bool, err error) {
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
 		return take, false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
@@ -1071,6 +1078,7 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	fixed = p.reservations[name] == session.Principal
 	claim := oauthstore.ExchangeClaim{
 		Session: name, Principal: session.Principal, Fixed: fixed, Expires: expires, Registrar: session.Registrar, Actor: session.ActorPrincipal,
+		SamePerson: samePerson, Pane: pane,
 	}
 	if keyHolder != "" {
 		claim.Key, claim.KeyHolder = proved, keyHolder

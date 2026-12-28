@@ -26,9 +26,14 @@ interface PaneSessionRow {
   released: boolean;
 }
 
+interface PaneSessionHolder {
+  readonly machine: string;
+  readonly person: string;
+}
+
 export interface PaneState {
   readonly rows: Map<string, PaneSessionRow>;
-  readonly holders: Map<string, string>;
+  readonly holders: Map<string, PaneSessionHolder>;
 }
 
 export function emptyPaneState(): PaneState {
@@ -37,6 +42,12 @@ export function emptyPaneState(): PaneState {
 
 function rowKey(machine: string, session: string): string {
   return `${machine}\u0000${session}`;
+}
+
+function samePerson(one: string, other: string): boolean {
+  const fold = (person: string) =>
+    person.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return fold(one) === fold(other);
 }
 
 function sessionShaped(session: string): boolean {
@@ -58,9 +69,13 @@ function invalidBody(why: string): Response {
   return brokerError(400, "INVALID_REQUEST", `body must be one valid JSON object: ${why}`);
 }
 
-function registrarOf(request: Request): string | Response {
+function bearerOf(request: Request): string {
   const header = request.headers.get("Authorization") ?? "";
-  const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+  return header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+}
+
+function registrarOf(request: Request): string | Response {
+  const token = bearerOf(request);
   if (token === "" || (request.headers.get(subjectTokenTypeHeader) ?? "") === "") {
     return brokerError(
       401,
@@ -71,7 +86,11 @@ function registrarOf(request: Request): string | Response {
   return `account:fake-machine-${createHash("sha256").update(token).digest("hex").slice(0, 16)}`;
 }
 
-export async function registerPaneSession(pane: PaneState, request: Request): Promise<Response> {
+export async function registerPaneSession(
+  pane: PaneState,
+  request: Request,
+  personOf: (bearer: string) => string
+): Promise<Response> {
   const machine = registrarOf(request);
   if (machine instanceof Response) return machine;
   const body = await strictBody(request, ["session", "thumbprint", "generation"]);
@@ -107,18 +126,19 @@ export async function registerPaneSession(pane: PaneState, request: Request): Pr
       `exchange: the request names an unusable session: the registration of ${machine} names a session that opens ${opens}`
     );
   }
+  const person = personOf(bearerOf(request));
   const holder = pane.holders.get(session);
-  if (holder !== undefined && holder !== machine) {
+  if (holder !== undefined && !samePerson(holder.person, person)) {
     console.log(
-      `fake broker: refused ${machine}'s registration of the pane session ${session}: ${holder} holds the name`
+      `fake broker: refused ${machine}'s registration of the pane session ${session}: ${machine} acts for ${person}, and the name belongs to ${holder.person}, for whom ${holder.machine} registered it first`
     );
     return brokerError(
       409,
       "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
-      `the session name ${session} is bound to another registrar, ${holder}, which registered it first and holds it for good`
+      `the session name ${session} belongs to another person, and only that person's machines register it`
     );
   }
-  pane.holders.set(session, machine);
+  if (holder === undefined) pane.holders.set(session, { machine, person });
   const key = rowKey(machine, session);
   const now = Date.now();
   const existing = pane.rows.get(key);

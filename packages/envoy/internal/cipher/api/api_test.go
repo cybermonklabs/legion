@@ -142,12 +142,12 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, arm oidc.WaitAr
 
 	// BROKER_POD_REGISTRARS: both daemon accounts listed for every pod account this package's
 	// tests register — the worker's and the other pods', the rig exchange's two accounts, an
-	// account no exchange entry lists, and the first daemon's own account, whose sibling pod a
-	// rollout registers — so every test of the route reaches the refusal it asserts. A test of the
-	// list itself narrows it with adjust.
+	// account no exchange entry lists, the first daemon's own account, whose sibling pod a
+	// rollout registers, and panePodAccount, a pane registrar whose pods trade too — so every test
+	// of the route reaches the refusal it asserts. A test of the list itself narrows it with adjust.
 	podRegistrars := api.PodRegistrars{}
 	for _, registrar := range []string{daemonAccount, otherDaemonAccount} {
-		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount} {
+		for _, pod := range []string{workerAccount, otherAccount, ciphertest.ExchangeAccount, ciphertest.ExchangeRolesAccount, unlistedAccount, daemonAccount, panePodAccount} {
 			podRegistrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 		}
 	}
