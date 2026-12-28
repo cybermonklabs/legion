@@ -95,7 +95,11 @@ func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.Consum
 		n.observeErr(operation, err)
 		return sel, stepError(sel.Logical, operation, sel.Record.Op.Candidate, err)
 	}
-	return n.publish(ctx, sel, info, operation, OutcomeAdopted)
+	next, err := n.publish(ctx, sel, info, operation, OutcomeAdopted)
+	if err == nil {
+		n.found(ctx, info)
+	}
+	return next, err
 }
 
 func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) error {
