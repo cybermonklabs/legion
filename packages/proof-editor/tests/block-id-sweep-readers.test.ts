@@ -157,14 +157,14 @@ describe("a block id an inline node holds", () => {
     });
   });
 
-  test("a handle drop of the paragraph above the block whose id its inline node holds leaves focus by that id on the block", async () => {
+  test("a handle drop of the paragraph above the block whose id its inline node holds clears the inline node's id, as a native drop does, and leaves focus by that id on the block", async () => {
     await withEditor(`${P}\n\n${Q}\n\n${B}\n`, ({ handle, view, ydoc }) => {
       const k = idOf(view.state.doc, P);
       giveInlineId(ydoc, 1, k);
       dragByHandleAbove(view, Q, 0);
 
       expect(texts(view.state.doc)).toEqual([Q, P, B]);
-      expect(inlineHtml(view.state.doc)).toEqual([["X", k]]);
+      expect(inlineHtml(view.state.doc)).toEqual([["X", null]]);
       expect(holdersOf(view.state.doc, k)).toEqual([P]);
       expect(focusedOn(view, handle, k)).toEqual([`p ${P}`]);
     });
@@ -253,6 +253,24 @@ describe("a block id an inline node holds", () => {
   });
 });
 
+describe("focus by a block's id", () => {
+  test("focusBlock finds a code block, which its node view draws with no id attribute, and scrolls it into view", async () => {
+    await withEditor(`${Q}\n\n\`\`\`\nsource\n\`\`\`\n`, ({ handle, view }) => {
+      const { pos } = blockOf(view.state.doc, "source");
+      const id = idOf(view.state.doc, "source");
+      const drawn = view.nodeDOM(pos) as HTMLElement;
+      expect(drawn.getAttribute("data-block-id")).toBeNull();
+      const scrolled = spyOn(drawn, "scrollIntoView").mockImplementation(() => {});
+      try {
+        expect(handle.focusBlock(id)).toBe(true);
+        expect(scrolled).toHaveBeenCalledTimes(1);
+      } finally {
+        scrolled.mockRestore();
+      }
+    });
+  });
+});
+
 describe("a display drawn with a block whose id an inline node also holds", () => {
   const tree: DocumentJSON = {
     type: "doc",
@@ -269,11 +287,9 @@ describe("a display drawn with a block whose id an inline node also holds", () =
     ],
   };
 
-  async function drawnWith(
-    serializerOf: (base: DOMSerializer) => DOMSerializer
-  ): Promise<{ active: string[]; flagged: string[]; host: string | undefined; inline: unknown }> {
+  test("the schema's drawing marks and finds the block alone", async () => {
     const schema = await createDisplaySchema();
-    return withDomWindow((window) => {
+    const drawn = await withDomWindow((window) => {
       const document = window.document as unknown as Document;
       const root = document.createElement("div");
       root.appendChild(
@@ -282,7 +298,6 @@ describe("a display drawn with a block whose id an inline node also holds", () =
           blockMarks: [{ blockId: "k", className: "flagged-block" }],
           document,
           schema,
-          serializer: serializerOf(DOMSerializer.fromSchema(schema)),
         })
       );
       const named = (className: string) =>
@@ -290,40 +305,12 @@ describe("a display drawn with a block whose id an inline node also holds", () =
       return {
         active: named(ACTIVE_BLOCK_CLASS),
         flagged: named("flagged-block"),
-        host: findBlockHost(root, "k", schema)?.textContent ?? undefined,
+        host: findBlockHost(root, "k")?.textContent ?? undefined,
         inline: root.querySelector('span[data-type="html"]')?.getAttribute("data-block-id"),
       };
     });
-  }
 
-  test("the schema's drawing marks and finds the block alone", async () => {
-    expect(await drawnWith((base) => base)).toEqual({
-      active: ["p"],
-      flagged: ["p"],
-      host: P,
-      inline: null,
-    });
-  });
-
-  test("a drawing that puts the id on the inline node's element still marks and finds the block alone", async () => {
-    const withInlineIds = (base: DOMSerializer) =>
-      new DOMSerializer(
-        {
-          ...base.nodes,
-          html: (node) => [
-            "span",
-            { "data-type": "html", "data-block-id": String(node.attrs.blockId) },
-            String(node.attrs.value),
-          ],
-        },
-        base.marks
-      );
-    expect(await drawnWith(withInlineIds)).toEqual({
-      active: ["p"],
-      flagged: ["p"],
-      host: P,
-      inline: "k",
-    });
+    expect(drawn).toEqual({ active: ["p"], flagged: ["p"], host: P, inline: null });
   });
 });
 

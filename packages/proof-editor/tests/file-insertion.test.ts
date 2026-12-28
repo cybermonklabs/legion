@@ -6,9 +6,10 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { yDocToProsemirrorJSON, yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 import type { FileInsertion, PendingPicture, ProofEditorHandle } from "../src/lib";
+import { endTheComposition, inputOf, offerToTheDomHandlers } from "./block-id-paste-fixture";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { pressKey } from "./marks-editor";
-import { DOM_GLOBALS, drag, pasteHtml, placeCaret, withDomGlobals } from "./paste";
+import { pressKey, withMarksEditor } from "./marks-editor";
+import { DOM_GLOBALS, drag, endOfText, pasteHtml, placeCaret, withDomGlobals } from "./paste";
 import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const STORED = "dispatch://EXAMPLE-1/artifact/shot-png@v1";
@@ -827,6 +828,33 @@ test("a PNG pasted with HTML during a composition inserts its pending picture an
     },
     SHARED_UNDO
   );
+});
+
+test("a file pasted with text during a composition, in an editor that takes no file, reaches the editor's paste handlers with its file once the composition ends", async () => {
+  await withMarksEditor("Alpha.\n", async ({ view }) => {
+    const files: string[][] = [];
+    const handlePaste = view.props.handlePaste;
+    view.setProps({
+      handlePaste: (pasted, event, slice) => {
+        files.push(Array.from(event.clipboardData?.files ?? [], (file) => file.name));
+        return handlePaste?.(pasted, event, slice) ?? false;
+      },
+    });
+    placeCaret(view, endOfText(view.state.doc, "Alpha."));
+    const browserClipboard = {
+      types: ["Files", "text/plain"],
+      files: [png()],
+      getData: (type: string) => (type === "text/plain" ? "Words" : ""),
+    };
+    const event = new window.ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: browserClipboard });
+    inputOf(view).composing = true;
+    offerToTheDomHandlers(view, event);
+    await endTheComposition(view);
+
+    expect(view.state.doc.textContent).toBe("Alpha.Words");
+    expect(files).toEqual([["shot.png"]]);
+  });
 });
 
 test("P32: paste keeps the selected text and inserts at the selection's end", async () => {

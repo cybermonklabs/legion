@@ -156,8 +156,6 @@ describe("a paste the editor puts off", () => {
       const ids = everyBlock(view.state.doc).map((block) => block.id);
       inputOf(view).composing = true;
       view.dispatch(view.state.tr.insertText("x", beta + 5).setMeta("composition", 1));
-      // The editor's own wait for the composition ends a task after `compositionend`, after every
-      // wait the editor began before it, so the reads below come after any work they put off.
       const waited = afterTheComposition(view);
       view.dispatchEvent(new window.Event("compositionend"));
       inputOf(view).composing = false;

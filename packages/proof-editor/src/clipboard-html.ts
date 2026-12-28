@@ -138,12 +138,6 @@ function appendInert(target: Element, source: HtmlParent): void {
   }
 }
 
-/**
- * The cells of `html`, clipboard HTML that holds table cells and nothing beside them, rebuilt in
- * an inert document from one parse of `html`, row by row, or null for any other HTML. Each cell,
- * and each element in it, keeps the block id `html` gives it: the paste of the cells decides them
- * on the nodes they parse to (./clipboard-paste.ts).
- */
 export function inertCells(html: string): HTMLElement[][] | null {
   if (html.length === 0) return null;
   const fragment = parseFragment(TEMPLATE_CONTEXT, html, { scriptingEnabled: false });
@@ -184,9 +178,6 @@ function cellAttributes(cell: HTMLElement, rules: readonly TagParseRule[]): Attr
   return { alignment: "none", [BLOCK_ID_ATTR]: null };
 }
 
-/** The cells `inertCells` rebuilds from `html`, read through `schema`, row by row: each cell's
- *  alignment and block id, by the schema's cell rules, and the content it parses to, with every
- *  block id `html` names. */
 export function htmlTableCells(
   html: string,
   schema: Schema

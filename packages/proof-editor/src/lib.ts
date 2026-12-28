@@ -106,7 +106,7 @@ import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
-import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
@@ -419,6 +419,18 @@ function installCollabCursorsWhenReady(
 function cssEscapeAttrValue(value: string): string {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(value);
   return value.replace(/["\\]/g, "\\$&");
+}
+
+function drawnBlock(view: EditorView, blockId: string): HTMLElement | null {
+  let drawn: HTMLElement | null = null;
+  view.state.doc.descendants((node, pos) => {
+    if (drawn !== null) return false;
+    if (blockIdOf(node) !== blockId) return true;
+    const dom = view.nodeDOM(pos);
+    if (dom?.nodeType === 1) drawn = dom as HTMLElement;
+    return false;
+  });
+  return drawn;
 }
 
 function installSelfHealingParser(ctx: Ctx): void {
@@ -814,8 +826,7 @@ async function theConstruction(
       return true;
     },
     focusBlock(blockId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
-      const escaped = cssEscapeAttrValue(blockId);
-      const element = view.dom.querySelector<HTMLElement>(`[${BLOCK_ID_DOM_ATTR}="${escaped}"]`);
+      const element = drawnBlock(view, blockId);
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.

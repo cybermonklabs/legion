@@ -186,7 +186,7 @@ describe("a text cut across blocks", () => {
     });
   });
 
-  test("a cut from the start of a paragraph's text to the start of the next's, both holding one id, pasted over the document once the next is gone, keeps that id on the cut paragraph", async () => {
+  test("a cut from the start of a paragraph's text to the start of the next's, both holding one id, pasted over the document once the next is gone, gives that id to no block, since the next still held it after the cut", async () => {
     await withEditor("A\n\nB\n\nEnd\n", ({ view, ydoc }) => {
       const k = idOf(view.state.doc, "A");
       peerUpdate(ydoc, (fragment) => childElement(fragment, 1).setAttribute("blockId", k));
@@ -197,6 +197,7 @@ describe("a text cut across blocks", () => {
         ["paragraph", "B"],
         ["paragraph", "End"],
       ]);
+      expect(holdersOf(view.state.doc, k)).toEqual(["B"]);
       view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
       expect(holdersOf(view.state.doc, k)).toEqual([]);
       view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
@@ -206,14 +207,14 @@ describe("a text cut across blocks", () => {
         ["paragraph", "A"],
         ["paragraph", ""],
       ]);
-      expect(holdersOf(view.state.doc, k)).toEqual(["A"]);
+      expect(holdersOf(view.state.doc, k)).toEqual([]);
       for (const { id } of everyBlock(view.state.doc)) {
         expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
       }
     });
   });
 
-  test("a cut from the end of a paragraph to inside a later one, over a table whose paragraph holds the first paragraph's id, pasted over the document once the joined paragraph is gone, keeps that id on the table's paragraph", async () => {
+  test("a cut from the end of a paragraph to inside a later one, over a table whose paragraph holds the first paragraph's id, pasted over the document once the joined paragraph is gone, gives that id to no block, since the joined paragraph still held it after the cut", async () => {
     await withEditor(
       "A\n\n| H1 | H2 |\n| --- | --- |\n| Beta | B2 |\n\nGamma\n\nEnd\n",
       ({ view, ydoc }) => {
@@ -230,12 +231,13 @@ describe("a text cut across blocks", () => {
           ["paragraph", "Amma"],
           ["paragraph", "End"],
         ]);
+        expect(holdersOf(view.state.doc, k)).toEqual(["Amma"]);
         view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
         expect(holdersOf(view.state.doc, k)).toEqual([]);
         view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
         withHTMLElementGlobal(() => pasteEvent(view, cut));
 
-        expect(holdersOf(view.state.doc, k)).toEqual(["Beta"]);
+        expect(holdersOf(view.state.doc, k)).toEqual([]);
         for (const { id } of everyBlock(view.state.doc)) {
           expect(holdersOf(view.state.doc, id), id).toHaveLength(1);
         }
@@ -243,9 +245,6 @@ describe("a text cut across blocks", () => {
     );
   });
 
-  // A move pasted into an empty block that the cut did not empty takes the ids a copy of the same
-  // text pasted there takes, under the rules of any paste: the restore of an emptied block does
-  // not reach it. Each shape runs the move and the copy over the same document.
   for (const shape of [
     {
       name: "a paragraph",
@@ -273,7 +272,6 @@ describe("a text cut across blocks", () => {
       const pasteInto = async (move: boolean): Promise<string[]> => {
         let kept: string[] = [];
         await withEditor(shape.markdown, ({ view }) => {
-          /** The last textblock reading `text`, with its id and its parent block's. */
           const holding = (text: string): { pos: number; ids: unknown[] } => {
             let found: { node: ProseMirrorNode; pos: number } | null = null;
             view.state.doc.descendants((node, pos) => {

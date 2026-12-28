@@ -358,7 +358,7 @@ describe("a paste's ids through its undo and its redo", () => {
 });
 
 describe("the copy a cut writes and the record of what it moved", () => {
-  test("a cut with no cut event, of the tail of one of two holders of an id and all of the other, pasted over the document once the first is gone, keeps that id on the other", async () => {
+  test("a cut with no cut event, of the tail of one of two holders of an id and all of the other, pasted over the document once the first is gone, gives that id to no block, since the first still held it after the cut", async () => {
     await withEditor("Xx\n\nYy\n\nEnd\n", ({ view, ydoc }) => {
       const k = idOf(view.state.doc, "Xx");
       peerUpdate(ydoc, (fragment) => childElement(fragment, 1).setAttribute("blockId", k));
@@ -370,6 +370,7 @@ describe("the copy a cut writes and the record of what it moved", () => {
         ["paragraph", "X"],
         ["paragraph", "End"],
       ]);
+      expect(holdersOf(view.state.doc, k)).toEqual(["X"]);
       view.dispatch(view.state.tr.delete(0, view.state.doc.child(0).nodeSize));
       expect(holdersOf(view.state.doc, k)).toEqual([]);
       view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
@@ -379,7 +380,7 @@ describe("the copy a cut writes and the record of what it moved", () => {
         ["paragraph", "x"],
         ["paragraph", "Yy"],
       ]);
-      expect(holdersOf(view.state.doc, k)).toEqual(["Yy"]);
+      expect(holdersOf(view.state.doc, k)).toEqual([]);
       expectEachIdOnce(view.state.doc);
     });
   });

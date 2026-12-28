@@ -1,43 +1,32 @@
-import { DOMSerializer, Fragment, type Slice } from "@milkdown/kit/prose/model";
+import { DOMSerializer, Fragment } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
-import { __dragMoves, __prefersPlainPaste, type EditorView } from "@milkdown/kit/prose/view";
+import {
+  __draggedNode,
+  __dragMoves,
+  __prefersPlainPaste,
+  type EditorView,
+} from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
 import { uuidV4 } from "./editor/schema/uuid";
 import { isTheDocumentsOwn } from "./progressive-build";
 
-/** The editor's open cut: the token its clipboard HTML carries, and what it copied: the copied
- *  slice's content, with the open ancestors that prosemirror-view writes into the clipboard's
- *  `data-pm-slice` rather than its HTML and that a paste of it restores. */
 export interface OpenCut {
   readonly token: string;
   readonly copy: Fragment;
 }
 
-/** A paste or a drop, as its event shows it. */
 export interface Arrival {
   readonly kind: "paste" | "drop";
-  /** A drop of this editor's own drag (`view.dragging`) or of a block's handle, rather than of
-   *  another editor's or window's; false for every paste. */
   readonly local: boolean;
-  /** A local drop that deletes what it drags where it stood. prosemirror-view decides this again
-   *  from the drop event (`dragMoves`), whatever was held as the drag began, so the drop of the
-   *  editor's own drag reads it there too, through the same function (`__dragMoves`). */
   readonly move: boolean;
-  /** Read from the clipboard's plain text alone, as prosemirror-view parses a paste that prefers
-   *  plain text, a clipboard with no HTML and a paste into code. */
   readonly plain: boolean;
-  /** A paste onto selected table cells, which the clipboard writes cell by cell. */
   readonly grid: boolean;
-  /** A move of blocks by a block's handle. */
   readonly handle: boolean;
-  /** The open cut this paste or drop spent, where its clipboard HTML carries that cut's token: the
-   *  paste or drop is that cut's move. */
   readonly cut: OpenCut | null;
 }
 
-/** A cut: the open cut it makes. */
 export interface Cut {
   readonly kind: "cut";
   readonly cut: OpenCut;
@@ -49,26 +38,15 @@ const transferKey = new PluginKey<OpenCut | null>("proof-transfers");
 
 const transfers = new WeakMap<Transaction, Transfer>();
 
-/** The transfer `tr` applies: a cut, or the paste or drop it inserts. */
 export function transferOf(tr: Transaction): Transfer | undefined {
   return transfers.get(tr);
 }
 
-/** `tr`, carrying `transfer` beside it rather than as its meta: a meta makes the transaction not
- *  generic, and Milkdown's list-order sync passes over every batch holding one, so a pasted
- *  ordered list would keep the bullet marker its parse gives each item. */
 export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
   transfers.set(tr, transfer);
   return tr;
 }
 
-/**
- * The keys of `copied` that an edit removed: each that fewer holders held after the edit than
- * before it. A block id's holders are blocks and a record mark's are characters of text; their
- * places are not read. For a key one holder held, this is the Design's rule for a cut: the copy
- * holds it, the document before the cut holds it, and the document after it does not. Counting
- * keeps it for an id a peer's change left on two blocks, of which the cut took one.
- */
 export function removedHolders<K>(
   copied: Iterable<K>,
   before: ReadonlyMap<K, number>,
@@ -91,12 +69,22 @@ const HANDLE_DROP: Arrival = {
   cut: null,
 };
 
-/** The text a paste of `data` reads as prosemirror-view reads it (its `getText`): its plain text,
- *  or else its URI list on one line. */
 export function clipboardText(data: DataTransfer): string {
   const text = data.getData("text/plain") || data.getData("Text");
   if (text) return text;
   return data.getData("text/uri-list").replace(/\r?\n/g, " ");
+}
+
+export function pasteEventOf(
+  view: EditorView,
+  formats: Iterable<readonly [string, string]>,
+  files: Iterable<File> = []
+): ClipboardEvent {
+  const page = view.dom.ownerDocument.defaultView ?? window;
+  const clipboardData = new page.DataTransfer();
+  for (const [type, data] of formats) clipboardData.setData(type, data);
+  for (const file of files) clipboardData.items.add(file);
+  return new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
 }
 
 function namedIn(cut: OpenCut | null, html: string): OpenCut | null {
@@ -130,13 +118,13 @@ function dropArrival(
   plain: boolean,
   html: string,
   spent: OpenCut | null,
-  event: DragEvent | null
+  event: DragEvent
 ): Arrival {
   const dragging = view.dragging;
   return {
     kind: "drop",
     local: dragging !== null,
-    move: dragging !== null && (event === null ? dragging.move : __dragMoves(view, event)),
+    move: dragging !== null && __dragMoves(view, event),
     plain: dragging === null && plain,
     grid: false,
     handle: false,
@@ -145,19 +133,23 @@ function dropArrival(
 }
 
 function wouldDeleteWhatItDidNotDrag(view: EditorView, event: DragEvent): boolean {
-  const dragging = view.dragging as { readonly slice: Slice; readonly node?: unknown } | null;
-  if (dragging === null || dragging.node !== undefined || !__dragMoves(view, event)) return false;
+  const dragging = view.dragging;
+  if (dragging === null || __draggedNode(view) !== undefined || !__dragMoves(view, event)) {
+    return false;
+  }
   return !view.state.selection.content().eq(dragging.slice);
 }
 
 interface Open {
   readonly arrival: Arrival;
   readonly event: Event | null;
+  readonly prefers?: boolean;
   deferred: boolean;
 }
 
 interface Channel {
   arriving(): Arrival | null;
+  prefers(): boolean | undefined;
   cutting(): boolean;
   defer(event: Event): void;
   later<T>(event: Event, clipboard: DataTransfer, prefers: boolean, run: () => T): T;
@@ -166,29 +158,22 @@ interface Channel {
 
 const channels = new WeakMap<EditorView, Channel>();
 
-/** The paste or drop being parsed or applied in `view`, or null where none is. */
 export function arrivingIn(view: EditorView): Arrival | null {
   return channels.get(view)?.arriving() ?? null;
 }
 
-/** Whether `view` is handling a `cut` event that carries clipboard data, in which
- *  prosemirror-view serializes the cut's copy and then dispatches the deletion of the selection
- *  on the same state. */
+export function prefersPlainPaste(view: EditorView): boolean {
+  return channels.get(view)?.prefers() ?? __prefersPlainPaste(view);
+}
+
 export function cuttingIn(view: EditorView): boolean {
   return channels.get(view)?.cutting() ?? false;
 }
 
-/**
- * Puts off the paste of `event` to a later task, which pastes it inside `arriveLater` with the
- * same event: called during the event's handling, it hands that later paste the open cut the
- * event spent, whatever paste or drop events come between them.
- */
 export function deferArrival(view: EditorView, event: Event): void {
   channels.get(view)?.defer(event);
 }
 
-/** Runs `run`, a paste of `event` that `deferArrival` put off, classified from what it holds now:
- *  every format of its clipboard, and whether it preferred plain text when it was made. */
 export function arriveLater<T>(
   view: EditorView,
   event: Event,
@@ -200,32 +185,10 @@ export function arriveLater<T>(
   return channel === undefined ? run() : channel.later(event, clipboard, prefers, run);
 }
 
-/** Classifies a drop that a block's handle takes before the editor's own drop handlers: it spends
- *  the open cut, and its move carries the answer (`withTransfer`). */
 export function handleDrop(view: EditorView): Arrival {
   return channels.get(view)?.handleDrop() ?? HANDLE_DROP;
 }
 
-/**
- * The classifier's plugin itself, for a view built over a bare `EditorState`. Its paste and drop
- * handlers, which run before every later plugin's and before prosemirror-view's own, classify
- * each event and run its handling once more, inside, with the decision open (`arrivingIn`); an
- * event a page builds may carry no clipboard data at all, and is classified as holding none. Each
- * transaction dispatched to the view that changes the document while the decision is open
- * carries it (`transferOf`); one that an earlier plugin's `appendTransaction` adds is filtered
- * against the state it makes, not the view's, and carries none. A paste or a drag that code makes
- * with no event is classified at its parse, and stays open until its insert, or until the
- * synchronous run that parsed it ends where it inserts nothing. The editor's copy writes a fresh
- * token on each top-level element of its clipboard HTML, a cut makes that copy the open cut, and
- * the next paste or drop of any kind spends it. The open cut holds the copy as this plugin's
- * `transformCopied` sees it, before the block-id plugin, which `src/lib.ts` installs after this
- * one, marks the block ids a cut's clipboard carries (`cuttingIn`). A drop of the view's own drag
- * that moves what it drags deletes the node the drag stored, which prosemirror-view keeps only
- * while that node stands in the document (`updateDraggedNode`), or else the selection; where the
- * selection no longer holds what the drag carries, as after another person's change moved it or
- * deleted the stored node, the drop is cancelled before either drop handler deletes anything: it
- * spends the open cut and changes nothing.
- */
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
   let copied: OpenCut | null = null;
@@ -255,10 +218,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
 
   const parsed = (view: EditorView, html: string, plain: boolean): void => {
     if (open !== null) return;
-    const spent = spend(view.state);
-    const arrival = view.dragging
-      ? dropArrival(view, false, "", spent, null)
-      : pasteArrival(view, plain, html, spent);
+    const arrival = pasteArrival(view, plain, html, spend(view.state));
     const record: Open = { arrival, event: null, deferred: false };
     open = record;
     queueMicrotask(() => {
@@ -286,6 +246,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
 
   const channel = (view: EditorView): Channel => ({
     arriving: () => open?.arrival ?? null,
+    prefers: () => open?.prefers,
     cutting: () => cutting,
     defer(event) {
       if (open !== null && open.event === event) open.deferred = true;
@@ -295,7 +256,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       handoffs.delete(event);
       const html = clipboard.getData("text/html");
       const arrival = pasteArrival(view, readsAsText(view, clipboard, prefers), html, spent);
-      return within({ arrival, event, deferred: false }, run);
+      return within({ arrival, event, prefers, deferred: false }, run);
     },
     handleDrop() {
       spend(view.state);
