@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -125,7 +124,7 @@ func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (s
 func (s *server) askFollowerActor(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, person bool, sessionID string, named *model.Actor,
 ) (model.Actor, bool) {
-	asTheSession, noted, sessionErr := resolveBearerSession(r, actor, named)
+	asTheSession, sessionErr := bearerSessionActor(r, actor, named)
 	if person && (sessionErr != nil || asTheSession.ID != sessionID) {
 		acting, ok := s.actingPerson(w, r)
 		if !ok {
@@ -141,7 +140,6 @@ func (s *server) askFollowerActor(
 		s.writeHandlerError(w, r, errFollowerOfAnotherSession)
 		return model.Actor{}, false
 	}
-	accesslog.Note(r.Context(), accesslog.KindSession, noted)
 	return asTheSession, true
 }
 
