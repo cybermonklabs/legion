@@ -48,13 +48,6 @@ func (p planReads) heap(relation string) int {
 	return 0
 }
 
-func (p planReads) scans(relation string) int {
-	if reads := p[relation]; reads != nil {
-		return int(math.Round(reads.scans))
-	}
-	return 0
-}
-
 // String names every table read, with its heap rows, its index entries and the indexes read.
 func (p planReads) String() string {
 	if len(p) == 0 {

@@ -26,8 +26,9 @@ body: |-
   to its counts once, on the roster's first list, and each list reads only the counts and writes
   its body through a pooled buffer, with the same bytes. The shared listener roster starts its
   next fetch ahead of the stored answer's expiry, by twice the process's last fetch and at most
-  half the 5 s TTL, so the next answer is usually stored before the reads need it; no read gets
-  an answer older than the TTL, and a listener silence never replaces a stored answer still
+  half the 5 s TTL, so the next answer is usually stored before the reads need it. No read takes a
+  stored answer past the TTL; a read that waited for a fetch after the expiry gets that fetch's
+  answer, which can be older than the TTL when storing it was slow. A listener silence never replaces a stored answer still
   inside its TTL: an early fetch whose listener fails, times out or is refilling stores nothing,
   and the first read after the answer's expiry fetches again. A commit that inserts a reply,
   changes a message's `in_reply_to`, `target`, `author` or `issue_key`, deletes a message or

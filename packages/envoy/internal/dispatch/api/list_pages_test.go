@@ -83,7 +83,12 @@ func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	if name, _, _ := strings.Cut(t.Name(), "/"); s == listPagesTemplate && !slices.Contains(listPagesTests, name) {
 		t.Fatalf("%s opens %s, which TestMain makes before the access cases: add %s to listPagesTests and a membership file under api/test_membership/access_cases/", name, s.key, name)
 	}
-	database := storetest.OpenFrom(t, s.key, s.build)
+	var database *store.Store
+	if s == listPagesTemplate {
+		database = storetest.OpenFrom(t, s.key, s.build)
+	} else {
+		database = storetest.OpenFilled(t, storetest.Filled{Key: s.key, Fill: s.fill})
+	}
 	t.Logf("%s: listseed.Seed took %v and its %d vacuums (analyze) %v in the template this database is a clone of",
 		s.key, s.seeded.Round(time.Millisecond), s.vacuums, s.vacuumed.Round(time.Millisecond))
 	return database, s.corpus
@@ -99,6 +104,10 @@ func (s *seededTemplate) build(databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template: %w", err)
 	}
+	return s.fill(ctx, database)
+}
+
+func (s *seededTemplate) fill(ctx context.Context, database *store.Store) error {
 	began := time.Now()
 	corpus, err := listseed.Seed(ctx, database.Pool, s.sizes())
 	if err != nil {
