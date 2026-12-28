@@ -528,22 +528,27 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	// The two OpenAPI documents are read beside the seed, which spends its time waiting on the
 	// server and the store; read after the cut, they cost the case 2-7 s on hosted runs
 	// (INFRA-9347). Only the reader writes documents, and the case reads it after the receive.
+	// Every way out of the case waits for the reader and reports what it recorded.
 	documents := map[apiVersion]map[string]any{}
 	reader := &recordingT{T: t}
 	read := make(chan struct{})
 	go func() {
 		defer close(read)
+		defer reader.recoverPanic()
 		for _, version := range openAPIVersions {
 			tree, _ := readOpenAPITreeOf(reader, version)
 			documents[version], _ = tree.(map[string]any)
 		}
 	}()
-	defer func() { <-read }()
+	defer func() {
+		<-read
+		reader.report(false)
+	}()
 
 	world := newStoredTextWorld(t)
 	cut := world.cut(t)
 	<-read
-	reader.report()
+	reader.report(true)
 
 	routes := 0
 	var reads atomic.Int64
@@ -576,8 +581,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 			targets = append(targets, world.fill(t, at))
 		}
 		walk := func(t *testing.T) {
-			defer failOnPanic(t)
-			reads.Add(int64(world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
+			failOnPanic(t, func() {
+				reads.Add(int64(world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)))
+			})
 		}
 		// A read served over POST, or a GET whose read class declares a write, is a fixed point: it
 		// runs alone, after every read the table lists before it and before every read after it.
@@ -601,25 +607,41 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 // storedTextReadsAtOnce bounds the stored-text reads that run at once between two fixed points.
 const storedTextReadsAtOnce = 4
 
-// failOnPanic, deferred first in a subtest of the stored-text walk, fails that subtest alone with
-// the panic's value and stack. A panic left to the testing package runs the cleanups of every
-// ancestor (the world's shutdown) while the walk's other subtests still run, and the next t.Run
-// of one of them then panics "t.Run called during t.Cleanup", which hides the first panic.
-func failOnPanic(t *testing.T) {
-	if r := recover(); r != nil {
+// failOnPanic runs body, a subtest's whole work in the stored-text walk, and fails that subtest
+// alone with the panic's value and stack when body panics. A panic left to the testing package runs
+// the cleanups of every ancestor (the world's shutdown) while the walk's other subtests still run,
+// and the next t.Run of one of them then panics "t.Run called during t.Cleanup", which hides the
+// first panic. A body that returns, or ends the subtest by FailNow or SkipNow, passes through.
+func failOnPanic(t *testing.T, body func()) {
+	returned := false
+	defer func() {
+		r := recover()
+		if r == nil && (returned || t.Failed() || t.Skipped()) {
+			return
+		}
 		t.Errorf("panic: %v\n%s", r, debug.Stack())
-	}
+	}()
+	body()
+	returned = true
 }
 
 // recordingT is the testing.TB a goroutine of a case runs a helper with: it records each failure
 // the helper reports, in the helper's own words, and ends the goroutine with runtime.Goexit on a
-// fatal one, since FailNow must run on the test goroutine. report, on the test goroutine, then
-// fails the case with each recorded text, and stops it if one was fatal.
+// fatal one, since FailNow must run on the test goroutine. The goroutine defers recoverPanic, so a
+// panic is recorded as a fatal failure rather than ending the test binary. report, on the test
+// goroutine, then fails the case with each recorded text, once.
 type recordingT struct {
 	*testing.T
 	mu       sync.Mutex
 	failures []string
 	fatal    bool
+	reported bool
+}
+
+func (r *recordingT) recoverPanic() {
+	if v := recover(); v != nil {
+		r.record(fmt.Sprintf("panic: %v\n%s", v, debug.Stack()), true)
+	}
 }
 
 func (r *recordingT) record(text string, fatal bool) {
@@ -656,11 +678,18 @@ func (r *recordingT) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-func (r *recordingT) report() {
+// report fails the case with each recorded failure, the first time it is called. With stop, a
+// fatal one also stops the case; without it, as on the way out of a case another failure stopped,
+// each is an error.
+func (r *recordingT) report(stop bool) {
 	r.T.Helper()
 	r.mu.Lock()
-	failures, fatal := r.failures, r.fatal
+	failures, fatal, reported := r.failures, r.fatal, r.reported
+	r.reported = true
 	r.mu.Unlock()
+	if reported {
+		return
+	}
 	for _, text := range failures {
 		if text == "" {
 			r.T.Fail()
@@ -668,7 +697,7 @@ func (r *recordingT) report() {
 		}
 		r.T.Errorf("%s", text)
 	}
-	if fatal {
+	if fatal && stop {
 		r.T.FailNow()
 	}
 }
@@ -681,8 +710,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 			continue
 		}
 		t.Run("the document declares the tree of "+path.at(), func(t *testing.T) {
-			defer failOnPanic(t)
-			requireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.schemaPath(), path.entry.form != treeEventEnvelope)
+			failOnPanic(t, func() {
+				requireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.schemaPath(), path.entry.form != treeEventEnvelope)
+			})
 		})
 	}
 	held := map[string]bool{}
