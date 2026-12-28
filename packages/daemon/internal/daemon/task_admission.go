@@ -47,7 +47,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
-	var retained []intake.DispatchIssue
+	var retained, standing []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
 		_, slotted := holders[key]
@@ -62,6 +62,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		fact := intake.ListedIssue(summary)
 		if !fact.AdmissionBound() {
+			if records[fact.Key] != nil {
+				standing = append(standing, fact)
+			}
 			continue
 		}
 		recorded := records[fact.Key]
@@ -144,6 +147,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
 		}
+		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {
+			return err
+		}
 		reconcile := w.admission.Recover
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
@@ -157,6 +163,24 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx, listed []intake.DispatchIssue) error {
+	for _, fact := range listed {
+		stored, err := w.records.Issue(ctx, tx, fact.Key)
+		if err != nil {
+			return fmt.Errorf("read %s to record the priorities its listing shows: %w", fact.Key, err)
+		}
+		if stored == nil || stored.Project != w.dispatchProject || record.OutOfWorkflow(stored.Status) ||
+			stored.Outdates(record.ReadSeq, fact.Seq) || stored.Priority == fact.Priority && stored.Resolved == fact.Resolved {
+			continue
+		}
+		stored.Priority, stored.Resolved = fact.Priority, fact.Resolved
+		if err := w.engine.WriteIssue(ctx, tx, *stored); err != nil {
+			return fmt.Errorf("record the priorities the listing shows of %s: %w", fact.Key, err)
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) readTaskGrantChecks(ctx context.Context) (context.Context, error) {
