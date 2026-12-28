@@ -123,17 +123,23 @@ The checks:
   Find the sessions that hold an advisory lock on this database with
 
   ```sql
-  select a.pid, a.application_name, a.client_addr, a.backend_start, l.objsubid, l.classid, (l.classid::bigint << 32) | l.objid::bigint as key
+  select a.pid, a.usename, a.application_name, a.client_addr, l.objsubid, l.classid, (l.classid::bigint << 32) | l.objid::bigint as key
   from pg_locks l join pg_stat_activity a on a.pid = l.pid
   where l.locktype = 'advisory' and l.granted and l.database = (select oid from pg_database where datname = current_database());
   ```
 
+  Every login reads `pid`, `usename` and `application_name` for every session.
+  `client_addr` reads null for a session of another role unless your login has `pg_read_all_stats`, so name the session by the first three.
   A project's hold key is `select hashtextextended('legion.daemon:<KEY>', 0)`, held with `objsubid` 1, and the writer gate is a lock with `objsubid` 2 and `classid` 1208002.
+
+  Where `usename` and `application_name` do not say which process holds the lock, end its session by `pid` with `select pg_terminate_backend(<pid>)`.
+  That needs a superuser for a superuser's session, and otherwise a member of the session's role or of `pg_signal_backend`.
+  A process that connects again and takes the lock again shows in the next answer, so run the command again after you end it.
 
   - For a finding that names the projects the store records and no lock shows: stop that project's daemon everywhere it runs, confirm `select project, epoch from leader` and `select project, max(started_at) from daemon_boot group by project` name no project you still serve from this database, delete the rows of the projects that have left (`delete from leader where project = '<KEY>'`, `delete from daemon_boot where project = '<KEY>'`), and run the command again.
 
-  - For a finding of a writer gate no recorded project owns: find the session that holds the gate with the query, stop the process it belongs to (its `application_name` and `client_addr` say which), and run the command again.
+  - For a finding of a writer gate no recorded project owns: find the session that holds the gate with the query, stop the process it belongs to (its `usename` and `application_name` say which, or end the session by `pid`), and run the command again.
 
-  - For a finding that names the projects whose hold key a session holds that names no daemon: find the session that holds that project's hold key with the query, stop the process it belongs to, and run the command again.
+  - For a finding that names the projects whose hold key a session holds that names no daemon: find the session that holds that project's hold key with the query, stop the process it belongs to (its `usename` and `application_name` say which, or end the session by `pid`), and run the command again.
 
   The daemon's boot refuses on the same answer, with the same findings, so the same steps let it migrate.
