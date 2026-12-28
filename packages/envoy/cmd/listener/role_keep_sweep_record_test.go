@@ -785,11 +785,11 @@ func (tap *storedReadTap) prefixReadsBetween(after, before uint64) int {
 	return n
 }
 
-// passWhileBlocksClosed starts a pass of sweep and returns a channel that closes when the pass
-// ends. While the blocks stay closed the pass does not end: a drain whose read fails on a closed
-// block gives nothing up and reads again after its pause, and a pass waits for the drains it
-// starts.
-func passWhileBlocksClosed(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) <-chan struct{} {
+// startSweepPass starts a pass of sweep, as sweepPassEnded runs it, and returns a channel that
+// closes when the pass ends. A pass waits for the drains it starts, and a drain whose read fails on
+// an unreadable block gives nothing up and reads again after its pause, so a test whose reads fail
+// that way checks what it needs, makes the reads answer, and then waits for the pass.
+func startSweepPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) <-chan struct{} {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -867,7 +867,7 @@ func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *tes
 
 	tap := tapStoredReads(t, url)
 	rig.moveClock(roleKeepWindow + time.Minute)
-	ended := passWhileBlocksClosed(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
+	ended := startSweepPass(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
 	expired := func() bool {
 		return slices.ContainsFunc(rig.expiryNotices(role), func(n storedNotice) bool { return n.notice.Sequence == stuckNotice.sequence })
 	}
@@ -981,7 +981,7 @@ func TestAFirstPassWithNoRecordGivesUpNoStretchBetweenALanesAcknowledgedCopyAndI
 				since = tap.prefixReadsBetween(cursorAt, stuck.sequence)
 				writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, cursorAt)
 			}
-			ended := passWhileBlocksClosed(ctx, cfg, sweep)
+			ended := startSweepPass(ctx, cfg, sweep)
 			awaitFailedReads(t, tap, cursorAt, stuck.sequence, since, 3, gaveUp)
 			if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
 				t.Fatalf("while the blocks before the stuck copy cannot be read, the passes and their drains stored the given-up notices %+v, want none: the stretch they cannot read may hold a copy", notices)

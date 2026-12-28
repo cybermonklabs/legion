@@ -1033,6 +1033,10 @@ func TestTheSweepWarnsOfTheCopyHoldingItsWalkOnceThatCopyIsTwoHoursOld(t *testin
 	}
 }
 
+// TestASweepWhoseIncrementalWalkStopsPartWayEndsEachCopyOfAHeldLane makes every read of the kept
+// prefix from past the last pass's end (or past the first new copy) unreadable, so the next pass's
+// walk stops part way, and checks that the held lane's copies still end. A drain reads the kept
+// prefix too, so the reads heal once the walk has failed; the pass waits for its drains.
 func TestASweepWhoseIncrementalWalkStopsPartWayEndsEachCopyOfAHeldLane(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1061,7 +1065,12 @@ func TestASweepWhoseIncrementalWalkStopsPartWayEndsEachCopyOfAHeldLane(t *testin
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
 			reads.FailNextFrom(bus.KeptTopicPrefix+">", from, -1)
-			sweepAgain(t, listener.cfg, listener.sweep)
+			ended := startSweepPass(rig.ctx, listener.cfg, listener.sweep)
+			testwait.Eventually(t, "the pass's walk to fail on the unreadable kept prefix", func() bool {
+				return len(linesIn(listener.harness.logs.String(), sweepWalkFailedLine, nil)) != 0
+			})
+			reads.Heal()
+			testwait.Receive(t, "the pass, once the reads heal", ended)
 			if stopped := linesIn(listener.harness.logs.String(), sweepWalkFailedLine, nil); len(stopped) != 1 || stopped[0]["read"] != float64(row.read) {
 				t.Fatalf("the pass logged %v, want one walk that failed after it read %d copies", stopped, row.read)
 			}
