@@ -10,6 +10,7 @@ import {
   type WorkDeps,
 } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
+import { claudeResponseRow } from "./claude-transcript-events"
 
 type TaskStatus = "pending" | "in_progress" | "completed"
 
@@ -170,11 +171,8 @@ export class ClaudeWork {
   }
 
   #assistant(row: Fields, at: number | undefined): void {
-    const content = fields(row["message"])?.["content"]
-    if (!Array.isArray(content)) return
-    for (const block of content) {
-      const use = fields(block)
-      if (use?.["type"] !== "tool_use") continue
+    for (const use of claudeResponseRow(row)?.blocks ?? []) {
+      if (use["type"] !== "tool_use") continue
       const id = text(use["id"])
       const name = text(use["name"])
       if (id === undefined || name === undefined || !WATCHED_TOOLS.has(name)) continue

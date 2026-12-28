@@ -97,6 +97,7 @@ function created(id: string, subject: string, time: string): Row[] {
             type: "tool_use",
           },
         ],
+        id: `msg_create_${id}`,
         role: "assistant",
       },
       timestamp: `2026-12-28T${time}Z`,
@@ -409,6 +410,8 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
           { id: "toolu_bad_update", input: "x", name: "TaskUpdate", type: "tool_use" },
           { id: "toolu_bad_agent", input: { description: 4 }, name: "Agent", type: "tool_use" },
         ],
+        id: "msg_bad",
+        role: "assistant",
       },
       timestamp: "not a time",
       type: "assistant",
@@ -431,7 +434,11 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
       type: "attachment",
     },
     {
-      message: { content: [{ id: "toolu_list", input: {}, name: "TaskList", type: "tool_use" }] },
+      message: {
+        id: "msg_list",
+        role: "assistant",
+        content: [{ id: "toolu_list", input: {}, name: "TaskList", type: "tool_use" }],
+      },
       type: "assistant",
     },
     {
@@ -441,6 +448,8 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
     },
     {
       message: {
+        id: "msg_todo",
+        role: "assistant",
         content: [{ id: "toolu_todo", input: { todos: 3 }, name: "TodoWrite", type: "tool_use" }],
       },
       type: "assistant",
@@ -451,7 +460,11 @@ test("rows of a subagent's own transcript and malformed rows change nothing and 
       type: "user",
     },
     {
-      message: { content: [{ id: "toolu_stop", input: {}, name: "TaskStop", type: "tool_use" }] },
+      message: {
+        id: "msg_stop",
+        role: "assistant",
+        content: [{ id: "toolu_stop", input: {}, name: "TaskStop", type: "tool_use" }],
+      },
       type: "assistant",
     },
     {
