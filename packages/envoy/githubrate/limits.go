@@ -31,10 +31,6 @@ const (
 
 const GraphQLRateLimitedType = "RATE_LIMITED"
 
-func ClassifyGraphQLError(errorType, message string) LimitKind {
-	return classifyGraphQLError(errorType, NamesSecondaryLimit([]byte(message)))
-}
-
 func classifyGraphQLError(errorType string, secondaryWording bool) LimitKind {
 	switch {
 	case secondaryWording:
@@ -82,7 +78,9 @@ func (kind LimitKind) RefusalClass() string {
 	}
 }
 
-func NamesSecondaryLimit(body []byte) bool {
+// namesSecondaryLimit is whether text mentions GitHub's secondary or abuse wording anywhere in it,
+// in any case: "secondary rate limit", "secondary rate-limit" or "abuse detection mechanism".
+func namesSecondaryLimit(body []byte) bool {
 	return containsFold(body, secondaryRateLimitPhrase) || containsFold(body, secondaryRateLimitHyphen) ||
 		containsFold(body, abuseDetectionPhrase)
 }
@@ -224,6 +222,123 @@ func HoldOf(status int, header http.Header, body []byte, whole bool, now time.Ti
 		limitWait()
 	}
 	return kind, wait
+}
+
+// QueryHold is the hold of the installation whose token sent a GraphQL query, after GitHub answered
+// it (QueryHoldOf).
+type QueryHold struct {
+	// Kind is NoLimit for an answer that holds nothing. Otherwise it is the kind of the first reading
+	// below that holds the answer: HoldOf's for a 4xx, the rule's (ruleKind) for a query's 200, which
+	// may be UnclassifiedLimit, else SecondaryLimit for a floor's hold that is Secondary and
+	// PrimaryLimit for one that is not.
+	Kind LimitKind
+	// Wait is how long the hold lasts from now: the longest wait of the readings that hold it.
+	Wait time.Duration
+	// Secondary is whether the hold is of a limit GitHub shares between the installation's REST calls
+	// and its queries (a secondary limit), rather than of the installation's GraphQL budget alone.
+	Secondary bool
+	// Texts are the envelope's texts that name a limit, for a caller to show: the top-level message
+	// and each error ("<type>: <message>") that the rule reads as a limit, that is typed
+	// RATE_LIMITED, or that carries GitHub's secondary or abuse wording.
+	Texts []string
+}
+
+// QueryHoldOf is the hold of a GraphQL query's answer: the status, header and body (the body's first
+// bytes, all of them when whole) GitHub answered at now. It holds for the longest of:
+//  1. HoldOf's hold, for any 4xx: the shared rule's hold of a refusal;
+//  2. the rule's own reading of a query's 200 (the census's: readGraphQLRule and ruleKind), whose
+//     errors name a limit, for LimitWait;
+//  3. the envelope floor: an envelope whose top-level message or errors name a limit, an error typed
+//     RATE_LIMITED or GitHub's secondary or abuse wording anywhere in a message, at any status, for
+//     LimitWait. No answer holds less than before: the rule reads a message only where it starts with
+//     a documented one, reads no 200's top-level message, and reads no answer of a status that is no
+//     refusal, a 400 or a 502 among them, all of which the client held before;
+//  4. the pacing floor: a 200 that shows X-RateLimit-Remaining 0 or a Retry-After, for LimitWait.
+//     GitHub answers the query that spends the budget's last point with its data, and asks for a
+//     pause on a served answer's window headers, which the rule reads as no refusal.
+//
+// Secondary is GitHub's secondary or abuse wording anywhere in the envelope; else the kind of 1 or
+// 2 where it is SecondaryLimit and no error is typed RATE_LIMITED (that type says the GraphQL
+// budget is spent); else a 200's Retry-After where no error is typed RATE_LIMITED and requests
+// remain. Neither the scope nor the wait of an answer is narrower or shorter than the client's
+// own reading gave it before. The envelope is read where the body mentions a limit at all (the type
+// RATE_LIMITED, or a phrase BodyReading.MentionsRateLimit names), by the rule's own parse of an
+// envelope (walkRuleEnvelope) and, at 200, the rule's GraphQL reading.
+func QueryHoldOf(status int, header http.Header, body []byte, whole bool, now time.Time) QueryHold {
+	var hold QueryHold
+	held := func(kind LimitKind, wait time.Duration) {
+		if hold.Kind == NoLimit {
+			hold.Kind = kind
+		}
+		hold.Wait = max(hold.Wait, wait)
+	}
+	if kind, wait := HoldOf(status, header, body, whole, now); kind != NoLimit {
+		held(kind, wait)
+	}
+	mentions := mentionsLimit(body)
+	if status == http.StatusOK && whole && mentions {
+		read, _ := readGraphQLRule(bytes.NewReader(body), false)
+		if kind := ruleKind(status, header, read); kind != NoLimit {
+			held(kind, LimitWait(header, now))
+		}
+	}
+	var envelope queryEnvelope
+	if mentions {
+		envelope = readQueryEnvelope(body)
+	}
+	exhausted := header.Get("X-RateLimit-Remaining") == "0"
+	retryAfter := header.Get("Retry-After") != ""
+	hold.Secondary = envelope.worded || hold.Kind == SecondaryLimit && !envelope.spent ||
+		status == http.StatusOK && retryAfter && !envelope.spent && !exhausted
+	if envelope.spent || envelope.worded || status == http.StatusOK && (exhausted || retryAfter) {
+		floor := PrimaryLimit
+		if hold.Secondary {
+			floor = SecondaryLimit
+		}
+		held(floor, LimitWait(header, now))
+	}
+	if hold.Kind == NoLimit {
+		return QueryHold{}
+	}
+	hold.Texts = envelope.texts
+	return hold
+}
+
+// mentionsLimit is whether body mentions a limit anywhere: the type RATE_LIMITED, or a phrase
+// BodyReading.MentionsRateLimit names. A body that mentions none names no limit in its envelope.
+func mentionsLimit(body []byte) bool {
+	return bytes.Contains(body, []byte(GraphQLRateLimitedType)) || containsFold(body, rateLimitPhrase) ||
+		containsFold(body, secondaryRateLimitHyphen) || containsFold(body, abuseDetectionPhrase)
+}
+
+// queryEnvelope is what QueryHoldOf reads of an envelope: whether an error is typed RATE_LIMITED
+// (spent), whether a message carries GitHub's secondary or abuse wording (worded), and the texts
+// that name a limit.
+type queryEnvelope struct {
+	spent, worded bool
+	texts         []string
+}
+
+func readQueryEnvelope(body []byte) queryEnvelope {
+	var envelope queryEnvelope
+	walkRuleEnvelope(body, func(errorType, message string) {
+		said, _ := ruleMessage(message)
+		spent, worded := errorType == GraphQLRateLimitedType, namesSecondaryLimit([]byte(message))
+		envelope.spent = envelope.spent || spent
+		envelope.worded = envelope.worded || worded
+		if said == NoLimit && !spent && !worded {
+			return
+		}
+		switch {
+		case errorType != "" && message != "":
+			envelope.texts = append(envelope.texts, errorType+": "+message)
+		case errorType != "":
+			envelope.texts = append(envelope.texts, errorType)
+		default:
+			envelope.texts = append(envelope.texts, message)
+		}
+	})
+	return envelope
 }
 
 // holdReadsBody is whether HoldOf's hold of an answer of status depends on its body: a 403's or a

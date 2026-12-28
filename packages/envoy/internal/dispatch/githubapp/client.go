@@ -1266,11 +1266,6 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
-	pace := err == nil && c.limits != nil
-	var evidence graphQLLimitEvidence
-	if pace {
-		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
-	}
 	if err != nil {
 		return body, status, header, times, err
 	}
@@ -1280,7 +1275,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 		return body, status, header, times, nil
 	}
-	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
+	limited, secondary := graphQLRateLimitAt(status, header, body, c.limitNow())
 	if limited == nil {
 		return body, status, header, times, nil
 	}

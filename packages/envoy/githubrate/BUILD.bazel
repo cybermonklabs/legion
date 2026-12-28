@@ -31,6 +31,7 @@ go_test(
         "limits_test.go",
         "native_test.go",
         "process_start_test.go",
+        "query_hold_test.go",
         "quota_test.go",
         "refusal_test.go",
         "untagged_test.go",

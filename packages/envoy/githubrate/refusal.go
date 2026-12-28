@@ -140,17 +140,26 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 // neither type nor message beside no message) is no envelope, so its ruleBody is not read and the
 // rule names the answer a gap.
 func parseRuleBody(body []byte) ruleBody {
+	var read ruleBody
+	read.read = walkRuleEnvelope(body, read.note)
+	return read
+}
+
+// walkRuleEnvelope hands each message of body, read as GitHub's error envelope, to each: its
+// top-level message where it is not empty (with no type), then each of its errors with its type. It
+// reports whether body is the envelope parseRuleBody reads.
+func walkRuleEnvelope(body []byte, each func(errorType, message string)) bool {
 	var reply struct {
 		Message *string        `json:"message"`
 		Errors  jsontext.Value `json:"errors"`
 	}
 	if json.Unmarshal(body, &reply) != nil {
-		return ruleBody{}
+		return false
 	}
-	var read ruleBody
+	read := false
 	if reply.Message != nil && *reply.Message != "" {
-		read.read = true
-		read.note("", *reply.Message)
+		read = true
+		each("", *reply.Message)
 	}
 	var entries []struct {
 		Type    string `json:"type"`
@@ -160,9 +169,9 @@ func parseRuleBody(body []byte) ruleBody {
 		named := true
 		for _, entry := range entries {
 			named = named && (entry.Type != "" || entry.Message != "")
-			read.note(entry.Type, entry.Message)
+			each(entry.Type, entry.Message)
 		}
-		read.read = read.read || named
+		read = read || named
 	}
 	return read
 }
