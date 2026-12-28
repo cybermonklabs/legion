@@ -111,35 +111,36 @@ func (s *Store) tryNotePending(ctx context.Context, job contracts.JobAttempt) er
 	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
 }
 
-func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
+func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) (lost error) {
 	pending, err := s.readPending(ctx, owner, repo, sha)
-	if err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
-			slog.String("number", number), slog.String("error", err.Error()))
-		return
-	}
-	if len(pending.Jobs) == 0 {
-		return
-	}
-	mutate := func(st *State) bool {
-		changed := false
-		for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
-			if _, placed := st.JobAttempts[id]; placed {
-				continue
+	if err == nil && len(pending.Jobs) > 0 {
+		mutate := func(st *State) bool {
+			changed := false
+			for _, id := range slices.Sorted(maps.Keys(pending.Jobs)) {
+				if _, placed := st.JobAttempts[id]; placed {
+					continue
+				}
+				if st.JobAttempts == nil {
+					st.JobAttempts = map[checkRunID]int{}
+				}
+				st.JobAttempts[id] = pending.Jobs[id]
+				changed = true
 			}
-			if st.JobAttempts == nil {
-				st.JobAttempts = map[checkRunID]int{}
-			}
-			st.JobAttempts[id] = pending.Jobs[id]
-			changed = true
+			return changed
 		}
-		return changed
+		_, err = s.updateWith(ctx, owner, repo, number, sha,
+			&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)})
 	}
-	if _, err := s.updateWith(ctx, owner, repo, number, sha,
-		&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", heldOnly: true, done: make(chan combineOutcome, 1)}); err != nil {
-		s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
-			slog.String("number", number), slog.String("error", err.Error()))
+	if err == nil {
+		return nil
 	}
+	s.logger.Error("ci record made a record without its pending job attempts", slog.String("key", pendingJobsKey(owner, repo, sha)),
+		slog.String("number", number), slog.String("error", err.Error()))
+	if !IsConnectionDown(err) {
+		return nil
+	}
+	s.pendingJobsOwed.Store(Key(owner, repo, number, sha), struct{}{})
+	return err
 }
 
 func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendingJobs, error) {

@@ -225,6 +225,8 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 					leases, probe := l.leases(t)
 					h.startListener()
 					h.besideAListenerThatMarksRecords()
+					instance := registerProcess(t, h.pool, 0)
+					h.reconciler.Instance = func() string { return instance }
 					h.listHeads(pull)
 					pushed := fakePull{number: pull.number, sha: row.after}
 					for _, at := range []fakePull{pull, pushed} {
@@ -239,6 +241,9 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 
 					l.cut(t)
 					l.endedInTheOutage(t, passed, probe, Lease)
+					if passes := recent(t, h.pool); len(passes) != 1 || passes[0].State != outcomeCancelled {
+						t.Fatalf("the rows of the passes are %+v, want one that reads %q: the write that met its connection down cut the pass short", passes, outcomeCancelled)
+					}
 					for key, wait := range h.reconciler.headWaits {
 						if wait.failures != 0 {
 							t.Fatalf("the pass counted the write that met its connection down as %d failed reads of %v", wait.failures, key)

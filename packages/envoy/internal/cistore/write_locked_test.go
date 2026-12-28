@@ -84,3 +84,30 @@ func TestAWholeListingUnderACallersLockAnswersTheLossOfItsReadOfOtherSpellings(t
 		t.Fatalf("the head's own record is %+v, want check-0, written before the read that the drop lost", st)
 	}
 }
+
+func TestAHeadReadIsNotHeldByAnotherThatOpensTheBucket(t *testing.T) {
+	t.Parallel()
+	direct, closeDirect := connectNATS(t)
+	t.Cleanup(closeDirect)
+	openStore(t, direct)
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
+	t.Cleanup(hold.Restore)
+	reader := NewClientReader(bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond)))
+	read := func() (opening <-chan struct{}, answered chan error) {
+		opening, answered = hold.Hold(ciStreamRead).Withheld(), make(chan error, 1)
+		go func() {
+			_, _, err := reader.Head(testwait.Context(t), "example-org", "example-repo", "54", "5454545454545454545454545454545454545454")
+			answered <- err
+		}()
+		return opening, answered
+	}
+
+	opening, first := read()
+	testwait.Receive(t, "the first head read to open the bucket", opening)
+	opening, second := read()
+	testwait.Receive(t, "the second head read to open the bucket while the first one's open waits for its reply", opening)
+	hold.Cut()
+	for _, answered := range []chan error{first, second} {
+		requireLost(t, "a head read whose open of the bucket the drop lost", testwait.Receive(t, "a head read to answer the loss of its open", answered))
+	}
+}

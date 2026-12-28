@@ -74,8 +74,14 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		}
 	}
 	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
-	if created {
-		s.takePendingJobs(ctx, owner, repo, number, sha)
+	owed := false
+	if err == nil {
+		_, owed = s.pendingJobsOwed.LoadAndDelete(key)
+	}
+	if created || owed {
+		if lost := s.takePendingJobs(ctx, owner, repo, number, sha); lost != nil && err == nil && bus.LockHeld(ctx) {
+			err = lost
+		}
 	}
 	return changed, err
 }

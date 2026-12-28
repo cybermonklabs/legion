@@ -95,14 +95,20 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 	t.Parallel()
 	h := head{"example-org", "example-repo", "68", "6868686868686868686868686868686868686868"}
 	r := newCILossRig(t)
+	if err := r.store.notePending(r.ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6801, Attempt: 2}); err != nil {
+		t.Fatalf("note a job of the commit before it has a record: %v", err)
+	}
 	w := dispatchWriter(t, r.conn)
 	_, steps, _ := onBackoffFake(w.store)
+	record := func() error {
+		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
+		return err
+	}
 	held := r.hold.Hold(ciLeaderRead)
 	recorded := make(chan error, 1)
 	go func() {
-		_, err := w.RecordHeadRuns(bus.WithLockHeld(r.ctx), contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
-		recorded <- err
+		recorded <- record()
 		steps <- writeStep{returned: true}
 	}()
 	testwait.Receive(t, "the hold to withhold the new record's read of its commit's pending jobs", held.Withheld())
@@ -111,8 +117,19 @@ func TestARecordMadeUnderACallersLockBacksOffForNoPendingJobsWhileItsConnectionI
 		t.Fatalf("the read of the pending jobs that the drop lost armed a backoff to %s under its caller's lock, want no wait", step.backoff)
 	}
 	requireLost(t, "the listing whose record landed just before the drop", <-recorded)
-	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" {
-		t.Fatalf("the head's record is %+v, want check-0, which landed before the drop", st)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" || len(st.JobAttempts) != 0 {
+		t.Fatalf("the head's record is %+v, want check-0, which landed before the drop, and no job attempt, whose read the drop lost", st)
+	}
+
+	r.hold.Restore()
+	testwait.Until(t, "the client to reconnect once the hold was restored", func() (string, bool) {
+		return r.conn.Status().String(), r.conn.IsConnected()
+	})
+	if err := record(); err != nil {
+		t.Fatalf("the head's next write once the connection was back: %v", err)
+	}
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.JobAttempts[6801] != 2 {
+		t.Fatalf("the record's job attempts after its next write are %v, want job 6801 in attempt 2, which the drop kept from the record's first write", st.JobAttempts)
 	}
 }
 
