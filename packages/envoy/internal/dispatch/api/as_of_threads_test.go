@@ -887,14 +887,16 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 	cut := takeCut()
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	for _, ask := range []string{answered, stampedEarly, unstamped, closedTwice} {
+	for _, ask := range []string{answered, stampedEarly, closedTwice} {
 		answer(ask)
 	}
-	asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve",
-		map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	for _, ask := range []string{resolved, unstamped} {
+		asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
+			map[string]any{"kind": "resolved", "reason": "Settled elsewhere."})
+	}
 	reopen(late)
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
-	exec(`update asks set answer = answer - 'at' where id = $1`, unstamped)
+	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
 	world.settle(t)
 
 	listed := func(doc any) []string {
@@ -946,7 +948,8 @@ func (r *eventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 const deliveredPosts = `
 	with post as (
 		select gen_random_uuid() as id, gen_random_uuid() as message_id, g, $4 || case when $5 then '-' || g else '' end as session,
-			$3::timestamptz + g * interval '1 millisecond' as at, '{"kind":"user","id":"alice"}'::jsonb as author
+			$3::timestamptz + g * interval '1 millisecond' as at,
+			case when $5 then '{"kind":"session","id":"another-author"}'::jsonb else '{"kind":"user","id":"alice"}'::jsonb end as author
 		from generate_series(1, $2::int) g
 	), commented as (
 		insert into comments (id, issue_key, author, body, created_at) select id, $1, author, 'A mention.', at from post
@@ -974,7 +977,8 @@ const deliveredPosts = `
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
 // more rows of events once its issue has thousands more events of a kind the read is not built
 // from, and other agents have thousands more attempts on another issue's posts, half of each before
-// the cut and half after it.
+// the cut and half after it. The first count is of a log that already holds as many of each, since
+// on a short log the planner takes other scans of the same rows.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -987,12 +991,6 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
 			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	analyze := func() {
-		t.Helper()
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
 		}
 	}
 	exec(deliveredPosts, world.issue, 40, databaseClock(t, database).Add(-time.Minute), asOfListenerSession, false)
@@ -1034,26 +1032,31 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		}
 		return took
 	}
-	analyze()
+	const added = 1000
+	lengthen := func() {
+		t.Helper()
+		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+				from generate_series(1, $2::int) g`, world.issue, added, from)
+			exec(deliveredPosts, other, added, from, "another-agent", true)
+		}
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lengthen()
 	before := map[string]reading{}
 	for _, target := range targets {
 		before[target] = read(target)
 	}
-
-	const more = 2000
-	for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-		exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-				jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-			from generate_series(1, $2::int) g`, world.issue, more, from)
-		exec(deliveredPosts, other, more, from, "another-agent", true)
-	}
-	analyze()
+	lengthen()
 	for _, target := range targets {
 		after := read(target)
 		if after.rows > before[target].rows {
 			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had %d events more that it is not built from:\n%s\nbefore:\n%s",
-				target, before[target].rows, after.rows, 10*more, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
+				target, before[target].rows, after.rows, 10*added, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
 		}
 		if after.answer != before[target].answer {
 			t.Errorf("GET %s as of the cut answered other bytes once the log had more events", target)
