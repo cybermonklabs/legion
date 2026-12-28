@@ -14,6 +14,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+from uuid import uuid4
 
 
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -24,6 +25,7 @@ INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
 BAZEL_LOG_END = b"INFO: Build Event Protocol files produced successfully."
+BAZEL_INVOCATION = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 TEST_STATUSES = {
     "NO_STATUS", "PASSED", "FLAKY", "TIMEOUT", "FAILED", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD",
     "TOOL_HALTED_BEFORE_TESTING",
@@ -78,6 +80,7 @@ def prepare(args):
         "workflow_sha": actual, "tested_sha": args.tested_sha,
         "labels": labels, "request_id": args.request_id, "evidence": args.evidence,
         "requires_bazel_log_size": True,
+        "requires_bazel_invocation": True,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
 
@@ -192,7 +195,7 @@ def run(args):
     request = request_at(args.output)
     for name in (
         "bazel-prerequisite-error", "bazel-exit-code", "bazel-log-size", "bazel.log",
-        "command.json", "bep.json", "testlogs-path", "proof.json",
+        "command.json", "bep.json", "testlogs-path", "bazel-run-id", "bazel-result.json", "proof.json",
         "go-producers-query.jsonl", "go-producers-cquery-command.json",
         "go-producers-cquery.jsonl", "go-producers.json",
     ):
@@ -213,6 +216,7 @@ def run(args):
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)
+    (args.output / "bazel-run-id").write_text(f"{uuid4()}\n")
     with (args.output / "bazel.log").open("ab") as log:
         process = subprocess.Popen(command, cwd=args.tested_checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         with process.stdout:
@@ -225,6 +229,11 @@ def run(args):
         log_size = log.tell()
     (args.output / "bazel-log-size").write_text(f"{log_size}\n")
     (args.output / "bazel-exit-code").write_text(f"{status}\n")
+    try:
+        write_json(args.output / "bazel-result.json", capture_bazel_result(args.output, request, status))
+    except (OSError, ValueError):
+        if status == 0:
+            raise
     if status:
         raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
 
@@ -603,10 +612,13 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
     return retained
 
 
-def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, xml_skips):
+def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, xml_skips, *, invocation):
     retained = []
     if logs is None:
         return retained
+    retained_root = output / "unverified-reports"
+    if invocation is not None:
+        retained_root /= invocation
     for label in labels:
         package, target = label[2:].split(":")
         relative_root = Path(package) / target
@@ -648,7 +660,7 @@ def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors, x
                         continue
                     try:
                         relative = source.relative_to(logs)
-                        destination = output / "unverified-reports" / relative
+                        destination = retained_root / relative
                         identity = diagnostic_identity(label, source.relative_to(root))
                         record = retain_diagnostic(output, logs, label, source, destination, identity, reuse=True)
                         retained.append(record)
@@ -823,26 +835,102 @@ def attempt_lines(label, summary, attempts, records):
     return lines
 
 
-def check_bazel_console(output, exit_code, requires_size):
-    path = output / "bazel.log"
+def open_regular_file(path):
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as log:
-        if not stat.S_ISREG(os.fstat(log.fileno()).st_mode):
-            raise ValueError("Bazel console log is not a regular file")
-        if exit_code != 0:
-            return
-        size = log.seek(0, os.SEEK_END)
-        try:
-            recorded_size = int((output / "bazel-log-size").read_text().strip())
-        except FileNotFoundError:
-            if requires_size:
-                raise
-            log.seek(max(0, size - len(BAZEL_LOG_END) - 4))
-            if log.read().splitlines()[-1:] != [BAZEL_LOG_END]:
-                raise ValueError("Bazel console log is missing its completion line")
-        else:
-            if size == 0 or size != recorded_size:
-                raise ValueError("Bazel console log size differs from the command receipt")
+    stream = os.fdopen(descriptor, "rb")
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise ValueError(f"{path.name} is not a regular file")
+    return stream
+
+
+def console_invocation(log):
+    invocation = None
+    prefix = b"Invocation ID: "
+    for line in log:
+        line = line.removeprefix(b"INFO: ")
+        if line.startswith(prefix):
+            invocation = line.removeprefix(prefix).strip().decode("ascii", errors="replace")
+    return invocation
+
+
+def check_bazel_console(log, output, requires_size):
+    size = log.seek(0, os.SEEK_END)
+    try:
+        recorded_size = int((output / "bazel-log-size").read_text().strip())
+    except FileNotFoundError:
+        if requires_size:
+            raise
+        log.seek(max(0, size - len(BAZEL_LOG_END) - 4))
+        if log.read().splitlines()[-1:] != [BAZEL_LOG_END]:
+            raise ValueError("Bazel console log is missing its completion line")
+    else:
+        if size == 0 or size != recorded_size:
+            raise ValueError("Bazel console log size differs from the command receipt")
+
+
+def read_bazel_result(output):
+    with open_regular_file(output / "bazel-result.json") as stream:
+        receipt = json.load(stream)
+    if not isinstance(receipt, dict):
+        raise ValueError("expected a Bazel result object")
+    invocation = receipt.get("invocation")
+    if not isinstance(invocation, str) or not BAZEL_INVOCATION.fullmatch(invocation):
+        raise ValueError("Bazel result has no valid invocation ID")
+    reports = receipt.get("reports")
+    if not isinstance(reports, dict):
+        raise ValueError("Bazel result has no report digests")
+    if receipt.get("console_sha256") != file_sha256(output / "bazel.log"):
+        raise ValueError("Bazel console differs from the recorded invocation")
+    return invocation, reports
+
+
+def report_source(logs, label, item, name):
+    package, target = label[2:].split(":")
+    uri = urlsplit(item.get("uri", ""))
+    source = Path(unquote(uri.path)).resolve()
+    expected_root = (logs / package / target).resolve() if logs else None
+    if (
+        uri.scheme != "file" or uri.netloc or uri.query or uri.fragment
+        or expected_root is None or not expected_root.is_relative_to(logs)
+        or not source.is_relative_to(expected_root) or not source.is_file()
+    ):
+        raise ValueError(f"missing or nonlocal {name}")
+    return source
+
+
+def file_sha256(path):
+    with open_regular_file(path) as report:
+        return hashlib.file_digest(report, "sha256").hexdigest()
+
+
+def capture_bazel_result(output, request, status):
+    logs = Path((output / "testlogs-path").read_text().strip()).resolve()
+    labels = set(request["labels"])
+    names = {"test.xml", "test.log"} if request["evidence"] == "go-cases" else {"test.xml"}
+    if status:
+        names.clear()
+    digests = {}
+    starts = []
+    with open_regular_file(output / "bep.json") as stream:
+        for line in stream:
+            event = read_bep_event(line)
+            if "started" in event:
+                starts.append(event["started"].get("uuid"))
+            label = event.get("id", {}).get("testResult", {}).get("label")
+            if label not in labels:
+                continue
+            for item in event.get("testResult", {}).get("testActionOutput", []):
+                if item.get("name") not in names:
+                    continue
+                try:
+                    source = report_source(logs, label, item, item["name"])
+                    digests[item["uri"]] = file_sha256(source)
+                except (OSError, ValueError):
+                    continue
+    if len(starts) != 1 or not isinstance(starts[0], str) or not BAZEL_INVOCATION.fullmatch(starts[0]):
+        raise ValueError("BEP has no unique Bazel invocation ID")
+    return {"invocation": starts[0], "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
 
 
 def collect(args):
@@ -864,6 +952,10 @@ def collect(args):
     exit_code = None
     termination = "interrupted"
     started = False
+    requires_invocation = "requires_bazel_invocation" in request
+    expected_invocation = None
+    reported_invocation = None
+    report_digests = None
     configured = {}
     completed = {}
     announced = set()
@@ -900,9 +992,28 @@ def collect(args):
         errors.append(f"missing Bazel testlogs path: {error}")
         logs = None
     try:
-        check_bazel_console(args.output, exit_code, "requires_bazel_log_size" in request)
+        with open_regular_file(args.output / "bazel.log") as log:
+            if not requires_invocation and termination == "exited":
+                expected_invocation = console_invocation(log)
+            if exit_code == 0:
+                check_bazel_console(log, args.output, "requires_bazel_log_size" in request)
     except (OSError, ValueError) as error:
         execution_errors.append(f"invalid or missing full Bazel console log: {error}")
+    if requires_invocation and termination != "prerequisite_failed":
+        try:
+            expected_invocation, report_digests = read_bazel_result(args.output)
+        except (OSError, ValueError) as error:
+            if termination == "exited":
+                execution_errors.append(f"invalid or missing Bazel invocation receipt: {error}")
+    diagnostic_run = expected_invocation if requires_invocation else None
+    if requires_invocation:
+        try:
+            with open_regular_file(args.output / "bazel-run-id") as stream:
+                run_id = stream.read(38).strip().decode("ascii")
+            if BAZEL_INVOCATION.fullmatch(run_id):
+                diagnostic_run = run_id
+        except (OSError, ValueError):
+            pass
     try:
         with (args.output / "bep.json").open("rb") as stream:
             for line in stream:
@@ -922,6 +1033,7 @@ def collect(args):
                     if started or event["started"].get("command") != "test":
                         execution_errors.append("BEP has an unexpected or duplicate test start")
                     started = True
+                    reported_invocation = event["started"].get("uuid")
                 if "targetConfigured" in identity:
                     configured[identity["targetConfigured"]["label"]] = event.get("configured", {}).get("targetKind")
                 if "targetCompleted" in identity and event.get("completed", {}).get("success"):
@@ -956,13 +1068,19 @@ def collect(args):
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
         execution_errors.append(f"missing BEP: {error}")
-    diagnostic_results = results.copy()
+    unbound_invocation = (
+        expected_invocation is not None and reported_invocation != expected_invocation
+        or requires_invocation and termination == "exited" and expected_invocation is None
+    )
+    if started and unbound_invocation:
+        execution_errors.append("BEP invocation does not match the current Bazel command")
+    diagnostic_results = {} if unbound_invocation else results.copy()
     finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
         execution_errors.append("BEP has no successful, complete buildFinished stream")
     if termination == "exited" and not started:
         execution_errors.append("BEP has no Bazel test start")
-    if termination != "exited":
+    if termination != "exited" or unbound_invocation:
         if termination == "interrupted":
             execution_errors.append("Bazel client was interrupted; BEP events are not trusted")
         summaries.clear()
@@ -999,10 +1117,14 @@ def collect(args):
             seen.add(numbers)
             if result.get("status") != "PASSED":
                 execution_errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
-            if result.get("executionInfo", {}).get("strategy") == "remote":
-                execution_errors.append(f"{label}: test executed remotely")
-            if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+            execution = result.get("executionInfo", {})
+            strategy = execution.get("strategy")
+            if result.get("cachedLocally") or execution.get("cachedRemotely"):
                 execution_errors.append(f"{label}: test result was reused, not executed")
+            elif strategy == "remote":
+                execution_errors.append(f"{label}: test executed remotely")
+            elif strategy not in STRATEGIES:
+                execution_errors.append(f"{label}: missing or unrecognized Bazel test execution strategy")
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}
@@ -1015,23 +1137,21 @@ def collect(args):
             for name in ("test.log", "test.xml"):
                 try:
                     item = outputs.get(name, {})
-                    uri = urlsplit(item.get("uri", ""))
-                    source = Path(unquote(uri.path)).resolve()
-                    expected_root = (logs / package / target).resolve() if logs else None
-                    if (
-                        uri.scheme != "file" or uri.netloc or uri.query or uri.fragment
-                        or expected_root is None or not expected_root.is_relative_to(logs)
-                        or not source.is_relative_to(expected_root) or not source.is_file()
-                    ):
-                        raise ValueError(f"missing or nonlocal {name}")
+                    source = report_source(logs, label, item, name)
                     destination.mkdir(parents=True, exist_ok=True)
                     report = destination / name
                     shutil.copyfile(source, report)
-                    if request["evidence"] == "go-cases":
-                        if item.get("digest") and hashlib.sha256(report.read_bytes()).hexdigest() != item["digest"]:
+                    requires_digest = exit_code == 0 and report_digests is not None and (
+                        name == "test.xml" or request["evidence"] == "go-cases"
+                    )
+                    if item.get("digest") or requires_digest:
+                        digest = file_sha256(report)
+                        if requires_digest and digest != report_digests.get(item["uri"]):
+                            raise ValueError(f"{name} report differs from the Bazel invocation")
+                        if item.get("digest") and digest != item["digest"]:
                             raise ValueError(f"{name} differs from BEP output digest")
-                        if "length" in item and item["length"] != report.stat().st_size:
-                            raise ValueError(f"{name} differs from BEP output length")
+                    if "length" in item and item["length"] != report.stat().st_size:
+                        raise ValueError(f"{name} differs from BEP output length")
                     if name == "test.xml":
                         root = report_root(report)
                         skipped = xml_skip_cases(root)
@@ -1097,7 +1217,8 @@ def collect(args):
     )
     unverified = retain_unverified_reports(
         args.output, logs, request["labels"], errors, diagnostic_errors,
-        xml_skips if termination != "exited" else None,
+        xml_skips if termination != "exited" or unbound_invocation else None,
+        invocation=diagnostic_run,
     ) if errors else []
     if not errors:
         for label, attempts in candidates.items():
