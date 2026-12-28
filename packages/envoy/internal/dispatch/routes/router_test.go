@@ -316,7 +316,7 @@ func (r *signInRig) build(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	r.ctx, r.handler = ctx, handler
 }
@@ -343,7 +343,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -582,7 +582,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
-	undiscovered, background := New(ctx, roles.All)
+	undiscovered, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
@@ -1031,7 +1031,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
@@ -2531,7 +2531,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
@@ -2628,7 +2628,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx, roles.All)
+	handler, background := New(ctx, api.Register, roles.All)
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{
