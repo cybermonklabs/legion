@@ -13,7 +13,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
-# gazelle:exclude docs/research
 gazelle(name = "gazelle")
 
 # keep
@@ -484,10 +483,8 @@ tool_harness_test(
     data = [
         ".github/changelog-packages",
         "//packages/claude-envoy:changelog",
-        "//packages/contracts:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
-        "//packages/envoy-client:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
     ],
