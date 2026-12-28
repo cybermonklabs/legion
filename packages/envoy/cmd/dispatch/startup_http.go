@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -27,6 +29,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -117,6 +120,24 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 	}, state.release.DashboardAssets, state.gate)
 }
 
+// agreedOnBuild is what the startup announcer runs in its transaction once every live server process
+// serves commit (startup.Deps.Agreed): the one requeue of the search items a build before this one
+// named with a '/' in a word (store.RequeueSlashNamedSearchItems), then cutover, the delivery-rank
+// cutover. A requeue that fails is logged and leaves the transaction to cutover; the next pass that
+// finds the fleet agreeing tries it again.
+func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
+	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
+		queued, err := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch: queue the search items named with a '/' again", "error", err)
+		case queued > 0:
+			slog.Info("dispatch: queued the search items named with a '/' again, for the worker to write as this build names them", "rows", queued)
+		}
+		return cutover(ctx, tx)
+	}
+}
+
 func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
@@ -132,7 +153,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:                    startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed:                   api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed:                   agreedOnBuild(buildCommit, api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit)),
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 

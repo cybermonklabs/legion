@@ -1,0 +1,164 @@
+package store
+
+import (
+	"context"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// seedSlashNamedSearchItems seeds an issue and a project document named with a '/', and an issue
+// named without one, drains their search items, and then writes the two names as a build before
+// this one did, with the '/' kept in a word. It answers the keys of the two.
+func seedSlashNamedSearchItems(t *testing.T, ctx context.Context, database *Store) []searchItemKey {
+	t.Helper()
+	seedSearchItemsProject(t, database)
+	spec := seedSearchItemsIssue(t, database, 1, `Write "The Spec" for Dispatch/Legion/Envoy`)
+	seedSearchItemsIssue(t, database, 2, "No slash in this title")
+	plans := seedSearchItemsRow(t, database, "the project document", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'plans-rollout-md', 'plans/rollout.md', 'doc', $1) returning id::text`, searchItemsBob)
+	seedSearchItemsVersion(t, database, plans, 1, "The rollout plan.")
+	drainSearchItems(t, database)
+	old := map[searchItemKey]string{
+		{kind: "issue", id: spec}:     `srch 1 write "the spec" for dispatch/legion/envoy`,
+		{kind: "document", id: plans}: "plans/rollout plans rollout md",
+	}
+	keys := make([]searchItemKey, 0, len(old))
+	for key, name := range old {
+		execFixture(t, ctx, database, "the name the build before wrote for "+key.id,
+			`update search_items set name = $3 where kind = $1 and id = $2`, key.kind, key.id, name)
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+func queuedSearchItemKeys(t *testing.T, ctx context.Context, database *Store) map[searchItemKey]bool {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `select kind, item_id from search_items_queue`)
+	if err != nil {
+		t.Fatalf("read the queue: %v", err)
+	}
+	defer rows.Close()
+	queued := map[searchItemKey]bool{}
+	for rows.Next() {
+		var key searchItemKey
+		if err := rows.Scan(&key.kind, &key.id); err != nil {
+			t.Fatalf("read a queue row: %v", err)
+		}
+		queued[key] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the queue: %v", err)
+	}
+	return queued
+}
+
+// requeueSlashNamesIn runs RequeueSlashNamedSearchItems in a transaction whose statement_timeout is
+// 7 s, and fails the test unless the transaction still runs a statement after it, reads that
+// statement_timeout again, and commits.
+func requeueSlashNamesIn(t *testing.T, ctx context.Context, database *Store, build string) (int64, error) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local statement_timeout = '7s'`); err != nil {
+		t.Fatal(err)
+	}
+	queued, requeue := RequeueSlashNamedSearchItems(ctx, tx, build)
+	var timeout string
+	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout')`).Scan(&timeout); err != nil {
+		t.Fatalf("the transaction runs no statement after the requeue (%v): %v", requeue, err)
+	}
+	if timeout != "7s" {
+		t.Errorf("after the requeue (%v) statement_timeout reads %q, want the transaction's 7s", requeue, timeout)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit after the requeue (%v): %v", requeue, err)
+	}
+	return queued, requeue
+}
+
+// A build before this one named its search items with a '/' kept in a word. The requeue queues each
+// issue and document so named, and nothing else, and the drain then writes every item as this build
+// names it. The requeue records its receipt, so a second one queues nothing, even where a name holds a
+// '/' again.
+func TestTheSlashRequeueQueuesTheOldNamesOnceForTheDrainToWriteThem(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	slashed := seedSlashNamedSearchItems(t, ctx, database)
+	stored, expected := storedSearchItems(t, database), expectedSearchItems(t, database)
+	for _, key := range slashed {
+		if stored[key][searchItemName] == expected[key][searchItemName] {
+			t.Fatalf("control: %s %s is stored as this build names it, %q, before the requeue", key.kind, key.id, stored[key][searchItemName])
+		}
+	}
+
+	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	if err != nil || queued != int64(len(slashed)) {
+		t.Fatalf("the requeue queued %d rows (%v), want %d", queued, err, len(slashed))
+	}
+	inQueue := queuedSearchItemKeys(t, ctx, database)
+	for _, key := range slashed {
+		if !inQueue[key] {
+			t.Errorf("%s %s, named with a '/', is not queued", key.kind, key.id)
+		}
+	}
+	if len(inQueue) != len(slashed) {
+		t.Errorf("the queue holds %v, want the %d items named with a '/' alone", inQueue, len(slashed))
+	}
+	drainSearchItems(t, database)
+	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
+
+	var build string
+	if err := database.Pool.QueryRow(ctx, `select build from release_pass_receipts where pass = $1`, SlashNamesRequeuePass).Scan(&build); err != nil || build != "build-a" {
+		t.Errorf("the receipt names build %q (%v), want build-a", build, err)
+	}
+	execFixture(t, ctx, database, "a name with a '/' again", `update search_items set name = $3 where kind = $1 and id = $2`,
+		slashed[0].kind, slashed[0].id, "srch 1 a/b")
+	if queued, err := requeueSlashNamesIn(t, ctx, database, "build-b"); err != nil || queued != 0 {
+		t.Errorf("a second requeue queued %d rows (%v), want none", queued, err)
+	}
+	if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
+		t.Errorf("after a second requeue the queue holds %v, want nothing", inQueue)
+	}
+}
+
+// A requeue that its statement bound ends rolls back alone: the transaction goes on and commits with
+// no queue row and no receipt, and the next requeue queues the items.
+func TestASlashRequeueThatTheBoundEndsLeavesTheTransactionToGoOn(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	slashed := seedSlashNamedSearchItems(t, ctx, database)
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(ctx)
+	if _, err := holder.Exec(ctx, `lock table search_items_queue in share mode`); err != nil {
+		t.Fatalf("hold the queue against inserts: %v", err)
+	}
+	queued, err := requeueSlashNamesIn(t, ctx, database, "build-a")
+	if err == nil || queued != 0 {
+		t.Fatalf("a requeue while the queue is held queued %d rows (%v), want none and an error", queued, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var receipts int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from release_pass_receipts where pass = $1`, SlashNamesRequeuePass).Scan(&receipts); err != nil || receipts != 0 {
+		t.Errorf("the ended requeue left %d receipts (%v), want none", receipts, err)
+	}
+	if inQueue := queuedSearchItemKeys(t, ctx, database); len(inQueue) != 0 {
+		t.Errorf("the ended requeue left %v in the queue, want nothing", inQueue)
+	}
+
+	if queued, err := requeueSlashNamesIn(t, ctx, database, "build-a"); err != nil || queued != int64(len(slashed)) {
+		t.Errorf("the requeue after the queue was let go queued %d rows (%v), want %d", queued, err, len(slashed))
+	}
+}

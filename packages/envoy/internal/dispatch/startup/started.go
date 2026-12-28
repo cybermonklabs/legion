@@ -13,8 +13,9 @@
 // project's event, and the outbox publishes only those.
 //
 // The pass that finds the fleet agreeing on its own commit is also where a change that must wait
-// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's delivery-rank
-// cutover, which commits with that agreement in the same transaction.
+// for every live process to serve one build happens (Deps.Agreed): cmd/dispatch's requeue of the
+// search items a build before named with a '/' in a word, and its delivery-rank cutover, which
+// commit with that agreement in the same transaction.
 package startup
 
 import (
@@ -166,8 +167,9 @@ type Deps struct {
 	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
 	// whole transaction back, the announcement with it, and the next pass tries again. It answers
 	// what to run once the transaction has committed (nil for nothing), such as handing the events
-	// it appended to the broker. cmd/dispatch sets it to the delivery-rank cutover
-	// (api.DeliveryRankCutover), so this package imports no part of the API server.
+	// it appended to the broker. cmd/dispatch sets it to the requeue of the search items a build
+	// before named with a '/' in a word (store.RequeueSlashNamedSearchItems), then the delivery-rank
+	// cutover (api.DeliveryRankCutover), so this package imports no part of the API server.
 	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 	TestCutoverHoldDirectory string
 }

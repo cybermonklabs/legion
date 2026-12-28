@@ -3,11 +3,11 @@ body: |-
   Dispatch search finds a title word written between slashes: `write the spec for legion` finds
   `Write "The Spec" for Dispatch/Legion/Envoy`. A name in the search table, and a query read
   against the names, are now split at `/` as well as at `-`, `_`, `.` and white space, since
-  PostgreSQL's parser reads `Dispatch/Legion/Envoy` as one token. Migration
-  `20261228214409_search_items_names_split_at_slash` writes the names stored before this release
-  the same way. It holds the search items lock while it runs, so items written meanwhile reach
-  search when it commits: 162 s to 228 s for 7,043 issues on a scratch copy, where about 6,000 of
-  1.4 million production rows need it.
+  PostgreSQL's parser reads `Dispatch/Legion/Envoy` as one token. Once every live server
+  process serves this release, the startup announcer queues once the issues and documents stored
+  with a `/` in their names, and the search items worker writes them again in its usual batches,
+  with no long lock. Until the worker writes such an item, a word between slashes in its name is
+  not found alone, as before.
 time: 2026-12-28T22:23:01Z
 custom:
   Issue: INFRA-8556
