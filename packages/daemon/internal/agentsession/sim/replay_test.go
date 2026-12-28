@@ -89,13 +89,16 @@ func replayTrace(t *testing.T, db *database, trace modelreplay.Trace) (done []st
 		}
 		r.endedByTime(st, nil)
 		if u, answer, ok := r.answeredEarly(); ok {
+			r.endedByTime(st, answer.err)
 			t.Fatalf("state %d (%s %v): the client's submit of %s was answered before the model acknowledged it: result %+v, error %v",
 				st.Index, st.Action, picksOf(st), u, answer.res, answer.err)
 		}
 		if err := r.compare(next); err != nil {
+			r.endedByTime(st, err)
 			t.Fatalf("state %d (%s %v): the harness's state is not the model's: %v", st.Index, st.Action, picksOf(st), err)
 		}
 		if err := r.probe(next); err != nil {
+			r.endedByTime(st, err)
 			t.Fatalf("state %d (%s %v): the harness takes a step the model refuses: %v", st.Index, st.Action, picksOf(st), err)
 		}
 		if i > 0 {
@@ -493,13 +496,13 @@ func (r *replayRun) orphan(run *heldRun) {
 	r.orphans[run.call] = run
 }
 
-func (r *replayRun) endedByTime(st modelreplay.State, stepErr error) {
+func (r *replayRun) endedByTime(st modelreplay.State, atHand error) {
 	r.t.Helper()
 	if r.ctx.Err() == nil {
 		return
 	}
-	r.t.Fatalf("state %d (%s %v): the replay's time ran out at testwait's bound (%v), so this is no order of the model; the step returned %v",
-		st.Index, st.Action, picksOf(st), context.Cause(r.ctx), stepErr)
+	r.t.Fatalf("state %d (%s %v): the replay ran out of time at testwait's deadline (%v); the error at hand: %v",
+		st.Index, st.Action, picksOf(st), context.Cause(r.ctx), atHand)
 }
 
 func (r *replayRun) answeredEarly() (string, submitted, bool) {
