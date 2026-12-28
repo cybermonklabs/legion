@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/api/results_linked.go
++++ b/packages/envoy/internal/dispatch/api/results_linked.go
+@@ -32,10 +32,7 @@
+ 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
+ 		return headRepositoryOther(heads[at], *repo), nil
+ 	}
+-	held, readErr, err := s.askRepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
+-	if err != nil {
+-		return nil, err
+-	}
++	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
+ 	if held {
+ 		return nil, nil
+ 	}

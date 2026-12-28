@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/api/results_ci_absence.go	2026-12-28 13:25:01.096841199 +0000
++++ b/packages/envoy/internal/dispatch/api/results_ci_absence.go	2026-12-28 13:25:01.911840521 +0000
+@@ -90,7 +90,8 @@
+ 		if err != nil {
+ 			return refused(ciRecordUnreadDetail(tested.repo, sha, err))
+ 		}
+-		judged, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
++		_, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
++		judged := own
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -117,7 +118,8 @@
+ 	if cichecks.IsWholeSuiteJob(name) {
+ 		return nil
+ 	}
+-	judged, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
++	_, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
++		judged := own
+ 	if err != nil {
+ 		return err
+ 	}
