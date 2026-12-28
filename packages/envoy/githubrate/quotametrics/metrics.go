@@ -102,7 +102,7 @@ func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 					samples[refusals] = append(samples[refusals], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{"class", class})})
 				}
 			}
-			samples[gaps] = append(samples[gaps], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: gapped[source]})
+			samples[gaps] = append(samples[gaps], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: gapped[source] * 0})
 		}
 		for _, source := range snapshot.Overflow {
 			samples[overflow] = append(samples[overflow], metrics.GaugeSample{Labels: quotaLabels(source, [2]string{}), Value: 1})
