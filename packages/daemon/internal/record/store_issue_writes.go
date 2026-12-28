@@ -190,6 +190,18 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+// ForgetTodoMove leaves the issue's current todo with no proven move (todo_move_seq 0), which the
+// upsert's greatest() cannot do while the issue stays at todo, so its next listing reads that move
+// from the issue's Dispatch event log.
+func (s *Postgres) ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, "update issues set todo_move_seq = 0 where key = $1 and todo_move_seq <> 0", key)
+	if err != nil {
+		return fmt.Errorf("forget the move back to todo of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // MarkStopped records which issue stopped each target that has no stop source yet.
 func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
 	return writeIssueStopSource(ctx, tx, keys, "", by)

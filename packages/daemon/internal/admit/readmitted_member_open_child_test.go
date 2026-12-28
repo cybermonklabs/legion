@@ -343,7 +343,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
 			return err
 		}
-		if err := admission.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
+		if err := admission.rereadStrandedChildren(ctx, tx, root, issues); err != nil {
 			return err
 		}
 		return admission.SettleFact(ctx, tx)

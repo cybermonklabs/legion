@@ -62,6 +62,7 @@ type Store interface {
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+	ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
 	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
