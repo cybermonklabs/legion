@@ -625,6 +625,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				(*begins)()
 			}
 		}
+		if c.controlLate(requestCtx, msg.Subject, wait, again) {
+			continue
+		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
@@ -646,6 +649,21 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		replied = true
 		return reply, nil
 	}
+}
+
+func (c *Client) controlLate(ctx context.Context, subject string, wait, again time.Duration) bool {
+	if again == 0 || wait != 2*again {
+		return false
+	}
+	own := c.ownClock()
+	short, cancel := clock.WithShownTimeout(own, ctx, 30*time.Millisecond)
+	defer cancel()
+	time.Sleep(40 * time.Millisecond)
+	if deadline, _ := ctx.Deadline(); short.Err() == nil || ctx.Err() != nil || deadline.Sub(own.Now()) <= wait {
+		return false
+	}
+	println("CONTROL an answer late", subject)
+	return true
 }
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {
