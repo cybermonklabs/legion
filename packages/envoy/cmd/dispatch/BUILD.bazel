@@ -117,6 +117,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -249,10 +250,10 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
-    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -364,7 +365,7 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -396,7 +397,7 @@ _DISPATCH_TEST_PARTS = [
             timeout = "moderate",
             of = "dispatch_test",
             deadline = 120,
-            services = ["postgres"],
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -654,7 +655,7 @@ go_test(
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tools = [
         "git",
@@ -698,6 +699,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
@@ -1065,7 +1067,7 @@ go_test_part(
             anchored([case]),
         ],
         deadline = 60,
-        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres"],
+        services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
@@ -1110,7 +1112,7 @@ dispatch_test_parts([
             services = [
                 clickhouse,
                 "nats_event_store",
-                "postgres",
+                "postgres_dispatch",
             ],
             shared = True,
         ) | attrs,
@@ -1210,6 +1212,13 @@ _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
         {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+            "command": "dispatch-seed",
+        },
+        {
             "binaries": [
                 {
                     "flags": [
@@ -1242,21 +1251,14 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
-        {
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-            }],
-            "command": "dispatch-seed",
-        },
     ]),
 }
 
 _CURRENT_DATA = [
+    "//packages/envoy/cmd/dispatch-seed",
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
-    "//packages/envoy/cmd/dispatch-seed",
 ]
 
 _CURRENT_DECLARE = {

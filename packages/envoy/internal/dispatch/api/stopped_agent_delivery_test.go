@@ -363,13 +363,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					roleMessage := createIssueMessage(t, handler, issue.Key, map[string]any{
 						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
 					}, "alice")
-					if len(roleMessage.Deliveries) != 1 {
-						t.Fatalf("a role message: deliveries = %#v, want one initial delivery attempt", roleMessage.Deliveries)
-					}
-					got := settledMessageDelivery(t, database, roleMessage.ID, roleMessage.Deliveries[0].Attempt)
-					if got.State != model.DeliveryStateFailed || got.SessionID != "" ||
-						deref(got.Error) != noHolder {
-						t.Fatalf("a role message: settled delivery = %#v, want failed %q with no session", got, noHolder)
+					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
+						deref(got[0].Error) != noHolder {
+						t.Fatalf("a role message: deliveries = %#v, want failed %q with no session", got, noHolder)
 					}
 				}
 				if !tc.kept {

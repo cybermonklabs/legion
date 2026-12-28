@@ -69,6 +69,9 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 	}
 }
 
+// An item with no embeddings row at all - an issue restored with its trigger off - is counted
+// lacking and aged from when it was written, and so is every window waiting for its first
+// vector.
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -95,6 +98,9 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	}
 }
 
+// Once the queue drains, every item is current and nothing lacks, so no kind has an oldest
+// lacking age. A dead row is then counted failed, not lacking; a row embedded at an older text, or
+// by another identity, is lacking.
 func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -149,6 +155,9 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 }
 
+// With no embedder configured the report names no identity, place or model, and nothing is
+// current: the rows the issue's trigger and the block-index tick's window arm wrote are never
+// embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
 	handler, _, deps := newTestServer(t, testServerOptions{})
@@ -166,6 +175,8 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	}
 }
 
+// Coverage admits an agent bearer token and a browser session cookie when each can read every
+// project, and refuses a request with no credential.
 // If this test fails because it is brittle, delete it.
 func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
