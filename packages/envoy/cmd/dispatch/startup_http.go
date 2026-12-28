@@ -190,8 +190,12 @@ func (state *startupState) prepareServer() {
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
+var endSharesForControl func()
+
 func (r *jobRunner) startShares(ctx context.Context, shares *accesslog.Shares) {
-	r.startJob(jobCallerShares, func() { shares.Run(context.WithoutCancel(ctx)) })
+	run, end := context.WithCancel(context.WithoutCancel(ctx))
+	stopped := r.startTrackedJob(jobCallerShares, func() { shares.Run(run) })
+	endSharesForControl = func() { end(); waitForJob(stopped) }
 }
 
 func (state *startupState) serve() {
