@@ -396,8 +396,8 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
-archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, the real full shards,
-`e2e_chromium_bus`, `e2e_embedder`, `e2e_firefox_alone`, the verified GitHub targets and the two `e2e_multiprocess_define_recovery_*` targets start so.
+archive into its own directory, so a run neither creates a cluster nor migrates one.
+In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
