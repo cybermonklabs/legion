@@ -47,6 +47,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       daemonCalls.push({ path, body: request.method === "GET" ? undefined : body })
       if (path === "/legion/v1/claims/register") return Response.json(registered)
       if (path === "/legion/v1/claims/ready") return new Response(null, { status: 204 })
+      if (path === "/legion/v1/claims/turn-ask") return Response.json({ start: true })
       if (path === "/legion/v1/state") return Response.json(await daemonFixture("state.json"))
       if (path === "/legion/v1/issues/LEGION-208/record") {
         const state = (await daemonFixture("state.json")) as { issues: Record<string, unknown> }
@@ -251,6 +252,12 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     )
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")
+    expect(daemonCalls.filter(({ path }) => path === "/legion/v1/claims/turn-ask")).toEqual([
+      {
+        path: "/legion/v1/claims/turn-ask",
+        body: { claimToken, sessionId: SESSION, secret: registered["secret"], ask: "evt-legion-1" },
+      },
+    ])
   } finally {
     await client.close().catch(() => undefined)
     inbox.close()
