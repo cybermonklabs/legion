@@ -146,13 +146,13 @@ test("no statement renames a column to its own name through toString", () => {
     timeSplitSql.callClasses(keys, ["call-1"], window),
     timeSplitSql.toolCalls(keys, window),
     timeSplitSql.workerEvents(keys, window),
-    timeSplitSql.stateChanges(["EXA-6542"], window),
+    timeSplitSql.stateChanges(["EXA-1002"], window),
     timeSplitSql.admission("EXA", window),
     timeSplitSql.pullRequestSpans("acme/exp-a", [62], window),
     timeSplitSql.ciRuns("acme/exp-a", [62], window),
-    timeSplitSql.lostIntervals(["EXA-6542", "EXA-6585"]),
+    timeSplitSql.lostIntervals(["EXA-1002", "EXA-1004"]),
     timeSplitSql.askOpenings(keys, window),
-    timeSplitSql.askCloses(["EXA-5513"]),
+    timeSplitSql.askCloses(["EXA-1001"]),
   ];
   for (const sql of statements)
     for (const match of sql.matchAll(/toString\((\w+)\) AS (\w+)/g))
@@ -160,7 +160,7 @@ test("no statement renames a column to its own name through toString", () => {
 });
 
 // The live table's types (system.columns), and the facts column of the migration in
-// theorem-labs/agent-infra#23486.
+// agent-infra#23486.
 const setColumns =
   "host LowCardinality(String), session_id String, classifier LowCardinality(String), " +
   "outcome LowCardinality(String), version UInt64, intervals Array(Tuple(state LowCardinality(String), " +
@@ -478,31 +478,31 @@ storeTest(
       "type LowCardinality(String), actor_kind LowCardinality(String), actor_id String, payload String, " +
         "issue_key String, issued_at DateTime64(3, 'UTC')",
       [
-        opened("ask.opened", "session", sessionA, "ask-1", "EXA-5513", sec(60)),
+        opened("ask.opened", "session", sessionA, "ask-1", "EXA-1001", sec(60)),
         opened("ask.opened", "session", sessionQ, "ask-2", "EXA-1", sec(120)),
-        opened("ask.opened", "person", sessionA, "ask-3", "EXA-5513", sec(70)),
-        opened("ask.answered", "session", sessionA, "ask-1", "EXA-5513", sec(80)),
-        opened("ask.opened", "session", "another-session", "ask-4", "EXA-5513", sec(90)),
-        opened("ask.opened", "session", sessionA, "ask-5", "EXA-5513", window.from - 1),
-        opened("ask.opened", "session", sessionA, "ask-6", "EXA-5513", window.to),
+        opened("ask.opened", "person", sessionA, "ask-3", "EXA-1001", sec(70)),
+        opened("ask.answered", "session", sessionA, "ask-1", "EXA-1001", sec(80)),
+        opened("ask.opened", "session", "another-session", "ask-4", "EXA-1001", sec(90)),
+        opened("ask.opened", "session", sessionA, "ask-5", "EXA-1001", window.from - 1),
+        opened("ask.opened", "session", sessionA, "ask-6", "EXA-1001", window.to),
       ]
     );
     const openings = await runOn(timeSplitSql.askOpenings(keys, window), {
       "events.dispatch_events_public": events,
     });
     expect(openings.sort(by("ask_id"))).toEqual([
-      { session_id: sessionA, ask_id: "ask-1", issue_key: "EXA-5513", at_ms: sec(60) },
+      { session_id: sessionA, ask_id: "ask-1", issue_key: "EXA-1001", at_ms: sec(60) },
       { session_id: sessionQ, ask_id: "ask-2", issue_key: "EXA-1", at_ms: sec(120) },
     ]);
     const waits = inline(
       "ask_id String, issue_key String, from_at DateTime64(3, 'UTC'), to_at Nullable(DateTime64(3, 'UTC'))",
       [
-        `('ask-1', 'EXA-5513', ${ts(sec(60))}, ${ts(sec(600))})`,
+        `('ask-1', 'EXA-1001', ${ts(sec(60))}, ${ts(sec(600))})`,
         `('ask-2', 'EXA-1', ${ts(sec(120))}, NULL)`,
         `('ask-9', 'EXA-9', ${ts(sec(1))}, ${ts(sec(2))})`,
       ]
     );
-    const closes = await runOn(timeSplitSql.askCloses(["EXA-5513", "EXA-1"]), {
+    const closes = await runOn(timeSplitSql.askCloses(["EXA-1001", "EXA-1"]), {
       "events.person_waits_public": waits,
     });
     expect(closes.sort(by("ask_id"))).toEqual([
@@ -1082,17 +1082,17 @@ test("pull-request facts: queue stays in order, a close for one that is not open
 });
 
 test("a session's asks run from opening to close; an open ask has no end; an ask with no close row is unread", () => {
-  // The architect 01a2a526's ask 6d75cf6c on EXA-5513: opened 00:52:21.852, resolved 03:45:10.131.
+  // The architect 0190000b's ask a1b2c3d4 on EXA-1001: opened 00:52:21.852, resolved 03:45:10.131.
   const opened = Date.UTC(2026, 11, 24, 0, 52, 21, 852);
   const resolved = Date.UTC(2026, 11, 24, 3, 45, 10, 131);
   const asks = askSpans(
     [
-      { session_id: "a", ask_id: "6d75cf6c", issue_key: "EXA-5513", at_ms: opened },
+      { session_id: "a", ask_id: "a1b2c3d4", issue_key: "EXA-1001", at_ms: opened },
       { session_id: "b", ask_id: "open-1", issue_key: "EXA-1", at_ms: 5 },
       { session_id: "c", ask_id: "lost-1", issue_key: "EXA-2", at_ms: 7 },
     ],
     [
-      { ask_id: "6d75cf6c", from_ms: opened, to_ms: resolved },
+      { ask_id: "a1b2c3d4", from_ms: opened, to_ms: resolved },
       { ask_id: "open-1", from_ms: 5, to_ms: null },
     ]
   );
@@ -1392,10 +1392,10 @@ test("subscription calls: a write to xd://envoy_subscribe, a native call, an uns
 
 test("an omp eval cell subscribes only through literal topics", () => {
   const literalCell = cell(
-    "print((await tool.envoy_subscribe({'topics':['dispatch.issue.EXA.EXA-6688.>']}))['text'])"
+    "print((await tool.envoy_subscribe({'topics':['dispatch.issue.EXA.EXA-1008.>']}))['text'])"
   );
   expect(callFromRow(call("eval", literalCell))).toEqual({
-    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-6688.>"] },
+    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-1008.>"] },
   });
   const dynamicCell = cell("print((await tool.envoy_subscribe(dict(topics=coordTopics)))['text'])");
   expect(callFromRow(call("eval", dynamicCell))).toEqual({
@@ -1423,10 +1423,10 @@ test("an eval cell's topics come only from the topics argument of its envoy_subs
   expect(callFromRow(call("eval", built))).toEqual({ unparsed: expect.stringContaining("topics") });
   const printedBeside = cell(
     "print('github.acme.exp-a.pr.62.>')\n" +
-      'await tool.envoy_subscribe({"topics": ["dispatch.issue.EXA.EXA-6688.>"]})'
+      'await tool.envoy_subscribe({"topics": ["dispatch.issue.EXA.EXA-1008.>"]})'
   );
   expect(callFromRow(call("eval", printedBeside))).toEqual({
-    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-6688.>"] },
+    envoy: { at: 1000, op: "subscribe", topics: ["dispatch.issue.EXA.EXA-1008.>"] },
   });
   const js = JSON.stringify({
     language: "js",
@@ -1534,13 +1534,13 @@ test("state changes give every role's claims and the phases of each issue, in or
   const event = (changes: unknown[]) => JSON.stringify({ kind: "change", changes });
   const states = issueStates([
     {
-      issue_key: "EXA-6591",
+      issue_key: "EXA-1005",
       at_ms: 20,
       seq: 2,
       event: event([{ field: "claim", role: "planner", old: "working", new: "idle" }]),
     },
     {
-      issue_key: "EXA-6591",
+      issue_key: "EXA-1005",
       at_ms: 10,
       seq: 1,
       event: event([
@@ -1549,7 +1549,7 @@ test("state changes give every role's claims and the phases of each issue, in or
       ]),
     },
   ]);
-  expect(states.get("EXA-6591")).toEqual({
+  expect(states.get("EXA-1005")).toEqual({
     claims: [{ at: 20, role: "planner", claim: "idle" }],
     phases: [{ at: 10, phase: "implementing" }],
   });
@@ -1557,24 +1557,24 @@ test("state changes give every role's claims and the phases of each issue, in or
 
 test("a worker's issue and role come from its newest launch", () => {
   const lifecycle = workerLifecycle([
-    { session: "s", event_kind: "end", at_ms: 30, issue_key: "EXA-6542", worker_role: "architect" },
+    { session: "s", event_kind: "end", at_ms: 30, issue_key: "EXA-1002", worker_role: "architect" },
     {
       session: "s",
       event_kind: "launch",
       at_ms: 10,
-      issue_key: "EXA-6542",
+      issue_key: "EXA-1002",
       worker_role: "architect",
     },
     {
       session: "s",
       event_kind: "launch",
       at_ms: 40,
-      issue_key: "EXA-6542",
+      issue_key: "EXA-1002",
       worker_role: "architect",
     },
   ]);
   expect(lifecycle).toEqual({
-    issue: "EXA-6542",
+    issue: "EXA-1002",
     role: "architect",
     lifecycle: [
       { at: 10, kind: "launch" },

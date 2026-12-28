@@ -666,10 +666,10 @@ test("R4: an R6 target beats a later rule's evidence: a standing subscription, a
     ["lock", "", "command_wait"],
     ["ci", "bg_264", "ci_wait"],
     ["merge_queue", "", "merge_queue_wait"],
-    ["person", "dispatch://EXA-5513/ask/a1b2c3d4", "person_wait"],
+    ["person", "dispatch://EXA-1001/ask/a1b2c3d4", "person_wait"],
     ["subagent", "RetroClaims", "agent_wait"],
     ["reply", "", "agent_wait"],
-    ["envoy", "notifications.dispatch.issue.EXA.EXA-6600.>", "agent_wait"],
+    ["envoy", "notifications.dispatch.issue.EXA.EXA-1006.>", "agent_wait"],
   ] as const)
     for (const over of later) {
       const wait = iv("message_wait", at(0), at(10), [[kind, target]]);
@@ -804,7 +804,7 @@ test("R4 envoy: a topic that gives no cause falls through to the later rules", (
   const wait = iv("message_wait", at(0), at(10), [["envoy", "weather.today"]]);
   const split = splitSession(
     input([wait], {
-      declaredWaits: [{ at: at(-5), wakeAt: at(4), text: "EXA-6585 tester verdict" }],
+      declaredWaits: [{ at: at(-5), wakeAt: at(4), text: "EXA-1004 tester verdict" }],
     }),
     window
   );
@@ -836,7 +836,7 @@ test("R5: merge queue beats CI beats a wait on agents across live subscriptions"
   const split = splitSession(
     input([wait], {
       envoyCalls: [
-        { at: at(-9), op: "subscribe", topics: ["notifications.dispatch.issue.EXA.EXA-6767.>"] },
+        { at: at(-9), op: "subscribe", topics: ["notifications.dispatch.issue.EXA.EXA-1009.>"] },
         { at: at(-8), op: "subscribe", topics: [prTopic(5), prTopic(6, ".checks")] },
       ],
       pullRequests,
@@ -853,7 +853,7 @@ test("R5: merge queue beats CI beats a wait on agents across live subscriptions"
 
 test("R5: an unsubscribe ends the subscription", () => {
   const wait = iv("parked", at(0), at(30));
-  const topic = "dispatch.issue.EXA.EXA-6616.>";
+  const topic = "dispatch.issue.EXA.EXA-1007.>";
   const split = splitSession(
     input([wait], {
       envoyCalls: [
@@ -934,7 +934,7 @@ test("R6: an accepted declared wait counts until its wake_at; one naming a pull 
   const wait = iv("message_wait", at(0), at(100));
   const plain = splitSession(
     input([wait], {
-      declaredWaits: [{ at: at(-5), wakeAt: at(40), text: "EXA-6581's remaining proof" }],
+      declaredWaits: [{ at: at(-5), wakeAt: at(40), text: "EXA-1003's remaining proof" }],
     }),
     window
   );
@@ -962,7 +962,7 @@ test("R6: an accepted declared wait counts until its wake_at; one naming a pull 
 const planner = (
   over: Partial<NonNullable<Exclude<SessionInput["legion"], { missing: string }>>> = {}
 ) => ({
-  issue: "EXA-6591",
+  issue: "EXA-1005",
   role: "planner",
   lifecycle: [{ at: at(-3600), kind: "launch" as const }],
   claims: [
@@ -980,7 +980,7 @@ const planner = (
 test("R7: a worker between Legion's end and its next launch is idle", () => {
   const wait = iv("parked", at(0), at(849.877));
   const legion = {
-    issue: "EXA-6542",
+    issue: "EXA-1002",
     role: "architect",
     lifecycle: [
       { at: at(-900), kind: "launch" as const },
@@ -1022,7 +1022,7 @@ test("R8: a worker idle in its own phase is not idle by R8", () => {
 test("R9: an idle architect while another role works, or an issue in the admission line, waits on agents", () => {
   const wait = iv("message_wait", at(0), at(342.8));
   const legion = {
-    issue: "EXA-6616",
+    issue: "EXA-1007",
     role: "architect",
     lifecycle: [{ at: at(-3600), kind: "launch" as const }],
     claims: [
@@ -1055,7 +1055,7 @@ test("R10: a subagent after its own answer until its parent writes is idle", () 
 });
 
 test("R10a: the session's own open Dispatch ask is a person wait when no earlier rule matched, cut at its close", () => {
-  // The architect 01a2a526 opened its ask at 00:52:21.852 and Legion resolved it at 03:45:10.131.
+  // The architect 0190000b opened its ask at 00:52:21.852 and Legion resolved it at 03:45:10.131.
   const ask = { from: at(-20.148), to: at(60) };
   const wait = iv("message_wait", at(0), at(100));
   const split = splitSession(input([wait], { asks: [ask] }), window);
@@ -1145,7 +1145,7 @@ test("outside: a worker after its last interval goes by R8", () => {
 });
 
 test("outside: the seconds after the last record go through the time rules; an open ask gives person_wait", () => {
-  // The architect 01a2a526 opened its ask at 00:52:21.852 (here at(100)); its last classified entry
+  // The architect 0190000b opened its ask at 00:52:21.852 (here at(100)); its last classified entry
   // ended 36.497 s later and Legion resolved the ask 10,368.279 s after it opened.
   const ask = { from: at(100), to: at(100 + 10368.279) };
   const last = iv("model", at(90), at(100 + 36.497));
@@ -1164,7 +1164,7 @@ test("outside: a standing subscription before the first record gives its cause",
   const split = splitSession(
     input([first], {
       span,
-      envoyCalls: [{ at: at(0), op: "subscribe", topics: ["dispatch.issue.EXA.EXA-6616.>"] }],
+      envoyCalls: [{ at: at(0), op: "subscribe", topics: ["dispatch.issue.EXA.EXA-1007.>"] }],
     }),
     window
   );
@@ -2493,7 +2493,7 @@ test("B10: a pull request with no fact in the read is not read for the wait that
 test("N7: a known member that takes the seconds of an unread rule says what it may include", () => {
   // The architect's example: lost intervals not read, so a wait that ends as idle may hold a refused call.
   const legion = {
-    issue: "EXA-6542",
+    issue: "EXA-1002",
     role: "architect",
     lifecycle: [
       { at: at(-900), kind: "launch" as const },
@@ -2540,7 +2540,7 @@ test("N7: each member is listed once, naming every unread input, and never both 
 // 4,000 characters, and whose kept text names no Envoy call, may hold one past the cut. That call
 // could change the state only from the cut to the next Envoy call read.
 const endedArchitect = {
-  issue: "EXA-6542",
+  issue: "EXA-1002",
   role: "architect",
   lifecycle: [
     { at: at(-900), kind: "launch" as const },
