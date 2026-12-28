@@ -103,6 +103,7 @@ type eventReader struct {
 	sessions               map[string]bool
 	pullRequests           map[stepPullRequestKey]bool
 	posts                  map[string]bool
+	resultRoles            map[string]string
 	hides                  func(contracts.DispatchWorkflowActor) bool
 	askCounts              map[string]int
 }
@@ -122,7 +123,7 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
 	})
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, posts []string
+	var sessions, posts, results []string
 	var agents []contracts.DispatchWorkflowActor
 	var stepPullRequests []stepPullRequestKey
 	seenStepPRs := map[stepPullRequestKey]bool{}
@@ -145,6 +146,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
 		}
+		deciding, err := storedResultsOfState(event)
+		if err != nil {
+			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
+		results = append(results, deciding...)
 		if pr, ok, err := stepRecordedPullRequest(event); err != nil {
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		} else if ok && !seenStepPRs[pr] {
@@ -158,6 +164,11 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	if len(stepPullRequests) > 0 {
 		if reader.pullRequests, err = s.visibleStepPullRequests(ctx, stepPullRequests); err != nil {
+			return eventReader{}, err
+		}
+	}
+	if len(results) > 0 {
+		if reader.resultRoles, err = s.readableResultRoles(ctx, results); err != nil {
 			return eventReader{}, err
 		}
 	}
@@ -185,6 +196,40 @@ func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Eve
 	}
 	named, err := contracts.FindDispatchAgents(payload)
 	return append(agents, named.Named()...), err
+}
+
+func storedResultsOfState(event model.Event) ([]string, error) {
+	raw, ok := event.Payload.(json.RawMessage)
+	if event.Type != model.CheckStateChangedEventType || !ok {
+		return nil, nil
+	}
+	var fields struct {
+		Results []string `json:"results"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(fields.Results, func(id string) bool { return strings.HasPrefix(id, ciResultIDPrefix) }), nil
+}
+
+func (s *server) readableResultRoles(ctx context.Context, ids []string) (map[string]string, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select id::text, role from check_results where id = any($1::uuid[])`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the results that decide a check's state: %w", err)
+	}
+	defer rows.Close()
+	roles := make(map[string]string, len(ids))
+	for rows.Next() {
+		var id, role string
+		if err := rows.Scan(&id, &role); err != nil {
+			return nil, fmt.Errorf("scan a result that decides a check's state: %w", err)
+		}
+		roles[id] = role
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the results that decide a check's state: %w", err)
+	}
+	return roles, nil
 }
 
 func stepRecordedPullRequest(event model.Event) (stepPullRequestKey, bool, error) {
@@ -374,7 +419,8 @@ func askOfEvent(event model.Event) (string, error) {
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	controller := event.Type == projectControllerChanged
-	if !projection.NeedsPayload() && !controller && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
+	stateChanged := event.Type == model.CheckStateChangedEventType
+	if !projection.NeedsPayload() && !controller && !stateChanged && !followerEvents[event.Type] && !slices.Contains(model.RecordEventTypes, event.Type) && !bytes.Contains(payload, askSessionsMember) && !bytes.Contains(payload, referencesChangedPrefix) ||
 		!bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
 		return nil, nil
 	}
@@ -430,6 +476,19 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 				}
 			}
 		}
+	}
+	if stateChanged {
+		left, err := contracts.KeepDispatchCheckResults(fields, func(_ int, id string) (string, bool) {
+			if strings.HasPrefix(id, ciResultIDPrefix) {
+				return ciResultRole, true
+			}
+			role, readable := reader.resultRoles[id]
+			return role, readable
+		})
+		if err != nil {
+			return nil, err
+		}
+		changed = changed || left
 	}
 	if controller {
 		for _, field := range [...]string{"session", "previous_session"} {

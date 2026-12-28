@@ -1,6 +1,7 @@
 // Package privateprojects keeps Envoy's private-projects bucket holding a key for each project
 // Dispatch's database holds private, and no other key (Writer): the bucket each listener reads to
-// hold every session to the projects its token names.
+// hold every session to the projects its token names. The bucket's completion marker also says
+// whether anything may be hidden from anybody, which a limited person makes true with no project private.
 package privateprojects
 
 import (
@@ -83,7 +84,7 @@ func (w *Writer) Run(ctx context.Context) {
 func (w *Writer) pass(ctx context.Context) {
 	passCtx, cancel := context.WithTimeout(ctx, passTimeout)
 	defer cancel()
-	result, err := w.Bucket.Sync(passCtx, func(ctx context.Context) ([]string, error) { return Private(ctx, w.DB) })
+	result, err := w.Bucket.Sync(passCtx, func(ctx context.Context) ([]string, bool, error) { return Private(ctx, w.DB) })
 	if ctx.Err() != nil {
 		return
 	}
@@ -126,23 +127,13 @@ func outcomeOf(err error) outcome {
 	return failed
 }
 
-// Private answers the keys of the projects q holds private, sorted.
-func Private(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where visibility = 'private' order by key`)
-	if err != nil {
-		return nil, fmt.Errorf("read the private projects: %w", err)
+// Private answers the keys of the projects q holds private, sorted, and whether anything may be hidden from anybody.
+func Private(ctx context.Context, q store.Queryer) (keys []string, mayHide bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce(array_agg(key order by key), '{}'), `+store.MayHideSQL+`
+		from projects where visibility = 'private'
+	`).Scan(&keys, &mayHide); err != nil {
+		return nil, false, fmt.Errorf("read the private projects: %w", err)
 	}
-	defer rows.Close()
-	keys := []string{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, fmt.Errorf("read the private projects: %w", err)
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the private projects: %w", err)
-	}
-	return keys, nil
+	return keys, mayHide, nil
 }

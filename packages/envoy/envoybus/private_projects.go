@@ -35,7 +35,7 @@ func (p *PrivateProjects) Connected() bool { return p.writer.Connected() }
 
 func (p *PrivateProjects) Close() { p.writer.Close() }
 
-func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) ([]string, error)) (PrivateProjectsSync, error) {
+func (p *PrivateProjects) Sync(ctx context.Context, private func(context.Context) (keys []string, mayHide bool, err error)) (PrivateProjectsSync, error) {
 	synced, err := p.writer.Sync(ctx, private)
 	return PrivateProjectsSync{Put: synced.Put, Deleted: synced.Deleted}, err
 }

@@ -278,7 +278,7 @@ func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventA
 }
 
 func liveEventNeedsProjection(event model.Event) bool {
-	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
+	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() || event.Type == model.CheckStateChangedEventType ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
 		return true
 	}
@@ -287,7 +287,7 @@ func liveEventNeedsProjection(event model.Event) bool {
 }
 
 func judgedByItsRow(kind string) bool {
-	return kind == agentMarkEvent || contracts.IsDispatchResultEvent(kind)
+	return kind == agentMarkEvent || kind == model.RoleUndeliveredEventType || contracts.IsDispatchResultEvent(kind)
 }
 
 func (d *socketEventDelivery) readableEvents(viewer model.Viewer, ids []int64) ([]int64, error) {

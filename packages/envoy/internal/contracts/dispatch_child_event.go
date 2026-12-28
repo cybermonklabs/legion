@@ -25,6 +25,11 @@ func IsDispatchResultEvent(kind string) bool {
 	return kind == "result.recorded" || kind == "result.retracted"
 }
 
+// UndeliveredProjectsField is the member of a role.undelivered payload that has the projects of the event which reached no
+// session: a reader must see each of them. An empty entry stands for a condition that no project's key tells. Dispatch stores it
+// while anything may be hidden from somebody, for the listener, which cannot look that event up.
+const UndeliveredProjectsField = "event_projects"
+
 // DispatchSecondIssueField is the payload member that names an event's second issue, whose project a reader must see
 // beside that of the event's own issue. It is empty for an event that has none.
 func DispatchSecondIssueField(kind string) string {
