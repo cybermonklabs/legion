@@ -31,11 +31,11 @@ func TestTheEdgeProjectsIssueRelationshipsForItsReader(t *testing.T) {
 	})
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", original.Type)
 	data := routed(t, original, subject, "")
-	withAccess := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, data)
+	withAccess := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, data))
 	if withAccess.action != framePass || !bytes.Equal(withAccess.data(data), data) || !bytes.Contains(data, []byte(hidden)) {
 		t.Fatal("the event for the token listing both projects must retain the original bytes and their private references")
 	}
-	withoutAccess := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	withoutAccess := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 	if withoutAccess.action != framePass {
 		t.Fatalf("the token listing only the event's project should receive the visible event: %+v", withoutAccess)
 	}
@@ -72,7 +72,7 @@ func TestTheEdgeKeepsAReasonFromAReaderWhoMayNotSeeItsIssue(t *testing.T) {
 				})
 				subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", typ)
 				data := routed(t, original, subject, "")
-				verdict := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+				verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 				if verdict.action != framePass {
 					t.Fatalf("the reader of ALPHA did not receive the event: %+v", verdict)
 				}
@@ -105,11 +105,11 @@ func TestTheEdgeProjectsStoredGeneratedStatusComments(t *testing.T) {
 			})
 			event.Actor = author
 			original := routed(t, event, subject, "")
-			full := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, original)
+			full := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, original))
 			if full.action != framePass || !bytes.Equal(full.data(original), original) || !bytes.Contains(original, []byte(hidden)) {
 				t.Fatal("a token listing both projects did not receive the original")
 			}
-			limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, original)
+			limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, original))
 			if limited.action != framePass {
 				t.Fatalf("the parent-only token did not receive the comment: %+v", limited)
 			}
@@ -138,11 +138,11 @@ func TestEdgeProjectsReplyBlockFromItsSourceProjects(t *testing.T) {
 			Text: privateText, Quote: new("triage")},
 	})
 	data := routed(t, event, subject, "")
-	authorized := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, data)
+	authorized := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, data))
 	if authorized.action != framePass || !bytes.Equal(authorized.data(data), data) {
 		t.Fatalf("the authorized reader must receive the unchanged copy: %+v", authorized)
 	}
-	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 	if limited.action != framePass || !bytes.Contains(limited.data(data), []byte(replyBody)) ||
 		bytes.Contains(limited.data(data), []byte("triage")) || bytes.Contains(limited.data(data), []byte("PRIV")) {
 		t.Errorf("the limited reader must receive the reply, not its private quotation or source projects: %s", limited.data(data))
@@ -168,11 +168,11 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	if !strings.Contains(item.PayloadSummary, hidden) {
 		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
 	}
-	allowed := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, raw)
+	allowed := edgeFrameVerdict(nil, []string{"ALPHA", "PRIV"}, storedScope(payloadSession, subject, raw))
 	if allowed.action != framePass || !bytes.Equal(allowed.data(raw), raw) {
 		t.Fatal("authorized reader's summary changed")
 	}
-	limited := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, raw)
+	limited := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, raw))
 	if limited.action != framePass {
 		t.Fatalf("limited reader must keep the event: %+v", limited)
 	}
