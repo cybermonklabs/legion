@@ -55,7 +55,7 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		       'steer', $5, d.claimed_at, 1, now() + interval '1 hour', d.created_at + interval '1 minute',
 		       'the listener was not up', d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2
-	`, post, target, event, laterDirect, model.CommentMentionIdempotencyKey(post, target, "steer"))
+	`, post, target, event, laterDirect, model.CommentMentionIdempotencyKey(post, target, "steer", 1))
 
 	abandoned := laterString(t, db, "the direct post with an overtaken attempt", `
 		insert into comments (issue_key, artifact_id, author, body) values (null, null, $1, 'A direct post retried.')
@@ -77,7 +77,7 @@ func seedLaterDirectPost(t *testing.T, db *store.Store) laterDirectPost {
 		                              dedupe_id, claimed_at, created_at)
 		select 'comment', $1, $2, 2, 'agent:' || $3, $3, 'mention', 'steer', $4, d.claimed_at, d.created_at
 		from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = 2
-	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer"))
+	`, abandoned, target, laterDirect, model.CommentMentionIdempotencyKey(abandoned, target, "steer", 2))
 	return laterDirectPost{post: post, abandonedPost: abandoned}
 }
 
@@ -412,7 +412,7 @@ func seedLaterRetriedOverItsMirror(t *testing.T, db *store.Store, rig *relayRig,
 		select 'comment', d.comment_id, d.target, d.attempt, e.id, 'issue:' || $3, e.seq, $4, 'mention', d.delivery, $5, now()
 		from comment_deliveries d join events e on e.id = $2
 		where d.comment_id = $1 and d.target = $6 and d.attempt = 2
-	`, post, event, relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer"), target)
+	`, post, event, relayIssue, session, model.CommentMentionIdempotencyKey(post, target, "steer", 1), target)
 	return post, event
 }
 

@@ -92,7 +92,7 @@ func (s *server) tryIntent(
 	case state.laterRelease:
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
 	case state.heldByOther:
-		return s.deferHeldIntent(ctx, intent, attempt.createdAt(), state.heldUntil, fence)
+		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
 		return settle(relaySettle{intentState: state.doneState, failure: state.doneError})
 	case state.refuseReason != "":
@@ -470,16 +470,8 @@ func intentMayRetry(outcome sendOutcome) bool {
 }
 
 func (s *server) deferHeldIntent(
-	ctx context.Context, intent model.DeliveryIntent, attemptCreatedAt, until time.Time, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	now, err := s.relayNow(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	wake := until
-	if bound := intent.RetryDeadline(attemptCreatedAt, now); bound.After(now) && bound.Before(wake) {
-		wake = bound
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.IntentOutcome{}, err
@@ -489,7 +481,7 @@ func (s *server) deferHeldIntent(
 		update delivery_intents
 		set next_attempt_at = $2
 		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
-	`, intent.ID, wake); err != nil {
+	`, intent.ID, until); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {

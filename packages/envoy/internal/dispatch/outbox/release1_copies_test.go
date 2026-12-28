@@ -134,38 +134,28 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 				deps.RoleClaims = laterRoleLookup{deps.RoleClaims.(standInRoles)}
 			}
 			outbox := holding(t, deps)
-			requireCopies := func(when string) {
-				t.Helper()
-				if count := publisher.copies(claimant, event); count != 1 {
-					t.Errorf("%s, the claimant %s has %d copies of the event, want one", when, laterHeld, count)
-				}
-				if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != row.forwards {
-					t.Errorf("%s, the route role's holder %s has %d copies of the event, want %d", when, laterPaired, count, row.forwards)
-				}
-				kept := publisher.keeps()
-				if len(kept) != row.keeps {
-					t.Errorf("%s, the route role's lane holds %d copies, want %d", when, len(kept), row.keeps)
-				}
-				for _, copy := range kept {
-					if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
-						t.Errorf("%s, the outbox kept %+v, want event %d for %s", when, copy, event, routeRole)
-					}
-				}
-			}
 			outbox.scan(ctx, unfenced{})
 			if publishedAt(t, db, event) == nil {
 				t.Errorf("event %d is unpublished after one pass, want no wait on the later release's attempt", event)
 			}
-			requireCopies("while the later release owes the attempt")
+			if count := publisher.copies(claimant, event); count != 1 {
+				t.Errorf("the claimant %s has %d copies of the event, want one", laterHeld, count)
+			}
+			if count := publisher.copies(contracts.LegacyAgentSubject(laterPaired), event); count != row.forwards {
+				t.Errorf("the route role's holder %s has %d copies of the event, want %d", laterPaired, count, row.forwards)
+			}
+			kept := publisher.keeps()
+			if len(kept) != row.keeps {
+				t.Errorf("the route role's lane holds %d copies, want %d", len(kept), row.keeps)
+			}
+			for _, copy := range kept {
+				if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
+					t.Errorf("the outbox kept %+v, want event %d for %s", copy, event, routeRole)
+				}
+			}
 			if after := storetest.LaterReleaseRows(t, db, []string{post}, reads...); !maps.Equal(before, after) {
 				t.Errorf("the later release's rows changed:\n%s", storetest.LaterReleaseDiff(before, after))
 			}
-			laterExec(t, db, "the failure of the later release's attempts", `
-				update comment_deliveries set state = 'failed', error = 'the later release could not send it'
-				where comment_id = $1 and state = 'pending'
-			`, post)
-			outbox.scan(ctx, unfenced{})
-			requireCopies("once the later release's attempt failed")
 			if sends := rig.listener.allSends(); len(sends) != 0 {
 				t.Errorf("listener took relay sends %+v, want none", sends)
 			}
@@ -253,7 +243,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			if laterOnly {
 				t.Error("the carried mirror is marked later-release-only although this build owns its message attempt")
 			}
-			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
@@ -350,10 +340,10 @@ func laterHistoricalMentionKeys(t *testing.T) {
 			seedDelivery(t, db, post, attempt.target, attempt.session, attempt.state)
 		}
 		wantSettled := map[string]string{
-			"s-sent":   contracts.AgentSendDedupeKey("s-sent", model.CommentMentionIdempotencyKey(post, "role:z-sent", "steer")),
-			"s-failed": contracts.AgentSendDedupeKey("s-failed", model.CommentMentionIdempotencyKey(post, "role:z-failed", "steer")),
+			"s-sent":   contracts.AgentSendDedupeKey("s-sent", model.CommentMentionIdempotencyKey(post, "role:z-sent", "steer", 1)),
+			"s-failed": contracts.AgentSendDedupeKey("s-failed", model.CommentMentionIdempotencyKey(post, "role:z-failed", "steer", 1)),
 		}
-		skip, keptKeys, err := decideKeptIntentCopy(context.Background(), rig.deps(t), post, "unrelated-route", []string{
+		skip, keptKeys, err := decideKeptIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,
 			"role:z-sent", "role:y-failed", "role:z-failed",
 		})

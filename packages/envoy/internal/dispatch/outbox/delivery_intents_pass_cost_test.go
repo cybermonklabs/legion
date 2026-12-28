@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -76,18 +77,71 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 	}
 }
 
+// TestAPassReadsOnBehindAFullBatchThatWaits: more than a batch of T-1's mentions wait, each due,
+// behind an earlier event of T-1 that stays unpublished (copyrule.Holder). A mention on T-2, which
+// comes behind them in the pass's order, goes out in the same pass. The next pass settles nothing
+// and is not due again at once.
+func TestAPassReadsOnBehindAFullBatchThatWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const free = "s-free"
+	listener := newStandInListener(t, map[string]string{free: answersStored}, nil)
+	rig := newRelayRig(t, listener)
+	seedSecondIssue(t, rig.database, "T-2")
+	mention := func(issue, session string) model.DeliveryIntent {
+		t.Helper()
+		comment := createdID(t, "the comment on "+issue, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "@" + session + " are you there?", "mentions": []map[string]any{{"target": "session:" + session, "delivery": "steer"}},
+		}))
+		return requireCommittedIntents(t, rig.database, comment, 1)[0]
+	}
+	earlier := rig.mention(t, "An earlier comment that names nobody.", nil)
+	held := mention(relayIssue, "s-held-0")
+	behind := mention("T-2", free)
+	laterExec(t, rig.database, "the earlier event held unpublished", `
+		update events set next_attempt_at = now() + interval '1 hour' where id = $1
+	`, eventOfPost(t, rig.database, "comment.created", earlier))
+	laterExec(t, rig.database, "the two mentions' events, published", `
+		update events set published_at = now() where id = any($1)
+	`, []int64{*held.EventID, *behind.EventID})
+	laterExec(t, rig.database, "a full batch of mentions beside the held one", `
+		insert into delivery_intents (event_id, event_owner, event_seq, post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
+		select event_id, event_owner, event_seq, post_kind, post_id, 'session:s-held-' || n, attempt, 's-held-' || n, reason, delivery, dedupe_id || n, created_at
+		from delivery_intents, generate_series(1, $2::int) n where id = $1
+	`, held.ID, batchSize)
+
+	outbox := holding(t, rig.deps(t))
+	again, failed, fenced, _ := outbox.relayDueIntents(ctx, unfenced{}, false)
+	if !again || failed || fenced {
+		t.Errorf("the pass that sent T-2's mention answered again=%t failed=%t fenced=%t, want it due again alone", again, failed, fenced)
+	}
+	if sends := listener.allSends(); len(sends) != 1 || sends[0].session != free {
+		t.Errorf("the listener took %v, want T-2's mention alone, from behind the %d that wait", sends, batchSize+1)
+	}
+	if again, failed, fenced, _ = outbox.relayDueIntents(ctx, unfenced{}, false); again || failed || fenced {
+		t.Errorf("the pass that can settle nothing answered again=%t failed=%t fenced=%t, want none", again, failed, fenced)
+	}
+	var waiting int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from delivery_intents where event_id = $1 and state = 'pending' and next_attempt_at is null
+	`, held.EventID).Scan(&waiting); err != nil {
+		t.Fatalf("count the mentions that wait: %v", err)
+	}
+	if waiting != batchSize+1 {
+		t.Errorf("%d of T-1's mentions wait untried, want all %d", waiting, batchSize+1)
+	}
+}
+
 // TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce: a pass that settled nothing
 // arms its timer for a wait, never for no wait at all. An intent can be due and stay due - its
 // attempt is another sender's while that sender's claim is live (relayAttemptState.heldByOther in
 // internal/dispatch/api), or the copy rule holds its key behind an earlier event - and a pass
 // armed for the moment in the past it just read would run again at once, and again, each time
 // over the same rows: it waits retry.BaseDelay instead, as a scan that failed does. The relay
-// defers an intent whose attempt another sender holds to that claim's lapse, or to the intent's
-// bound where that is still ahead and comes first (model.DeliveryIntent.RetryDeadline), so the
-// pass waits for the lapse rather than running every retry.BaseDelay until it: an intent no
-// relay tried, 30 hours after its commit, is past its first day but inside its window, and one 73
-// hours after its commit is past its window, yet the relay settles nothing of an attempt another
-// sender holds.
+// defers an intent whose attempt another sender holds to that claim's lapse, so the pass waits for
+// the lapse rather than running every retry.BaseDelay until it: an intent no relay tried, 30 hours
+// after its commit, is past its first day but inside its window, and one 73 hours after its commit
+// is past its window, yet the relay settles nothing of an attempt another sender holds.
 func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

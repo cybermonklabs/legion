@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,22 +75,22 @@ func IsCommandLine(body string) bool {
 	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
 }
 
-// CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
-// goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
-// that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
-// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
-// one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
-// dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
-// key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
-// in packages/contracts). An attempt a Retry overtook is sent after that Retry whenever the Retry
-// failed (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session
-// - a receipt timeout says so itself - so one key per mention is what makes that send safe: the
-// session keeps one copy whichever of the two arrives first. The consequence is that a Retry in
-// any mode of a mention whose earlier attempt reached the session is recorded duplicate and
-// delivers nothing. The API sends the mention under it, and the outbox keys the copy it publishes
-// to a session whose mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
-func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string {
-	return commentID + ":" + target + ":" + mentionMode
+// CommentMentionIdempotencyKey is the idempotency key every send of one attempt of a comment's
+// mention of target goes under: <comment>:<target>:<mention mode> for attempt 1, and that with
+// :<attempt> after it for each later one. mentionMode is the mode the comment recorded on that
+// mention (comment_mentions.delivery), never the mode the attempt goes in. Whichever send of one
+// attempt reaches the recipient second repeats the key of the one that landed and is recognised as
+// the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). A Retry opens an attempt
+// of its own, so it goes out whatever became of the attempts before it, and a recipient that an
+// earlier attempt reached is shown the comment again. The API sends the mention under it, and the
+// outbox keys the copy it publishes to a session whose mention failed by that attempt's dedupe key
+// (contracts.AgentSendDedupeKey).
+func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt int) string {
+	key := commentID + ":" + target + ":" + mentionMode
+	if attempt > 1 {
+		key += ":" + strconv.Itoa(attempt)
+	}
+	return key
 }
 
 // MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
@@ -177,9 +178,13 @@ func DeliveryClaimSinceSQL(param string) string {
 }
 
 func mentionLaterAttemptSQL(row, condition string) string {
+	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
+}
+
+func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
-		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
+		where later.comment_id = ` + comment + ` and later.target = ` + target + `
+		  and later.attempt > ` + attempt + ` and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -190,13 +195,12 @@ func mentionLaterAttemptSQL(row, condition string) string {
 // attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
-// mention's (MentionAttemptIsTheMentionsSQL) - because every attempt of one mention sends under
-// the mention's one idempotency key (CommentMentionIdempotencyKey), whatever mode the attempt
-// itself went in: should that failed later attempt have landed, this send repeats its key and
-// the recipient's host drops it. Only a later attempt that delivered the comment takes the send
-// over for good (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending
-// neither is settled, and the attempt it overtook is left pending for whichever of the two
-// outcomes follows (claimCommentDeliveryAttempt in internal/dispatch/api).
+// mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody.
+// Should that failed later attempt have landed, the recipient is shown the comment again. Only a
+// later attempt that delivered the comment takes the send over for good
+// (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending neither is settled,
+// and the attempt it overtook is left pending for whichever of the two outcomes follows
+// (claimCommentDeliveryAttempt in internal/dispatch/api).
 func MentionAttemptStandsSQL(row string) string {
 	return `(not ` + mentionLaterAttemptSQL(row, `later.state <> 'failed'`) + `)`
 }
@@ -208,7 +212,14 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
 // attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
+	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
+}
+
+// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
+// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
+// as an attempt's intent.
+func MentionDeliveredAfterSQL(comment, target, attempt string) string {
+	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe

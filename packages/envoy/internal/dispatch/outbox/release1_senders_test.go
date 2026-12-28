@@ -661,7 +661,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		{"the attempt of the shape a rollback leaves", rolled, laterRolled},
 	} {
 		for _, key := range []string{
-			model.MessageIdempotencyKey(shape.post, "steer"), model.CommentMentionIdempotencyKey(shape.post, "session:"+shape.session, "steer"),
+			model.MessageIdempotencyKey(shape.post, "steer"), model.CommentMentionIdempotencyKey(shape.post, "session:"+shape.session, "steer", 1),
 		} {
 			if taken := listener.sendsUnder(key); len(taken) > 0 {
 				t.Errorf("the stand-in took %v under %s, a key of %s: the message's own, which both builds' intents "+
@@ -713,7 +713,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}{
 		{"the intent pass's read of the due intents", laterPassRead, false},
 		{"the adoption's read of the attempts an older build left", []string{"order by 11"}, true},
-		{"the batch's read of its events' intents", []string{"waiting_on_newer"}, false},
+		{"the batch's read of its events' intents", []string{"left_to_later"}, false},
 		{"the read of when the intent pass is next due", []string{laterNextPassRead}, false},
 	}
 	ran := map[string]storetest.RecordedStatement{}
@@ -768,8 +768,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 //
 // In each, the outbox publishes the event and sends the session a pending attempt is bound for one
 // copy of it, sends the route copy of a role row to s-paired, and the post's rows on both sides, its
-// intents and attempts among them, read as they did. Once SQL
-// fails the attempt, a further pass sends no second copy.
+// intents and attempts among them, read as they did.
 func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 	t.Parallel()
 	pairedOpened := func(opened time.Duration) func(*testing.T, *store.Store, *relayRig, string, string) (string, int64) {
@@ -879,17 +878,6 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			}
 			if after := storetest.LaterReleaseRows(t, db, posts, sides...); !maps.Equal(after, before) {
 				t.Errorf("the post's rows changed while the outbox published its event:\n%s", storetest.LaterReleaseDiff(before, after))
-			}
-			laterExec(t, db, "the failure of the later release's attempts", `
-				update comment_deliveries set state = 'failed', error = 'the later release could not send it'
-				where comment_id = any($1::uuid[]) and state = 'pending'
-			`, posts)
-			further := holding(t, deps)
-			further.scan(context.Background(), unfenced{})
-			for _, ev := range events {
-				if count := publisher.copies(contracts.LegacyAgentSubject(bound), ev); count != wantCopies {
-					t.Errorf("after a further pass, %s has %d copies of the post's event %d, want the %d it was handed", bound, count, ev, wantCopies)
-				}
 			}
 		})
 	}

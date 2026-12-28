@@ -492,7 +492,7 @@ func (s *server) recordPendingMessageDelivery(
 			resolved.Target, resolved.attemptSessionID = "session:"+stranded.SessionID, stranded.SessionID
 		}
 		pending.resolved = resolved
-		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
+		if stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
 			failure := supersededByModeChangeText
 			stranded.Error = &failure
@@ -516,10 +516,10 @@ func (s *server) recordPendingMessageDelivery(
 		pending.attempt, pending.urgency = stranded.Attempt, strandedUrgency
 		if err := tx.QueryRow(ctx, `
 			update message_deliveries
-			set delivery = $3, session_id = coalesce(nullif(session_id, ''), $4), claimed_at = now()
+			set session_id = coalesce(nullif(session_id, ''), $3), claimed_at = now()
 			where message_id = $1 and attempt = $2
 			returning claimed_at, session_id
-		`, message.ID, pending.attempt, resolved.Delivery, resolved.attemptSessionID,
+		`, message.ID, pending.attempt, resolved.attemptSessionID,
 		).Scan(&pending.claimedAt, &pending.resolved.attemptSessionID); err != nil {
 			return err
 		}

@@ -239,6 +239,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A later build writes a post to one session as a comment with no issue and no document, and copies each message into a comment under the message's id.
   This build's senders leave that build's deliveries to it: after a rollback they wait for a process of that build, which sends each only within the stream's duplicate window.
   A Retry of a message and the addressee's own answer still act on such a delivery.
+  A Retry of a comment's mention opens an attempt of its own, which waits for that build where only that build sends the mention.
   No copy of a comment waits for such a delivery, because it can still fail: the copy goes out at once, so the session can be shown the comment twice.
   The prune keeps such a comment's row in `kept_delivery_expiries` past its retention, because that build reads the row to settle the attempts that the copy carried.
 
