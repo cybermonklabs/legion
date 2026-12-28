@@ -510,6 +510,7 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 		}
 		window := xidWindowOf(transaction, reading)
 		if XidJudgesGaps() {
+			keepsRulesUnread := len(window.Violations()) == 0
 			unheld := transaction.Statements[0].unheldMemory
 			if unheld != "" && len(window.Gaps) > 0 {
 				report.Problems = append(report.Problems, fmt.Sprintf(
@@ -518,7 +519,7 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 			}
 			for i, gap := range window.Gaps {
 				switch {
-				case unheld != "":
+				case unheld != "", !gap.Read && keepsRulesUnread:
 				case !gap.Read:
 					report.Problems = append(report.Problems, fmt.Sprintf(
 						"the gap after statement %d of backend %d's window (%s) was not read off one thread's clocks on both sides: the transaction's goroutine was not locked to its thread from its BEGIN (a BEGIN the operation's marked context did not send), the rig could not hold that thread out of NUMA balancing (xidHoldThread), the rig could not open that thread's schedstat at its BEGIN (xidWatchThreadClock), a read of the thread's clocks at one of the gap's ends found the thread switched out in each of its tries (readXidThreadClock, xidClockTries), or another goroutine sent its statements",
@@ -531,10 +532,10 @@ func analyzeXidWindows(statements []XidStatement, polls []xidPoll, duration time
 			}
 			for i, span := range window.Spans {
 				switch {
-				case len(window.Gaps) == 0, unheld != "":
+				case len(window.Gaps) == 0, unheld != "", !span.Read && keepsRulesUnread:
 				case !span.Read:
 					report.Problems = append(report.Problems, fmt.Sprintf(
-						"statement %d of backend %d's window (%s) was not read off one thread's clocks at its start and end, for one of the causes an unread gap has (readXidThreadClock, xidClockTries), so rule 2 would weigh the window's gaps against its time on the clock, which a loaded machine stretches",
+						"statement %d of backend %d's window (%s) was not read off one thread's clocks at its start and end, for one of the causes an unread gap has (readXidThreadClock, xidClockTries), so rule 2 weighs the window's gaps against no time for it",
 						i, transaction.PID, xidSQL(window.Statements[i].SQL)))
 				case !span.Traced:
 					report.Problems = append(report.Problems, fmt.Sprintf(
@@ -581,7 +582,9 @@ func xidWindowOf(transaction XidTransaction, reading *xidTraceReading) XidWindow
 	for i, statement := range window.Statements {
 		span := statement.span(reading)
 		window.Spans = append(window.Spans, span)
-		window.StatementTime += max(span.Made()-statement.startedIRQ.cost-statement.endedIRQ.cost, 0)
+		if span.Read || !XidJudgesGaps() {
+			window.StatementTime += max(span.Made()-statement.startedIRQ.cost-statement.endedIRQ.cost, 0)
+		}
 		if i == 0 {
 			continue
 		}
