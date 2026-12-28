@@ -115,8 +115,7 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 		ctx := testwait.Context(t)
 		database, _, pid := holdAsksForTemplateBuild(t, ctx)
 		giveUp := time.Now().Add(pgmigrate.LockTimeout + pgmigrate.LockTimeoutRetryPause)
-		lockTimeout, _ := setTemplateBounds(database, giveUp, true)
-		err := migrateTemplate(ctx, database)
+		lockTimeout, err := migrateTemplate(ctx, database, giveUp, true)
 		if returned := time.Now(); returned.Before(giveUp) {
 			t.Errorf("template build returned %v before the give-up; want once its one wait ended there", giveUp.Sub(returned))
 		}

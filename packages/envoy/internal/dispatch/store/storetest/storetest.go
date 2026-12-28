@@ -204,8 +204,7 @@ func Open(t testing.TB) *store.Store {
 func migrateWithThisTree(databaseURL string) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		end, bounded := testwait.MainGiveUpAt()
-		setTemplateBounds(database, end, bounded)
-		if err := migrateTemplate(ctx, database); err != nil {
+		if _, err := migrateTemplate(ctx, database, end, bounded); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
@@ -260,13 +259,16 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations on database's own bounds and then each of
-// templateSteps, in order (runTemplateSteps).
-func migrateTemplate(ctx context.Context, database *store.Store) error {
+// migrateTemplate gives database the bounds of a build of Open's template whose give-up is end
+// (setTemplateBounds), which stay on it for the builds after, runs this tree's migrations under
+// them and then each of templateSteps, in order (runTemplateSteps). It answers the lock_timeout it
+// set. The build and its tests share this call, so a build without its bounds fails them.
+func migrateTemplate(ctx context.Context, database *store.Store, end time.Time, bounded bool) (lockTimeout time.Duration, err error) {
+	lockTimeout, _ = setTemplateBounds(database, end, bounded)
 	if err := database.Migrate(ctx); err != nil {
-		return err
+		return lockTimeout, err
 	}
-	return runTemplateSteps(ctx, database)
+	return lockTimeout, runTemplateSteps(ctx, database)
 }
 
 // runTemplateSteps runs each of templateSteps on database, in order.

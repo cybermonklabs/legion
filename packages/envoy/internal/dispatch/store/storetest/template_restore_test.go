@@ -16,8 +16,8 @@ import (
 // TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
 // migrateWithThisTree does, on a database whose first restore of the session settings after a
 // non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time.
-// The traced store takes the bounds and Deadline that setTemplateBounds gives a template, so the
-// runner arms its guarded restore bound and the build succeeds after the delayed restore.
+// migrateTemplate gives the traced store a template's bounds and Deadline, so the runner arms its
+// guarded restore bound and the build succeeds after the delayed restore.
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
 	config, err := pgxpool.ParseConfig(Empty(t))
@@ -41,9 +41,9 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 
 	result := make(chan error, 1)
 	end, bounded := testwait.GiveUpAt(t)
-	setTemplateBounds(database, end, bounded)
 	go func() {
-		result <- migrateTemplate(ctx, database)
+		_, err := migrateTemplate(ctx, database, end, bounded)
+		result <- err
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)
