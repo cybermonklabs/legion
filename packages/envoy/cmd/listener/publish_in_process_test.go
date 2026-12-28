@@ -134,7 +134,7 @@ func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's first publish at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored(t *testing.T) {
-	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_target", "ses_in_process_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -180,7 +180,7 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThat
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier forward at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
-	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3))
 	hooks := testnats.Hook(t)
 	const holder = "ses_in_process_next_holder"
 	role := "in-process-next-" + id.New()[:8]
@@ -247,7 +247,7 @@ const inProcessBudget = time.Second
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
-	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_budget_target", "ses_in_process_budget_holder"
 	if err := rig.harness.sessions.Put(target, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -355,7 +355,7 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t *testing.T) {
-	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3))
 	hooks := testnats.Hook(t)
 	handoff := rig.stoppedAgentHandoff(t)
 	subject := listenerwire.LegionHandoffSubject("infra", handoffAgent)
@@ -417,7 +417,7 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t *testing.T) {
-	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
+	rig := newInProcessRig(t, testnats.StartCluster(t, 3))
 	hooks := testnats.Hook(t)
 	cfg := rig.harness.config
 	cfg.handoff = rig.stoppedAgentHandoff(t)

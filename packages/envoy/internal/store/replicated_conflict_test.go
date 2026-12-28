@@ -21,7 +21,7 @@ import (
 
 func openReplicatedRegistry(t *testing.T, options ...OpenOption) (*testnats.Cluster, *Registry) {
 	t.Helper()
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -213,7 +213,7 @@ func TestForcedOrderAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderTheRoleReaperKeepsAClaimItCannotReadWhoseDeleteLosesToAReplicatingWrite(t *testing.T) {
 	logs, logger := ownLogs()
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	hooks := testnats.Hook(t)
 	conn := bustest.Fixture(bustest.Client(t, cluster.Servers[0].URL(), bustest.AnsweredOnTheWallClock(t)...).Connection())
 	js, err := conn.JetStream(testnats.MaxWait(t))

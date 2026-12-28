@@ -16,7 +16,7 @@ import (
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
@@ -44,7 +44,7 @@ func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *tes
 
 //nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {

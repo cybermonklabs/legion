@@ -15,7 +15,7 @@ import (
 
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	client := bustest.Client(t, cluster.Servers[0].URL(), givenUpWallOptions(t)...)
 	conn := bustest.Fixture(client.Conn)
 	open := func() *SessionRegistry {
