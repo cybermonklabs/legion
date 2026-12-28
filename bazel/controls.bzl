@@ -231,16 +231,19 @@ control_inventory_test = rule(
 _LIBRARY_SETTING = "//bazel/control:library"
 _PATCH_SETTING = "//bazel/control:patch"
 
+_IN_CONTROL_SETTING = "//bazel/go:in_control"
+
 def _mutant_transition_impl(_settings, attr):
     return {
         _LIBRARY_SETTING: "" if attr.data_override else attr.library,
         _PATCH_SETTING: "//bazel/control:no_patch" if attr.data_override else attr.patch_label,
+        _IN_CONTROL_SETTING: not attr.data_override,
     }
 
 _mutant_transition = transition(
     implementation = _mutant_transition_impl,
     inputs = [],
-    outputs = [_LIBRARY_SETTING, _PATCH_SETTING],
+    outputs = [_LIBRARY_SETTING, _PATCH_SETTING, _IN_CONTROL_SETTING],
 )
 
 _TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
