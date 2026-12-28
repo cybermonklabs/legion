@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import type { Actor } from "../../api/types";
 import { chipWords } from "./node-row-chip";
-import { NODE_TYPE_NAMES } from "./page-words";
+import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import {
   citedReferences,
   knownIssueKeys,
@@ -168,6 +168,27 @@ test("an issue reads as its status mark and key, its title in its name, and a po
     key: undefined,
     words: "dispatch://CORE-1/ask/ask-1",
   });
+});
+
+test("a reference still being read reads as its kind, and one read with no name as written", () => {
+  const kinds = [
+    ["dispatch://CORE-1/spec#b-r1", PRESET_NAMES.spec],
+    ["dispatch://CORE-2/spec#b-r1", NODE_TYPE_NAMES.document],
+    ["dispatch://CORE-1/artifact/plan-md#b-t1", NODE_TYPE_NAMES.document],
+    ["dispatch://CORE-1/ask/ask-1", NODE_TYPE_NAMES.ask],
+    ["dispatch://CORE-1/comment/c-1", NODE_TYPE_NAMES.comment],
+    ["dispatch://CORE-9", "CORE-9"],
+  ] as const;
+  const written = kinds.map(([reference]) => reference);
+  const found = rowReferences(written.join(" "), []);
+  const wordsWith = (unread: ReadonlySet<string>) =>
+    found.map((one) =>
+      rowReferenceWords(one, { names: new Map(), statuses: NO_STATUSES, unread }, ISSUE)
+    );
+  expect(wordsWith(new Set(written))).toEqual(
+    kinds.map(([, words]) => ({ key: undefined, words }))
+  );
+  expect(wordsWith(new Set())).toEqual(written.map((words) => ({ key: undefined, words })));
 });
 
 test("a reference is named by its citation, else its chip's line, else its published name", () => {

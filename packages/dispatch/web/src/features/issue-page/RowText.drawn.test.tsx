@@ -7,12 +7,18 @@ import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
+import {
+  NOTHING_PUBLISHED,
+  type PublishedReferences,
+  ReferenceNamesProvider,
+} from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
+import { PRESET_NAMES } from "./page-words";
+import { Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
@@ -246,6 +252,63 @@ test("unchanged excerpt markdown receiving a richer server tree draws the server
   } finally {
     parses?.restore();
     drawn.unmount();
+  }
+});
+
+const CITING = "dispatch://CORE-1/spec#b-r1";
+
+const CITING_GONE = "dispatch://CORE-1/spec#b-r9";
+
+const CITING_ISSUE = "dispatch://CORE-9";
+
+test("a row draws no address while the page reads its names, and keeps one that names nothing", async () => {
+  const text = `Shapes ${CITING} and ${CITING_GONE}.`;
+  const page = (published: PublishedReferences, row?: ReactNode) => (
+    <>
+      <Publisher published={published} />
+      {row}
+    </>
+  );
+  const row = (
+    <RowText
+      markdown={text}
+      source={{ document: null, id: "comment-1", issue: "CORE-1", kind: "comment" }}
+      tabStops
+      tree={displayTree(text)}
+    />
+  );
+  const asked = publishedNames(new Map(), { asked: [CITING, CITING_GONE] });
+  const drawn = renderRowText(page(asked));
+  const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;
+  try {
+    drawn.rerender(page(asked, row));
+    await waitFor(() =>
+      expect(words()).toBe(`Shapes ${PRESET_NAMES.spec} and ${PRESET_NAMES.spec}.`)
+    );
+    const answered = publishedNames(new Map([[CITING, "R1. Every node is whole"]]), {
+      gone: new Set([CITING_GONE]),
+    });
+    drawn.rerender(page(answered, row));
+    await waitFor(() => expect(words()).toBe(`Shapes R1. Every node is whole and ${CITING_GONE}.`));
+  } finally {
+    drawn.unmount();
+  }
+});
+
+test("a row draws an issue's key while it reads the issue itself, and the address if there is none", async () => {
+  const answer = Promise.withResolvers<never>();
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockReturnValue(answer.promise);
+  const text = `After ${CITING_ISSUE}.`;
+  const drawn = renderRowText(<RowText markdown={text} tabStops tree={displayTree(text)} />);
+  const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;
+  try {
+    await waitFor(() => expect(getIssueSummary).toHaveBeenCalled());
+    await waitFor(() => expect(words()).toBe("After CORE-9."));
+    answer.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }));
+    await waitFor(() => expect(words()).toBe(`After ${CITING_ISSUE}.`));
+  } finally {
+    drawn.unmount();
+    getIssueSummary.mockRestore();
   }
 });
 
