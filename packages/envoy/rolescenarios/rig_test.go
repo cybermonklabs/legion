@@ -443,7 +443,7 @@ func (r *rig) request(by *caller, to rolelease.Role, id, text string, change ...
 	r.t.Helper()
 	item := contracts.Envelope{
 		EventID: id, Source: "agent", SourceEventID: id, TraceID: id, IssuedAt: r.clock.Now().UnixMilli(),
-		Topic: contracts.RoleTopicPrefix + to.Key(), DedupeKey: id, PayloadSummary: text, Payload: text,
+		Topic: contracts.RoleTopicPrefix + to.Key(), DedupeKey: id, PayloadSummary: id, Payload: text,
 	}
 	switch by.kind {
 	case native.RoleCallerDispatch:
@@ -523,6 +523,16 @@ func (r *rig) stored(filter string) []*nats.Msg {
 		}
 	}
 	return found
+}
+
+func (r *rig) wakes(of rolelease.Role) (n int) {
+	r.t.Helper()
+	for _, m := range r.stored(bus.LegionWakeTopic) {
+		if strings.Contains(string(m.Data), of.Key()) {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *rig) noticesFor(session, id string) []string {

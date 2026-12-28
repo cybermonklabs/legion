@@ -94,14 +94,15 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Run("the leases", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).threeRoles()
-		epoch := l.running.epoch
+		epoch, woken := l.running.epoch, l.wakes(l.stopped.role)
 		l.lose("KV_" + bus.RoleLeasesBucket)
 		lost := roles.Group{Side: service, LeasesLostAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(lost, lost)
 		l.holdsAgain(epoch)
+		l.clock.Pass(11 * time.Second)
 		l.awaitWholePass()
-		if got := len(l.stored(bus.LegionWakeTopic)); got == 0 {
-			t.Error("nobody wakes the stopped agent")
+		if got := l.wakes(l.stopped.role); got <= woken {
+			t.Errorf("the stopped agent has %d wakes after the loss, and had %d before it", got, woken)
 		}
 		if got := l.send(l.daemon, l.asleep.role, "after the loss", "after the loss"); got.Outcome != rolelease.SendStored {
 			t.Errorf("a daemon's send to the suspended agent hears %+v", got)

@@ -88,6 +88,41 @@ func TestClaimOutcomesOfToday(t *testing.T) {
 	if got := a.asks(); got.Holder == nil || got.Holder.Session != "ses_b" || got.HolderEpoch != b.epoch {
 		t.Errorf("the replaced holder asks who holds the role and hears %+v", got)
 	}
+
+	early := *b
+	if got := b.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultDone {
+		t.Errorf("a hand-back hears %s", got)
+	}
+	r.clock.Pass(200 * time.Second)
+	a.beat()
+	b.beat()
+	if got := a.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther || got.Holder == nil || !got.Holder.HandedBack {
+		t.Errorf("a soft claim 200 seconds after a hand-back hears %+v", got)
+	}
+	if got := b.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= early.epoch {
+		t.Errorf("a claim back hears %+v, want an epoch above %d", got, early.epoch)
+	}
+	if got := early.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultSuperseded {
+		t.Errorf("the hand-back from before, which comes late, hears %s", got)
+	}
+	r.clock.Pass(200 * time.Second)
+	a.beat()
+	b.beat()
+	if got := a.claim(native.RoleClaimModeSoft); got.Reason != native.RoleClaimRefusalHeldByOther {
+		t.Errorf("after a late hand-back a soft claim hears %+v", got)
+	}
+	if got := b.release(native.RoleReleaseModeHandBack); got != native.RoleEndResultDone {
+		t.Errorf("a second hand-back hears %s", got)
+	}
+	r.clock.Pass(301 * time.Second)
+	a.beat()
+	b.beat()
+	if got := r.send(r.daemon, reviewer, "one", "one"); got.Reason != rolelease.SendUnclaimed {
+		t.Errorf("a daemon's send 301 seconds after a hand-back hears %+v", got)
+	}
+	if got := a.claim(native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= b.epoch {
+		t.Errorf("a soft claim 301 seconds after a hand-back, while that agent runs, hears %+v", got)
+	}
 }
 
 // The process that holds a role crashes, and its session runs on in a new one that has lost the role's
