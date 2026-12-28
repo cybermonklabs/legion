@@ -14,22 +14,30 @@ type owedLaunches struct {
 	mu     sync.Mutex
 	pauses []int64
 	refuse error
-	ended  func()
+	asked  int
+	onAsk  func(asked int)
 }
 
 func (o *owedLaunches) deps(d *Deps) { d.PauseLaunchOwed = o.record }
 
 func (o *owedLaunches) record(_ context.Context, _ Claim, pause int64) error {
 	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.refuse != nil {
-		if o.ended != nil {
-			o.ended()
-		}
-		return o.refuse
+	o.asked++
+	asked, refuse, onAsk := o.asked, o.refuse, o.onAsk
+	if refuse == nil {
+		o.pauses = append(o.pauses, pause)
 	}
-	o.pauses = append(o.pauses, pause)
-	return nil
+	o.mu.Unlock()
+	if onAsk != nil {
+		onAsk(asked)
+	}
+	return refuse
+}
+
+func (o *owedLaunches) askedTimes() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.asked
 }
 
 func (o *owedLaunches) refuseWith(err error) {
@@ -78,17 +86,37 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 		h.wantStarts(h.token, 0)
 		owed.want(t, pause, false)
 	})
-	t.Run("a pause that ended before the record lets the launch out", func(t *testing.T) {
-		t.Parallel()
-		owed := &owedLaunches{refuse: fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)}
-		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
-		owed.ended = func() { flag.set(0) }
-		flag.set(pause)
-		h.must(RequestSpawn{Claim: h.token})
+	for _, follow := range []struct {
+		name string
+		by   func(h *harness)
+	}{
+		{name: "the resume's event reaches the machine", by: func(h *harness) { h.must(ResumePause{Claim: h.token, Pause: pause}) }},
+		{name: "its next probe after a refresh cleared the flag", by: func(h *harness) { h.advance(h.deps.Timeouts.Probe) }},
+	} {
+		t.Run("a pause the store ended while the flag still holds it keeps the launch held until "+follow.name, func(t *testing.T) {
+			t.Parallel()
+			const spin = 100
+			owed := &owedLaunches{refuse: fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)}
+			h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+			owed.onAsk = func(asked int) {
+				if asked == spin {
+					flag.set(0)
+				}
+			}
+			flag.set(pause)
+			h.must(RequestSpawn{Claim: h.token})
+			before := h.generation()
 
-		h.advance(0)
+			h.advance(0)
 
-		h.wantStarts(h.token, 1)
-		owed.want(t, pause, false)
-	})
+			if asked, after, starts := owed.askedTimes(), h.generation(), h.starts(h.token); asked != 1 || after != before || starts != 0 {
+				t.Fatalf("while the flag lagged the store's resume the gate asked the store %d times, raised the claim's generation %d -> %d and started it %d times; want one ask, no raise and no start",
+					asked, before, after, starts)
+			}
+			flag.set(0)
+			follow.by(h)
+			h.wantStarts(h.token, 1)
+			owed.want(t, pause, false)
+		})
+	}
 }

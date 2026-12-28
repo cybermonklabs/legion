@@ -62,10 +62,16 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		}
 	}
 	owed := m.owePauseLaunch(ctx, pause)
-	if _, holds := m.pauseHolds(); !holds || errors.Is(owed, ErrPauseEnded) {
+	if _, holds := m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
 		return m.letOutHeldLaunch(ctx)
+	}
+	if errors.Is(owed, ErrPauseEnded) {
+		m.log.Info("supervise: the store's pause has ended, and the daemon's pause flag still holds it; the gate keeps this claim's launch until the flag follows the store",
+			"pause", pause, "kind", waiting.kind, "retry", m.deps.Timeouts.Probe)
+		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+		return nil
 	}
 	if owed != nil {
 		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
