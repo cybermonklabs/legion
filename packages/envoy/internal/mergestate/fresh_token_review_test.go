@@ -334,7 +334,8 @@ func TestTopicSubscribedAfterItsRepositoryWasAddedListsWithATokenMintedAfterTheS
 
 // TestFirstScanDuringAWaitingReadOwesAnotherRead: a listener's first scan that ends the wait of a
 // record holding a standing conflict while the record's timed read is in flight owes the record one
-// more read, so that read's answer cannot put the record back to waiting for a day.
+// more read, so that read's answer cannot put the record back to waiting for a day; the read it
+// owes then gets the four retries of a wake (eventRetries) before the record waits again.
 func TestFirstScanDuringAWaitingReadOwesAnotherRead(t *testing.T) {
 	p := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
 	listener, bucket, _ := newTestListener(staticSubscribers{p: {"s1"}})
@@ -358,12 +359,14 @@ func TestFirstScanDuringAWaitingReadOwesAnotherRead(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	passesFor(t, listener, reader, &now, waitBound+time.Minute)
+	passesFor(t, listener, reader, &now, waitBound+5*time.Minute)
 	if !acme.fired || acme.firedAt != 1 {
 		t.Fatalf("UNKNOWN: the first scan ran inside a read %t, at read %d; want it inside the timed read, read 1", acme.fired, acme.firedAt)
 	}
-	if after := acme.reads - acme.firedAt; after != 1 {
-		t.Fatalf("in the minute after a first scan inside the timed read the record was read %d times, want 1", after)
+	record, _ := readRecord(t, bucket, p)
+	if after := acme.reads - acme.firedAt; after != 1+eventRetries || record.AwaitsEvent != AwaitsInstallation {
+		t.Fatalf("in the five minutes after a first scan inside the timed read the record was read %d times and waits for %q, want %d reads (the read it owes and its four retries), then the wait for %q",
+			after, record.AwaitsEvent, 1+eventRetries, AwaitsInstallation)
 	}
 }
 

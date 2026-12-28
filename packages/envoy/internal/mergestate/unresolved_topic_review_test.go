@@ -287,7 +287,8 @@ func TestReviewRepositoryEventEndsTheWaitOfItsTopic(t *testing.T) {
 }
 
 // TestReviewNewSessionEndsAnUnresolvedTopicsWait: a session that subscribes to a topic waiting for
-// an installation gets its own discovery at the next pass, and the topic then waits again.
+// an installation gets its own discovery at the next pass and the four retries of a wake
+// (eventRetries) on the 30-second ladder, and the topic then waits again.
 func TestReviewNewSessionEndsAnUnresolvedTopicsWait(t *testing.T) {
 	subject := PullRequest{Owner: "elsewhere", Repo: "tool", Number: "1", TopicOnly: true}
 	listener, bucket, _ := newTestListener(nil)
@@ -313,8 +314,11 @@ func TestReviewNewSessionEndsAnUnresolvedTopicsWait(t *testing.T) {
 		t.Fatalf("a new session's discovery listed the installations %d times in all, want 2: the wait held it back", catalog.installationLists)
 	}
 	passesFor(t, listener, reader, &now, time.Hour)
-	if catalog.installationLists != 2 {
-		t.Fatalf("listed the installations %d times in all within an hour of the new session's discovery, want 2", catalog.installationLists)
+	if want := 2 + eventRetries; catalog.installationLists != want {
+		t.Fatalf("listed the installations %d times in all within an hour of the new session's discovery, want %d: the discovery's four retries, then the wait", catalog.installationLists, want)
+	}
+	if record, _ := readRecord(t, bucket, subject); record.AwaitsEvent != AwaitsInstallation {
+		t.Fatalf("an hour after the new session's discovery the topic waits for %q, want %q", record.AwaitsEvent, AwaitsInstallation)
 	}
 }
 
