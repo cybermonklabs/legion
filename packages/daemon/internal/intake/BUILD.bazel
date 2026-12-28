@@ -96,6 +96,7 @@ go_test(
         "auth_service_grant_test.go",
         "backlog_test.go",
         "bind_test.go",
+        "commit_id_forms_test.go",
         "commit_outcome_test.go",
         "consumer_lag_test.go",
         "converted_store_test.go",

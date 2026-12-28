@@ -26,6 +26,7 @@ go_test(
         "main_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/githubtest_test.tsv",
+    data = glob(["testdata/**"]),
     embed = [":githubtest"],
     tags = ["x86_64"],
     tools = ["jj"],  # keep
