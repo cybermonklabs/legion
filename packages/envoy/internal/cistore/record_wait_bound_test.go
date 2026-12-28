@@ -277,7 +277,7 @@ type boundRig struct {
 
 func newBoundRig(t *testing.T) *boundRig {
 	t.Helper()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	direct := bustest.Connect(t, url)
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)

@@ -15,6 +15,7 @@ import {
   SCOPE_READ,
   SUBJECT_TOKEN_TYPE_PERSON,
 } from "@legion/cipher-client/wire";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { consumerDelivery } from "../../test/subscribe-answer";
@@ -377,6 +378,19 @@ test("with no bearer at all, the session's credential is its own identity traded
     new TextEncoder().encode(broker.trades[0]?.token ?? "")
   );
   expect(claims.ath).toBe(Buffer.from(digest).toString("base64url"));
+});
+
+test("a trade that fails after its caller gave up ends nothing", async () => {
+  const env = {
+    AGENT_SECRETS_URL: "http://broker.test",
+    AGENT_SECRETS_MACHINE_IDENTITY: "no such identity",
+  };
+  const trade = brokerTokenFor(env, "ses_given_up");
+  await expect(trade()).rejects.toThrow("names no identity this machine can prove");
+  await expect(trade(AbortSignal.abort(new Error("the caller gave up")))).rejects.toThrow(
+    "the caller gave up"
+  );
+  await turn();
 });
 
 test("a session past its token's life trades again, with nothing restarted", async () => {
