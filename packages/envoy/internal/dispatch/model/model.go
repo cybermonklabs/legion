@@ -2020,19 +2020,17 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(shape)
 }
 
-// RoleUndeliveredEventType is the event Dispatch's outbox appends on an event's own owner when its
-// copy for a role reached no session: every copy the outbox kept for the role on the role's kept
-// lane ended its hour with no session holding the role (RoleUndeliveredExpired), or Envoy no longer
-// held the last copy to keep it again (RoleUndeliveredCopyGone). The outbox writes it as a system
-// actor, so it wakes no route and reaches no role (events.Broker.Notify); a person reads it in the
-// owner's history, and a session that follows the owner's topic is sent it.
+// RoleUndeliveredEventType is the event that Dispatch's outbox appended on an event's own owner in
+// builds before the comment about an UndeliveredSend, when the event's copy for a role reached no
+// session. No build appends one now. The histories still hold them, so each reader still reads
+// them, and one that is not published yet still goes to its owner's topic and to no role.
 const RoleUndeliveredEventType = "role.undelivered"
 
 // SystemMessage is a message Dispatch itself writes on an issue, as one of its own system actors
 // (api.Background.PostSystemMessage): ID is the id it is stored under, which its writer chooses so
 // that a post made again writes no second message, IssueKey the issue it is posted on, and Body
-// its markdown. Dispatch's outbox posts the message that names the events a role did not take
-// with it.
+// its markdown. Dispatch's outbox posts the message about the events that an older build noted as
+// undelivered to a role with it.
 type SystemMessage struct {
 	ID       string
 	IssueKey string
@@ -2043,9 +2041,8 @@ type SystemMessage struct {
 const (
 	// RoleUndeliveredExpired: each of the copy's keeps ended its hour with no session taking it.
 	RoleUndeliveredExpired = "expired"
-	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired - its retention
-	// passed it, or a stream created again since holds another message at its sequence - so the
-	// outbox had nothing to keep again.
+	// RoleUndeliveredCopyGone: the stream no longer held the copy that expired, so those builds,
+	// which kept the stored copy again and not the event, had nothing to keep again.
 	RoleUndeliveredCopyGone = "copy_gone"
 )
 

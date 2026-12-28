@@ -25,6 +25,21 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	}
 }
 
+// refusedAtOnce answers the refusal that answer already holds, or else the answer to await. The bus
+// client refuses a message over the size limit before it sends anything, so its caller can still
+// send something smaller in the message's place.
+func refusedAtOnce(answer <-chan error) (refusal error, await <-chan error) {
+	select {
+	case err := <-answer:
+		if errors.Is(err, bus.ErrRefused) {
+			return err, nil
+		}
+		return nil, failedAnswer(err)
+	default:
+		return nil, answer
+	}
+}
+
 type sendOutcome int
 
 const (

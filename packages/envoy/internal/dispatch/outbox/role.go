@@ -360,10 +360,13 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 	}
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, f.holder)
 	subject := contracts.LegacyAgentSubject(f.holder)
-	stored := sender.Request(subject, item, bus.RequestOptions{
+	refusal, stored := refusedAtOnce(sender.Request(subject, item, bus.RequestOptions{
 		MsgID:   bus.ForwardMsgID(item.DedupeKey, subject),
 		Timeout: roleForwardAckTimeout,
-	})
+	}))
+	if refusal != nil {
+		return failedAnswer(refusal)
+	}
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
@@ -410,7 +413,10 @@ func (f *roleForward) forward(deps Deps, sender bus.Sender, item contracts.Envel
 func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, item contracts.Envelope, handed *keptHandovers) <-chan error {
 	keptAt := deps.now()
 	item.MentionDedupeKeys = f.settledKeys
-	stored := sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt))
+	refusal, stored := refusedAtOnce(sender.PublishStoredAsync(bus.KeptRoleSubject(f.keptFor), item, bus.KeptAttemptMsgID(item.DedupeKey, f.keptFor, f.keepAttempt)))
+	if refusal != nil {
+		return failedAnswer(refusal)
+	}
 	answer := make(chan error, 1)
 	go func() {
 		err := <-stored
@@ -658,7 +664,7 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
 // capability beyond publishing that the handover behind a keep needs (handOverKept,
 // keptCopyLeadsTheLane), and the expiry pass's reads of the listeners' notices and of the copies
-// they name (readKeptExpiries, readExpiredCopy). The cursor read is the one the listener's own
+// they name (readKeptExpiries, noticedCopy). The cursor read is the one the listener's own
 // pass over a lane makes as well (cmd/listener/role_keep.go, readKeptLaneHead), so the two writers
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.ReplyPath answers the lane and cursor reads over the
