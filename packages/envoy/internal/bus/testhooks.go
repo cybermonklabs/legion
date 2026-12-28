@@ -43,3 +43,31 @@ func beforeHeldStateRead(conn *nats.Conn) {
 		(*begins)(conn)
 	}
 }
+
+var answeredStateReadBegins atomic.Pointer[func(conn *nats.Conn)]
+
+// BeforeAnsweredStateReadForTest sets begins to run, on the caller's goroutine, each time a request's
+// error has come back on conn and the bus is about to judge it by conn's state (namedOn), so a test
+// can hold conn reconnecting between the server's answer and that read. restore puts back the hook
+// it replaced.
+func BeforeAnsweredStateReadForTest(begins func(conn *nats.Conn)) (restore func()) {
+	previous := answeredStateReadBegins.Swap(&begins)
+	return func() { answeredStateReadBegins.Store(previous) }
+}
+
+func beforeAnsweredStateRead(conn *nats.Conn) {
+	if begins := answeredStateReadBegins.Load(); begins != nil {
+		(*begins)(conn)
+	}
+}
+
+var lifeEndGates atomic.Pointer[func(conn *nats.Conn)]
+
+// LifeEndGateForTest sets gate to run, on the goroutine that watches a request's connection, each
+// time that watch finds conn's life ended and before it ends the request as lost with conn
+// (connWatch.bound), so a test that drops conn can keep the drop from turning the request's answer
+// into a loss until gate returns. restore puts back the gate it replaced.
+func LifeEndGateForTest(gate func(conn *nats.Conn)) (restore func()) {
+	previous := lifeEndGates.Swap(&gate)
+	return func() { lifeEndGates.Store(previous) }
+}

@@ -192,6 +192,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if err == nil || errors.Is(err, ErrReconnecting) || errors.Is(err, ErrRequestLostWithConnection) || conn == nil {
 		return Reconnecting(err)
 	}
+	beforeAnsweredStateRead(conn)
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
 		return Reconnecting(err)
 	}
