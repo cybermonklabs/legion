@@ -80,7 +80,10 @@ A receipt whose read failed any other way counts as processed, as before, and wa
 A read whose object request never went out, its first request refused or a redirect's follow-up refused, releases its claim, so its receipt stays owed, and so does a read GitHub refused with a rate limit; a read whose object request may have reached GitHub otherwise keeps its claim, as before.
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
 A receipt that inherits a claim takes its boundary, its time and `lease_through` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
-Once the broker has stored GitHub's answer, unless GitHub answered with a server error, the claim's lease ends (`claimed_at` becomes `infinity`) and the claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+The read stores GitHub's answer in `ci_repair_outbox`, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
+The claim stays for as long as the receipt is kept, so an object GitHub answers with 404 is not read again.
+Each pass first publishes the answers the outbox still holds, oldest first and at most 1,000, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
 An answer GitHub gave with a server error (5xx) settles no receipt and keeps its lease though the broker stores it, and the search below does not count it as the claim's answer, so its object is read again once the lease lapses.
 A claim with no lease of its own, one with no time or whose time belongs to another boundary, gets the pass's time at the next pass, so it lapses like any other: an older release leaves each claim it takes so, since it writes the boundary alone.
@@ -125,6 +128,10 @@ Only a matching answer applied by the CI intake covers it.
 - `dispatch ci loss recovery: a lapsed claim's answer is looked for again in the next pass`: the search for a lapsed claim's answer reached its 1,000 messages or its 10 seconds in the pass before it found the answer or the end of the subject.
 
 - `dispatch ci loss recovery: lapsed claims wait for the next pass`: the pass reached the end of the first quarter of its time with `claims` lapsed claims not yet looked for.
+
+- `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
+
+- `dispatch ci loss recovery: a stored answer does not decode and stays unpublished` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes it, and its claim holds no lease, so no pass reads its object again. An operator deletes the row and sets `claimed_at` to `now()` on the receipts whose claim it names (its object, `stream_epoch`, `raw_stream` and `claimed_through`); the first pass 30 minutes later releases the claim and reads the object again.
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
