@@ -96,17 +96,23 @@ const (
 	// taken since is written all the same: its token is what the next holder reads.
 	setHoldToken = `update duty_holds set token = $3, token_write = $5
 		where name = $1 and holder = $2 and token_write = any($4::uuid[])`
-	// releaseHold deletes the row only while it is this holder's, and notifies only when it
-	// deleted one, in one statement and so in one transaction: a standby is woken exactly when
-	// the name is free, and never by a holder that had already lost it.
+	// releaseHold deletes the row only while it is this holder's and records no write made after
+	// this hold's newest ($3, Hold.newest), and notifies only when it deleted one, in one statement
+	// and so in one transaction: a standby is woken exactly when the name is free, and never by a
+	// holder that had already lost it. A release the hold gave up on that the database runs after a
+	// later take of the same holder finds that take's newer id, and changes nothing. It compares
+	// age rather than naming this hold's own ids, so it still frees a row that an earlier take of
+	// the holder, given up on and run late, wrote over. A null token_write is <= no id, so its row
+	// is left alone: no row of this holder's has one, since each take records its id and a build
+	// from before the column takes under a holder of its own.
 	releaseHold = `with released as (
-			delete from duty_holds where name = $1 and holder = $2 returning name)
+			delete from duty_holds where name = $1 and holder = $2 and token_write <= $3 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from released`
-	// lapseHold ends the row's hold now, keeping the row and its token, only while it is this
-	// holder's, and notifies as releaseHold does. now() is this statement's transaction's start,
+	// lapseHold ends the row's hold now, keeping the row and its token, only while releaseHold would
+	// delete it, and notifies as releaseHold does. now() is this statement's transaction's start,
 	// so every later statement finds the row lapsed (expires_at <= now()).
 	lapseHold = `with lapsed as (
-			update duty_holds set expires_at = now() where name = $1 and holder = $2 returning name)
+			update duty_holds set expires_at = now() where name = $1 and holder = $2 and token_write <= $3 returning name)
 		select pg_notify('` + HoldReleasedChannel + `', name) from lapsed`
 	// holdLeft is how long name's hold has left, in microseconds on the database's clock, read
 	// from its row: what holdExpiry and holdToken select.
@@ -143,6 +149,13 @@ const (
 // lets go. It renews only a live row (renewHold), so it never revives a row that Lapse or the TTL
 // ended; a live row it extends only to its own send time plus the TTL, which delays a take-over and
 // never lets two processes hold the name.
+//
+// A take that TryHold gave up on can reach the database late too. While a later hold of the same
+// holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the
+// holder has no hold, or once its hold is released, no hold ends the row it writes, and the name is
+// free at the TTL. One order of three late statements still frees a live hold's row: such a take from
+// before hold A lands while the same holder's later hold B has the row, and puts its older id there,
+// and then a Release that A gave up on lands. B learns it at its next renewal.
 type Hold struct {
 	db     Holds
 	name   string
@@ -153,11 +166,15 @@ type Hold struct {
 	stop context.CancelFunc
 	done chan struct{}
 
-	// mu guards deadline, expired and the timer that closes lost at the deadline.
+	// mu guards deadline, expired, the timer that closes lost at the deadline, and newest: the last
+	// write id this hold made, the take's or a SetToken's. A SetToken's counts before its statement
+	// is sent, so a Release or a Lapse frees the row of one that has no answer yet, without waiting
+	// for tokenMu, which that SetToken holds.
 	mu       sync.Mutex
 	deadline time.Time
 	timer    clock.Timer
 	expired  bool
+	newest   uuid.UUID
 	lost     chan struct{}
 
 	// tokenMu serializes SetToken and guards write and unanswered: write is the id of the write of
@@ -168,6 +185,11 @@ type Hold struct {
 	write      uuid.UUID
 	unanswered []uuid.UUID
 }
+
+// newWriteID is the id of a take or a token write. Ids this process makes only increase, even when the
+// wall clock steps back (uuid.NewV7), and a holder is one process's, so of two ids under one holder
+// the greater is the later write's.
+func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
 // opts.CompareToken is set and the row records another token than opts.Token. It takes the name
@@ -181,7 +203,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	}
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
-	write := uuid.New()
+	write := newWriteID()
 	tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write)
 	if err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
@@ -198,6 +220,7 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 		stop:     stop,
 		done:     make(chan struct{}),
 		deadline: sent.Add(opts.TTL - opts.Margin),
+		newest:   write,
 		lost:     make(chan struct{}),
 		write:    write,
 	}
@@ -237,7 +260,10 @@ func (h *Hold) Deadline() time.Time {
 func (h *Hold) SetToken(ctx context.Context, token string) error {
 	h.tokenMu.Lock()
 	defer h.tokenMu.Unlock()
-	write := uuid.New()
+	write := newWriteID()
+	h.mu.Lock()
+	h.newest = write
+	h.mu.Unlock()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
 	tag, err := h.db.Exec(ctx, setHoldToken, h.name, h.holder, token, expected, write)
 	if err != nil {
@@ -253,21 +279,26 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 }
 
 // end is the shared part of Release and Lapse: it stops the renewal, waits for it to return,
-// closes Lost, and sends statement for this hold's name and holder, so a row another holder has
-// taken is left alone and wakes nobody. doing names the call in the error it wraps.
+// closes Lost, and sends statement for this hold's name, holder and newest write id, so a row that
+// another holder or a later hold of this holder has taken is left alone and wakes nobody. doing names
+// the call in the error it wraps.
 func (h *Hold) end(ctx context.Context, doing, statement string) error {
 	h.stop()
 	<-h.done
 	h.lose()
-	if _, err := h.db.Exec(ctx, statement, h.name, h.holder); err != nil {
+	h.mu.Lock()
+	newest := h.newest
+	h.mu.Unlock()
+	if _, err := h.db.Exec(ctx, statement, h.name, h.holder, newest); err != nil {
 		return fmt.Errorf("%s hold %q: %w", doing, h.name, err)
 	}
 	return nil
 }
 
 // Release stops the renewal, closes Lost, and deletes the row while it still names this holder,
-// notifying HoldReleasedChannel with the name in the same transaction. A row another holder has
-// taken is left alone and wakes nobody. Calling it again repeats only the delete.
+// notifying HoldReleasedChannel with the name in the same transaction. A row that another holder or a
+// later hold of this holder has taken is left alone and wakes nobody, also when a Release that ended
+// with an error reaches the database after that take. Calling it again repeats only the delete.
 func (h *Hold) Release(ctx context.Context) error {
 	return h.end(ctx, "release", releaseHold)
 }
@@ -275,8 +306,8 @@ func (h *Hold) Release(ctx context.Context) error {
 // Lapse is Release for a holder whose token the next holder must read: it stops the renewal and
 // closes Lost as Release does, but keeps the row while it still names this holder, with its expiry
 // set to the database's now(), and notifies HoldReleasedChannel in the same transaction. The name
-// is free at once, and HoldToken still answers the token, with no time left. A row another holder
-// has taken is left alone and wakes nobody.
+// is free at once, and HoldToken still answers the token, with no time left. A row that another
+// holder or a later hold of this holder has taken is left alone, as Release leaves it.
 func (h *Hold) Lapse(ctx context.Context) error {
 	return h.end(ctx, "lapse", lapseHold)
 }
