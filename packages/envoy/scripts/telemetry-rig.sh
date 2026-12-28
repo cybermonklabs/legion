@@ -3,6 +3,9 @@ set -euo pipefail
 
 runs=(
   "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test"
+  "TestOneRecordPart2 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
+  "TestOneRecordPart3 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
+  "TestOneRecordPart4 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_github_rate_contract_test"
   "TestOneRecordThroughTheListenerPart1 //packages/envoy/cmd/listener:event_store_containers_test_part_1"
   "TestOneRecordThroughTheListenerPart2 //packages/envoy/cmd/listener:event_store_containers_test_part_2"
   "TestOneRecordThroughTheListenerPart3 //packages/envoy/cmd/listener:event_store_containers_test_part_3"
@@ -80,7 +83,6 @@ given=()
 for name in TELEMETRY_CLICKHOUSE_URL TELEMETRY_CLICKHOUSE_NATIVE TELEMETRY_NATS_URL TELEMETRY_READER_BIN; do
   [ -z "${!name:-}" ] || given+=("--test_env=$name")
 done
-[ -z "${TELEMETRY_CLICKHOUSE_URL:-}" ] || given+=("--test_env=TELEMETRY_CLICKHOUSE_STATE=")
 
 bazel_exit=0
 tests=()
@@ -99,6 +101,7 @@ done
 counts="$(
   awk -v names="${tests[*]}" '
     BEGIN { split(names, list, " "); for (i in list) wanted[list[i]] = 1 }
+    { sub(/^\026/, "") }
     /^--- (PASS|FAIL): / && ($3 in wanted) { seen[$3] = 1; if ($2 == "PASS:") pass++; else fail++ }
     END {
       for (name in wanted) if (!(name in seen)) missing = missing (missing == "" ? "" : " ") name
