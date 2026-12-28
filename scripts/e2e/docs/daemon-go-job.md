@@ -24,7 +24,7 @@ The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`,
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 The client uses `go list` in the tested module to resolve each package argument, including Go import paths, to one package in the checkout.
 It asks Bazel for test rules in those packages at `--ref` with any `--patch` applied, and for the second server's arguments.
-That query runs in Bazel's batch mode with an output base in the client's run directory under `TMPDIR` (`~/.cache` when `TMPDIR` is unset), which the client deletes when it exits, so the query leaves no Bazel server and no output base behind.
+The client runs the query in Bazel's batch mode with its output base under `TMPDIR` and removes the output base at exit.
 For a timed service test, it follows the evaluated `service` label to the executable that declares the environment and services.
 It refuses the request if that referenced rule is missing.
 A test runs on the pg_stat server when an evaluated rule sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
@@ -74,6 +74,10 @@ The client reads the row from the tree the Job tests (`--ref` with `--patch`), f
 It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
 The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 
+Set `TMPDIR` to a writable scratch directory with room for temporary files.
+The client refuses an unset or empty `TMPDIR` before it calls any helper or writes any files.
+The scratch path cannot contain a newline, which Kubernetes' client cannot read as part of a manifest filename.
+
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs Bazel or Bazelisk, git, jq, gcc, ldd, sha256sum, Python 3, kubectl, and gcloud.
 The optional `namespace` defaults to `builds`.
@@ -87,7 +91,7 @@ The account is for a `worker.bucket` that the client's own account cannot write,
 Without `worker`, MultiKueue picks the worker, and the run's inputs and outputs are in `bucket`.
 
 ```sh
-scripts/e2e/daemon-go-job.sh --ref HEAD \
+TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref HEAD \
   --step 'packages/daemon:./internal/intake:TestAFreshConsumerStartsAtTheNextMessage' \
   --out /path/to/evidence
 ```
@@ -249,7 +253,8 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 
 `--out` must name a new or empty directory.
 The client resolves it as the filesystem does: its parent with each symbolic link followed, so `link/..` is the parent of the link's target, then its last name.
-The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a directory of its own under `TMPDIR`, or beside `--out` where `TMPDIR` is unset, and removes it at exit; it refuses a run where it cannot make that directory.
+The client keeps its temporary checkout, Bazel output base, packs and the downloaded artifact archive in a work directory under `TMPDIR`.
+It removes the work directory at exit.
 A client that is killed cannot remove its directory, so each client first removes the directories that such clients left in the same place, and prints the path of each.
 The lock is the proof that a client is dead: each client holds an exclusive `flock` on `client.lock` in its directory for as long as it or a process it started runs, and the kernel frees the lock when they end, however they end.
 A client removes a directory only while it holds that lock itself, so it never removes the directory of a running client, in whichever PID namespace that client runs.
@@ -329,6 +334,7 @@ When the client started the create and holds no Job at exit, it looks for one by
 It deletes or keeps the one Job it finds, as above; it prints the command that deletes the run's Jobs by label when it finds none or cannot list them, and names the Jobs when it finds more than one.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
+After successful extraction into `--out`, the client deletes the archive immediately.
 The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration, a failed render or server check of the first Job, and a `run.json` that does not record each `--build-dispatch` build with its SHA-256, and 4 for a skip verdict.
 
 ## Script steps
@@ -386,7 +392,7 @@ A commit `origin` lacks, or a build that fails, stops the Job before the first s
 For example, `verification-results.sh` runs the server `DISPATCH_BIN` names in place of its own build:
 
 ```sh
-scripts/e2e/daemon-go-job.sh --ref <a commit> --no-nats \
+TMPDIR=/path/to/scratch scripts/e2e/daemon-go-job.sh --ref <a commit> --no-nats \
   --step 'script:scripts/e2e/verification-results.sh' \
   --build-dispatch DISPATCH_BIN=<another commit> --out /path/to/evidence
 # → BUILD-DISPATCH DISPATCH_BIN commit <another commit> sha256 <sha256>
