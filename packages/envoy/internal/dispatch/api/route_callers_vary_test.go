@@ -324,6 +324,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 			v.w.holdParentArchitect(t, v.mount.pathValue(built.send.target, "{key}"), v.credentialActor(t, built).ID)
 			return v.send(t, built.send, built.target)
 		}},
+	{code: apicode.RoleHolderForbidden, check: "the wait write's hold of the caller to the issue's current architect (writeWorkflowWait)",
+		why:     "the wait caller rule verifies the session credential, and the handler checks the issue's daemon-published architect assignment under the issue lock",
+		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}", "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
+		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/workflow/waits/{id}"},
+		admit: func(t *testing.T, v callerVary) callerReply {
+			built := v.fresh(t)
+			issue := v.mount.pathValue(built.send.target, "{key}")
+			key := newBrokerCaller(t)
+			token := "wait-architect-republication-" + uuid.NewString()
+			v.w.tour.brokerSays(token, liveDaemonTokenOf(key.jkt, legionProjectOf(issue)))
+			daemon := tourCaller{Token: token, Broker: key}
+			publishPeopleArchitect(t, v.w.tour, issue, v.credentialActor(t, built).ID, daemon)
+			return v.send(t, built.send, built.target)
+		}},
 	{code: apicode.BrowserSignInRequired, check: "the handler's check of the deployment's sign-in (github_account.go)",
 		why:     "the browser rule admits any person at a browser, and the handler alone reads whether the deployment's sign-in holds a verified principal for that browser",
 		mounts:  []string{"GET /api/v1/me/github-account", "DELETE /api/v1/me/github-account", "GET /api/v2/me/github-account", "DELETE /api/v2/me/github-account"},

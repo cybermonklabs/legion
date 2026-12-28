@@ -141,7 +141,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .strictObject({ kind: z.literal("rank"), issue: z.string() })
       .readonly()
       .optional(),
-    close: IssueClosedDispositionSchema.optional(),
+    close: z.optional(IssueClosedDispositionSchema),
   })
 );
 

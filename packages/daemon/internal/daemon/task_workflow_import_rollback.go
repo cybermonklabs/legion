@@ -74,7 +74,8 @@ func PrepareTaskWorkflowRollback(ctx context.Context, cfg config.Config, log *sl
 	if engineCfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
 		return result, err
 	}
-	_, _, handlers := composeWorkflow(records, cfg, engineCfg, w.workflowCore, time.Now, log)
+	engine, _, handlers := composeWorkflow(records, cfg, engineCfg, w.workflowCore, time.Now, log)
+	engine.UseOldFlowForRollback()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		return result, err

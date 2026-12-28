@@ -5,7 +5,6 @@ load("@rules_itest//:itest.bzl", "itest_service")
 def postgres_server(
         name,
         args = [],
-        scram_iterations = 1,
         postgres = "//bazel/postgres:bin_postgres",
         tree = "//bazel/postgres:postgres",
         init_sql = None,
@@ -23,9 +22,6 @@ def postgres_server(
     Args:
       name: the service's name.
       args: options for postgres' command line after pg_server.sh's settings; a later -c wins.
-      scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password:
-        1, where every client authenticates by one HMAC (pg_server.sh says why), or 4096 for a
-        server whose clients include Bun's SQL client, which refuses fewer.
       postgres: the server's bin/postgres. The default is PostgreSQL 18's.
       tree: the files of the tree that postgres runs from.
       init_sql: a file of statements run in template1 before the server starts, one on each line,
@@ -47,7 +43,6 @@ def postgres_server(
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath %s)" % postgres,
-            "SCRAM_ITERATIONS": str(scram_iterations),
         },
         exe = "//bazel/postgres:pg_server",
         health_check = "//bazel/postgres:pg_ready",

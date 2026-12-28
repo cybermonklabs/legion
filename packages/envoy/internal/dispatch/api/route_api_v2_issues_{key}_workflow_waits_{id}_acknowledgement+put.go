@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/waits/{id}/acknowledgement", Caller: callerRule{Kind: callerWorkflowWaitSession}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The current proven architect acknowledges the first matching answer or deadline. " +
 			"For an answer, send answer_event_id. For a deadline, send the declaration event ID in deadline_event_id. " +

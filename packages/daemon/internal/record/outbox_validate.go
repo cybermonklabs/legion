@@ -99,8 +99,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case ClosedChildCheckNotice:
 		p := value.Proof
-		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" ||
-			value.Resends < 0 || value.ResendOf < 0 || (value.ResendOf > 0) != (value.Resends > 0) ||
+		if value.Kind != ClosedCheckFailedNotice || value.Role != claim.RoleArchitect || value.Reason == "" || value.ResendOf != 0 ||
 			!claim.IsIssueKey(p.Parent) || p.Parent == issue || !claim.IsIssueKey(p.Tree) || p.Tree == issue ||
 			p.ParentTask == "" || p.Generation == 0 || p.CloseEvent <= 0 || p.CloseSeq <= 0 ||
 			p.ResultEvent <= 0 || p.ResultEvent == p.CloseEvent || p.ResultSeq <= p.CloseSeq || p.ResultID == "" {

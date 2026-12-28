@@ -40,14 +40,16 @@ type taskAttemptState struct {
 	decision              report.TaskDecision
 	round                 string
 	protectedTestEvidence *protectedTestEvidence
-	pullRepositoryID      int64
-	pullRequestID         int64
-	identityChecked       bool
-	custodyPrevious       *string
-	custodyReleased       bool
-	launchBindings        map[int64]string
-	launchRoleTypes       map[int64]string
-	revokedByFold         bool
+	// The GitHub IDs the attempt's accepted report recorded, and whether Dispatch checked them
+	// against its own observations when it accepted the report.
+	pullRepositoryID int64
+	pullRequestID    int64
+	identityChecked  bool
+	custodyPrevious  *string
+	custodyReleased  bool
+	launchBindings   map[int64]string
+	launchRoleTypes  map[int64]string
+	revokedByFold    bool
 }
 
 // taskSlotState holds a slot's stored facts that the snapshot does not serialize.
@@ -150,8 +152,12 @@ type TaskWorkflow struct {
 	mergeInclusions       map[MergeInclusion]bool
 }
 
-// FixesDefect names the delivered defect that the slot's task was added to fix.
+// FixesDefect is the receipt of the defect report the slot's task fixes, as the newest plan
+// version that held the task named it, or "" where it named none.
 func (w *TaskWorkflow) FixesDefect(slot *TaskSlot) string {
+	if slot == nil {
+		return ""
+	}
 	return w.byTaskKey[slot.Key].fixesDefect
 }
 
@@ -1259,7 +1265,8 @@ func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest, all
 	return match, false
 }
 
-// ResultPullRequest returns the reported output, or the launch's bound pull request.
+// ResultPullRequest returns the reported output, or the pull request bound to the launch that
+// filed the report.
 func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil

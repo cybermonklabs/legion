@@ -50,3 +50,73 @@ func TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills(t *testin
 		t.Fatalf("the refill marks after the next upgrade = %q; want %q: each project with rows, none for the row of no project", got, wantMarks)
 	}
 }
+
+// originalCancelledCloseSeqFile is the whole of 20261226170908_dispatch_cancelled_close_seq.up.sql as
+// main published it (e5b76074): its way back drops cancelled_close_seq, and its statement adds the
+// column with no "if not exists".
+const originalCancelledCloseSeqFile = `-- 20261226170908_dispatch_cancelled_close_seq.up.sql — the Dispatch close that cancelled an issue.
+--
+-- dispatch_issues.cancelled_close_seq holds the Dispatch sequence of the close that cancelled the
+-- issue, so admission and the blocker reads tell a cancelled close from a delivered one. The column
+-- defaults to 0, which reads as no cancelled close, so no row is rewritten. A row a daemon of the
+-- release before inserts reads 0, and a row it updates keeps the value it held.
+--
+-- The way back, the paragraph below, run with the daemon stopped, drops the column and deletes this
+-- migration's version row, so a roll forward runs this file again. Each statement runs again with
+-- no error. The release before reads every close as an ordinary one. After a roll forward every row
+-- reads 0, so a close cancelled before the way back reads as an ordinary one until Dispatch sends a
+-- newer status of its issue.
+--
+-- alter table if exists dispatch_issues drop column if exists cancelled_close_seq;
+-- delete from schema_version where version = 20261226170908;
+alter table dispatch_issues add column cancelled_close_seq bigint not null default 0;
+`
+
+// TestAStoreMigratedWithTheOriginalCancelledCloseSeqFileMigratesAgainAndRefills: a store that migrated
+// with originalCancelledCloseSeqFile holds cancelled_close_seq and its values. With its version row
+// deleted, as at the re-stamp of cancelledCloseSeqVersion, this binary's file of that version runs over
+// the store with no error: it finds the column, keeps every value, and marks each project with rows for
+// a refill, also a project whose mark a boot stamped before. The row of no project gets no mark. The
+// control is the store after the original file, which holds the version row and marks nothing.
+func TestAStoreMigratedWithTheOriginalCancelledCloseSeqFileMigratesAgainAndRefills(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	original := migrationsThrough(t, cancelledCloseSeqVersion)
+	if len(original) == 0 || original[len(original)-1].Version != cancelledCloseSeqVersion {
+		t.Fatalf("the embedded migrations hold no file of the version %d", cancelledCloseSeqVersion)
+	}
+	original[len(original)-1].SQL = originalCancelledCloseSeqFile
+	if _, err := st.migrate(ctx, original); err != nil {
+		t.Fatalf("migrate with the original file of %d: %v", cancelledCloseSeqVersion, err)
+	}
+	execAll(t, st, `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent, cancelled_close_seq)
+		values ('ACME-1', 'ACME', 'done', '{}', 7, null, 7), ('ACME-2', 'ACME', 'todo', '{}', 4, null, 0),
+		       ('BETA-1', 'BETA', 'done', '{}', 9, null, 9), ('LOST-1', '', 'done', '{}', 3, null, 3)`,
+		`insert into dispatch_issue_refills (project, refilled_at) values ('ACME', now())`)
+	const marks = `select project || ' unstamped ' || (refilled_at is null)::text from dispatch_issue_refills order by project`
+	const values = `select key || ' ' || cancelled_close_seq from dispatch_issues order by key`
+	const recorded = `select count(*)::text from schema_version where version = $1`
+	want := []string{"ACME-1 7", "ACME-2 0", "BETA-1 9", "LOST-1 3"}
+	if got := rowsAsText(t, st, recorded, cancelledCloseSeqVersion); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("the version rows after the original file = %q; want one", got)
+	}
+	if got, wantMarks := rowsAsText(t, st, marks), []string{"ACME unstamped false"}; !slices.Equal(got, wantMarks) {
+		t.Fatalf("the refill marks after the original file = %q; want %q: that file marks nothing", got, wantMarks)
+	}
+	if _, err := st.Pool().Exec(ctx, `delete from schema_version where version = $1`, cancelledCloseSeqVersion); err != nil {
+		t.Fatalf("delete the version row of %d: %v", cancelledCloseSeqVersion, err)
+	}
+	if applied, err := st.migrate(ctx, migrationsThrough(t, cancelledCloseSeqVersion)); err != nil || applied != 1 {
+		t.Fatalf("this binary's migrate over the original file's store with its version row deleted applied %d migrations, error %v; want its file of %d alone, with no error", applied, err, cancelledCloseSeqVersion)
+	}
+	if got := rowsAsText(t, st, values); !slices.Equal(got, want) {
+		t.Fatalf("cancelled_close_seq after this binary's file = %q; want %q kept", got, want)
+	}
+	if got, wantMarks := rowsAsText(t, st, marks), []string{"ACME unstamped true", "BETA unstamped true"}; !slices.Equal(got, wantMarks) {
+		t.Fatalf("the refill marks after this binary's file = %q; want %q: each project with rows, none for the row of no project", got, wantMarks)
+	}
+	if got := rowsAsText(t, st, recorded, cancelledCloseSeqVersion); !slices.Equal(got, []string{"1"}) {
+		t.Fatalf("the version rows after this binary's file = %q; want one", got)
+	}
+}

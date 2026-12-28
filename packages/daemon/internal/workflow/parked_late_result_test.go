@@ -238,6 +238,10 @@ func TestAParkedChecksLookIsNotStrandedWhenItsIssueLeavesWithoutAResume(t *testi
 			if got := rig.check(waitChild); tc.byResult && (got.RelookSeq != 50 || got.LastWakeKind != wakeResult) {
 				t.Fatalf("the look of %s after %s = %+v, want the look that Dispatch's result at seq 50 named", waitChild, tc.name, got)
 			}
+			if got := rig.rows(waitChild, "dispatch_status"); got != statusRows {
+				t.Fatalf("%s status rows after %s = %d, want %d: the daemon writes no status over the person's or session's write",
+					waitChild, tc.name, got, statusRows)
+			}
 		})
 	}
 }

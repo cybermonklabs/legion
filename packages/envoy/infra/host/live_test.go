@@ -366,10 +366,16 @@ func TestLiveGoConsumersCanUseTheSDK(t *testing.T) {
 import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/sdk/go/envoyinfra"
 	"github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host"
 )
 
 func main() {
+	_ = envoyinfra.ReadLayoutStep
+	_ = envoyinfra.ReadLayoutStepOutput
+	_ = envoyinfra.DeclaredGraphDigest
+	_ = envoyinfra.DeclaredGraphDigestOutput
+	_ = envoyinfra.NewCensusGate
 	pulumi.Run(func(ctx *pulumi.Context) error {
 		_, err := host.NewListener(ctx, "example-host-a", &host.ListenerArgs{
 			MachineId: "example-host-a",

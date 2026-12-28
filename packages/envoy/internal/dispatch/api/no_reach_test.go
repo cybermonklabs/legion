@@ -28,13 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const personNodesRoute = "GET /api/v1/people/{login}/nodes"
 
 const (
-	declareWorkflowWaitRoute = "PUT /issues/{key}/workflow/waits/{id}"
-	ackWorkflowWaitRoute     = declareWorkflowWaitRoute + "/acknowledgement"
+	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
+	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
 )
 
 var traversalWords = []string{
@@ -280,11 +281,7 @@ func threeBadRequests(t *testing.T) {
 	owned := seedTwoProjects(t, broker)
 	setDefaultRepository(t, handler, "TEST", "acme/widgets")
 	reasoning := reasoningCrossProject(owned)
-	waitRefusals := map[string]apicode.Code{
-		declareWorkflowWaitRoute: apicode.AskNotFound,
-		ackWorkflowWaitRoute:     apicode.WorkflowWaitMissing,
-	}
-	fillCoverageCounts(t, database)
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
 	var probed []string
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
@@ -294,21 +291,21 @@ func threeBadRequests(t *testing.T) {
 			probeAcrossProjects(t, handler, name, request, owned)
 			continue
 		}
+		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
+		if waitRoute && owned.wait.id == "" {
+			owned.wait = seedCrossProjectWait(t, broker, owned)
+		}
 		target, addressable := crossProjectPath(t, route, owned)
 		if !addressable {
 			continue
 		}
 		probed = append(probed, route.Method+" "+target)
-		response := crossProjectRequest(t, handler, route, target, owned)
-		pattern := unversionedRoute(route)
-		if want, checked := waitRefusals[pattern]; checked {
-			delete(waitRefusals, pattern)
-			if code := responseCode(t, response); response.Code != want.Status() || code != want.Name() {
-				t.Errorf("%s %s answers %d %s for another project's wait, want %d %s: %s",
-					route.Method, target, response.Code, code, want.Status(), want.Name(), firstLine(response.Body.String()))
-			}
+		if waitRoute {
+			delete(waitProbes, name)
+			owned.wait.probe(t, name, target, owned)
 			continue
 		}
+		response := crossProjectRequest(t, handler, route, target, owned)
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := responseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
 				t.Errorf("%s answers %d %s for another project's architecture source, want 404 SOURCE_NOT_FOUND: %s",
@@ -347,12 +344,11 @@ func threeBadRequests(t *testing.T) {
 				route.Method+" "+target, why)
 		}
 	}
-	if len(waitRefusals) != 0 {
-		t.Errorf("the route table did not send the cross-project wait probes for %v", slices.Sorted(maps.Keys(waitRefusals)))
+	if len(waitProbes) != 0 {
+		t.Errorf("the route table did not send the cross-project wait probes for %v", slices.Sorted(maps.Keys(waitProbes)))
 	}
-	owned.wait.source.requireOwed(t, owned.wait.ID, *owned.wait.Answer)
-	if waits := readPeopleSnapshot(t, owned.wait.other.tour, owned.wait.other.issue, owned.wait.other.architect).People.Waits; len(waits) != 0 {
-		t.Errorf("the other issue holds waits after the cross-project probes: %+v", waits)
+	if owned.wait.id != "" {
+		owned.wait.acknowledgeOriginal(t, owned)
 	}
 	if sources := listSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source architectureSourceResponse) bool {
 		return source.Repo == owned.architectureSource
@@ -376,7 +372,7 @@ func threeBadRequests(t *testing.T) {
 
 	taskIssue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "TEST", "title": "An accepted task report for the traversal probe", "force": true}, "alice"))
-	taskRig := taskWorkflowRig{routeTour: owned.wait.source.tour, issue: tourIssue{Key: taskIssue.Key}, daemon: owned.wait.source.daemon}
+	taskRig := taskReportReadRig(t, broker, taskIssue.Key)
 	worker := taskRig.worker(t, "session-no-reach-worker")
 	receipt := seedTaskReportRead(t, taskRig, worker)
 	run := "/api/v2/issues/" + taskIssue.Key + "/runs/" + receipt.Run
@@ -769,7 +765,6 @@ type crossProject struct {
 	artifact, slug, block                          string
 	message, document, documentSlug, documentBlock string
 	step, retro, plan                              string
-	wait                                           crossProjectWait
 	priority                                       string
 	architectureSource                             string
 	specSource                                     string
@@ -777,41 +772,126 @@ type crossProject struct {
 	deployRepo                                     string
 	attestationKey, attestations                   string
 	goingRun                                       string
+	wait                                           crossProjectWait
 	tradeoff, premortem, constraint                lensOrConstraint
 }
 
 type crossProjectWait struct {
-	peopleTestWait
-	source, other peopleReviewFixture
+	tour            *routeTour
+	architect       tourCaller
+	otherArchitect  tourCaller
+	id              string
+	declaration     workflowstore.WorkflowWaitDeclaration
+	acknowledgement workflowWaitAcknowledgement
 }
 
-func seedCrossProjectWait(t *testing.T, broker *brokerTokenRig, sourceKey, otherKey string) crossProjectWait {
+func seedCrossProjectWait(t *testing.T, broker *brokerTokenRig, owned crossProject) crossProjectWait {
 	t.Helper()
 	tour := &routeTour{handler: broker.handler, database: broker.database, brokerTokens: broker.broker}
-	currentArchitect := func(key, session string) peopleReviewFixture {
+	architectOf := func(issue tourIssue, session string) tourCaller {
 		t.Helper()
-		issue := tourIssue{Key: key}
-		path := "/api/v2/issues/" + key
 		architect := peopleSession(t, tour, issue, session)
-		daemon := outageByItsDaemon(t, tour, legionProjectOf(key), nil).As
-		wantStatus(t, "publish the issue's proven architect", peopleRequest(t, tour, http.MethodPut,
-			path+"/role-holder-session-set", daemon, map[string]any{
+		project := legionProjectOf(issue.Key)
+		credential := newBrokerCaller(t)
+		token := "no-reach-wait-daemon-" + project
+		tour.brokerSays(token, liveDaemonTokenOf(credential.jkt, project))
+		daemon := tourCaller{Token: token, Broker: credential}
+		wantStatus(t, "publish architect of "+issue.Key, peopleRequest(t, tour, http.MethodPut,
+			"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
 				"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: session}},
+				"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(issue.Key)},
 			}), http.StatusOK)
-		return peopleReviewFixture{tour: tour, issue: issue, architect: architect, daemon: daemon, person: tourPerson("alice"), path: path}
+		return architect
 	}
-	source := currentArchitect(sourceKey, "session-wait-audit-source")
-	other := currentArchitect(otherKey, "session-wait-audit-other")
-	ask, id := source.wait(t)
-	source.answer(t, ask, source.person, "Keep the exact answer on its own issue.", nil)
-	event := peopleAskEvent(t, tour, sourceKey, ask.ID, "ask.answered")
-	wait := decodeBody[peopleTestWait](t, wantStatus(t, "read back the answered wait", source.declaration(t, ask, id, nil), http.StatusOK))
-	if wait.ID != id || wait.AskID != ask.ID || wait.AskRevision <= 0 || !wait.Current ||
-		wait.Answer == nil || wait.Answer.ID != event.ID || wait.Acknowledged != nil {
-		t.Fatalf("expected the source's exact current wait %s and pending answer %d, got %+v", id, event.ID, wait)
+	issue := tourIssue{Key: owned.issue}
+	architect := architectOf(issue, "session-no-reach-wait-architect")
+	otherArchitect := architectOf(tourIssue{Key: owned.otherIssue}, "session-no-reach-other-architect")
+	f := peopleReviewFixture{
+		tour: tour, issue: issue, architect: architect, person: tourPerson("alice"), path: "/api/v2/issues/" + issue.Key,
 	}
-	source.requireOwed(t, id, event)
-	return crossProjectWait{peopleTestWait: wait, source: source, other: other}
+	ask := f.open(t)
+	f.answer(t, ask, f.person, "Use the original project's release branch.", nil)
+	revision := peopleAskEvent(t, tour, issue.Key, ask.ID, "ask.opened").Seq
+	answer := peopleAskEvent(t, tour, issue.Key, ask.ID, "ask.answered")
+	wait := crossProjectWait{
+		tour:            tour,
+		architect:       architect,
+		otherArchitect:  otherArchitect,
+		id:              uuid.NewString(),
+		declaration:     workflowstore.WorkflowWaitDeclaration{AskID: ask.ID, AskRevision: revision},
+		acknowledgement: workflowWaitAcknowledgement{AnswerEvent: answer.ID, Disposition: "received"},
+	}
+	before := wait.state(t, owned)
+	path := f.path + "/workflow/waits/" + wait.id
+	receipt := decodeBody[peopleTestWait](t, wantStatus(t, "declare the original wait", peopleRequest(t, tour, http.MethodPut,
+		path, architect, wait.declaration), http.StatusOK))
+	if receipt.ID != wait.id || receipt.AskID != ask.ID || receipt.AskRevision != revision ||
+		receipt.Answer == nil || receipt.Answer.ID != answer.ID || receipt.Acknowledged != nil {
+		t.Fatalf("original wait declaration = %+v, want wait %s for ask %s at revision %d owing answer %d",
+			receipt, wait.id, ask.ID, revision, answer.ID)
+	}
+	if after := wait.state(t, owned); after[0] == before[0] || after[1] == before[1] {
+		t.Fatalf("the original declaration did not change both the stored waits and their events: before %v, after %v", before, after)
+	}
+	return wait
+}
+
+func (wait crossProjectWait) probe(t *testing.T, name, target string, owned crossProject) {
+	t.Helper()
+	acknowledging := name == workflowWaitAcknowledgementRoute
+	absentAsk := wait.declaration
+	absentAsk.AskID = uuid.NewString()
+	var body, absentBody any = wait.declaration, absentAsk
+	code := "ASK_NOT_FOUND"
+	if acknowledging {
+		body, absentBody, code = wait.acknowledgement, wait.acknowledgement, "WORKFLOW_WAIT_NOT_FOUND"
+	}
+	before := wait.state(t, owned)
+	absentTarget := strings.Replace(target, wait.id, uuid.NewString(), 1)
+	absent := peopleRequest(t, wait.tour, http.MethodPut, absentTarget, wait.otherArchitect, absentBody)
+	response := peopleRequest(t, wait.tour, http.MethodPut, target, wait.otherArchitect, body)
+	baseline := absent.Body.String()
+	if !acknowledging {
+		baseline = strings.ReplaceAll(baseline, absentAsk.AskID, wait.declaration.AskID)
+	}
+	if absent.Code != http.StatusNotFound || response.Code != http.StatusNotFound ||
+		responseCode(t, response) != code || response.Body.String() != baseline {
+		t.Errorf("%s at %s returned %d %s, want 404 %s with the same refusal as a missing object (%d %s)",
+			name, target, response.Code, firstLine(response.Body.String()), code, absent.Code, firstLine(absent.Body.String()))
+	}
+	if after := wait.state(t, owned); after != before {
+		t.Errorf("%s at %s changed stored waits or wait events: before %v, after %v", name, target, before, after)
+	}
+}
+
+func (wait crossProjectWait) acknowledgeOriginal(t *testing.T, owned crossProject) {
+	t.Helper()
+	before := wait.state(t, owned)
+	path := "/api/v2/issues/" + owned.issue + "/workflow/waits/" + wait.id + "/acknowledgement"
+	receipt := decodeBody[peopleTestWait](t, wantStatus(t, "acknowledge the original wait", peopleRequest(t, wait.tour,
+		http.MethodPut, path, wait.architect, wait.acknowledgement), http.StatusOK))
+	if receipt.ID != wait.id || receipt.Answer == nil || receipt.Answer.ID != wait.acknowledgement.AnswerEvent ||
+		receipt.Acknowledged == nil || receipt.Acknowledged.ID <= 0 || receipt.Disposition != "received" {
+		t.Fatalf("original wait acknowledgement = %+v, want a receipt for answer %d of wait %s",
+			receipt, wait.acknowledgement.AnswerEvent, wait.id)
+	}
+	if after := wait.state(t, owned); after[0] == before[0] || after[1] == before[1] {
+		t.Fatalf("the original acknowledgement did not change both the stored waits and their events: before %v, after %v", before, after)
+	}
+}
+
+func (wait crossProjectWait) state(t *testing.T, owned crossProject) [2]string {
+	t.Helper()
+	var state [2]string
+	if err := wait.tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce((select jsonb_agg(w order by w.issue_key, w.id)::text
+			from workflow_people_waits w where w.issue_key in ($1, $2)), '[]'),
+		       coalesce((select jsonb_agg(e order by e.id)::text from events e
+			where e.issue_key in ($1, $2) and e.type in ('workflow.wait.declared', 'workflow.wait.acknowledged')), '[]')
+	`, owned.issue, owned.otherIssue).Scan(&state[0], &state[1]); err != nil {
+		t.Fatalf("read the stored waits and wait events of %s and %s: %v", owned.issue, owned.otherIssue, err)
+	}
+	return state
 }
 
 type lensOrConstraint struct{ address, id string }
@@ -923,7 +1003,6 @@ func seedTwoProjects(t *testing.T, broker *brokerTokenRig) crossProject {
 	sampled := time.Now().UTC()
 	seedLegionObservation(t, database, "TEST", issue.Key, legion.FieldPhase, `"implementing"`, sampled)
 	seedLegionRead(t, database, "TEST", sampled, "")
-	owned.wait = seedCrossProjectWait(t, broker, issue.Key, other.Key)
 	return owned
 }
 
@@ -961,7 +1040,7 @@ func crossProjectPath(t *testing.T, route apiRoute, owned crossProject) (string,
 		{"/issues/{key}/steps/{id}/rating", "{id}", owned.retro},
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
-		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.ID},
+		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -1076,12 +1155,6 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route apiRoute, tar
 		return sessionRequest(t, handler, route.Method, target, attestationBody(daemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return sessionRequest(t, handler, route.Method, target, defaultPlanBody(daemonSessionOf(owned.otherKey), 1))
-	case declareWorkflowWaitRoute:
-		return peopleRequest(t, owned.wait.other.tour, route.Method, target, owned.wait.other.architect,
-			workflowWaitRequest{AskID: owned.wait.AskID, AskRevision: owned.wait.AskRevision})
-	case ackWorkflowWaitRoute:
-		return peopleRequest(t, owned.wait.other.tour, route.Method, target, owned.wait.other.architect,
-			workflowWaitAcknowledgement{AnswerEvent: owned.wait.Answer.ID, Disposition: "received"})
 	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
 		return dispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}

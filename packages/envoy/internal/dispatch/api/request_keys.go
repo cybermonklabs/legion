@@ -1644,8 +1644,9 @@ func requestKeyExpired(lifetime string) string {
 }
 
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from request_keys where `+requestKeyExpired("$1")+`
-	`, contracts.IdempotencyKeyTTL.Seconds())
-	return err
+	return deleteSweepBatches(ctx, pool, `
+		delete from request_keys where ctid in (
+			select ctid from request_keys where `+requestKeyExpired("$1")+` limit $2
+		)
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

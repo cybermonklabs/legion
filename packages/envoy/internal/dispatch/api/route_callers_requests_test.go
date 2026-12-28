@@ -59,6 +59,13 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		add(name, callerTaskWrite)
 		written[name] = nil
 	}
+	for _, name := range []string{
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}",
+		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	} {
+		add(name, callerWorkflowWait)
+		written[name] = nil
+	}
 	for _, reversal := range []bool{false, true} {
 		name := "PUT /api/v2/going-runs/{id}/plan-review"
 		if reversal {
@@ -128,13 +135,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		written[name] = nil
 	}
 	// Red control: drop one of these entries and callerRequests fails on the missing mount; make
-	// importTaskWorkflow, continueTaskImport or writeWorkflowWait refuse the caller its fixture proves
-	// (the project's daemon, the issue's architect session) and callerUnadmittedProblems names the mount.
+	// importTaskWorkflow or continueTaskImport refuse the caller its fixture proves (the project's
+	// daemon) and callerUnadmittedProblems names the mount. The wait mounts are added above.
 	for name, request := range map[string]callerRequest{
-		"PUT /api/v2/issues/{key}/workflow/import":                     callerWorkflowImport,
-		"PUT /api/v2/issues/{key}/workflow/import/continuation":        callerWorkflowImport,
-		"PUT /api/v2/issues/{key}/workflow/waits/{id}":                 callerWorkflowWait,
-		"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": callerWorkflowWait,
+		"PUT /api/v2/issues/{key}/workflow/import":              callerWorkflowImport,
+		"PUT /api/v2/issues/{key}/workflow/import/continuation": callerWorkflowImport,
 	} {
 		add(name, request)
 		written[name] = nil
@@ -358,20 +363,17 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 		issue := w.tour.issue(t)
 		token := w.sessionCaller(w.session, callerTarget{project: legionProjectOf(issue.Key)})
 		f := peopleReviewFixtureFor(t, w.tour, issue, w.session, tourCaller{Token: token, Broker: w.key})
-		ask, wait := f.open(t), uuid.NewString()
-		send := callerSend{method: mount.method, target: f.path + "/workflow/waits/" + wait}
-		switch mount.name() {
-		case "PUT /api/v2/issues/{key}/workflow/waits/{id}":
-			send.body = map[string]any{"ask_id": ask.ID, "ask_revision": peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened").Seq}
-		case "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":
-			wantStatus(t, "declare the caller world's ask wait", f.declaration(t, ask, wait, nil), http.StatusOK)
-			f.answer(t, ask, f.person, "The release branch.", nil)
-			send.target += "/acknowledgement"
-			send.body = map[string]any{"answer_event_id": peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered").ID, "disposition": "received"}
-		default:
-			t.Fatalf("no workflow wait fixture for %s", mount.name())
+		if strings.HasSuffix(mount.pattern, "/acknowledgement") {
+			ask, wait := f.wait(t)
+			f.answer(t, ask, f.person, "Ship the release branch.", nil)
+			answer := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.answered")
+			return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + wait + "/acknowledgement",
+				body: workflowWaitAcknowledgement{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
-		return send
+		ask := f.open(t)
+		opened := peopleAskEvent(t, f.tour, f.issue.Key, ask.ID, "ask.opened")
+		return callerSend{method: mount.method, target: f.path + "/workflow/waits/" + uuid.NewString(),
+			body: map[string]any{"ask_id": ask.ID, "ask_revision": opened.Seq}}
 	})
 }
 

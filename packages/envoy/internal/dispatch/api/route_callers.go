@@ -60,6 +60,8 @@ const (
 	callerIssuePlan
 	callerTaskExecutionDaemon
 	callerTaskRelease
+	callerWorkflowWaitSession
+	callerIssueCloser
 )
 
 type callerKindFacts struct {
@@ -220,6 +222,12 @@ func (kind callerKind) facts() callerKindFacts {
 				_, session, err := s.callerSession(r)
 				return err != nil || !session || !actor.Proven
 			}}
+	case callerWorkflowWaitSession:
+		return callerKindFacts{name: "callerWorkflowWaitSession", auth: "any", code: apicode.RoleHolderForbidden,
+			message: "write a workflow wait using your own proven session credential",
+			lateRefuses: func(_ *server, _ *http.Request, actor model.Actor, _ bool) bool {
+				return workflowPeopleSession(actor) == ""
+			}}
 	case callerPrivacyStore:
 		return callerKindFacts{name: "callerPrivacyStore", auth: "any", code: apicode.PrivacyStoreRequired, message: privacyStoreMessage,
 			lateRefuses: func(s *server, r *http.Request, actor model.Actor, _ bool) bool {
@@ -243,6 +251,10 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerTaskRelease", auth: "any", code: apicode.RunReportForbidden, path: "key",
 			message:  "only a signed-in person, the issue's own proven daemon or the proven daemon of a team that executes the task's attempt can release task custody",
 			lateGate: (*server).gateTaskCustodyWriter}
+	case callerIssueCloser:
+		return callerKindFacts{name: "callerIssueCloser", auth: "any", code: apicode.CloseCallerForbidden, path: "key",
+			message:  "only the issue's proven project daemon or a person can close an issue on Dispatch's verified basis",
+			lateGate: (*server).gateIssueCloser}
 	}
 	return callerKindFacts{}
 }

@@ -10,6 +10,7 @@ export interface CodexInboxItem {
   readonly content: string
   readonly eventId?: string
   readonly dispatchMessageId?: string
+  readonly dispatchAttempt?: number
   readonly cardDispatchMessageId?: string
   readonly take?: TakenMessage
 }
@@ -195,13 +196,18 @@ const INBOX_CONTEXT_HEADER =
 
 const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
 
+function dispatchItemLabel({ dispatchMessageId, dispatchAttempt }: CodexInboxItem): string {
+  const attempt = dispatchAttempt === undefined ? "" : `, attempt ${dispatchAttempt}`
+  return `${DISPATCH_ITEM_PREFIX}${dispatchMessageId}${attempt}):`
+}
+
 export function inboxContext(items: readonly CodexInboxItem[]): string {
   return [
     INBOX_CONTEXT_HEADER,
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
+        : `${dispatchItemLabel(item)}\n${item.content}`,
     ),
   ].join("\n\n")
 }

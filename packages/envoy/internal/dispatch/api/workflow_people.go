@@ -148,7 +148,7 @@ func readWorkflowPeopleFor(ctx context.Context, q queryer, issue string, caller 
 		if err != nil {
 			return workflowstore.WorkflowPeople{}, err
 		}
-		architect = role.role == specWriterArchitectRole
+		architect = role.daemonProven && role.role == specWriterArchitectRole
 		if role.daemonProven && role.role != "" {
 			issueRoleRoute = "role:" + legionRoleTokenOf(issue, role.role)
 		}
@@ -171,7 +171,7 @@ type workflowWaitAcknowledgement struct {
 	TaskWait      *report.TaskWaitProof `json:"task_wait,omitempty"`
 }
 
-var errWorkflowWaitAuthority = errorf(apicode.RoleHolderForbidden, "this wait can be written only by the issue's current architect using its proven session")
+var errWorkflowWaitAuthority = errorf(apicode.RoleHolderForbidden, "writing this wait requires the issue's current architect with a proven session and a daemon-proven assignment")
 
 type workflowWaitWriter struct {
 	ctx    context.Context
@@ -218,7 +218,7 @@ func (s *server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if role.role != specWriterArchitectRole {
+	if !role.daemonProven || role.role != specWriterArchitectRole {
 		s.writeHandlerError(w, r, errWorkflowWaitAuthority)
 		return
 	}

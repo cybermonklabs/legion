@@ -2272,6 +2272,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
+  acceptCommentDelivery: null,
   nameArtifactVersion: "api",
   reportWorkflowRun: null,
   writePersonWait: null,
@@ -2280,7 +2281,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
 const SENT_WITH_A_KEY: Partial<Record<ClientMethod, true>> = { comment: true, suggest: true };
 
 // If this test fails because it is brittle, delete it.
-test("refuses each write DispatchClient sends and names the CLI command only when one exists", async () => {
+test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, names the dispatch command that sends it, else dispatch api with the write's method, or none outside /api/v1, and sends nothing", async () => {
   useRowGuard(20_000);
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const writes = await clientWrites();
@@ -2307,7 +2308,7 @@ test("refuses each write DispatchClient sends and names the CLI command only whe
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command],
+      commands: command === null ? [] : [command ?? ""],
       methodNamed: true,
     });
   }

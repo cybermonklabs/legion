@@ -222,6 +222,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice,
 	CoreObligationOwnerNotice,
+	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 

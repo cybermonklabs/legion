@@ -9,6 +9,7 @@ import type {
   TaskSlot,
 } from "./dispatch-api-v2.generated";
 import { PlanTaskFixesDefectSchema, TaskSlotCancelReasonSchema } from "./dispatch-verified-close";
+import { lazySchema } from "./lazy-schema";
 
 const key = z.string().min(1);
 const revision = z.number().int().nonnegative();
@@ -87,43 +88,47 @@ const openingPullRequest = z.object({
 
 // Dispatch answers these facts in the same issue snapshot as the generated plan and attempt records.
 // Loose objects preserve fields owned by the existing OpenAPI components.
-const facts = z.object({
-  issue: key,
-  revision,
-  status: key,
-  labeled: z.boolean(),
-  approval,
-  parent: issueTask.nullable(),
-  opening_pull_request: openingPullRequest.nullable(),
-  plan: z
-    .looseObject({
-      production_check_role: key.optional(),
-      tasks: z.array(taskBrief.extend(PlanTaskFixesDefectSchema.shape)).nullable(),
-    })
-    .nullable(),
-  tasks: z.array(
-    z.looseObject({
-      ...TaskSlotCancelReasonSchema.shape,
-      key,
-      role: key,
-      serves: key.nullable(),
-      merge_occurrence: key.nullable(),
-      readiness_revision: revision,
-      release_required: z.boolean().optional(),
-      ready: z.boolean(),
-      launch_ready: z.boolean(),
-      child: issueState.nullable(),
-    })
-  ),
-  attempts: z.array(z.looseObject({ definition: taskBrief })),
-  children: z.array(issueState.extend({ task_key: key, labeled: z.boolean() })),
-  asks: z.array(ask),
-  people: z.looseObject({ notices: z.array(notice) }),
-  admission: z.object({ eligible: z.boolean(), rank: key.nullable(), blocked_by: z.array(key) }),
-  ci_failures: z.array(z.looseObject({ log_url: z.url().nullable() })),
-});
+// The facts schema reads the shapes of verified-close schemas that are built lazily, so it is
+// built on first use too: nothing builds a lazy schema when the module loads.
+const facts = /* @__PURE__ */ lazySchema("workflowSnapshotFacts", () =>
+  z.object({
+    issue: key,
+    revision,
+    status: key,
+    labeled: z.boolean(),
+    approval,
+    parent: issueTask.nullable(),
+    opening_pull_request: openingPullRequest.nullable(),
+    plan: z
+      .looseObject({
+        production_check_role: key.optional(),
+        tasks: z.array(taskBrief.extend(PlanTaskFixesDefectSchema.shape)).nullable(),
+      })
+      .nullable(),
+    tasks: z.array(
+      z.looseObject({
+        ...TaskSlotCancelReasonSchema.shape,
+        key,
+        role: key,
+        serves: key.nullable(),
+        merge_occurrence: key.nullable(),
+        readiness_revision: revision,
+        release_required: z.boolean().optional(),
+        ready: z.boolean(),
+        launch_ready: z.boolean(),
+        child: issueState.nullable(),
+      })
+    ),
+    attempts: z.array(z.looseObject({ definition: taskBrief })),
+    children: z.array(issueState.extend({ task_key: key, labeled: z.boolean() })),
+    asks: z.array(ask),
+    people: z.looseObject({ notices: z.array(notice) }),
+    admission: z.object({ eligible: z.boolean(), rank: key.nullable(), blocked_by: z.array(key) }),
+    ci_failures: z.array(z.looseObject({ log_url: z.url().nullable() })),
+  })
+);
 
-export const WorkflowSnapshotFactsSchema = facts.loose();
+export const WorkflowSnapshotFactsSchema = /* @__PURE__ */ lazySchema("workflowSnapshotFactsLoose", () => facts.loose());
 
 type Facts = z.output<typeof facts>;
 type PlanFacts = NonNullable<Facts["plan"]>;

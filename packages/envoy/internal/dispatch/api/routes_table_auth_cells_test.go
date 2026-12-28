@@ -273,6 +273,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{cookie, bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
+			case callerIssueCloser:
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
+					expectAdmitted(t, route, caller)
+				}
+				for _, caller := range []authProbe{bearer, provenWorker} {
+					expectPolicyAnswer(t, route, caller, routeProbeBody(route), http.StatusForbidden, rule.refusalCode())
+				}
 			case callerTaskRelease:
 				var body string
 				switch route.Pattern {
@@ -330,7 +337,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}
 			case callerProvenSession, callerProjectRepositoryReader, callerAccessAccount, callerServiceAlone, callerExclusionRosterReader,
-				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore:
+				callerSessionMoveConsumer, callerBoxSession, callerPrivacyStore, callerWorkflowWaitSession:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, rule.refusalCode())
 				}

@@ -54,12 +54,12 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	edited.TextEditBaseVersion = new(1)
 	cancelled := grouped
 	cancelled.Tasks, cancelled.CancelAll = []PlanTask{}, true
-	requireEveryFieldStated(t, []any{owner, grouped, edited, cancelled})
 	defaulted := owner
 	defaulted.Source, defaulted.Document = new(PlanSourceDefault), PlanDocument{}
 	taskPlan := owner
 	taskPlan.Group = "owner"
 	taskPlan.Tasks = []PlanTask{{ID: "work", Role: "implementer"}}
+	requireEveryFieldStated(t, []any{owner, defaulted, taskPlan, grouped, edited, cancelled})
 	for _, write := range []PlanWrite{owner, defaulted, taskPlan, grouped, edited, cancelled} {
 		_, stated, err := write.attributes()
 		if err != nil {

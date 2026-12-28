@@ -180,7 +180,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A review report carries its exact checked revision. A repeat review receives the previous report and revision for the same task.
   A GitHub review serves the repository's merge rules. The worker's Dispatch report supplies the task verdict.
-  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins). GitHub can rewrite `commit_id`, so use the recorded head. The review has no footer.
+  In a retained approval-mode phase round, the review App's decision must match the submission that an existing plugin's `submit_review` recorded in `submitted_reviews` for the claim, session and reviewed head (`review-routes-retained` keeps that route for such plugins). GitHub can rewrite `commit_id`, so use the recorded head.
+  The daemon ends the review's body with a Legion footer, `<!-- legion: {"session":…,"phase":"review","head":…,"entry":"…"} -->`, for readers outside Legion, and decides no round from a footer; the footer names the entry only where the reviewer's claim serves one when it submits.
 
 - In a retained phase round, a review whose submission reached the daemon (`recorded_at`) before the reviewer's entry was first raised decides nothing, whatever entry its record names and whatever time GitHub gives it: a submission can still be queued, in flight or half read when its task enters reviewing again.
   One that reached it after that raise decides, whichever entry it names, since a carried reviewer can submit before its claim serves the new entry.
@@ -354,7 +355,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
   An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
 
-- A failed role-lane delivery is the daemon's liveness signal and starts no worker recovery task.
+- A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
 

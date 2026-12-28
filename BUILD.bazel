@@ -13,7 +13,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
-# gazelle:exclude docs/research
 gazelle(name = "gazelle")
 
 # keep
@@ -221,32 +220,21 @@ tool_harness_test(
 )
 
 # keep
-[
-    tool_harness_test(
-        name = module,
-        size = "small",
-        src = "//bazel/sh:python-unittest.sh",
-        args = [
-            ".github/scripts",
-            module,
-        ],
-        data = [
-            ".github/scripts/test-target.py",
-            ".github/scripts/test_target_fixture.py",
-            ".github/scripts/" + module + ".py",
-            "//bazel/go:test2json",
-        ],
-        env = {"TEST_TARGET_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
-        tags = ["block-network"],
-        tools = ["git"],
-    )
-    for module in [
-        "test_target_test",
-        "test_target_bep_test",
-        "test_target_stream_test",
-        "test_target_reports_test",
-    ]
-]
+tool_harness_test(
+    name = "test_target_cache_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "test_target_cache_test",
+    ],
+    data = [
+        ".github/scripts/test-target.py",
+        ".github/scripts/test_target_cache_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
 
 # keep
 harness_test(
@@ -462,6 +450,24 @@ tool_harness_test(
         "jq",
         "tar",
     ],
+)
+
+# keep
+tool_harness_test(
+    name = "changelog_fragments_test",
+    size = "small",
+    src = ".github/scripts/changelog-fragments.test.sh",
+    data = [
+        ".github/changelog-packages",
+        "//packages/claude-envoy:changelog",
+        "//packages/contracts:changelog",
+        "//packages/daemon:changelog",
+        "//packages/envoy:changelog",
+        "//packages/envoy-client:changelog",
+        "//packages/pi-envoy:changelog",
+        "//packages/pi-legion:changelog",
+    ],
+    tools = ["changie"],
 )
 
 # keep
