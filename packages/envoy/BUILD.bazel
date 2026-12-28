@@ -100,10 +100,13 @@ envoy_images()
 built_image_loader(
     name = "smoke_image",
     image = ":smoke_image",
-    visibility = [
-        "//packages/envoy/internal/smoke:__pkg__",
-        "//scripts:__pkg__",
-    ],
+)
+
+# keep
+built_image_loader(
+    name = "dispatch_proof_image",
+    image = ":dispatch_proof_image",
+    visibility = ["//scripts:__pkg__"],
 )
 
 # keep
@@ -298,9 +301,15 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_linux",
-    derived_host = _VET_TAG_SETS,
-    tag_sources = _VET_TAG_SOURCES,
     variants = {"host": [""]},
+)
+
+# keep
+go_vet(
+    name = "code_rules_vet",
+    derived_host = True,
+    tag_sources = _VET_TAG_SOURCES,
+    variants = {"host": _VET_TAG_SETS},
 )
 
 # keep

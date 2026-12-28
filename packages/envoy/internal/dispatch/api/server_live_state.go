@@ -11,6 +11,7 @@ import (
 
 type serverLiveState struct {
 	liveSockets            liveSocketSet
+	upgradedLiveSockets    atomic.Int64
 	socketAccess           store.AccessChanges
 	agentFrameRelayLatency *metrics.Histogram
 	liveKinds              map[string]liveKind
