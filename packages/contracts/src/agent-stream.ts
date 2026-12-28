@@ -157,6 +157,28 @@ export function readAgentStreamDeliveredMessage(
   return heading === agentStreamDeliveredHeading(sender) ? { body, notes, sender } : undefined;
 }
 
+export interface AgentStreamBackgroundJob {
+  readonly jobId?: string;
+  readonly toolName?: string;
+  readonly status?: "completed" | "failed" | "cancelled";
+  readonly durationMs?: number;
+}
+
+export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgroundJob | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { durationMs, jobId, status, toolName } = value as Record<string, unknown>;
+  const job = {
+    ...(typeof jobId === "string" && jobId.trim() !== "" && { jobId }),
+    ...(typeof toolName === "string" && toolName.trim() !== "" && { toolName }),
+    ...((status === "completed" || status === "failed" || status === "cancelled") &&
+      ({ status } as const)),
+    ...(typeof durationMs === "number" &&
+      Number.isFinite(durationMs) &&
+      durationMs >= 0 && { durationMs }),
+  };
+  return Object.keys(job).length === 0 ? undefined : job;
+}
+
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
@@ -166,6 +188,8 @@ export interface AgentStreamMessage {
   readonly streaming: boolean;
   readonly dispatchMessageId?: string;
   readonly sender?: string;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: true;
   readonly model?: string;
 }
 

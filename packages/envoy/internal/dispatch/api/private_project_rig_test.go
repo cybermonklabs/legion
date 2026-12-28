@@ -114,6 +114,65 @@ const (
 	missingResult      = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
 )
 
+func TestReadTokenGetsOnlyTheEffectiveBillingOwnerOfVisiblePublicIssues(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedPeople(t, rig.database, "assigned@example.test", "default@example.test", "private@example.test")
+	putDefaultAssignee(t, rig.handler, brokerTestProject, "default@example.test")
+	assigned := rig.issue(t, brokerTestProject, "Assigned billing issue", map[string]any{"assignee": "assigned@example.test"})
+	unassigned := rig.issue(t, brokerTestProject, "Unassigned billing issue", map[string]any{"unassigned": true})
+	hidden := rig.issue(t, privateTestProject, "Private billing issue", map[string]any{"assignee": "private@example.test"})
+	rig.makePrivate(t)
+	const token = "billing-read"
+	rig.broker.Says(token, readOnlyToken(rig.caller.jkt))
+
+	type issue struct {
+		Key          string          `json:"key"`
+		Assignee     *string         `json:"assignee"`
+		BillingOwner json.RawMessage `json:"billing_owner_email"`
+	}
+	path := "/api/v2/issues?include=billing_owner_email"
+	answer := rig.send(t, token, http.MethodGet, path, nil)
+	requireTaken(t, "list visible issues with their billing owners", answer, http.StatusOK)
+	found := make(map[string]issue)
+	for _, item := range decodeBody[page[issue]](t, answer).Items {
+		found[item.Key] = item
+	}
+	for key, email := range map[string]string{assigned: `"assigned@example.test"`, unassigned: `"default@example.test"`} {
+		if item, ok := found[key]; !ok || string(item.BillingOwner) != email {
+			t.Errorf("billing owner of %s = %s (present %t), want %s", key, item.BillingOwner, ok, email)
+		}
+	}
+	if item := found[unassigned]; item.Assignee != nil {
+		t.Errorf("unassigned issue's assignee = %q, want null", *item.Assignee)
+	}
+	if item, visible := found[hidden]; visible && string(item.BillingOwner) != "null" {
+		t.Fatalf("read token got a billing owner for the private issue: %s", answer.Body)
+	}
+	plain := rig.send(t, token, http.MethodGet, "/api/v2/issues", nil)
+	requireTaken(t, "list the same page without billing owners", plain, http.StatusOK)
+	withoutOwners := decodeBody[page[issue]](t, plain)
+	if len(withoutOwners.Items) != len(found) {
+		t.Fatalf("billing owner include changed the page size: got %d, want %d", len(found), len(withoutOwners.Items))
+	}
+	for _, item := range withoutOwners.Items {
+		if _, visible := found[item.Key]; !visible || item.BillingOwner != nil {
+			t.Fatalf("billing owner include changed issue visibility or returned a field without opting in: %s", plain.Body)
+		}
+	}
+	member := rig.asPerson(t, http.MethodGet, "/api/v2/projects/"+privateTestProject+"/issues?include=billing_owner_email", nil)
+	requireTaken(t, "list a private project as its member", member, http.StatusOK)
+	items := decodeBody[page[issue]](t, member).Items
+	if len(items) != 1 || items[0].Key != hidden || string(items[0].BillingOwner) != "null" {
+		t.Fatalf("private project member's list = %s, want the issue with no billing owner", member.Body)
+	}
+	defaults := rig.send(t, token, http.MethodGet, "/api/v2/projects?include=default_assignee", nil)
+	requireTaken(t, "read the project defaults with a read token", defaults, http.StatusForbidden)
+	if !strings.Contains(defaults.Body.String(), `"OAUTH_SCOPE_REQUIRED"`) {
+		t.Fatalf("project defaults refusal = %s, want OAUTH_SCOPE_REQUIRED", defaults.Body)
+	}
+}
+
 type privateProjectRig struct {
 	*brokerTokenRig
 	caller *brokerCaller

@@ -451,10 +451,13 @@ func relayUntilStopped(t *testing.T, deps Deps) func() {
 			Intents: relayOf(deps),
 		}).Run(ctx)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
-	})
+	var stopOnce sync.Once
+	stop := func() {
+		stopOnce.Do(func() {
+			cancel()
+			testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
+		})
+	}
 	testcleanup.Add(t, stop)
 	return stop
 }
