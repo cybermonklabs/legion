@@ -6,6 +6,10 @@ package telemetry_test
 // the original settle's real wait) and the replay path (startFollowsEachChange). Clock values (any
 // timestamp on or after the run's day) are blanked, and an open visit's or segment's clock-derived
 // minutes are dropped. timeline_changes and tree_fact_rows' snapshot count are reported apart.
+// v2 also drops what each run draws at random or from the clock: every snapshot_id, and the bus
+// envelope's event_id, source_event_id, issued_at and trace_id; it compares an aggregate column by
+// its finalized value (sorted), and a Dispatch event's subject without the project segment (the
+// outbox publishes each issue event to both forms and the store keeps one copy).
 
 import (
 	"bytes"
@@ -37,6 +41,38 @@ func zzBoundaries() []int {
 }
 
 var zzTimestamp = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})[ T]\d{2}:\d{2}:\d{2}(\.\d+)?Z?$`)
+
+var zzSubjectProject = regexp.MustCompile(`^notifications\.dispatch\.issue\.[A-Z0-9]+\.([A-Z0-9]+-[0-9]+)\.`)
+
+// zzRandom drops a row's values that a run draws at random or from the clock, and sorts the
+// finalized aggregate columns' arrays.
+func zzRandom(t *testing.T, table string, row map[string]any, aggregates []string) {
+	t.Helper()
+	delete(row, "snapshot_id")
+	if table == "bus" {
+		if body, ok := row["body"].(string); ok {
+			var envelope map[string]any
+			decoder := json.NewDecoder(strings.NewReader(body))
+			decoder.UseNumber()
+			if err := decoder.Decode(&envelope); err == nil {
+				for _, key := range []string{"event_id", "source_event_id", "issued_at", "trace_id"} {
+					delete(envelope, key)
+				}
+				row["body"] = envelope
+			}
+		}
+	}
+	if table == "dispatch_events" {
+		if subject, ok := row["subject"].(string); ok {
+			row["subject"] = zzSubjectProject.ReplaceAllString(subject, "notifications.dispatch.issue.$1.")
+		}
+	}
+	for _, column := range aggregates {
+		if values, ok := row[column].([]any); ok {
+			sort.Slice(values, func(i, j int) bool { return fmt.Sprint(values[i]) < fmt.Sprint(values[j]) })
+		}
+	}
+}
 
 func zzNormalize(v any, cutoff string) any {
 	switch x := v.(type) {
@@ -71,13 +107,18 @@ func zzDump(t *testing.T, store *telemetrytest.Store, cutoff string) map[string]
 	admin := store.Client(telemetrytest.Admin)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name || ':' || engine FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree' ORDER BY name"))
 	queries := map[string]string{}
+	aggregates := map[string][]string{}
 	for _, entry := range tables {
 		name, engine, _ := strings.Cut(entry, ":")
 		final := ""
 		if strings.Contains(engine, "Replacing") || strings.Contains(engine, "Collapsing") || strings.Contains(engine, "Aggregating") || strings.Contains(engine, "Summing") {
 			final = " FINAL"
 		}
-		queries["table "+name] = "SELECT * FROM events." + name + final
+		columns := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(groupArray(if(startsWith(type, 'AggregateFunction'), "+
+			"concat('finalizeAggregation(`', name, '`) AS `', name, '`'), concat('`', name, '`'))), ', ') FROM (SELECT name, type FROM system.columns WHERE database = 'events' AND table = '"+name+"' "+
+			"AND default_kind NOT IN ('ALIAS', 'MATERIALIZED', 'EPHEMERAL') ORDER BY position)")
+		aggregates[name] = strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(groupArray(name), ' ') FROM system.columns WHERE database = 'events' AND table = '"+name+"' AND startsWith(type, 'AggregateFunction')"))
+		queries["table "+name] = "SELECT " + columns + " FROM events." + name + final
 	}
 	for _, view := range []string{"issue_timeline", "stage_visits", "issue_intervals", "issue_state_spans", "issue_pull_requests", "issue_lives", "person_waits", "issue_events"} {
 		queries["live "+view] = "SELECT * FROM events." + view + " WHERE project = 'TL'"
@@ -101,7 +142,9 @@ func zzDump(t *testing.T, store *telemetrytest.Store, cutoff string) map[string]
 			}
 			if key == "table tree_fact_rows" {
 				delete(row, "snapshot_at")
-				delete(row, "snapshot_id")
+			}
+			if table, ok := strings.CutPrefix(key, "table "); ok {
+				zzRandom(t, table, row, aggregates[table])
 			}
 			var out bytes.Buffer
 			if err := json.NewEncoder(&out).Encode(zzNormalize(row, cutoff)); err != nil {
