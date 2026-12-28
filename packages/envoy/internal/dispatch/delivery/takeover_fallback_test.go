@@ -2,11 +2,13 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -95,6 +97,59 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 	if retried := durableLines(logs(), fallbackRetried); len(warns) != 1 || len(createErrors) != 0 || len(retried) != 1 {
 		t.Fatalf("by the end the intake logged %d refusal lines, %d create ERRORs and %d retries, want 1, 0 and 1: %v",
 			len(warns), len(createErrors), len(retried), logs())
+	}
+}
+
+// Generation two's single filter, notifications.github.>, cannot leave out the named-only body
+// subject, so a durable on it receives each body copy. The intake acknowledges the copy and does
+// nothing with it: the pull request whose copy alone reached it gets no head row, and the stream
+// moves on past it.
+// If this test fails because it is brittle, delete it.
+func TestTheFallbackDurableAcknowledgesABodyCopyAndDoesNothingWithIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	key := seedHeadIssue(t, ctx, pool, 66)
+	grants := startDispatchGrantServer(t)
+	admin := grants.admin
+
+	older := deliveryFallbackConfig(deliveryConsumerConfig(tuningFor(t)))
+	if _, err := admin.JS().AddConsumer(bus.Stream, &older); err != nil {
+		t.Fatalf("the admin creates the older build's durable: %v", err)
+	}
+	const copied, own = 6601, 6602
+	payload, err := json.Marshal(openedForKey(copied, key, "6601660166016601660166016601660166016601"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := testID(t)
+	bodyCopy, err := admin.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+		EventID: "test-body-copy-" + id, Source: "github", SourceEventID: id, DedupeKey: "github." + id,
+		Topic: contracts.GithubSubject("acme", "widgets", contracts.GithubBodyKind), Payload: string(payload),
+		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("publish the body copy: %v", err)
+	}
+	stored := publishPullRequestEnvelope(t, admin, "acme", "widgets", own, openedForKey(own, key, "6602660266026602660266026602660266026602"))
+	if bodyCopy.Sequence >= stored {
+		t.Fatalf("control: the body copy is at %d, not before the pull request at %d", bodyCopy.Sequence, stored)
+	}
+
+	grants.startIntake(t, ctx, pool, fakeIntakeClock())
+	fallback := awaitPushBound(t, admin, "", "the intake never bound its durable under the older grant")
+	if fallback.Config.FilterSubject != contracts.GithubTopicPrefix+">" || len(fallback.Config.FilterSubjects) != 0 {
+		t.Fatalf("under the older grant the durable has filter %q and filters %q, want %q alone",
+			fallback.Config.FilterSubject, fallback.Config.FilterSubjects, contracts.GithubTopicPrefix+">")
+	}
+	waitFor(t, func() bool {
+		info, err := admin.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.AckFloor.Stream >= stored && headRows(t, ctx, pool, own) == 1
+	}, func() string {
+		return fmt.Sprintf("the fallback durable never acknowledged past %s#%d at %d with its head row (%d rows): %s",
+			deliveryRepo, own, stored, headRows(t, ctx, pool, own), consumerState(admin))
+	})
+	if rows := headRows(t, ctx, pool, copied); rows != 0 {
+		t.Fatalf("the body copy of %s#%d alone made %d head rows, want none", deliveryRepo, copied, rows)
 	}
 }
 
