@@ -22,6 +22,7 @@ The convention applies in every build; lint reads the files selected by its buil
 
 The `cmd/dispatch` memory-build tests follow the same convention.
 Some top-level tests run alone:
-`TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and each test whose name starts with `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies of its shapes that the parallel tests clone.
+`TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and each test whose name starts with `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies of its own shapes before the parallel tests resume.
+A parallel test in the same test process clones such a copy instead of building it again; a test in another process, such as another Bazel target, builds its own.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.

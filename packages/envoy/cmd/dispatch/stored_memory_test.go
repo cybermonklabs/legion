@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var storedMemoryRun atomic.Int64
+var storedMemoryRuns sync.Map
+
+func storedMemoryRun(shape string) *atomic.Int64 {
+	run, _ := storedMemoryRuns.LoadOrStore(shape, new(atomic.Int64))
+	return run.(*atomic.Int64)
+}
 
 type storedReading struct {
 	uploadResult
@@ -26,7 +32,7 @@ type storedReading struct {
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
+	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun(shape.name).Load())
 	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
@@ -229,19 +235,27 @@ func storedMemoryParts() []shapePart {
 }
 
 func requireStoredMemoryBound(t *testing.T) {
-	storedMemoryRun.Add(1)
 	builds := slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds())
 	names := make([]string, 0, len(builds))
 	for _, build := range builds {
 		names = append(names, build.name)
 	}
 	mine := shapesOfThisPart(t, "TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound", names, storedMemoryParts())
-	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
-		if !mine[shape.name] {
+	for _, build := range builds {
+		if !mine[build.name] {
 			continue
 		}
-		t.Run(shape.name, func(t *testing.T) {
+		storedMemoryRun(build.name).Add(1)
+		t.Run(build.name, func(t *testing.T) {
 			t.Parallel()
+			markdown, units, err := heaviestAdmitted(build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if units != build.units {
+				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+			}
+			shape := admittedShape{name: build.name, markdown: markdown}
 			var reading storedReading
 			var built bool
 			stored := storedCopy(t, shape, func(measured storedReading) {
