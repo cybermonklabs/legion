@@ -202,6 +202,19 @@ func TestRelatedTermsCountEveryItemTheIndexHoldsNow(t *testing.T) {
 	}
 }
 
+func TestRelatedTermsLeaveOutAWordOnlyAnOldDocumentVersionHolds(t *testing.T) {
+	t.Parallel()
+	handler, _, srv := relatedTermsServer(t)
+	issue := createInteractionIssue(t, handler, "OLDV", "Range survey", "The herd crosses in spring.")
+	for _, latest := range []string{"quagga", "zebra"} {
+		uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nThe "+latest+" sightings in the north.\n")
+		picked := pickTerms(t, srv, "OLDV", "quagga zebra", relatedExclusion{})
+		if got := termLexemes(picked); !slices.Equal(got, []string{latest}) {
+			t.Fatalf("picked %v, want %q alone, the word of the document's latest version", got, latest)
+		}
+	}
+}
+
 func TestRelatedTermsReadNoTermStatistics(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -232,6 +245,34 @@ func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 		map[string]int{"alpha": 2000, "bravo": 1500, "charli": 100})
 	if got := termLexemes(picked); !slices.Equal(got, []string{"charli", "bravo"}) {
 		t.Fatalf("picked %v, want charli and bravo (df 1,600) and not alpha, which would make 3,600", got)
+	}
+}
+
+func TestRelatedTermsHoldToTheMatchBudgetOverTheProjectsItems(t *testing.T) {
+	t.Parallel()
+	handler, database, srv := relatedTermsServer(t)
+	createSuggestionProject(t, handler, "BUDGET")
+	issue := createSearchIssue(t, handler, "BUDGET", "Harbour log", "")
+	createSearchIssue(t, handler, "BUDGET", "Quokka", "")
+	const comments, held, fits = 1500, 140, relatedMatchBudget / 140
+	var crowd []string
+	for index := range fits + 1 {
+		crowd = append(crowd, fmt.Sprintf("zorb%cvex", 'a'+index))
+	}
+	words := strings.Join(crowd, " ")
+	seedExec(t, database, "write the project's comments", `
+		insert into comments (issue_key, author, body)
+		select $1, '{"kind":"user","id":"alice"}', case when n <= $2::int then $3::text else 'Harbour entry' end
+		  from generate_series(1, $4::int) n`, issue, held, words, comments)
+
+	picked := pickTerms(t, srv, "BUDGET", strings.Repeat(words+" ", 5)+"quokka", relatedExclusion{})
+	want := append(slices.Clone(crowd[:fits]), "quokka")
+	if got := termLexemes(picked); !slices.Equal(got, want) {
+		t.Fatalf("picked %v, want %v: %s, in %d items as each word before it is, would take the matches past %d, and quokka, in one, fits",
+			got, want, crowd[fits], held, relatedMatchBudget)
+	}
+	if sum := summedDF(picked); sum != fits*held+1 {
+		t.Fatalf("the picked words' summed df = %d, want the %d items that hold each of %d words and the one that holds quokka", sum, held, fits)
 	}
 }
 

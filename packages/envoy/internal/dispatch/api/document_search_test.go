@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,10 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const (
-	documentSearchWord    = "zebra"
-	documentSearchOldWord = "quagga"
-)
+const documentSearchWord = "zebra"
 
 type documentSearchStatement struct {
 	name            string
@@ -30,9 +26,7 @@ type documentSearchStatement struct {
 	arguments       []any
 	oracleArguments []any
 	present         *searchParameters
-	sorted          bool
 	holds           []string
-	lacks           []string
 }
 
 func (s documentSearchStatement) oracleArgs() []any {
@@ -239,8 +233,8 @@ func (f documentSearchFixture) relatedLexemeArgumentsFor(project string) (keywor
 }
 
 // A2. Each statement of R1 answers exactly what its oracle answers over the same rows. For the
-// three whose text the older main ran - search's keyword query, the related-item check's
-// keyword stage and the related-terms probe - the oracle is that release's text, held in the
+// two whose text the older main ran - search's keyword query and the related-item check's
+// keyword stage - the oracle is that release's text, held in the
 // test rather than built from this package's helpers, so an edit that changed what the document
 // arm returns would move one side and not the other. For the two meaning statements it is
 // main's text at 497581c7, written out whole in the test as well (search_oracle_test.go): the
@@ -258,28 +252,13 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 	ctx := context.Background()
 	for _, statement := range fixture.statements(t) {
 		t.Run(statement.name, func(t *testing.T) {
-			seqScansOff := []string{"set local enable_seqscan = off"}
-			var want, got []string
+			wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
+			gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, []string{"set local enable_seqscan = off"})
+			want := wantAnswer.rows
 			if statement.present != nil {
-				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
 				requirePresentAnswer(t, ctx, fixture.database, *statement.present, gotAnswer, wantAnswer, nil, false)
-				want, got = wantAnswer.rows, gotAnswer.rows
-			} else if statement.sorted {
-				want = documentSearchRows(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-				got = documentSearchRows(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
-				slices.Sort(want)
-				slices.Sort(got)
-				if !slices.Equal(got, want) {
-					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
-				}
-			} else {
-				wantAnswer := readStatementAnswer(t, ctx, fixture.database, statement.oracle, statement.oracleArgs(), nil)
-				gotAnswer := readStatementAnswer(t, ctx, fixture.database, statement.statement, statement.arguments, seqScansOff)
-				want, got = wantAnswer.rows, gotAnswer.uncapped
-				if !slices.Equal(got, want) {
-					t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
-				}
+			} else if got := gotAnswer.uncapped; !slices.Equal(got, want) {
+				t.Fatalf("%s answered\n%v\nwant main's rows\n%v", statement.name, got, want)
 			}
 			answer := strings.Join(want, "\n")
 			for _, held := range statement.holds {
@@ -287,27 +266,8 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 					t.Fatalf("%s named nothing of %q, so the comparison decided nothing:\n%v", statement.name, held, want)
 				}
 			}
-			for _, lacked := range statement.lacks {
-				if strings.Contains(answer, lacked) || strings.Contains(strings.Join(got, "\n"), lacked) {
-					t.Fatalf("%s named %q, which only an old version of a document holds:\n%v", statement.name, lacked, got)
-				}
-			}
 		})
 	}
-}
-
-func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) []string {
-	t.Helper()
-	read := []string{}
-	runSearchStatement(t, ctx, database, statement, arguments, settings, func(row pgx.CollectableRow) error {
-		values, err := row.Values()
-		if err != nil {
-			return err
-		}
-		read = append(read, fmt.Sprint(values...))
-		return nil
-	})
-	return read
 }
 
 func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {

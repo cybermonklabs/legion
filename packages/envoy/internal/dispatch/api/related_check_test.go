@@ -209,6 +209,41 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 }
 
+func TestRelatedCheckOrdersItemsOfEqualCoordinationByDateThenID(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
+	createSuggestionProject(t, handler, "TIED")
+	keys := seedRelatedTitles(t, database, "TIED", []string{
+		strings.Repeat("Zymurgy ledger ", 4), "Zymurgy notes for the autumn ledger", "Zymurgy notes for the winter ledger",
+	})
+	older, first, second := keys[0], keys[1], keys[2]
+	seedExec(t, database, "date TIED's issues", `
+		update issues set updated_at = timestamptz '2026-12-01 12:00:00Z' - case when key = $1 then interval '1 day' else interval '0' end
+		 where project_key = 'TIED'`, older)
+	for _, stage := range []struct {
+		name     string
+		embedder embed.Embedder
+		search   string
+	}{
+		{"keywords only", nil, "keywords_only"},
+		{"meaning and keywords", &fakeEmbedder{}, "meaning_and_keywords"},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			deps := deps
+			deps.Embedder = stage.embedder
+			suggestions := awaitRelatedCheck(t, directServer(deps),
+				relatedInput{project: "TIED", text: "Zymurgy ledger", viewer: fixedRelatedViewer(everyProjectViewer)})
+			if suggestions.Search != stage.search {
+				t.Fatalf("suggestions = %+v, want searched by %s", suggestions, stage.search)
+			}
+			if got, want := relatedOwnerKeys(suggestions.Related), []string{first, second, older}; !slices.Equal(got, want) {
+				t.Fatalf("related = %v, want %v: each holds both words, %s and %s changed at one time, and %s a day before them", got, want, first, second, older)
+			}
+		})
+	}
+}
+
 func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
