@@ -395,6 +395,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
+	open = record.HoldingChildren(open)
 	pull, err := e.startPull(ctx, tx, s, startPullFrom(s, nil))
 	if err != nil {
 		return err

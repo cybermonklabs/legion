@@ -777,3 +777,50 @@ func TestAMoveOfATaskWritesTheOneStatusWhereItsTasksPutTheIssue(t *testing.T) {
 		})
 	}
 }
+
+func TestADeliveredChildsNextChangeHoldsNoStartOfItsParentWhileTheParentsCloseStillWaitsForIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
+	seedTreeLifecycle(t, pool, cwParent)
+	parent := cwParent
+	seedIssue(t, pool, record.Issue{Key: cwChild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: cwParent,
+		Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V",
+		LastDispatchSeq: 1})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: cwChild, Repo: "sjawhar/legion", Number: 43,
+		Branch: "legion/" + cwChild, HeadSHA: "child-head", Failing: []string{}})
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		child, err := engine.store.Issue(ctx, tx, cwChild)
+		if err != nil || child == nil {
+			return fmt.Errorf("read %s: %v", cwChild, err)
+		}
+		started, err := engine.StartNextChange(ctx, tx, *child, nil, ChangeInPlace(*child))
+		if err != nil || started == nil {
+			return fmt.Errorf("StartNextChange of %s started %v: %v", cwChild, started, err)
+		}
+		return nil
+	})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: cwChild, Project: "LEGION", Seq: 2,
+			Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry([]string{})})
+	})
+
+	tx := mustBegin(t, pool)
+	working := storedIssue(t, pool, cwParent)
+	held, err := engine.childrenHoldingStart(t.Context(), tx, working, nil, phase.Testing, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 0 {
+		t.Fatalf("the children holding %s's start of testing = %+v, want none: %s stands on the next change of its delivered work",
+			cwParent, held, cwChild)
+	}
+	view, err := engine.closeWaitFrom(t.Context(), tx, working, record.StoredWait{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(view.facts.Beneath, cwChild) {
+		t.Fatalf("the work beneath %s that its close waits for = %v, want it to name %s, which runs its next change", cwParent, view.facts.Beneath, cwChild)
+	}
+}

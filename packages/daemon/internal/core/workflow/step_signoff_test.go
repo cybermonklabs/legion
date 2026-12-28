@@ -137,6 +137,18 @@ func signOffSequences() []sequence {
 			"the sign-off pass reads no hold, or not Beneath", with(signed, func(s *State) { s.Beneath = []string{"LEG-9"} })),
 		unchangedCase("an open Dispatch child refuses the sign-off: the settle changes nothing",
 			"the sign-off pass reads no hold, or not OpenChildren", with(signed, openChildren(OpenChild{Key: "LEG-8", Status: "todo"}))),
+		{
+			name: "an open Dispatch child that stands on the next change of its delivered work refuses no sign-off: the settle moves " +
+				"the task as with no child open",
+			control: "the sign-off pass holds on every open child, a delivered child's next change too",
+			start:   with(signed, openChildren(OpenChild{Key: "LEG-8", Status: "todo", NextChange: true})),
+			steps: []step{{NewSettle(300), with(movedOn, openChildren(OpenChild{Key: "LEG-8", Status: "todo", NextChange: true})), []Effect{
+				{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
+					Report: reviewHandoff(), Accepted: 2}},
+				openStep(6, "LEG-7/a/4/implementer/1", 5),
+				acceptanceEnd(7),
+			}}},
+		},
 		unchangedCase("with no sign-off, the acceptance's row holds no completion and nothing moves",
 			"the sign-off pass reads no completion of the acceptance's row", with(signed, func(s *State) { s.Rows = s.Rows[:1] })),
 		unchangedCase("in a tree that lingers, a signed-off task does not move",

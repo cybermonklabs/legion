@@ -86,6 +86,33 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 }
 
+func TestAMoveStartsTheNextStepWhileTheOnlyOpenChildIsADeliveredChildsNextChange(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	parent := issueKey
+	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: issueKey, Parent: &parent, Project: "LEGION", Title: "child", Phase: phase.Done, Generation: 2, NextChanges: 1, Status: "done",
+		DispatchStatus: "done", Rank: "V1", LastDispatchSeq: 5}, phase.Done)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: "LEGION-209", Project: "LEGION", Seq: 6,
+			Status: record.Carry("todo"), Parent: record.Carry(issueKey), Blockers: record.Carry([]string{})})
+	})
+	got := r.apply(report.Key, workflow.NewReport(0, report))
+	var kinds []workflow.EffectKind
+	for _, f := range workflowEffects(got.Effects) {
+		kinds = append(kinds, f.Kind)
+	}
+	if want := []workflow.EffectKind{workflow.EffectOweTask, workflow.EffectNotice, workflow.EffectEndStep}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("the planner's report emitted %v, want %v: the child's todo is the next change of delivered work", kinds, want)
+	}
+	if starts := r.starts(); len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing {
+		t.Errorf("the outbox holds the starts %+v, want the implementer's at implementing", starts)
+	}
+	if n := r.count(`select count(*) from issues where key = $1 and coalesce(children_wait_owner, '') <> ''`, issueKey); n != 0 {
+		t.Errorf("issues waiting on their children = %d, want none", n)
+	}
+}
+
 func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 	t.Parallel()
 	const key, child, task = "L-7", "L-8", "a"
