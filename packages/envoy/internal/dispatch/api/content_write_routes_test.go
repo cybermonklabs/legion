@@ -216,9 +216,11 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	}
 	served := &server{deps: Deps{TestHooksEnabled: true}}
 	declared, bodies := 0, 0
+	visits := visitsOf(t, true, everyRoute)
 	for _, route := range composedOf(served) {
 		name := route.Method + " " + route.Pattern
 		operation, held := documents[route.Version].Paths[route.Pattern][strings.ToLower(route.Method)]
+		visits.add(route)
 		if !route.WritesContent {
 			for media, body := range operation.RequestBody.Content {
 				bodies++

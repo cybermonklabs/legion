@@ -529,16 +529,18 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		documents[version], _ = tree.(map[string]any)
 	}
 
+	readsStoredText := func(route apiRoute) bool {
+		name := composedName(route)
+		return (route.Method == http.MethodGet || name == relatedRead || name == relatedSearchesRead) && len(storedTextPathsOf(route, index)) > 0
+	}
+	visits := visitsOf(t, false, readsStoredText)
 	routes, reads := 0, 0
 	for _, route := range composedTable(false) {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet && name != relatedRead && name != relatedSearchesRead {
+		if !readsStoredText(route) {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
-		if len(paths) == 0 {
-			continue
-		}
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
@@ -555,6 +557,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		t.Run(name, func(t *testing.T) {
 			reads += world.driveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
 		})
+		visits.add(route)
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
 }

@@ -127,6 +127,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
+	visits := visitsOf(t, true, everyRoute)
 	for index, route := range readOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
@@ -162,6 +163,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			} else {
 				rig.served.routeHandler(probeRoute).ServeHTTP(response, probe)
 			}
+			visits.add(route)
 			if !admitted || refusesTokens {
 				if ran != 0 {
 					t.Fatalf("refused chain ran its handler %d times; want none", ran)

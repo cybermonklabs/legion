@@ -174,6 +174,10 @@ func projectWriteRoutes() []apiRoute {
 	return routes
 }
 
+func sweptProjectWrite(route apiRoute) bool {
+	return route.Method != http.MethodGet && route.Scope == scopeProject && sweepKind(route.Pattern) != ""
+}
+
 // servesItsOwnProjectAlone is a route that refuses a credential of another project even where the
 // project is public: its policy says so, or it admits the project's own daemon alone.
 func servesItsOwnProjectAlone(route apiRoute) bool {
@@ -187,6 +191,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
+	visits := visitsOf(t, false, sweptProjectWrite)
 	var reached, routes atomic.Int64
 	t.Run("each route", func(t *testing.T) {
 		for _, served := range projectWriteRoutes() {
@@ -198,6 +203,7 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 					return
 				}
 				absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
+				visits.add(served)
 				if answersCode(absent.code, apicode.OAuthScopeRequired) || absent.code == "NOT_JSON" {
 					return
 				}

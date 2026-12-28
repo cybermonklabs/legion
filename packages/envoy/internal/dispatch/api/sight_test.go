@@ -96,6 +96,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	walk := func(t *testing.T, hiddenPrivate bool) {
 		t.Helper()
 		walked, ran := 0, 0
+		visits := visitsOf(t, fixture.rig.served.deps.TestHooksEnabled, everyRoute)
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			row, addressed := sightStatements[route.ProjectOf]
@@ -124,6 +125,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
+					visits.add(route)
 					if answersEveryBrowserItsRule(route) {
 						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's refusal, %s",
@@ -227,9 +229,11 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		{"/api/v2/messages/" + fixture.hidden.message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
+	admitsABearerAlone := func(route apiRoute) bool { return route.Caller.auth() == "bearer" && route.Sight == sightPath }
+	visits := visitsOf(t, fixture.rig.served.deps.TestHooksEnabled, admitsABearerAlone)
 	bearerOnly := 0
 	for _, route := range composedOf(fixture.rig.served) {
-		if route.Caller.auth() != "bearer" || route.Sight != sightPath {
+		if !admitsABearerAlone(route) {
 			continue
 		}
 		bearerOnly++
@@ -240,6 +244,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		}
 		hiddenAnswer := dispatchRequest(t, handler, route.Method, hidden, body, sightOutsider)
 		missingAnswer := dispatchRequest(t, handler, route.Method, missing, body, sightOutsider)
+		visits.add(route)
 		if hiddenAnswer.Code != missingAnswer.Code || gateRefusalOf(hiddenAnswer).Code != gateRefusalOf(missingAnswer).Code {
 			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,
 				sightOutsider, hiddenAnswer.Code, hiddenAnswer.Body.String(), missingAnswer.Code, missingAnswer.Body.String())
