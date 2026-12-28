@@ -1,7 +1,8 @@
-import type { AskWithTrees } from "@legion/contracts";
+import { type AskWithTrees, isIdPrefix } from "@legion/contracts";
 import { askAnswerText } from "../ask-answer";
-import type { IssueReadOptions } from "../dispatch-http";
+import { type DispatchClient, DispatchServiceError, type IssueReadOptions } from "../dispatch-http";
 import {
+  type AgentItemRef,
   dispatchAgentItemRef,
   dispatchChildRef,
   dispatchDocumentRef,
@@ -44,7 +45,14 @@ import {
   throughPostCorrections,
 } from "./failures";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -128,24 +136,38 @@ export async function readCommand(
   if (ownerArguments.agentItem !== undefined) {
     const item = ownerArguments.agentItem;
     const conversation = `the conversation of session ${item.session}`;
-    const askRead = await readAskRef(
-      input.tool,
-      item.id,
-      conversation,
-      client,
-      async () => [],
-      cut
-    );
-    const file =
-      askRead.ask.issue_key === null && typeof askRead.ask.artifact_id === "string"
-        ? await client.getArtifact(askRead.ask.artifact_id, cut)
-        : undefined;
-    if (file?.session_id !== item.session) {
-      throw new ToolInputError(input.tool, [
-        `${stringArg(args, "ref")} names ask ${askRead.ask.id} on ${conversation}, but it is not on a file of that conversation`,
+    const id = await agentItemId(input.tool, client, item, conversation);
+    const requireOnFile = async (post: {
+      readonly issue_key: string | null;
+      readonly artifact_id?: string | null;
+    }) => {
+      const file =
+        post.issue_key === null && typeof post.artifact_id === "string"
+          ? await client.getArtifact(post.artifact_id, cut)
+          : undefined;
+      if (file?.session_id !== item.session) {
+        throw new ToolInputError(input.tool, [
+          `${stringArg(args, "ref")} names ${item.kind} ${id} on ${conversation}, but it is not on a file of that conversation`,
+        ]);
+      }
+    };
+    const itemRef = dispatchAgentItemRef({ ...item, id });
+    if (item.kind === "comment") {
+      const comment = await client.getComment(id, cut);
+      await requireOnFile(comment.comment);
+      const [pictures, graph] = await Promise.all([
+        picturesOf(datedBodies([comment.comment, ...(comment.replies ?? [])])),
+        graphSections(client, itemRef, cut),
       ]);
+      return {
+        text: commentSummary(comment, [...pictures.lines, ...graph], cut?.asOf),
+        details: { session: item.session },
+        ...showImages(pictures),
+      };
     }
-    const askRef = dispatchAgentItemRef({ ...item, id: askRead.ask.id });
+    const askRead = await client.getAsk(id, cut);
+    await requireOnFile(askRead.ask);
+    const askRef = itemRef;
     const [pictures, incoming, outgoing] = await Promise.all([
       picturesOf(askTexts(askRead)),
       graphReferences(client, { to: askRef }, cut),
@@ -547,4 +569,27 @@ function askPartText(ask: AskWithTrees, blockID: string, noun: string): string |
   if (noun === "Answer") return askAnswerText(ask.answer);
   if (noun === "Question") return ask.question;
   return undefined;
+}
+
+async function agentItemId(
+  tool: string,
+  client: DispatchClient,
+  item: AgentItemRef,
+  conversation: string
+): Promise<string> {
+  const whole = normalizeUUID(item.id);
+  if (whole !== undefined) return whole;
+  if (!isIdPrefix(item.id)) {
+    throw new ToolInputError(tool, [
+      `${item.kind} id ${item.id} must be a full uuid or a prefix of at least 8 hex characters`,
+    ]);
+  }
+  try {
+    return (await client.getReferences({ to: dispatchAgentItemRef(item) })).node.id;
+  } catch (error) {
+    if (!(error instanceof DispatchServiceError) || error.status !== 404) throw error;
+    throw new ToolInputError(tool, [
+      `${item.kind} id ${item.id} matches none of the ${item.kind}s on ${conversation}; use the full id`,
+    ]);
+  }
 }

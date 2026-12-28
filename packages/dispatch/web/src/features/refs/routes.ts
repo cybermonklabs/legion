@@ -119,7 +119,10 @@ const agentArtifactReferencePattern = new RegExp(
   `^(${SESSION_ID_PATTERN})/artifact/(${artifactSlugPattern})(?:@v([1-9]\\d*))?$`,
   "u"
 );
-const agentItemReferencePattern = new RegExp(`^(${SESSION_ID_PATTERN})/(ask)/([^/?#\\s]+)$`, "u");
+const agentItemReferencePattern = new RegExp(
+  `^(${SESSION_ID_PATTERN})/(ask|comment)/([^/?#\\s]+)$`,
+  "u"
+);
 const agentArtifactPathPattern = /^\/agents\/([^/]+)\/artifacts\/([^/]+)$/;
 const componentReferencePattern = /^component\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/;
 const personLoginOnlyPattern = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -163,7 +166,7 @@ function agentItemRoute(
   kind: string | undefined,
   id: string | undefined
 ): AgentItemRoute | undefined {
-  if (!isSessionId(session) || kind !== "ask" || id === undefined) {
+  if (!isSessionId(session) || (kind !== "ask" && kind !== "comment") || id === undefined) {
     return undefined;
   }
   return { item: { id, kind }, kind: "agent-item", session };

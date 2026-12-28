@@ -953,6 +953,32 @@ test("an ask on a file of an agent's conversation is addressed under the convers
   }
 });
 
+test("a comment on a file of an agent's conversation is addressed under the conversation and links to its live view", () => {
+  const comment = {
+    item: { id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", kind: "comment" as const },
+    kind: "agent-item" as const,
+    session: "s1;é",
+  };
+  const reference = "dispatch://agent/s1;é/comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  expect(parseDispatchReference(reference)).toEqual(comment);
+  expect(buildDispatchReference(comment)).toBe(reference);
+  expect(buildReferencePath(comment)).toBe("/agents/s1%3B%C3%A9/live");
+  expect(referenceTargetKind(comment)).toBe("comment");
+  expect(shortForm({ ...comment, session: "0123456789abcdef" })).toBe(
+    "agent/session:01234567… comment"
+  );
+  expect(
+    referenceRouteFromHref(
+      "https://dispatch.test/agents/s1%3B%C3%A9/artifacts/cover-png?comment=cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      ["https://dispatch.test"]
+    )
+  ).toEqual(comment);
+  const part = { ...comment, block: { id: "b2" } };
+  expect(parseDispatchReference(`${reference}#b-b2`)).toEqual(part);
+  expect(buildDispatchReference(part)).toBe(`${reference}#b-b2`);
+  expect(parseDispatchReference("dispatch://agent/s1/comments/cccccccc")).toBeUndefined();
+});
+
 test("an agent, a role and a person are the three parties a reference names", () => {
   const agent = { kind: "agent-session" as const, session: "ses-1" };
   expect(parseDispatchReference("dispatch://agent/ses-1")).toEqual(agent);

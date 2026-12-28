@@ -130,3 +130,54 @@ func TestTheSessionAnswersReadAddressesAnAnswerOnAnAskOfAConversationsFile(t *te
 			item.Ref, item.Owner, item.Href, address)
 	}
 }
+
+// The answers a session reads place a comment on a file an agent's conversation holds at the
+// comment's address under the conversation, with no owner, and link it to that conversation's live
+// view, as they place an answer on an ask of such a file.
+func TestTheSessionAnswersReadAddressesACommentOnAConversationsFile(t *testing.T) {
+	t.Parallel()
+	f := newAnswersFixture(t)
+	comment := seedConversationFileComment(t, f.database)
+	seedExec(t, f.database, "a delivered comment on the conversation's file", `
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
+		select artifact_id, 1, 'comment.created', author, to_jsonb(c), true, now(), array[$2::text]
+		from comments c where id = $1`, comment, contracts.LegacyAgentSubject(conversationSession))
+	items := f.list(t, conversationSession, "").Items
+	address := "dispatch://agent/" + conversationSession + "/comment/" + comment
+	if len(items) != 1 || items[0].ID != comment {
+		t.Fatalf("the session's answers = %+v, want the comment %s alone", items, comment)
+	}
+	if item := items[0]; item.Ref == nil || *item.Ref != address || item.Owner != nil || item.Href != "/agents/"+conversationSession+"/live" {
+		t.Errorf("the comment is placed at ref %v, owner %+v, href %q; want ref %q, no owner and the conversation's live view",
+			item.Ref, item.Owner, item.Href, address)
+	}
+}
+
+// GET /api/v1/references?to= reads a short id under a conversation as the one item on that
+// conversation's files that carries it, and the same short id under another conversation names
+// nothing, as a short id under an issue names that issue's item alone.
+func TestAReferenceResolvesAShortIDWithinTheConversationItNames(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ask := storeConversationFileAsk(t, database, escapedConversationSession)
+	storeConversationFileAsk(t, database, conversationSession)
+	read := func(session string) (int, string) {
+		response := dispatchRequest(t, handler, http.MethodGet,
+			"/api/v1/references?to="+url.QueryEscape("dispatch://agent/"+session+"/ask/"+ask[:8]), nil, "alice")
+		if response.Code != http.StatusOK {
+			return response.Code, ""
+		}
+		return response.Code, decodeBody[struct {
+			Node struct {
+				ID  string `json:"id"`
+				Ref string `json:"ref"`
+			} `json:"node"`
+		}](t, response).Node.ID
+	}
+	if status, id := read(escapedConversationSession); status != http.StatusOK || id != ask {
+		t.Errorf("the short id %s under %s answered %d with node %q, want 200 with %s", ask[:8], escapedConversationSession, status, id, ask)
+	}
+	if status, id := read(conversationSession); status != http.StatusNotFound {
+		t.Errorf("the short id %s under %s answered %d with node %q, want 404", ask[:8], conversationSession, status, id)
+	}
+}

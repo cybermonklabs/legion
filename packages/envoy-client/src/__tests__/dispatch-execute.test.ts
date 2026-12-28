@@ -18666,6 +18666,134 @@ describe("executeDispatchTool", () => {
     }
   );
 
+  test.each([
+    ["s1;é", "s1;é", true],
+    ["s1;é", "session-other", false],
+  ])(
+    "dispatch read of a comment on a file of conversation %s, addressed under %s, reaches it: %p",
+    async (holder, addressed, reaches) => {
+      const commentID = "cccccccc-0000-4000-8000-000000000044";
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === `/api/v1/comments/${commentID}`) {
+          return response({
+            comment: {
+              id: commentID,
+              issue_key: null,
+              artifact_id: "artifact-cover",
+              author: { kind: "user", id: "sami" },
+              body: "The second photo is sharper.",
+              anchor: null,
+              reply_to: null,
+              resolved: false,
+              suggestion: null,
+              created_at: "2026-09-09T00:00:00Z",
+            },
+            replies: [],
+          });
+        }
+        if (target.pathname === "/api/v1/artifacts/artifact-cover") {
+          return response({
+            id: "artifact-cover",
+            issue_key: null,
+            project: "",
+            session_id: holder,
+            slug: "cover-png",
+            name: "cover.png",
+            kind: "image",
+          });
+        }
+        if (target.pathname === "/api/v1/references") return response(emptyGraph("comment"));
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const ref = `dispatch://agent/${addressed}/comment/${commentID}`;
+      const read = executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      if (!reaches) {
+        await expect(read).rejects.toThrow(
+          `${ref} names comment ${commentID} on the conversation of session ${addressed}, but it is not on a file of that conversation`
+        );
+        return;
+      }
+      const result = await read;
+      expect(result.text).toContain("The second photo is sharper.");
+      expect(result.details).toEqual({ session: addressed });
+    }
+  );
+
+  test.each([
+    ["s1;é", true],
+    ["session-other", false],
+  ])(
+    "dispatch read of a short id under conversation %s asks Dispatch for the whole id within it: %p",
+    async (addressed, held) => {
+      const askID = "aaaaaaaa-0000-4000-8000-000000000045";
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const target = new URL(String(url));
+        if (target.pathname === "/api/v1/references") {
+          const to = target.searchParams.get("to");
+          if (to !== null) asked.push(to);
+          if (to === `dispatch://agent/${addressed}/ask/aaaaaaaa`) {
+            return held
+              ? response({ node: { kind: "ask", id: askID }, edges: [] })
+              : response({ error: "not found", code: "NOT_FOUND" }, 404);
+          }
+          return response(emptyGraph("ask"));
+        }
+        if (target.pathname === `/api/v1/asks/${askID}`) {
+          return response({
+            ask: {
+              id: askID,
+              issue_key: null,
+              artifact_id: "artifact-cover",
+              author: { kind: "session", id: "s1;é" },
+              question: "Which photo goes on the cover?",
+              options: [],
+              multiple: false,
+              urgency: "normal",
+              state: "open",
+              answer: null,
+              created_at: "2026-09-09T00:00:00Z",
+            },
+            replies: [],
+            answers: [],
+          });
+        }
+        if (target.pathname === "/api/v1/artifacts/artifact-cover") {
+          return response({ id: "artifact-cover", issue_key: null, session_id: "s1;é" });
+        }
+        throw new Error(`unexpected request: ${target.pathname}`);
+      };
+      const read = executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref: `dispatch://agent/${addressed}/ask/aaaaaaaa` },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      if (!held) {
+        await expect(read).rejects.toThrow(
+          `ask id aaaaaaaa matches none of the asks on the conversation of session ${addressed}; use the full id`
+        );
+        return;
+      }
+      expect((await read).text).toContain(`Ask id: ${askID}`);
+      expect(asked[0]).toBe(`dispatch://agent/${addressed}/ask/aaaaaaaa`);
+    }
+  );
+
   // If this test fails because it is brittle, delete it.
   test("says the position is unavailable, and why, when Dispatch could not read the document", async () => {
     const anchor = {

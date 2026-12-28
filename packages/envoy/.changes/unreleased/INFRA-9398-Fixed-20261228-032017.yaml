@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A comment on a file an agent's conversation holds has a Dispatch address,
+  `dispatch://agent/<session id>/comment/<comment id>`, under that conversation as its ask is.
+  Before, the reference graph and the session answers gave such a comment no address, and the
+  dashboard link `/agents/<session id>/artifacts/<slug>?comment=<comment id>` named nothing. A short
+  id under a conversation, `dispatch://agent/<session id>/ask/<first 8 or more hex digits>` and the
+  same for a comment, now names the one item on that conversation's files that carries it, in a
+  text that writes it and in a reference read by it; under another conversation it names nothing.
+time: 2026-12-28T03:20:17Z
+custom:
+    Issue: INFRA-9398

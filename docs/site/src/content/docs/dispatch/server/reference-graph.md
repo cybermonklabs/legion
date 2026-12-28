@@ -104,7 +104,7 @@ A picture in a message, comment, reply, ask question, answer or resolution reaso
 `![<file name>](dispatch://<owner>/artifact/<slug>@v<N>)`, where the owner is an issue key, a project key, or `agent/<session id>` for an agent's conversation.
 The reference inside is indexed as any mention is.
 An agent's conversation's file is `dispatch://agent/<session id>/artifact/<slug>[@vN]`, the session id as written, and its dashboard page `/agents/<session id>/artifacts/<slug>[?v=N]` names the same artifact;
-an ask on such a file is `dispatch://agent/<session id>/ask/<ask id>`, under the conversation as an issue's ask is under its issue, and the file's page with `?ask=<ask id>` names the same ask, while the address links to the conversation's live view, `/agents/<session id>/live`;
+an ask or a comment on such a file is `dispatch://agent/<session id>/ask/<ask id>` or `dispatch://agent/<session id>/comment/<comment id>`, under the conversation as an issue's item is under its issue, and the file's page with `?ask=<ask id>` or `?comment=<comment id>` names the same item, while the address links to the conversation's live view, `/agents/<session id>/live`, and a short id under the conversation names the one item of its files that carries it;
 a session id holding a `/`, `?`, `#` or whitespace names nothing.
 `graph_edges` has no structural edge for such a file (no `attached_to`, since it belongs to no issue):
 it appears in the graph through the mentions that cite it.

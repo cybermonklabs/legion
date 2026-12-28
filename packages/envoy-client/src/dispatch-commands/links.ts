@@ -61,7 +61,7 @@ export function dispatchRefFromUrl(value: string, serverUrl: string): string | u
   if (agentArtifactPage) {
     const [, session, slug] = agentArtifactPage;
     const item = itemFromSearch(url.search);
-    if (item === null || item?.kind === "comment") return undefined;
+    if (item === null) return undefined;
     try {
       const owner = `dispatch://agent/${decodeURIComponent(session ?? "")}`;
       if (item !== undefined) {

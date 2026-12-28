@@ -61,18 +61,20 @@ export function dispatchChildRef(ownerRef: string, kind: ItemKind, id: string): 
 
 export interface AgentItemRef {
   readonly session: string;
-  readonly kind: "ask";
+  readonly kind: "ask" | "comment";
   readonly id: string;
 }
 
 const agentItemReferencePattern = new RegExp(
-  `^dispatch://agent/(${SESSION_ID_PATTERN})/(ask)/([^/#]+)$`,
+  `^dispatch://agent/(${SESSION_ID_PATTERN})/(ask|comment)/([^/#]+)$`,
   "u"
 );
 
 export function parseAgentItemRef(ref: string): AgentItemRef | null {
   const [, session, kind, id] = ref.match(agentItemReferencePattern) ?? [];
-  return session === undefined || kind !== "ask" || id === undefined ? null : { session, kind, id };
+  return session === undefined || (kind !== "ask" && kind !== "comment") || id === undefined
+    ? null
+    : { session, kind, id };
 }
 
 export function dispatchAgentItemRef(item: AgentItemRef): string {

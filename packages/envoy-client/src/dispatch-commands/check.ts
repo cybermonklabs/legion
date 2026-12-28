@@ -476,12 +476,12 @@ export async function resolveOwnerArguments(
     if (agentItem !== null) {
       if (tool !== "dispatch_read") {
         problems.push(
-          `ref ${refText} names an ask on a file of a conversation on the Agents page; only dispatch read reads one`
+          `ref ${refText} names ${agentItem.kind === "ask" ? "an ask" : "a comment"} on a file of a conversation on the Agents page; only dispatch read reads one`
         );
       }
       if (args.issue !== undefined || args.project !== undefined || args.artifact !== undefined) {
         problems.push(
-          "a dispatch://agent/... ref names its ask alone: name no issue, project, or artifact with it"
+          `a dispatch://agent/... ref names its ${agentItem.kind} alone: name no issue, project, or artifact with it`
         );
       }
       return { args, ref: null, owner: null, agentItem };

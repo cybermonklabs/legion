@@ -241,6 +241,8 @@ func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, o
 	case ref.Project != "" && ref.Document != "":
 		document := text.Ref{Kind: "artifact", Project: ref.Project, ID: ref.Document}
 		return kind, Scope{Document: text.TargetID(document)}, ref.ID, true
+	case ref.Session != "":
+		return kind, Scope{Session: ref.Session}, ref.ID, true
 	}
 	return "", Scope{}, "", false
 }

@@ -910,7 +910,7 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 		server + "/agents/a%2Fb/artifacts/shot-png",
 		server + "/agents/a%20b/artifacts/shot-png",
 		server + "/agents/abc/artifacts/shot-png?v=0",
-		server + "/agents/abc/artifacts/shot-png?comment=c1",
+		server + "/agents/abc/artifacts/shot-png?ask=a1&comment=c1",
 	} {
 		for _, ref := range Extract(body, NewOrigins(server)) {
 			if ref.Kind != "url" {

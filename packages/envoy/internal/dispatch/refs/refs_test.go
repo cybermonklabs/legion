@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -984,6 +985,101 @@ func TestTheQuestionMapOfAConversationsFileNamesItsAskUnderTheConversation(t *te
 		}
 		if address := AskRef(got["rule"]); address != want.address {
 			t.Errorf("the ask of the block rule of %s is addressed %q, want %q", doc, address, want.address)
+		}
+	}
+}
+
+func createOwnedComment(t *testing.T, tx pgx.Tx, owner string, value any) string {
+	t.Helper()
+	var id string
+	if err := tx.QueryRow(context.Background(), `
+		insert into comments (`+owner+`, author, body)
+		values ($1, '{"kind":"user","id":"alice"}', 'The second photo is sharper.')
+		returning id::text
+	`, value).Scan(&id); err != nil {
+		t.Fatalf("create a comment on %s %v: %v", owner, value, err)
+	}
+	return id
+}
+
+// A comment on a file an agent's conversation holds is addressed under that conversation,
+// `dispatch://agent/<session id>/comment/<id>`, by the rule that addresses its ask there, and the
+// address parses back to that comment. An issue's comment and a project document's comment keep
+// their addresses.
+func TestACommentOnAConversationsFileIsAddressedUnderTheConversation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	handbook, _ := createReferenceArtifact(t, tx, "", "CORE", "handbook")
+	issueComment := createOwnedComment(t, tx, "issue_key", "CORE-1")
+	documentComment := createOwnedComment(t, tx, "artifact_id", handbook)
+	addresses := map[string]string{
+		issueComment:    "dispatch://CORE-1/comment/" + issueComment,
+		documentComment: "dispatch://CORE/artifact/handbook/comment/" + documentComment,
+	}
+	for _, session := range []string{"session-0123456789abcdef", "s1;é"} {
+		comment := createOwnedComment(t, tx, "artifact_id", createConversationFile(t, tx, session))
+		addresses[comment] = "dispatch://agent/" + session + "/comment/" + comment
+	}
+	targets := make([]Target, 0, len(addresses))
+	for comment := range addresses {
+		targets = append(targets, Target{Kind: "comment", ID: comment})
+	}
+	nodes, err := Nodes(ctx, tx, model.Actor{}, targets)
+	if err != nil {
+		t.Fatalf("resolve the comments: %v", err)
+	}
+	for comment, address := range addresses {
+		if node, found := nodes[Target{Kind: "comment", ID: comment}]; !found || node.Ref != address {
+			t.Errorf("the graph addresses comment %s as %q (found %t), want %q", comment, node.Ref, found, address)
+		}
+		located := text.Extract(address, text.Origins{})
+		if len(located) != 1 {
+			t.Errorf("%s parses as %#v, want one reference", address, located)
+			continue
+		}
+		if target, ok := TargetOf(located[0]); !ok || target != (Target{Kind: "comment", ID: comment}) {
+			t.Errorf("%s targets %#v (%t), want comment %s", address, target, ok, comment)
+		}
+	}
+}
+
+// A short id under a conversation names the one ask or comment on that conversation's files that
+// carries it, as a short id under an issue names the issue's item: a text that writes it is read
+// as the whole id, and so is a reference read by it. The same short id under another conversation
+// names nothing.
+func TestAShortIDUnderAConversationNamesItsItemAlone(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	const session, other = "s1;é", "session-other"
+	file := createConversationFile(t, tx, session)
+	createConversationFile(t, tx, other)
+	const ask = "5c000000-0000-4000-8000-000000000001"
+	const comment = "5d000000-0000-4000-8000-000000000001"
+	insertPrefixAsk(t, tx, ask, nil, &file, "Which photo goes on the cover?")
+	insertPrefixDocumentComment(t, tx, comment, file, "The second photo is sharper.")
+	viewer := Viewer{Human: true, Projects: everyProject}
+	for kind, id := range map[string]string{"ask": ask, "comment": comment} {
+		prefix := id[:8]
+		want := "dispatch://agent/" + session + "/" + kind + "/" + id
+		if got := resolvedPrefix(t, tx, kind, Scope{Session: session}, prefix, viewer); got.ID != id || got.Ref != want {
+			t.Errorf("the %s prefix %s under %s = %#v, want %s at %s", kind, prefix, session, got, id, want)
+		}
+		requireNoPrefixMatch(t, tx, kind, Scope{Session: other}, prefix, viewer)
+		written := text.Extract("dispatch://agent/"+session+"/"+kind+"/"+prefix, text.Origins{})
+		if len(written) != 1 {
+			t.Fatalf("the short form under %s parses as %#v, want one reference", session, written)
+		}
+		if gotKind, scope, gotPrefix, ok := PrefixScope(mentions.Prefix{Ref: written[0]}); !ok || gotKind != kind ||
+			scope != (Scope{Session: session}) || gotPrefix != prefix {
+			t.Errorf("PrefixScope of %#v = %s %#v %s (%t), want %s under %s", written[0], gotKind, scope, gotPrefix, ok, kind, session)
 		}
 	}
 }

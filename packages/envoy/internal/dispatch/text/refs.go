@@ -118,12 +118,13 @@ func IsSessionID(value string) bool {
 // component id for components, the uuid of an interaction, a lens, a risk, a constraint or a result, the
 // slug of a lens kind, and the party's own name - a session id, a role token or a login - for
 // the three parties (Kind "session", "role" and "person"), which name a reader rather than a
-// record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead
-// of IssueKey for unlinked project-document references and for components, and Session instead
-// of both for what an agent's conversation owns: an artifact (`agent/<session id>/artifact/<slug>`)
-// and an ask on one of its files (`agent/<session id>/ask/<id>`), whose reference names the
-// conversation alone, as an issue's ask names the issue alone; none of the three is set for the
-// kinds a reference names by their store id alone.
+// record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead of
+// IssueKey for unlinked project-document references and for components, and Session instead of both
+// for what an agent's conversation owns: an artifact (`agent/<session id>/artifact/<slug>`) and an
+// ask or a comment on one of its files (`agent/<session id>/ask/<id>`,
+// `agent/<session id>/comment/<id>`), whose reference names the conversation alone, as an issue's
+// ask names the issue alone; none of the three is set for the kinds a reference names by their
+// store id alone.
 // Document is the slug of the project document an ask or a comment is written on
 // (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`, and the dashboard address of the same item),
 // the owner such an item has in place of an issue; it is empty for every other reference,
@@ -754,10 +755,10 @@ func (r Ref) IsParty() bool {
 
 // parseAgentOwned reads what an agent's conversation owns, the rest of `agent/<session id>/...`
 // after the session id: a file or an image sent in it, `artifact/<slug>` with an optional `@v`
-// version, or an ask on one of those files, `ask/<id>`, which is addressed under the conversation
-// as an issue's ask is under the issue, its id read as itemSegment reads one. The session alone is
-// the agent itself, a party, which its caller reads. The session is its caller's, which read it out
-// of the reference and held it to IsSessionID.
+// version, or an ask or a comment on one of those files, `ask/<id>` or `comment/<id>`, which is
+// addressed under the conversation as an issue's item is under the issue, its id read as
+// itemSegment reads one. The session alone is the agent itself, a party, which its caller reads.
+// The session is its caller's, which read it out of the reference and held it to IsSessionID.
 func parseAgentOwned(session, rest string) (Ref, bool) {
 	if artifact, ok := strings.CutPrefix(rest, "artifact/"); ok {
 		slug, ok := parseArtifactSlug(artifact)
@@ -767,7 +768,7 @@ func parseAgentOwned(session, rest string) (Ref, bool) {
 		return Ref{Kind: "artifact", Session: session, ID: slug}, true
 	}
 	kind, segment, _ := strings.Cut(rest, "/")
-	if kind == "ask" {
+	if kind == "ask" || kind == "comment" {
 		if id, ok := itemSegment(segment); ok {
 			return Ref{Kind: kind, Session: session, ID: id}, true
 		}
@@ -1166,9 +1167,8 @@ func pageBlock(ref Ref, page *url.URL) Ref {
 
 // agentArtifactPage reads the dashboard page of an artifact an agent's conversation owns,
 // `/agents/<session id>/artifacts/<slug>[?v=N]`: both segments decoded as the browser encoded
-// them, the session id then held to IsSessionID. An `?ask=` there names that ask, as documentItem
-// reads one, addressed under the conversation. The conversation's file holds no comment, so a
-// `?comment=` there names nothing.
+// them, the session id then held to IsSessionID. An `?ask=` or a `?comment=` there names that ask
+// or comment, as documentItem reads one, addressed under the conversation.
 func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Ref, bool) {
 	session, err := url.PathUnescape(sessionSegment)
 	if err != nil || !IsSessionID(session) {
@@ -1179,9 +1179,6 @@ func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Re
 		return Ref{}, false
 	}
 	if version := query.Get("v"); version != "" && !versionPattern.MatchString(version) {
-		return Ref{}, false
-	}
-	if query.Has("comment") {
 		return Ref{}, false
 	}
 	return documentItem(Ref{Kind: "artifact", Session: session, ID: slug}, query)

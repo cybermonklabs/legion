@@ -31,9 +31,9 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		scope := id.Scope
 		item := CanStartUUID(id.Prefix) && scope.Version == 0
 		switch {
-		case id.Kind == "ask" && item && (scope.IssueKey == "" || scope.Document == ""):
+		case id.Kind == "ask" && item && scope.owners() <= 1:
 			asks = append(asks, id)
-		case id.Kind == "comment" && item && (scope.IssueKey == "" || scope.Document == ""):
+		case id.Kind == "comment" && item && scope.owners() <= 1:
 			comments = append(comments, id)
 		case id.Kind == "message" && item && scope.IssueKey != "" && scope.Document == "":
 			messages = append(messages, id)
@@ -88,20 +88,21 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		table, column = "comments", "body"
 	}
 	lows, highs, issues := shortIDRanges(ids)
-	documents := make([]string, len(ids))
+	documents, sessions := make([]string, len(ids)), make([]string, len(ids))
 	for index, id := range ids {
-		documents[index] = id.Scope.Document
+		documents[index], sessions[index] = id.Scope.Document, id.Scope.Session
 	}
-	args := queryArgs{values: []any{lows, highs, issues, documents}}
+	args := queryArgs{values: []any{lows, highs, issues, documents, sessions}}
 	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), coalesce(doc.session_id, ''), item.`+column+`,
 		       item.edited_at, item.deleted_at, item.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) with ordinality as p (low, high, issue_key, document, session, n)
 		cross join lateral (
 			select item.id, item.issue_key, item.artifact_id, item.`+column+`, `+ItemKind(kind).postMarkColumns("item")+`
 			from `+table+` item
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
-			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
+			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))
+			  and (p.session = '' or item.artifact_id in (select id from artifacts where session_id = p.session))`+
 		args.andVisible(who, kind, `item.id::text`)+args.andReads(reads, func(bound string) string {
 		return access.ItemOwnerClause(`item.issue_key`, `item.artifact_id`, bound)
 	})+`

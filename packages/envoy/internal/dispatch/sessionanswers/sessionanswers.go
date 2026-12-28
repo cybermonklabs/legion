@@ -683,10 +683,11 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 
 // place is where an item lives: its owner, its dispatch:// address and its relative deep link, in
 // the shapes DISPATCH_HREF_REFERENCES (packages/contracts/src/dispatch-href.ts) lists - under its
-// issue, under the project document holding it, or, for an answer or a decline of an ask on a file
-// an agent's conversation holds (ownerSession, the file's session), under that conversation, with
-// no owner and a link to that conversation's live view. A message on no issue is a direct message
-// to the session: it has no owner and no address, and links to the session's conversation.
+// issue, under the project document holding it, or, for a comment, or an answer or a decline of an
+// ask, on a file an agent's conversation holds (ownerSession, the file's session), under that
+// conversation, with no owner and a link to that conversation's live view. A message on no issue is
+// a direct message to the session: it has no owner and no address, and links to the session's
+// conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName, ownerSession *string) (*model.OpenAskOwner, *string, string) {
 	var segment string
 	switch kind {
@@ -707,7 +708,7 @@ func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, 
 		ref := "dispatch://" + *docProject + "/artifact/" + *docSlug + "/" + segment + "/" + id
 		return &model.OpenAskOwner{Document: &model.OpenAskDocument{Project: *docProject, Slug: *docSlug, Name: *docName}},
 			&ref, "/projects/" + *docProject + "/documents/" + *docSlug + "?" + segment + "=" + id
-	case ownerSession != nil && segment == "ask":
+	case ownerSession != nil && segment != "message":
 		ref := "dispatch://agent/" + *ownerSession + "/" + segment + "/" + id
 		_, _, live := place(kind, id, *ownerSession, nil, nil, nil, nil, nil, nil)
 		return nil, &ref, live

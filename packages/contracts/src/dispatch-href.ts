@@ -142,4 +142,12 @@ export const DISPATCH_HREF_REFERENCES: readonly { href: string; ref: string }[] 
     href: "/agents/s1%3B%C3%A9/artifacts/cover-png?v=2&ask=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#b-b3",
     ref: "dispatch://agent/s1;é/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   },
+  {
+    href: "/agents/session-0123456789abcdef/artifacts/cover-png?comment=cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    ref: "dispatch://agent/session-0123456789abcdef/comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  },
+  {
+    href: "/agents/s1%3B%C3%A9/artifacts/cover-png?comment=cccccccc-cccc-4ccc-8ccc-cccccccccccc#b-b2",
+    ref: "dispatch://agent/s1;é/comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  },
 ];

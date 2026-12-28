@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch read dispatch://agent/<session id>/comment/<comment id>` reads a comment on a file an
+  agent's conversation holds, and refuses the address when the comment is not on a file of that
+  conversation. A short id in such an address, for an ask or a comment, is read as the whole id
+  Dispatch finds under that conversation. The dashboard link
+  `/agents/<session id>/artifacts/<slug>?comment=<comment id>` reads as the same address.
+time: 2026-12-28T03:20:17Z
+custom:
+    Issue: INFRA-9398

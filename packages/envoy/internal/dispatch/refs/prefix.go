@@ -58,7 +58,18 @@ type Viewer struct {
 type Scope struct {
 	IssueKey string
 	Document string
+	Session  string
 	Version  int
+}
+
+func (s Scope) owners() int {
+	owners := 0
+	for _, owner := range []string{s.IssueKey, s.Document, s.Session} {
+		if owner != "" {
+			owners++
+		}
+	}
+	return owners
 }
 
 func ResolvePrefix(ctx context.Context, q store.Queryer, who model.Actor, kind string, scope Scope, prefix string, viewer Viewer) (Candidate, error) {
@@ -117,7 +128,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
-	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
+	if !ok || scope.Version != 0 || scope.owners() > 1 {
 		return nil, nil
 	}
 	kind = registeredKind(kind)
@@ -138,6 +149,8 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		scoped = ` and item.issue_key = ` + args.param(scope.IssueKey)
 	case scope.Document != "":
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
+	case scope.Session != "":
+		scoped = ` and doc.session_id = ` + args.param(scope.Session)
 	}
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)

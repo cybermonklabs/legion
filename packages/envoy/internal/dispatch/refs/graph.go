@@ -1974,18 +1974,18 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 
 // itemRef addresses an ask, a comment or a message under its owner, the one rule every address of
 // such an item is built by: under its issue, `dispatch://<KEY>/<kind>/<id>`; under the project
-// document that owns it, `dispatch://<PROJECT>/artifact/<slug>/<kind>/<id>`; or, for an ask on a
-// file an agent's conversation holds (session, the file's session id), under that conversation,
-// `dispatch://agent/<session id>/ask/<id>`, at the owner's level as an issue's ask is, the session
-// id as the conversation's own address writes it. A message on no issue, a direct message, has no
-// address: what it is sent to may be a role, not a conversation.
+// document that owns it, `dispatch://<PROJECT>/artifact/<slug>/<kind>/<id>`; or, for an ask or a
+// comment on a file an agent's conversation holds (session, the file's session id), under that
+// conversation, `dispatch://agent/<session id>/<kind>/<id>`, at the owner's level as an issue's
+// item is, the session id as the conversation's own address writes it. A message on no issue, a
+// direct message, has no address: what it is sent to may be a role, not a conversation.
 func itemRef(kind string, issueKey *string, project, slug, session, id string) string {
 	switch {
 	case issueKey != nil:
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
 	case documentOwned(issueKey, project, slug):
 		return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
-	case session != "" && kind == "ask":
+	case session != "" && kind != "message":
 		return "dispatch://agent/" + session + "/" + kind + "/" + id
 	}
 	return ""
