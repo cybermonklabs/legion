@@ -56,6 +56,7 @@ import type {
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
+import { subscriber } from "../inbox/ask-recipients-fixture";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import {
   DESKTOP_WIDTH,
@@ -1245,6 +1246,63 @@ async function threadDrawn(facts: HTMLElement): Promise<void> {
   const recipients = within(facts).getByRole("region", { name: "Recipients" });
   expect(within(recipients).getByRole("heading", { name: "Reaches 2" })).toBeDefined();
 }
+
+test("a focused question's facts keep its recipients while an unsubscribe of its one agent is refused or its Retry is out", async () => {
+  const refused = Promise.withResolvers<void>();
+  const retried = Promise.withResolvers<void>();
+  const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
+    .mockReturnValueOnce(refused.promise)
+    .mockReturnValueOnce(retried.promise);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
+    .mockResolvedValueOnce([subscriber(PLANNERS_QUESTION.author.id, "Planner")])
+    .mockResolvedValue([]);
+  const unclaimed = {
+    ...PLANNERS_QUESTION,
+    thread: { ...PLANNERS_THREAD, claimant: null, followers: [] },
+  };
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([PLANNERS_QUESTION]);
+  const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([unclaimed]);
+  await warmMarkdownRenderer();
+  const client = readsHeld();
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  client.setQueryData(["asks", KEY, "thread"], [unclaimed]);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <FocusedNodeProvider>
+          <Focus node={PLANNERS_NODE} />
+          <DetailsFocusedNode issue={issue} state={undefined} />
+        </FocusedNodeProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const recipients = () => screen.queryByRole("region", { name: "Recipients" });
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Unsubscribe" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
+    );
+    await act(async () =>
+      refused.reject(new ApiError(409, { code: "NOT_REMOVABLE", error: "refused" }))
+    );
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Unsubscribe" })).toBeNull());
+    const alert = within(recipients() ?? document.body).getByRole("alert");
+    expect(getIssueSubscribers).toHaveBeenCalledTimes(2);
+
+    act(() => within(alert).getByRole("button", { name: "Retry" }).click());
+    await waitFor(() => expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2));
+    expect(recipients()).not.toBeNull();
+
+    await act(async () => retried.resolve());
+    await waitFor(() => expect(recipients()).toBeNull());
+  } finally {
+    view.unmount();
+    unsubscribeIssueSession.mockRestore();
+    getIssueSubscribers.mockRestore();
+    listIssueAsks.mockRestore();
+    listIssueAskThreads.mockRestore();
+  }
+});
 
 test("a focused question's facts draw its edit history, its recipients and its copy handles from the issue's questions read with their threads, and send no read", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);

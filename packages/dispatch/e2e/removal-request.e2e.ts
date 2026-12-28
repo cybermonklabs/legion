@@ -525,6 +525,7 @@ test("a Retry once the key of a press is over 24 hours old says that it makes a 
     await retry.click();
     expect((await anew).status()).toBe(202);
     await expect(refusal(page)).toHaveCount(0);
+    await expect(pendingWrites(page)).toHaveCount(0);
     await expectRequested(page, press, 2);
     expect(await subscriptionEvents(seeded.owner)).toEqual([
       "subscription.remove_requested",
@@ -663,16 +664,11 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
     browser,
   }) => {
     const seeded = await seedQuestion();
-    await createComment(
-      seeded.owner.key,
-      { ask_id: seeded.askId, body: "The tests are green." },
-      { actor: { id: WORKER.session_id, kind: "session" }, as: "agent" }
-    );
     await setInterests([]);
     await withAlice(browser, async (page) => {
       const statuses: number[] = [];
       await page.route(
-        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${WORKER.session_id}`,
+        (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
         async (route) => {
           if (route.request().method() !== "DELETE") return route.fallback();
           if (statuses.length > 0 && ending === "its repeat is refused") {
@@ -687,7 +683,7 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
       );
       if (ending === "the reader stops it") await page.clock.install();
       let { list } = await openQuestion(page, seeded);
-      await workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+      await list.getByRole("button", { exact: true, name: "Unfollow" }).click();
       await page
         .getByRole("dialog", { exact: true, name: "Unfollow" })
         .getByRole("button", { exact: true, name: "Confirm" })
@@ -696,9 +692,10 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
       if (ending === "the reader stops it") {
         await page.clock.fastForward(SEND_DEADLINE_MS + 1);
         await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
+        list = await openAskRecipients(page.getByTestId(`ask-${seeded.askId}`));
       }
       await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
-      await expect(workerIn(list)).toHaveCount(0);
+      await expect(list.getByRole("button", { exact: true, name: "Unfollow" })).toHaveCount(0);
 
       ({ list } = await openQuestion(page, seeded));
       await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
@@ -711,6 +708,74 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
     });
   });
 }
+
+const refusedOnce = { json: { code: "SESSION_SCOPE", error: "refused" }, status: 403 } as const;
+
+// SLOW(>=2s): a question's page loads twice, around a press that is refused.
+test("a Retry of a refused unfollow counts as done once the question's one follower has stopped following, also after a reload", async ({
+  browser,
+}) => {
+  const seeded = await seedQuestion();
+  await setInterests([]);
+  await withAlice(browser, async (page) => {
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        expect((await route.fetch()).status(), "the follower stopped following").toBe(204);
+        return route.fulfill(refusedOnce);
+      }
+    );
+    let { list } = await openQuestion(page, seeded);
+    const unfollow = list.getByRole("button", { exact: true, name: "Unfollow" });
+    await unfollow.click();
+    await page
+      .getByRole("dialog", { exact: true, name: "Unfollow" })
+      .getByRole("button", { exact: true, name: "Confirm" })
+      .click();
+    await expect(list.getByRole("alert")).toContainText("Could not unfollow.");
+    await expect(unfollow).toHaveCount(0);
+
+    ({ list } = await openQuestion(page, seeded));
+    await expect(list.getByRole("alert")).toContainText("Could not unfollow.");
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await list.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(pendingWrites(page)).toHaveCount(0);
+    await expect(list).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): a question's page loads twice, around a press that is refused.
+test("a question keeps the text and the Retry of a refused unsubscribe once its last agent has left, also after a reload", async ({
+  browser,
+}) => {
+  const seeded = await seedQuestion();
+  await withAlice(browser, async (page) => {
+    const unfollowed = await page.request.delete(
+      `/api/v1/asks/${seeded.askId}/followers/${ASKER.session_id}`,
+      { headers: { Origin: dashboardOrigin } }
+    );
+    expect(unfollowed.status(), "the asker no longer follows its question").toBe(204);
+    await page.route(
+      (url) => url.pathname === subscriberPath(seeded.owner, WORKER.session_id),
+      async (route) => {
+        if (route.request().method() !== "DELETE") return route.fallback();
+        await setInterests([]);
+        return route.fulfill(refusedOnce);
+      }
+    );
+    let { list } = await openQuestion(page, seeded);
+    await pressUnsubscribe(page, list);
+    await expect(list.getByRole("alert")).toContainText(NOT_TAKEN);
+    await expect(workerIn(list)).toHaveCount(0);
+
+    ({ list } = await openQuestion(page, seeded));
+    await expect(list.getByRole("alert")).toContainText(NOT_TAKEN);
+    await expect(list.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(1);
+  });
+});
 
 // SLOW(>=2s): two people load the issue, one of them presses, and a report follows.
 test("a second page open on the issue during a press shows the mark and no button, and then no agent, without a reload", async ({

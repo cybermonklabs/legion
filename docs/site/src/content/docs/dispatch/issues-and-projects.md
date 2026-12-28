@@ -443,9 +443,9 @@ once if you retry within 24 hours of the first try; after that Dispatch no longe
 and the change may be made twice. The corner says so. A change whose answer was lost can also be
 refused on its next try before Dispatch has looked for the first one, for example because you may no
 longer see the issue. The first try may have been saved then, so the corner lists the change as
-**Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For a
-pin, Dispatch does not look for the first try at all, so any refusal after a lost answer reads that
-way.
+**Not confirmed**, with Dispatch's last answer or what a Retry does, and not as **Not saved**. For
+some changes, such as a pin or an unfollow, Dispatch does not look for the first try at all, so every
+refusal shown after a lost answer reads that way.
 
 A closed issue takes no upload: the Artifacts tab's **Upload** says **This issue is closed. Reopen
 it to upload.** and picks no file, no key opens a file picker there, and a file dropped on it is
