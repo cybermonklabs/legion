@@ -2632,6 +2632,7 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 
 	roster := &fakeRoster{}
 	roster.set("ses-sre", "sre")
+	placeRosterSession(t, database, "ses-sre", corpus.PublicProject)
 	listenerURL := streamFakeListener(t, roster)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:    database,
