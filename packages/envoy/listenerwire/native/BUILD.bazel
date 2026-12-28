@@ -19,18 +19,21 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "leaseread.go",
         "marks.go",
         "marks_generated.go",
         "position.go",
         "presence.go",
-        "receipt.go",
         "records.go",
         "records_generated.go",
+        "role_calls.go",
+        "role_calls_generated.go",
         "role_chain.go",
         "role_chain_generated.go",
         "role_rules.go",
         "role_service.go",
         "role_service_generated.go",
+        "roles_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -60,8 +63,9 @@ go_test(
         "marks_vectors_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
-        "receipts_vectors_test.go",
+        "role_calls_vectors_test.go",
         "role_chain_vectors_test.go",
+        "role_lease_read_vectors_test.go",
         "role_pass_test.go",
         "role_rules_test.go",
         "role_service_vectors_test.go",
@@ -86,9 +90,9 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/marks.json",  # keep
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
-        "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-calls.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-chain.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
@@ -124,8 +128,10 @@ filegroup(
         "frames_generated.go",
         "marks_generated.go",
         "records_generated.go",
+        "role_calls_generated.go",
         "role_chain_generated.go",
         "role_service_generated.go",
+        "roles_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],
