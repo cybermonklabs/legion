@@ -1,6 +1,7 @@
 # Advisory lock registry
 
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`rows.go`), and each Go call takes its lock through that row's take (`take.go`).
+Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
 This file publishes the order in which a transaction takes those locks, and the access facts that a write reads before its locks, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `recorder.go` and `order.go` say how a row, a take, a wait, a timer and a record work.
 
