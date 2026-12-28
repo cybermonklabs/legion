@@ -117,10 +117,11 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
+import { errors, nkeys } from "@nats-io/nats-core";
+import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
-import { ErrorCode, nkeys, connect as realConnect } from "nats";
 import { z } from "zod";
 import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.json" with {
   type: "json",
@@ -6780,20 +6781,6 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("registers every Envoy tool with lenient host validation so execute is the one error surface", async () => {
-    process.env.DISPATCH_URL = "http://127.0.0.1:8767";
-    process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?lenient-arg-validation"
-    );
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
-
-    expect(fixture.tools.map((tool) => tool.name)).toEqual(envoyToolSpecs.map((spec) => spec.name));
-    expect(fixture.tools.filter((tool) => tool.lenientArgValidation !== true)).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
   test("refuses an Envoy tool call once with every problem, before reaching the listener", async () => {
     let requests = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -6915,6 +6902,12 @@ describe("envoy OMP extension", () => {
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
+        if (new URL(request.url).pathname === "/api/conversations.info") {
+          return Response.json({
+            ok: true,
+            channel: { id: "C00000000", is_im: false, is_mpim: false },
+          });
+        }
         posts.push({
           authorization: request.headers.get("authorization"),
           body: await request.json(),
@@ -25127,10 +25120,10 @@ describe("envoy OMP extension", () => {
       expect(dials.dialed()).toBe(0);
       const [defaultDial] = await Promise.allSettled([realConnect()]);
       if (defaultDial.status === "fulfilled") await defaultDial.value.close();
-      expect(defaultDial).toMatchObject({
-        status: "rejected",
-        reason: { code: ErrorCode.ConnectionRefused },
-      });
+      expect(defaultDial.status).toBe("rejected");
+      const refusal = defaultDial.status === "rejected" ? defaultDial.reason : undefined;
+      expect(refusal).toBeInstanceOf(errors.ConnectionError);
+      expect(refusal?.message).toBe("connection refused");
       expect(dials.dialed()).toBe(1);
     });
   }

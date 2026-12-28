@@ -40,7 +40,7 @@ func TestAWorkerDownAtItsWaitsTimeIsWokenInItsSessionWithItsNextCheck(t *testing
 		t.Fatal(err)
 	}
 	declared := r.clock.Now().UTC()
-	r.apply("wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: token, Session: session, ID: "ci-wait",
+	r.apply("wait-declared:ci", intake.WaitDeclared{Run: run.Ref, Claim: token, Generation: r.machine(token).Claim().Generation, Session: session, ID: "ci-wait",
 		WaitingOn: "CI on the head", At: declared, WakeAt: declared.Add(time.Hour), TakenEntry: run.Entry.Entry})
 	sent := len(r.conns[token].Prompts())
 

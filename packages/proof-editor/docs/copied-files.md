@@ -190,7 +190,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.ts` imports `blockIdPlugins` from `./editor/schema/block-ids-plugin` and `brokenAskInputGuards` and `keepUnselectedAskBlocks` from `./ask-content-plugin`, with the two comments beside their installation naming `./ask-content-plugin.ts`.
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
-    `src/lib.ts` re-exports `DOMSerializer`, `linkedImageAnchor` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
+    `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
     It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
@@ -355,8 +355,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib-headless.ts` builds its schema with `createProofSchema` without awaiting it, and keeps no document for a view context (`currentDoc`, `viewDoc`), which only the commonmark preset's paragraph writer read.
     `tests/headless-schemas.test.ts` and `tests/markdown-round-trip-corpus.test.ts`, legion's own, hold the headless and live paths to one another.
 
-96. Linked images.
-    `src/lib.ts` installs `linkedImageSchemas` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
+96. `src/lib.ts` installs `dispatchLinkOpenPlugin` when the host supplies an opener, in place of the fork's hover action card.
+    The editor interprets the gesture and the host chooses the destination.
+    `src/lib.css` omits the fork's hover action card styles.
+
+97. Linked images.
+    `src/lib.ts` installs `linkedImageSchemas(opts.nativeLinkPath)` from `./milkdown-plugins` right after `commonmarkPreset`, and `linkedImagePastePlugin` from the same module right after `clipboard`; both wrap the plain specs and the paste transform of `./editor/schema/linked-image`, legion's own (`linkedImageNodeSpec`, `linkedImageLinkSpec`, `withoutImageLinkMarks`), and `src/lib-headless.ts` gets the same two specs in place of the image and link copies (95) through `createProofSchema` (`./proof-schema.ts`).
     That module's `remarkLinkedImages` runs right after `remarkInlineLinks` as a plugin of the parse list (59), and the headless serializer registers its writer as one of the list's extensions of how Markdown is written.
     So a link around one whole image is read as an image that keeps the link in its `link` and `linkTitle` attributes, and is drawn, pasted and written back with it, by the headless engine and by the live editor's paste and `setMarkdown`, each line feed and carriage return of its link title written as `&#10;` or `&#13;`.
     Table-cell HTML paste in `src/clipboard-paste.ts` also applies `withoutImageLinkMarks` after parsing each cell, since that path reparses HTML after the clipboard plugin's slice transform.

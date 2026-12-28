@@ -41,12 +41,9 @@ function linkedPicture(alt: string, src: string, link: string, title?: string): 
   return `[![${alt}](${src})](${link}${title === undefined ? "" : ` "${title}"`})`;
 }
 
-async function serveTheWeb(context: BrowserContext): Promise<void> {
+async function servePictures(context: BrowserContext): Promise<void> {
   await context.route(`${new URL(BADGE).origin}/**`, (route) =>
     route.fulfill({ body: Buffer.from(ONE_PIXEL_PNG, "base64"), contentType: "image/png" })
-  );
-  await context.route(`${new URL(BUILD).origin}/**`, (route) =>
-    route.fulfill({ body: "<title>Build</title><p>Build page</p>", contentType: "text/html" })
   );
 }
 
@@ -64,6 +61,10 @@ async function recordOpens(page: Page): Promise<() => Promise<string[][]>> {
 
 function newTab(url: string): string[] {
   return [url, "_blank", "noopener,noreferrer"];
+}
+
+function buildTabs(count: number): string[][] {
+  return Array.from({ length: count }, () => newTab(BUILD));
 }
 
 async function expectLoaded(picture: Locator): Promise<void> {
@@ -112,14 +113,14 @@ function issuePath(key: string): RegExp {
   return new RegExp(`/issues/${key}(?:[/?#]|$)`);
 }
 
-test("a linked picture pasted into a spec keeps its link through a save and a reload, and a Ctrl or Cmd click opens it @pr", async ({
+test("a linked picture pasted into a spec keeps its link through a save and a reload, and a click opens it, with Ctrl or Cmd too @pr", async ({
   browser,
 }) => {
   const issue = await specIssue("A pasted linked picture");
   const pasted = linkedPicture("build status", BADGE, BUILD, "Build");
   const alice = await asUser(browser, "alice");
   try {
-    await serveTheWeb(alice);
+    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Intro.");
@@ -142,10 +143,9 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
     const here = page.url();
     await picture.click();
     await expect(link).toHaveClass(/ProseMirror-selectednode/);
-    expect(await opened()).toEqual([]);
-    expect(page.url()).toBe(here);
+    await expect.poll(opened).toEqual(buildTabs(1));
     await picture.click({ modifiers: ["ControlOrMeta"] });
-    await expect.poll(opened).toEqual([newTab(BUILD)]);
+    await expect.poll(opened).toEqual(buildTabs(2));
     expect(page.url()).toBe(here);
   } finally {
     await alice.close();
@@ -182,7 +182,7 @@ test("a linked picture written through the documents API opens its link, a linke
 
   const alice = await asUser(browser, "alice");
   try {
-    await serveTheWeb(alice);
+    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Below the pictures.");
@@ -199,8 +199,9 @@ test("a linked picture written through the documents API opens its link, a linke
     await expect(shotLink).toHaveAttribute("href", BUILD);
     await shotPicture.click();
     await expect(shotLink).toHaveClass(/ProseMirror-selectednode/);
+    await expect.poll(opened).toEqual(buildTabs(1));
     await shotPicture.click({ modifiers: ["ControlOrMeta"] });
-    await expect.poll(opened).toEqual([newTab(BUILD)]);
+    await expect.poll(opened).toEqual(buildTabs(2));
     await expect(page.getByRole("dialog", { name: "shot.png" })).toHaveCount(0);
     expect(page.url()).toBe(here);
 
@@ -217,7 +218,7 @@ test("a linked picture written through the documents API opens its link, a linke
     await expect(linkAround(pastPicture)).toHaveAttribute("title", "Build");
     const pastHere = page.url();
     await pastPicture.click();
-    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD)]);
+    await expect.poll(opened).toEqual(buildTabs(3));
     const pastShot = versionView.getByRole("img", { name: "shot.png" });
     await expectLoaded(pastShot);
     await expect(pastShot).toHaveAttribute(
@@ -226,14 +227,14 @@ test("a linked picture written through the documents API opens its link, a linke
     );
     await expect(linkAround(pastShot)).toHaveAttribute("href", BUILD);
     await pastShot.click();
-    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD), newTab(BUILD)]);
+    await expect.poll(opened).toEqual(buildTabs(4));
     await expect(page.getByRole("dialog", { name: "shot.png" })).toHaveCount(0);
     const pastNotes = versionView.locator(`[data-dispatch-doc-picture="${notes}"]`);
     await pastNotes.scrollIntoViewIfNeeded();
     await expect(pastNotes).toHaveText(`${issue.key} notes-md`);
     await expect(pastNotes.locator("a, img")).toHaveCount(0);
     await pastNotes.click();
-    await expect.poll(opened).toEqual([newTab(BUILD), newTab(BUILD), newTab(BUILD), newTab(BUILD)]);
+    await expect.poll(opened).toEqual(buildTabs(5));
     expect(page.url()).toBe(pastHere);
   } finally {
     await alice.close();
@@ -266,7 +267,7 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
 
   const alice = await asUser(browser, "alice");
   try {
-    await serveTheWeb(alice);
+    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
     await openSpec(page, issue.key, "Below the picture.");
@@ -276,10 +277,11 @@ test("a picture linked to a dispatch:// issue opens that issue in the dashboard,
     const picture = editor.getByRole("img", { name: "other badge" });
     await expectLoaded(picture);
     await expect(linkAround(picture)).toHaveAttribute("data-dispatch-href", target);
+    await expect(linkAround(picture)).toHaveAttribute("href", `/issues/${other.key}`);
 
     const here = page.url();
     await picture.click({ modifiers: ["ControlOrMeta"] });
-    await expect.poll(opened).toEqual([newTab(`/issues/${other.key}`)]);
+    await expect.poll(opened).toEqual([newTab(new URL(`/issues/${other.key}`, here).href)]);
     expect(page.url()).toBe(here);
     await expect(picture).toBeVisible();
 
@@ -318,8 +320,9 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
 
   const alice = await asUser(browser, "alice");
   try {
-    await serveTheWeb(alice);
+    await servePictures(alice);
     const page = await alice.newPage();
+    const opened = await recordOpens(page);
     const expandComment = async (): Promise<Locator> => {
       await page.goto(`/issues/${issue.key}/conversation`);
       const thread = page.locator(`[data-turn="comment:${comment.id}"]`);
@@ -340,8 +343,10 @@ test("a linked picture in a comment is drawn inside its link and follows it, to 
     const webLink = linkAround(webPicture);
     await expect(webLink).toHaveAttribute("href", BUILD);
     await expect(webLink).toHaveAttribute("title", "Build");
+    const here = page.url();
     await webPicture.click();
-    await expect(page).toHaveURL(BUILD);
+    await expect.poll(opened).toEqual(buildTabs(1));
+    expect(page.url()).toBe(here);
   } finally {
     await alice.close();
   }
@@ -364,7 +369,7 @@ test("a picture with no link, and one linked to javascript:, have no link to fol
 
   const alice = await asUser(browser, "alice");
   try {
-    await serveTheWeb(alice);
+    await servePictures(alice);
     const page = await alice.newPage();
     const opened = await recordOpens(page);
 
@@ -447,7 +452,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
     await drawn.click();
     await expect(latestLink).toHaveClass(/ProseMirror-selectednode/);
     await expect(page.getByRole("dialog", { name: "latest shot" })).toHaveCount(0);
-    expect(await opened()).toEqual([]);
+    await expect.poll(opened).toEqual(buildTabs(1));
     expect(page.url()).toBe(here);
 
     const unlinked = editor.getByRole("img", { name: "shot.png" });

@@ -118,20 +118,26 @@ function pictureLink(picture: HTMLElement): LinkedImageData {
   return read?.link ? read : {};
 }
 
+export type NativeLinkPath = (reference: string) => string | undefined;
+
 export function linkedImageAnchor(
-  image: ProseMirrorNode
+  image: ProseMirrorNode,
+  nativePath?: NativeLinkPath
 ): Readonly<Record<string, string | null>> | undefined {
   const { link, linkTitle } = image.attrs;
   if (!link) return undefined;
   const href = sanitizeLinkHref(link);
   const dispatch = dispatchHrefAttribute(link);
-  if (href === "" && !("data-dispatch-href" in dispatch)) return undefined;
-  return { href, title: linkTitle || null, ...dispatch };
+  const reference = dispatch["data-dispatch-href"];
+  if (href === "" && reference === undefined) return undefined;
+  const path = reference === undefined ? undefined : nativePath?.(reference);
+  return { href: path ?? href, title: linkTitle || null, ...dispatch };
 }
 
 export function linkedImageNodeSpec(
   image: NodeSchema,
-  attrsOf: (node: ProseMirrorNode) => Attrs = () => ({})
+  attrsOf: (node: ProseMirrorNode) => Attrs = () => ({}),
+  nativePath?: NativeLinkPath
 ): NodeSchema {
   return {
     ...image,
@@ -160,7 +166,7 @@ export function linkedImageNodeSpec(
           "data-link-title": (link && linkTitle) || null,
         },
       ] as const;
-      const anchor = linkedImageAnchor(node);
+      const anchor = linkedImageAnchor(node, nativePath);
       return anchor === undefined ? picture : ["a", anchor, picture];
     },
     parseMarkdown: {
@@ -203,7 +209,7 @@ export function linkedImageLinkSpec(link: MarkSchema): MarkSchema {
   return {
     ...link,
     parseDOM: link.parseDOM?.map((rule) =>
-      "tag" in rule && rule.tag === "a[href]"
+      "tag" in rule && rule.tag?.startsWith("a[")
         ? {
             ...rule,
             getAttrs: (anchor: HTMLElement) =>

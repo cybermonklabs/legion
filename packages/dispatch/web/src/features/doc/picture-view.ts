@@ -1,7 +1,6 @@
 import {
   DOMSerializer,
   type EditorView,
-  linkedImageAnchor,
   type NodeView,
   type NodeViewConstructor,
   type ProseMirrorNode,
@@ -46,9 +45,9 @@ function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLS
 }
 
 function pictureLinkAnchor(node: ProseMirrorNode, document: Document): HTMLElement | undefined {
-  const anchor = linkedImageAnchor(node);
-  if (anchor === undefined) return undefined;
-  return DOMSerializer.renderSpec(document, ["a", anchor]).dom as HTMLElement;
+  const drawn = node.type.spec.toDOM?.(node);
+  if (!Array.isArray(drawn) || drawn[0] !== "a") return undefined;
+  return DOMSerializer.renderSpec(document, ["a", drawn[1]]).dom as HTMLElement;
 }
 
 export type WatchPicture = (

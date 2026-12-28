@@ -54,9 +54,10 @@ func (op *liveOperation) dropImageLinks(refused *renderingRefusal, before, after
 	if err != nil {
 		return before, after, 0, err
 	}
+	fragment := op.fork.GetXmlFragment(fragmentName)
 	if _, err := op.change(func() error {
 		return op.fork.TransactE(func(txn *crdt.Transaction) error {
-			return pmdoc.UpdateDocument(txn, op.fork.GetXmlFragment(fragmentName), valid, after.tree)
+			return pmdoc.UpdateDocument(txn, fragment, valid, after.tree)
 		})
 	}); err != nil {
 		return before, after, 0, err

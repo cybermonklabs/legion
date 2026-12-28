@@ -2,8 +2,6 @@ import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import type { Window as HappyDOMWindow } from "happy-dom";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -28,7 +26,6 @@ import { comment as commentFixture } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { fullBatches, PageReadTogether } from "../refs/reference-reads-together";
 import { blockQuery } from "../refs/reference-target";
-import { shortForm } from "../refs/routes";
 import type { EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { VersionView } from "./VersionView";
@@ -184,6 +181,7 @@ test("the live editor is told to draw a bare key's, a #id's and a bare reference
       href: "dispatch://CORE-2",
       label: "CORE-2, In progress, Fix the thing",
       length: undefined,
+      path: "/issues/CORE-2",
       status: "in_progress",
       title: "CORE-2",
     });
@@ -210,9 +208,10 @@ test("an issue target carries its status and its name, its title the key, and fo
 
     await waitFor(() =>
       expect(editors[0]?.references?.targets.get("dispatch://CORE-1/plan")).toEqual({
-        href: "dispatch://CORE-1",
+        href: "dispatch://CORE-1/plan",
         label: "CORE-1, Testing, Ship the release",
         length: undefined,
+        path: "/issues/CORE-1/plan",
         status: "testing",
         title: "CORE-1",
       })
@@ -220,6 +219,7 @@ test("an issue target carries its status and its name, its title the key, and fo
     expect(editors[0]?.references?.targets.get("dispatch://CORE-1/artifact/design")).toEqual({
       href: "dispatch://CORE-1/artifact/design",
       length: undefined,
+      path: "/issues/CORE-1/artifacts/design",
       title: "design.md",
     });
 
@@ -231,6 +231,7 @@ test("an issue target carries its status and its name, its title the key, and fo
         href: "dispatch://CORE-2",
         label: "CORE-2, Done, Fix the thing",
         length: undefined,
+        path: "/issues/CORE-2",
         status: "done",
         title: "CORE-2",
       })
@@ -257,6 +258,7 @@ test("a #id the author left a hyphen on draws its title over the id alone", asyn
       expect(editors[0]?.references?.targets.get("#q2-")).toEqual({
         href: "dispatch://CORE-1/ask/ask-1",
         length: 3,
+        path: "/issues/CORE-1/asks/ask-1",
         title: "Which way round?",
       })
     );
@@ -429,9 +431,10 @@ test("the live editor draws a mention of a known session with no title as @ and 
       ]);
     });
 
-    const short = shortForm({ kind: "agent-session", session: SESSION });
     await waitFor(() =>
-      expect(drawnTitles(editors[0]?.references, "mentions")).toEqual({ [address]: `@${short}` })
+      expect(drawnTitles(editors[0]?.references, "mentions")).toEqual({
+        [address]: "@agent/session:01a1058e…",
+      })
     );
     expect(drawnTitles(editors[0]?.references)).toEqual({ [address]: address });
   } finally {
@@ -920,231 +923,32 @@ test("a gone block's post read joins the page's last request, however late the b
   }
 });
 
-test("a click on a reference in a past version opens what it names", async () => {
+test("the past version's editor opens a reference in-app", async () => {
   await warmMarkdownRenderer();
-  const user = userEvent.setup();
   const { editors, view } = renderVersion();
 
   try {
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML =
-        '<p><a class="dispatch-reference" role="link" aria-label="CORE-2, In progress, Fix the thing" data-dispatch-href="dispatch://CORE-2">CORE-2</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://CORE-2", { newTab: false }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-2");
   } finally {
     view.unmount();
   }
 });
 
-test("a click on a person in a document opens nothing and keeps the reader's place", async () => {
-  const user = userEvent.setup();
+test("the past version's editor keeps the reader's place for a person reference", async () => {
   const at = "/projects/CORE/documents/design?v=2#b-one";
   const { editors, view } = renderVersion(TEXT, at);
 
   try {
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    act(() => {
-      root.innerHTML =
-        '<p><a data-dispatch-href="dispatch://person/alice@example.com" href="">alice@example.com</a></p>';
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://person/alice@example.com", { newTab: false }));
     expect(within(view.container).getByTestId("current-location").textContent).toBe(at);
   } finally {
-    view.unmount();
-  }
-});
-
-async function versionDrawing(html: string, options: Parameters<typeof renderVersion>[2] = {}) {
-  const rendered = renderVersion(TEXT, "/", options);
-  await waitFor(() => expect(rendered.editors).toHaveLength(1));
-  const root = rendered.editors[0]?.root;
-  if (root === undefined) throw new Error("editor root missing");
-  act(() => {
-    root.innerHTML = html;
-  });
-  const route = () => within(rendered.view.container).getByTestId("current-route").textContent;
-  return { ...rendered, root, route };
-}
-
-function click(target: Element, modifiers: MouseEventInit = {}): boolean {
-  const event = new MouseEvent("click", {
-    bubbles: true,
-    button: 0,
-    cancelable: true,
-    ...modifiers,
-  });
-  const page = window.location.href;
-  try {
-    act(() => {
-      target.dispatchEvent(event);
-    });
-  } finally {
-    if (window.location.href !== page) {
-      (window as unknown as HappyDOMWindow).happyDOM.setURL(page);
-    }
-  }
-  return event.defaultPrevented;
-}
-
-function selectWhole(node: Node): void {
-  const range = document.createRange();
-  range.selectNode(node);
-  window.getSelection()?.removeAllRanges();
-  window.getSelection()?.addRange(range);
-}
-
-const LINKED_PICTURES =
-  '<p><a href="" data-dispatch-href="dispatch://CORE-2"><img alt="badge" src="https://example.com/b.png"></a> ' +
-  '<a href="" data-dispatch-href="dispatch://CORE-2"><span data-dispatch-doc-picture="dispatch://CORE-1/artifact/shot-png@v1"><span>CORE-1 shot-png</span></span></a> ' +
-  '<a href="https://u.com"><img alt="web" src="https://example.com/w.png"></a> ' +
-  'See <a href="" data-dispatch-href="dispatch://CORE-2">the issue</a>.</p>';
-
-test("a plain click on a picture inside a dispatch:// link opens it though the press selected the picture", async () => {
-  for (const selector of ['img[alt="badge"]', "[data-dispatch-doc-picture] span"]) {
-    const { root, route, view } = await versionDrawing(LINKED_PICTURES);
-    try {
-      const picture = root.querySelector(selector);
-      if (picture === null) throw new Error(`no ${selector}`);
-      selectWhole(picture.closest("a") ?? picture);
-      expect(window.getSelection()?.isCollapsed).toBe(false);
-      expect(click(picture), selector).toBe(true);
-      await waitFor(() => expect(route(), selector).toBe("/issues/CORE-2"));
-    } finally {
-      window.getSelection()?.removeAllRanges();
-      view.unmount();
-    }
-  }
-});
-
-test("a Ctrl or Cmd click on a picture inside a dispatch:// link opens the issue in a new tab and leaves the page where it is", async () => {
-  const open = spyOn(window, "open").mockImplementation(() => null);
-  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
-  try {
-    const picture = root.querySelector('img[alt="badge"]');
-    if (picture === null) throw new Error("no picture");
-    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
-      expect(click(picture, modifiers)).toBe(true);
-    }
-    expect(open.mock.calls).toEqual([
-      ["/issues/CORE-2", "_blank", "noopener,noreferrer"],
-      ["/issues/CORE-2", "_blank", "noopener,noreferrer"],
-    ]);
-    expect(route()).toBe("/");
-  } finally {
-    open.mockRestore();
-    view.unmount();
-  }
-});
-
-test.each([
-  ["a plain click", {}, false],
-  ["a Ctrl click", { ctrlKey: true }, true],
-  ["a Cmd click", { metaKey: true }, true],
-] as const)(
-  "%s on a linked picture resolves its pinned spec before opening it",
-  async (_name, modifiers, newTab) => {
-    const open = spyOn(window, "open").mockImplementation(() => null);
-    const read = Promise.withResolvers<IssueReferenceSummary>();
-    const queryClient = seededQueryClient();
-    queryClient.removeQueries({ queryKey: ["issue-summary", "CORE-1"] });
-    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(() => read.promise);
-    const rendered = await versionDrawing(
-      '<p><a href="" data-dispatch-href="dispatch://CORE-1/spec#b-p1@v3"><img alt="badge" src="https://example.com/b.png"></a></p>',
-      { queryClient }
-    );
-    try {
-      const picture = within(rendered.root).getByRole("img", { name: "badge" });
-      expect(click(picture, modifiers)).toBe(true);
-      expect(open).not.toHaveBeenCalled();
-      expect(rendered.route()).toBe("/");
-      await act(async () => {
-        read.resolve({
-          ...summary,
-          documents: [
-            {
-              id: "artifact-1",
-              kind: "doc",
-              latest_version: 5,
-              name: "core-1.md",
-              primary: true,
-              slug: "core-1-md",
-            },
-          ],
-        });
-      });
-      if (newTab) {
-        await waitFor(() =>
-          expect(open.mock.calls).toEqual([
-            ["/issues/CORE-1/artifacts/core-1-md?v=3", "_blank", "noopener,noreferrer"],
-          ])
-        );
-        expect(rendered.route()).toBe("/");
-      } else {
-        await waitFor(() =>
-          expect(within(rendered.view.container).getByTestId("current-location").textContent).toBe(
-            "/issues/CORE-1/artifacts/core-1-md?v=3"
-          )
-        );
-        expect(open).not.toHaveBeenCalled();
-      }
-    } finally {
-      rendered.view.unmount();
-      getIssueSummary.mockRestore();
-      open.mockRestore();
-    }
-  }
-);
-
-test("a plain click on a picture inside a web link follows nothing: the page's link handler has it", async () => {
-  const open = spyOn(window, "open").mockImplementation(() => null);
-  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
-  try {
-    const picture = root.querySelector('img[alt="web"]');
-    if (picture === null) throw new Error("no picture");
-    expect(click(picture)).toBe(true);
-    expect(open).not.toHaveBeenCalled();
-    expect(route()).toBe("/");
-  } finally {
-    open.mockRestore();
-    view.unmount();
-  }
-});
-
-test("a dispatch:// text link keeps its handling: a drag that ends on it and a modified click on it open nothing here", async () => {
-  const open = spyOn(window, "open").mockImplementation(() => null);
-  const { root, route, view } = await versionDrawing(LINKED_PICTURES);
-  try {
-    const words = root.querySelector(
-      'a[data-dispatch-href="dispatch://CORE-2"]:not(:has(img, span))'
-    );
-    if (words === null) throw new Error("no text link");
-    const range = document.createRange();
-    range.setStart(words.previousSibling ?? root, 1);
-    range.setEnd(words.firstChild ?? words, 3);
-    window.getSelection()?.removeAllRanges();
-    window.getSelection()?.addRange(range);
-    expect(click(words)).toBe(false);
-    window.getSelection()?.removeAllRanges();
-    for (const modifiers of [{ ctrlKey: true }, { metaKey: true }]) {
-      expect(click(words, modifiers)).toBe(false);
-    }
-    expect(open).not.toHaveBeenCalled();
-    expect(route()).toBe("/");
-  } finally {
-    window.getSelection()?.removeAllRanges();
-    open.mockRestore();
     view.unmount();
   }
 });
