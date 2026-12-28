@@ -194,6 +194,7 @@ type Reconciler struct {
 	Instance     func() string
 	GitHubReads  githubreads.Recorder
 	VerifyLeases duty.Leases
+	VerifyEvery  time.Duration
 	CIResults    *delivery.CIResults
 	now          func() time.Time
 	passClock    clock.Clock
