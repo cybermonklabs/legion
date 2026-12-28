@@ -1,0 +1,521 @@
+package sidebyside
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type sortValue struct {
+	Field      string
+	Descending bool
+}
+
+type filterValue[T any] struct {
+	Set, None bool
+	Value     T
+}
+
+type pageKeys struct {
+	Limit  int `query:"limit"`
+	Offset int `query:"offset"`
+}
+
+type threadQuery struct {
+	pageKeys
+	Project string               `query:"project" required:"true"`
+	Author  filterValue[string]  `query:"author"`
+	Status  []string             `query:"status"`
+	Kind    []string             `query:"kind,comma" enum:"reply,agent"`
+	Since   *time.Time           `query:"since"`
+	Sort    sortValue            `query:"sort" enum:"seq,at" default:"-at"`
+	Open    bool                 `query:"open"`
+	AsOf    string               `query:"as_of"`
+	Count   filterValue[int64]   `query:"count"`
+	Named   filterValue[*string] `query:"named"`
+}
+
+type actorBody struct {
+	Kind string `json:"kind" required:"true"`
+	ID   string `json:"id" required:"true"`
+}
+
+type commentBody struct {
+	Body    string          `json:"body" required:"true"`
+	Actor   *actorBody      `json:"actor,omitempty"`
+	Anchor  *anchorBody     `json:"anchor"`
+	Edits   []editBody      `json:"edits"`
+	At      time.Time       `json:"at"`
+	Free    map[string]any  `json:"free"`
+	Raw     json.RawMessage `json:"raw"`
+	Skipped string          `json:"-"`
+}
+
+type anchorBody struct {
+	Quote string `json:"quote"`
+}
+
+type editBody struct {
+	Op   string     `json:"op" required:"true"`
+	Next *editBody  `json:"next"`
+	More []editBody `json:"more"`
+}
+
+const issueWritten = "11111111-2222-4333-8444-555555555555"
+
+func writeRoute() Declared {
+	return Declared{
+		Pattern: "/api/v2/issues/{key}/comments/{id}", Body: BodyJSON, Members: ObjectOf(reflect.TypeFor[commentBody]()), BodyLimit: 1 << 20,
+		Decoded: true, Keyed: true,
+	}
+}
+
+func writeTemplate() Template {
+	return Template{Method: http.MethodPost, Target: "/api/v2/issues/TOUR-3/comments/" + issueWritten,
+		Header: http.Header{"Idempotency-Key": {"key-1"}},
+		Type:   "application/json",
+		Body:   []byte(`{"body":"Which way?","actor":{"kind":"session","id":"ses_1"},"edits":[{"op":"insert"}]}`)}
+}
+
+func readRoute() Declared {
+	return Declared{
+		Pattern: "/api/v1/projects/{key}/threads", Query: QueryKeys(reflect.TypeFor[threadQuery]()), AnswersAsOf: true,
+		Samples: map[string]string{"as_of": "2026-12-20T09:00:00Z", "author": "alice"},
+		NoItem:  map[string]string{"author": "nobody@example.com"},
+	}
+}
+
+func readTemplate() Template {
+	return Template{Method: http.MethodGet, Target: "/api/v1/projects/TOUR/threads?open=true&project=TOUR"}
+}
+
+// made is the requests of one kind, by detail.
+func made(t *testing.T, of Declared, valid Template, answered Answer, kind Kind) map[string]Template {
+	t.Helper()
+	generated, _ := Generate(of, valid, answered)
+	requests := map[string]Template{}
+	for _, g := range generated {
+		if g.Kind != kind {
+			continue
+		}
+		name := g.Detail
+		if g.As != "" {
+			name = strings.TrimSpace(name + " as " + g.As)
+		}
+		if _, twice := requests[name]; twice {
+			t.Errorf("%s is made twice: %q", kind, name)
+		}
+		requests[name] = g.Make(valid)
+	}
+	return requests
+}
+
+func holdTargets(t *testing.T, kind Kind, got map[string]Template, want map[string]string) {
+	t.Helper()
+	for name, target := range want {
+		request, held := got[name]
+		if !held {
+			t.Errorf("%s: no request %q; it makes %q", kind, name, names(got))
+			continue
+		}
+		if request.Target != target {
+			t.Errorf("%s %q goes to %s, want %s", kind, name, request.Target, target)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("%s makes %q, want %d requests", kind, names(got), len(want))
+	}
+}
+
+func names(requests map[string]Template) []string {
+	var named []string
+	for name := range requests {
+		named = append(named, name)
+	}
+	slices.Sort(named)
+	return named
+}
+
+// Each kind the run lists is made for a route, or named with the reason it cannot be.
+func TestEveryListedKindIsMadeOrNamedWithItsReason(t *testing.T) {
+	t.Parallel()
+	for name, route := range map[string]struct {
+		of    Declared
+		valid Template
+	}{
+		"a write with a body":          {writeRoute(), writeTemplate()},
+		"a read with a query":          {readRoute(), readTemplate()},
+		"a read that declares nothing": {Declared{Pattern: "/api/v1/limits"}, Template{Method: http.MethodGet, Target: "/api/v1/limits"}},
+		"a write with no body":         {Declared{Pattern: "/api/v2/marks/{id}", Decoded: true, Keyed: true}, Template{Method: http.MethodDelete, Target: "/api/v2/marks/" + issueWritten}},
+		"a socket":                     {Declared{Pattern: "/ws/live", Socket: true}, Template{Method: http.MethodGet, Target: "/ws/live"}},
+	} {
+		generated, unmade := Generate(route.of, route.valid, Answer{Status: http.StatusOK})
+		seen := map[Kind]bool{}
+		for _, g := range generated {
+			seen[g.Kind] = true
+		}
+		for _, missing := range unmade {
+			if missing.Reason == "" {
+				t.Errorf("%s: %s %q is not made and names no reason", name, missing.Kind, missing.Detail)
+			}
+			seen[missing.Kind] = true
+		}
+		for _, kind := range DeclaredKinds {
+			if !seen[kind] {
+				t.Errorf("%s: the kind %q is neither made nor named", name, kind)
+			}
+		}
+	}
+}
+
+func TestTheQueryIsVariedKeyByKey(t *testing.T) {
+	t.Parallel()
+	of, valid := readRoute(), readTemplate()
+	const at = "/api/v1/projects/TOUR/threads?"
+	answered := Answer{Status: http.StatusOK}
+	holdTargets(t, KindSession, made(t, of, valid, answered, KindSession), map[string]string{
+		"": at + "open=true&project=TOUR&session=ses_side_by_side_0001"})
+	holdTargets(t, KindUnknownKey, made(t, of, valid, answered, KindUnknownKey), map[string]string{
+		"": at + "open=true&project=TOUR&zz_undeclared=1"})
+	holdTargets(t, KindOptionalKey, made(t, of, valid, answered, KindOptionalKey), map[string]string{
+		"limit present":  at + "limit=1&open=true&project=TOUR",
+		"limit empty":    at + "limit=&open=true&project=TOUR",
+		"offset present": at + "offset=1&open=true&project=TOUR",
+		"offset empty":   at + "offset=&open=true&project=TOUR",
+		"author present": at + "author=alice&open=true&project=TOUR",
+		"author empty":   at + "author=&open=true&project=TOUR",
+		"status present": at + "open=true&project=TOUR&status=zz-none",
+		"status empty":   at + "open=true&project=TOUR&status=",
+		"kind present":   at + "kind=reply&open=true&project=TOUR",
+		"kind empty":     at + "kind=&open=true&project=TOUR",
+		"since present":  at + "open=true&project=TOUR&since=2026-12-01T00%3A00%3A00Z",
+		"since empty":    at + "open=true&project=TOUR&since=",
+		"open absent":    at + "project=TOUR",
+		"open empty":     at + "open=&project=TOUR",
+		"as_of empty":    at + "as_of=&open=true&project=TOUR",
+		"count present":  at + "count=1&open=true&project=TOUR",
+		"count empty":    at + "count=&open=true&project=TOUR",
+		"named present":  at + "named=zz-none&open=true&project=TOUR",
+		"named empty":    at + "named=&open=true&project=TOUR",
+	})
+	holdTargets(t, KindSort, made(t, of, valid, answered, KindSort), map[string]string{
+		"sort=seq":  at + "open=true&project=TOUR&sort=seq",
+		"sort=-seq": at + "open=true&project=TOUR&sort=-seq",
+		"sort=at":   at + "open=true&project=TOUR&sort=at",
+		"sort=-at":  at + "open=true&project=TOUR&sort=-at",
+		"sort=":     at + "open=true&project=TOUR&sort=",
+	})
+	holdTargets(t, KindRepeatedKey, made(t, of, valid, answered, KindRepeatedKey), map[string]string{
+		"session": at + "open=true&project=TOUR&session=ses_side_by_side_0001&session=ses_side_by_side_0001",
+		"project": at + "open=true&project=TOUR&project=TOUR",
+		"status":  at + "open=true&project=TOUR&status=zz-none&status=zz-none",
+	})
+	holdTargets(t, KindMissingMember, made(t, of, valid, answered, KindMissingMember), map[string]string{"?project": at + "open=true"})
+	holdTargets(t, KindNoItem, made(t, of, valid, answered, KindNoItem), map[string]string{
+		"author": at + "author=nobody%40example.com&open=true&project=TOUR"})
+	holdTargets(t, KindPastTime, made(t, of, valid, answered, KindPastTime), map[string]string{
+		"": at + "as_of=2026-12-20T09%3A00%3A00Z&open=true&project=TOUR"})
+	holdTargets(t, KindUnstorable, made(t, of, valid, answered, KindUnstorable), map[string]string{
+		"a NUL character":       at + "open=true&project=TOUR&session=%00",
+		"text that is no UTF-8": at + "open=true&project=TOUR&session=%FF",
+	})
+	malformed := at + "open=true&project=TOUR&zz=%zz"
+	holdTargets(t, KindMalformedQuery, made(t, of, valid, answered, KindMalformedQuery), map[string]string{
+		"as none":                           malformed,
+		"as " + CallerElsewhere:             malformed,
+		"for a project that does not exist": "/api/v1/projects/NOPE/threads?open=true&project=TOUR&zz=%zz",
+	})
+}
+
+func TestABodyIsVariedMemberByMember(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	answered := Answer{Status: http.StatusCreated}
+	for kind, want := range map[Kind]map[string]string{
+		KindUnknownMember: {
+			"/":        `{"actor":{"id":"ses_1","kind":"session"},"body":"Which way?","edits":[{"op":"insert"}],"zz_undeclared":{"deep":[1]}}`,
+			"/actor":   `{"actor":{"id":"ses_1","kind":"session","zz_undeclared":{"deep":[1]}},"body":"Which way?","edits":[{"op":"insert"}]}`,
+			"/anchor":  `{"actor":{"id":"ses_1","kind":"session"},"anchor":{"zz_undeclared":{"deep":[1]}},"body":"Which way?","edits":[{"op":"insert"}]}`,
+			"/edits/0": `{"actor":{"id":"ses_1","kind":"session"},"body":"Which way?","edits":[{"op":"insert","zz_undeclared":{"deep":[1]}}]}`,
+		},
+		KindMissingMember: {
+			"/body":       `{"actor":{"id":"ses_1","kind":"session"},"edits":[{"op":"insert"}]}`,
+			"/actor/id":   `{"actor":{"kind":"session"},"body":"Which way?","edits":[{"op":"insert"}]}`,
+			"/actor/kind": `{"actor":{"id":"ses_1"},"body":"Which way?","edits":[{"op":"insert"}]}`,
+			"/edits/0/op": `{"actor":{"id":"ses_1","kind":"session"},"body":"Which way?","edits":[{}]}`,
+		},
+	} {
+		got := made(t, of, valid, answered, kind)
+		for at, body := range want {
+			if string(got[at].Body) != body {
+				t.Errorf("%s at %s sends %s, want %s", kind, at, got[at].Body, body)
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s is made at %q, want %d places", kind, names(got), len(want))
+		}
+	}
+	if string(valid.Body) != string(writeTemplate().Body) {
+		t.Errorf("the valid request's own body became %s", valid.Body)
+	}
+}
+
+func TestEachPathIDIsReplacedByOneNoRowHolds(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	holdTargets(t, KindMissingRecord, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingRecord), map[string]string{
+		"{key}": "/api/v2/issues/NOPE-9/comments/" + issueWritten,
+		"{id}":  "/api/v2/issues/TOUR-3/comments/" + MissingID,
+	})
+	of = Declared{Pattern: "/api/v1/repositories/{owner}/{repo}/versions/{number}/{path...}"}
+	valid = Template{Method: http.MethodGet, Target: "/api/v1/repositories/acme/wid%2Fgets/versions/3/a/b?x=1"}
+	holdTargets(t, KindMissingRecord, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingRecord), map[string]string{
+		"{owner}":  "/api/v1/repositories/zz-none/wid%2Fgets/versions/3/a/b?x=1",
+		"{repo}":   "/api/v1/repositories/acme/zz-none/versions/3/a/b?x=1",
+		"{number}": "/api/v1/repositories/acme/wid%2Fgets/versions/999999/a/b?x=1",
+		"{path}":   "/api/v1/repositories/acme/wid%2Fgets/versions/3/zz-none?x=1",
+	})
+}
+
+// A body past its limit is recorded as the valid body, a place and a count, and sent longer than
+// the limit: a JSON body with spaces inside its first object, an upload with a longer file.
+func TestABodyPastItsLimitIsKeptShortAndSentLong(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	long := made(t, of, valid, Answer{Status: http.StatusOK}, KindPastLimit)[""]
+	if len(long.Body) > 200 || long.Pad == nil {
+		t.Fatalf("the request holds %d bytes and the pad %+v, want the valid body and a pad", len(long.Body), long.Pad)
+	}
+	sent := long.Pad.Of(long.Body)
+	if int64(len(sent)) <= of.BodyLimit || !json.Valid(sent) || !strings.HasPrefix(string(sent), "{ ") {
+		t.Errorf("it is sent as %d bytes that start %q, valid JSON: %v; want more than %d bytes of the same JSON", len(sent), sent[:4], json.Valid(sent), of.BodyLimit)
+	}
+	of.Body = BodyForm
+	valid = formTemplate(t, map[string]string{"name": "a.txt"}, "a.txt", "the file")
+	long = made(t, of, valid, Answer{Status: http.StatusOK}, KindPastLimit)[""]
+	fields, file := readForm(t, Template{Type: long.Type, Body: long.Pad.Of(long.Body)})
+	if fields["name"] != "a.txt" || int64(len(file)) <= of.BodyLimit-100 || !strings.HasSuffix(file, "the file") {
+		t.Errorf("the upload is sent with the fields %v and a file of %d bytes, want the same fields and a file past the limit", fields, len(file))
+	}
+	if (*Pad)(nil).Of([]byte("x"))[0] != 'x' {
+		t.Error("no pad changes the body")
+	}
+}
+
+func formTemplate(t *testing.T, fields map[string]string, filename, content string) Template {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	for name, value := range fields {
+		if err := form.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, err := form.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(file, content); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return Template{Method: http.MethodPost, Target: "/api/v2/issues/TOUR-3/comments/" + issueWritten, Type: form.FormDataContentType(), Body: body.Bytes()}
+}
+
+func readForm(t *testing.T, request Template) (map[string]string, string) {
+	t.Helper()
+	_, params, err := mime.ParseMediaType(request.Type)
+	if err != nil {
+		t.Fatalf("the content type %q: %v", request.Type, err)
+	}
+	form, err := multipart.NewReader(bytes.NewReader(request.Body), params["boundary"]).ReadForm(8 << 20)
+	if err != nil {
+		t.Fatalf("read the form: %v", err)
+	}
+	fields := map[string]string{}
+	for name, values := range form.Value {
+		fields[name] = strings.Join(values, "|")
+	}
+	if len(form.File["file"]) == 0 {
+		return fields, ""
+	}
+	opened, err := form.File["file"][0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	content, err := io.ReadAll(opened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fields, string(content)
+}
+
+func TestAnUploadIsVariedFieldByField(t *testing.T) {
+	t.Parallel()
+	type upload struct {
+		Name string `json:"name" required:"true"`
+		Note string `json:"note"`
+	}
+	of := writeRoute()
+	of.Body, of.Members = BodyForm, ObjectOf(reflect.TypeFor[upload]())
+	valid := formTemplate(t, map[string]string{"name": "a.txt", "note": "n"}, "a.txt", "the file")
+	fields, file := readForm(t, made(t, of, valid, Answer{Status: http.StatusOK}, KindUnknownMember)["/"])
+	if fields["zz_undeclared"] != "1" || fields["name"] != "a.txt" || file != "the file" {
+		t.Errorf("with an unknown field the upload holds %v and the file %q, want the valid ones and zz_undeclared", fields, file)
+	}
+	fields, file = readForm(t, made(t, of, valid, Answer{Status: http.StatusOK}, KindMissingMember)["/name"])
+	if _, held := fields["name"]; held || fields["note"] != "n" || file != "the file" {
+		t.Errorf("without its name the upload holds %v and the file %q, want the note and the file alone", fields, file)
+	}
+}
+
+// The same key goes with the same request twice, then with another body: the last two follow the
+// first on the same target, and every other request takes a key of its own. A key of no form the
+// layer takes is refused.
+func TestAKeyIsSentAgainAndWithAnotherBody(t *testing.T) {
+	t.Parallel()
+	generated, _ := Generate(writeRoute(), writeTemplate(), Answer{Status: http.StatusCreated})
+	var keyed []Variant
+	for _, g := range generated {
+		if g.Kind == KindKeyRepeated || g.Kind == KindKeyReused {
+			keyed = append(keyed, g)
+		} else if g.Follows && g.Kind != KindTwoRefusals {
+			t.Errorf("%s %q follows the request before it", g.Kind, g.Detail)
+		}
+	}
+	if len(keyed) != 3 || keyed[0].Follows || !keyed[1].Follows || !keyed[2].Follows {
+		t.Fatalf("the key's requests are %+v, want the first, the same again and another body, the last two following", keyed)
+	}
+	first, again, other := keyed[0].Make(writeTemplate()), keyed[1].Make(writeTemplate()), keyed[2].Make(writeTemplate())
+	if refused := made(t, writeRoute(), writeTemplate(), Answer{Status: http.StatusCreated}, KindKeyInvalid)[""]; refused.Header.Get("Idempotency-Key") == "key-1" || len(refused.Header["Idempotency-Key"]) != 2 {
+		t.Errorf("the refused key is %q, want two keys on one request", refused.Header["Idempotency-Key"])
+	}
+	if string(first.Body) != string(again.Body) || string(other.Body) == string(first.Body) || !json.Valid(other.Body) {
+		t.Errorf("the bodies are %s, %s and %s, want the first twice and then another", first.Body, again.Body, other.Body)
+	}
+	_, unmade := Generate(Declared{Pattern: "/api/v1/asks/{id}"}, Template{Method: http.MethodPost, Target: "/api/v1/asks/1"}, Answer{Status: http.StatusOK})
+	if !slices.ContainsFunc(unmade, func(u Unmade) bool { return u.Kind == KindKeyRepeated && strings.Contains(u.Reason, "Idempotency-Key") }) {
+		t.Errorf("a write that takes no key names %+v, want the reason it takes none", unmade)
+	}
+}
+
+func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
+	t.Parallel()
+	of, valid := readRoute(), readTemplate()
+	of.Headers = map[string][]string{"Dispatch-Agent-History-Probe": {"true"}}
+	answered := Answer{Status: http.StatusOK, Header: http.Header{"Etag": {`"abc"`}, "Vary": {"Dispatch-Trees, Accept-Encoding", "Dispatch-Asks", "Prefer"}}}
+	got := map[string]http.Header{}
+	for name, request := range made(t, of, valid, answered, KindHeader) {
+		got[name] = request.Header
+	}
+	want := map[string]http.Header{
+		"If-None-Match, matching": {"If-None-Match": {`"abc"`}},
+		"If-None-Match, stale":    {"If-None-Match": {`"` + strings.Repeat("0", 64) + `"`}},
+		"Dispatch-Trees: 1":       {"Dispatch-Trees": {"1"}},
+		"Dispatch-Asks: 1":        {"Dispatch-Asks": {"1"}},
+		"Accept-Encoding: gzip":   {"Accept-Encoding": {"gzip"}},
+		`Prefer: return=representation; include="dispatch-recipients"`: {"Prefer": {`return=representation; include="dispatch-recipients"`}},
+		"Dispatch-Agent-History-Probe: true":                           {"Dispatch-Agent-History-Probe": {"true"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the headers sent are %v, want %v", got, want)
+	}
+	stream := Answer{Status: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}}}
+	if got := names(made(t, Declared{Pattern: "/api/v2/runs"}, Template{Method: http.MethodGet, Target: "/api/v2/runs"}, stream, KindHeader)); !slices.Equal(got, []string{"Last-Event-ID: 1"}) {
+		t.Errorf("a stream is sent the headers %q, want Last-Event-ID", got)
+	}
+	saved := writeTemplate()
+	saved.Header.Set("If-Match", `"v1"`)
+	matched := made(t, writeRoute(), saved, Answer{Status: http.StatusOK}, KindHeader)
+	if got := names(matched); !slices.Equal(got, []string{"If-Match, absent", "If-Match, stale"}) {
+		t.Errorf("a write whose valid request names If-Match is sent %q, want it stale and absent", got)
+	}
+	if held := matched["If-Match, absent"].Header.Get("If-Match"); held != "" {
+		t.Errorf("If-Match, absent sends %q", held)
+	}
+}
+
+// A request that two layers each refuse shows which refuses first; a refused body claims no key, so
+// the valid body under the same key follows it.
+func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	generated, _ := Generate(of, valid, Answer{Status: http.StatusCreated})
+	const at = "/api/v2/issues/TOUR-3/comments/" + issueWritten
+	var got []string
+	for _, g := range generated {
+		if g.Kind == KindTwoRefusals {
+			request := g.Make(valid)
+			follows := ""
+			if g.Follows {
+				follows = " follows"
+			}
+			got = append(got, g.As+" "+request.Target+" "+string(request.Body)+follows)
+		}
+	}
+	want := []string{
+		CallerElsewhere + " " + at + "?zz_undeclared=1 " + string(valid.Body),
+		CallerReadOnly + " " + at + "?zz_undeclared=1 " + string(valid.Body),
+		" " + at + ` {"`,
+		" " + at + " " + string(valid.Body) + " follows",
+		CallerElsewhere + " " + at + ` {"`,
+		" /api/v2/issues/NOPE-9/comments/" + issueWritten + ` {"`,
+		" /api/v2/issues/TOUR-3/comments/" + MissingID + ` {"`,
+		CallerOtherSession + " " + at + ` {"`,
+		CallerOutsider + " " + at + ` {"`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the pairs are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// The shared decoder refuses a body it cannot read before a handler does; a row it does not read is
+// sent one for each check that stands before its handler.
+func TestARefusedBodyIsSentPastEachCheckOfARowTheDecoderDoesNotRead(t *testing.T) {
+	t.Parallel()
+	of, valid := writeRoute(), writeTemplate()
+	refused := made(t, of, valid, Answer{Status: http.StatusOK}, KindRefusedBody)
+	if got := names(refused); !slices.Equal(got, []string{"", "a content type that is not JSON"}) {
+		t.Errorf("a row the decoder reads is sent refused bodies %q, want two as the valid caller", got)
+	}
+	if other := refused["a content type that is not JSON"]; other.Type != "text/plain" || string(other.Body) != string(valid.Body) {
+		t.Errorf("the body of another content type is %s %s, want the valid body as text/plain", other.Type, other.Body)
+	}
+	of.Decoded = false
+	got := made(t, of, valid, Answer{Status: http.StatusOK}, KindRefusedBody)
+	if want := []string{"", "a content type that is not JSON", "as none", "as " + CallerElsewhere, "for a project that does not exist"}; !slices.Equal(names(got), want) {
+		t.Errorf("a row the decoder does not read is sent refused bodies %q, want %q", names(got), want)
+	}
+	if target := got["for a project that does not exist"].Target; target != "/api/v2/issues/NOPE-9/comments/"+issueWritten {
+		t.Errorf("the project that does not exist is named by %s", target)
+	}
+}
+
+// A request names its project in its path, its query or its body, and a route that names none says so.
+func TestAProjectThatDoesNotExistIsNamedWhereTheRequestNamesOne(t *testing.T) {
+	t.Parallel()
+	for _, given := range []struct{ target, body, wantTarget, wantBody string }{
+		{"/api/v1/issues?project=TOUR", "", "/api/v1/issues?project=NOPE", ""},
+		{"/api/v1/issues", `{"project":"TOUR"}`, "/api/v1/issues", `{"project":"NOPE"}`},
+		{"/api/v1/issues", `{"project":["TOUR"]}`, "/api/v1/issues", `{"project":["NOPE"]}`},
+	} {
+		got, named := ofNoProject(Declared{Pattern: "/api/v1/issues"}, Template{Target: given.target, Body: []byte(given.body), Type: "application/json"})
+		if !named || got.Target != given.wantTarget || string(got.Body) != given.wantBody {
+			t.Errorf("%s %s becomes %s %s (%v), want %s %s", given.target, given.body, got.Target, got.Body, named, given.wantTarget, given.wantBody)
+		}
+	}
+	if _, named := ofNoProject(Declared{Pattern: "/api/v1/limits"}, Template{Target: "/api/v1/limits"}); named {
+		t.Error("a request that names no project is changed to name one that does not exist")
+	}
+}

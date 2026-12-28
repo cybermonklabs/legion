@@ -97,14 +97,14 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (world
 	if record.Form != sidebyside.Form {
 		return worldRun{}, fmt.Errorf("the recording is of form %d, and this run reads form %d", record.Form, sidebyside.Form)
 	}
-	log.Unbuilt = record.Unbuilt
+	log.Unbuilt, log.Unmade = record.Unbuilt, record.Unmade
 	if record.World == nil {
 		return worldRun{log: log}, nil
 	}
 	if log.Requests, err = readRequests(filepath.Join(opts.dir, sidebyside.RequestsFile)); err != nil {
 		return worldRun{}, err
 	}
-	say(progress, "%s: recorded %d requests", opts.name, len(log.Requests))
+	say(progress, "%s: recorded %d requests: %s", opts.name, len(log.Requests), kindsSaid(log.Requests))
 	if err := b.serve(ctx, opts, *record.World, log); err != nil {
 		return worldRun{}, err
 	}
@@ -182,6 +182,8 @@ func joinRuns(runs []worldRun) joined {
 		whole.log.Requests = append(whole.log.Requests, run.log.Requests...)
 		maps.Copy(whole.log.Changed, run.log.Changed)
 		whole.log.Unbuilt = append(whole.log.Unbuilt, run.log.Unbuilt...)
+		whole.log.Unmade = append(whole.log.Unmade, run.log.Unmade...)
+		whole.log.Answered = append(whole.log.Answered, run.log.Answered...)
 		maps.Copy(whole.log.NoPath, run.log.NoPath)
 		for route, owed := range run.log.Owed {
 			if whole.log.Owed[route] == nil {
