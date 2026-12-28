@@ -4,11 +4,14 @@ load("//bazel/sh:defs.bzl", "harness_test")
 
 all_files()
 
-# Of these two tags, one file of the fixture and one of :logger name the second. No file names the first.
-_TAGS = [
-    "nogo_test_other",
-    "nogo_test_tagged",
-]
+# Of the two tags, one file of the fixture and one of :logger name the second. No file names the first.
+_TAG_SETS = {
+    "": [],
+    "_tagged": [
+        "nogo_test_other",
+        "nogo_test_tagged",
+    ],
+}
 
 [
     nogo_findings(
@@ -17,7 +20,7 @@ _TAGS = [
         gotags = gotags,
         importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
     )
-    for suffix, gotags in {"": [], "_tagged": _TAGS}.items()
+    for suffix, gotags in _TAG_SETS.items()
 ]
 
 # keep
@@ -37,7 +40,7 @@ go_library(
         importpath = "github.com/sjawhar/envoy/internal/lint/nogocheck/testdata/importer",
         deps = [":logger"],
     )
-    for suffix, gotags in {"": [], "_tagged": _TAGS}.items()
+    for suffix, gotags in _TAG_SETS.items()
 ]
 
 harness_test(
