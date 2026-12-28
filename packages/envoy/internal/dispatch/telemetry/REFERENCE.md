@@ -4618,7 +4618,7 @@ Window aggregates select individual public or authorized array subcolumns before
 
 `stage_visits_by_audience` and `issue_intervals_by_audience` compute each alias that several later ones read a subquery level below them, and every level carries `audience`.
 `stage_visits_by_audience` also sorts an issue's check results as `20261227063100_stage_visits_check_steps_bounded` does, so it holds no array of them for each visit.
-It takes a late launch post's start and a session's earlier visit as `20261227063200_stage_visits_recovered_launch` and `20261227063300_stage_visits_phase_session_end` do.
+It takes a late launch post's start and a session's earlier visit as `20261227063300_stage_visits_phase_session_end` does.
 Migration `20261228110200_private_record_derived_views` makes both, and the authorized views `stage_visits` and `issue_intervals` over them.
 Its number is above that of every other migration that writes one of the four or `stage_visits_public`, so each store makes these definitions last.
 
