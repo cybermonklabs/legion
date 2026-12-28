@@ -61,13 +61,9 @@ func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 
 func (h *harness) abandon(token claim.Token, session string) string {
 	h.t.Helper()
-	h.suspend(token)
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
-	}
-	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("resume %s: %v", token, err)
+	if err := m.Handle(h.ctx, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		h.t.Fatalf("fresh session of %s: %v", token, err)
 	}
 	if got := m.Claim().Abandoned.Session; got != session {
 		h.t.Fatalf("%s abandoned %q, want %s", token, got, session)
@@ -149,26 +145,6 @@ func TestAnOlderContractIsServedNoReplaces(t *testing.T) {
 		wantReplaces(t, "the registration of a caller stating contract "+strconv.Itoa(tc.contract), keys, tc.want)
 		if replacing.ClaimToken != owner {
 			t.Errorf("the registration stating contract %d answered %+v, want %s", tc.contract, replacing, owner)
-		}
-	}
-}
-
-func TestOnlyARegistrationThatCarriesAMovedKeyIsPlacedByItsPod(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		id     AnswerID
-		body   any
-		placed bool
-	}{
-		{AnswerRegister, claim.RegisterResponse{}, false},
-		{AnswerRegister, claim.RegisterResponse{Replaces: "ses_first"}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{}, false},
-		{AnswerRegisterController, ControllerRegisterResponse{Replaces: "ses_first"}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{WatchedWorkflows: describedWatchedWorkflows}, true},
-		{AnswerRegisterController, ControllerRegisterResponse{RepositorySkills: goldenRepositorySkills}, true},
-	} {
-		if got := placedByPod(tc.id, tc.body); got != tc.placed {
-			t.Errorf("placedByPod(%s, %+v) = %v, want %v", tc.id, tc.body, got, tc.placed)
 		}
 	}
 }

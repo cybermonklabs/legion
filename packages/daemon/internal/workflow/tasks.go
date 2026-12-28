@@ -90,6 +90,15 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	for _, id := range ready {
+		added, err := e.addImplementer(ctx, tx, written, stored, id)
+		if err != nil {
+			return err
+		}
+		if added {
+			if err := readAgain(); err != nil {
+				return err
+			}
+		}
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)

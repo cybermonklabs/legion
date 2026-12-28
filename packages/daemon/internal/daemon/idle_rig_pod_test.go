@@ -45,7 +45,10 @@ type idleRigPods struct {
 	dirRoot string
 	dirNext int
 
-	workspace string
+	workspace     string
+	workspaces    map[string]string
+	workspaceRoot string
+	jj            fixturegit.Runner
 }
 
 type idleRigPodProcesses struct {
@@ -67,7 +70,8 @@ func (processes *idleRigPodProcesses) run(f func(ctx context.Context)) {
 func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect string, microVM, ok bool), session ompsessions.Database, dial func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error)) *idleRigPods {
 	t.Helper()
 	root := testtmp.Dir(t, filepath.Join("999", shimwire.GenerationDir(999), ompsessions.SocketName))
-	located, err := workspace.Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "legion-208")
+	workspaceRoot := t.TempDir()
+	located, err := workspace.Location(workspaceRoot, ghrepo.MustParse("acme/widgets"), "legion-208")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,20 +82,35 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	}
 	jj := fixturegit.Isolated(t, t.TempDir())
 	jj.Ctx = testwait.Context(t)
-	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, false)...)
+	jj.Run(filepath.Dir(located.Clone), fixturegit.JJInit(located.Clone, true)...)
 	jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", "legion-208", "-R", located.Clone)
 	p := &idleRigPods{t: t, launch: launch, session: session, dial: dial,
 		running: map[string]*idleRigPodProcesses{}, stopping: map[string]bool{}, logs: &syncBuffer{}, started: map[string]int{},
 		ghDirs:  map[string]map[string]string{},
-		dirRoot: root, workspace: located.Dir}
+		dirRoot: root, workspace: located.Dir, workspaces: map[string]string{}, workspaceRoot: workspaceRoot, jj: jj}
 	p.stopped = map[string]int{}
 	t.Cleanup(p.stopAll)
 	return p
 }
 
+func (p *idleRigPods) addIssueWorkspace(issue string) {
+	p.t.Helper()
+	located, err := workspace.Location(p.workspaceRoot, ghrepo.MustParse("acme/widgets"), issue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		p.t.Fatal(err)
+	}
+	p.jj.Run(located.Clone, "jj", "workspace", "add", located.Dir, "--name", strings.ToLower(issue), "-R", located.Clone)
+	p.mu.Lock()
+	p.workspaces[issue] = located.Dir
+	p.mu.Unlock()
+}
+
 func idleRigPodKey(cluster, pod string) string { return cluster + "/" + pod }
 
-func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]string, prepare func(context.Context) error,
+func (p *idleRigPods) podReady(cluster, pod, podUID, issue string, roles map[string]string, prepare func(context.Context) error,
 	record func(role, dir string, processes *idleRigPodProcesses),
 ) {
 	connect, microVM, ok := p.launch(pod, podUID)
@@ -108,6 +127,10 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 	processes := &idleRigPodProcesses{connect: connect, ctx: ctx, cancel: cancel}
 	p.running[key] = processes
 	p.started[pod]++
+	read := p.workspace
+	if own, ok := p.workspaces[issue]; ok {
+		read = own
+	}
 	processes.run(func(ctx context.Context) {
 		if prepare != nil {
 			if err := prepare(ctx); err != nil {
@@ -133,7 +156,7 @@ func (p *idleRigPods) podReady(cluster, pod, podUID string, roles map[string]str
 			cfg := launcher.Config{
 				Connect: connect, MicroVM: microVM, Token: token, Sandbox: pod, Role: role, PodUID: podUID, PrivateDir: dir,
 				Stdout: p.logs, Stderr: p.logs, StopGrace: 10 * time.Second,
-				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: p.workspace, GHDir: gh,
+				SessionDatabase: p.session, SessionDialer: p.dial, Workspace: read, GHDir: gh,
 			}
 			processes.run(func(ctx context.Context) {
 				if err := launcher.Run(ctx, cfg); err != nil && ctx.Err() == nil {

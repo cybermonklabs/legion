@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "natsimage_lib",
@@ -8,15 +8,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsimage",
     visibility = ["//visibility:private"],
-    deps = [
-        "//packages/envoy/internal/containerhelper/containerlog",
-        "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testnats/cmd/natsimage/helper",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//wait",
-        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
-    ],
+    deps = ["//packages/envoy/internal/testnats/cmd/natsimage/helper"],
 )
 
 # keep
@@ -28,4 +20,12 @@ go_binary(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testnats:__pkg__",
     ],
+)
+
+go_test(
+    name = "natsimage_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":natsimage_lib"],
+    deps = ["//packages/envoy/internal/testnats/cmd/natsimage/helper"],
 )

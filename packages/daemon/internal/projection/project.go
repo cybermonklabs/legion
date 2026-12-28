@@ -34,7 +34,6 @@ type Inputs struct {
 	Experiments  []config.Experiment
 	Claims       []supervise.Claim
 	ClaimsOf     func(issues []record.Issue, liveRoots map[string]struct{}) ([]supervise.Claim, error)
-	Stranded     []supervise.Claim
 	Reports      map[claim.Token]capabilities.Report
 	Wakes        []api.WakeWaiting
 	Now          time.Time
@@ -148,12 +147,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	runsByIssue := byIssue(runs)
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	runsByIssue := byIssue(runs, func(run record.Run) string { return run.Ref.Issue() })
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -455,7 +454,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	}
 	reading, holders := blockers.SlotsReading(blockers.SlotsInputs{
 		Cap: in.Cap, Issues: judged.Issues, Slots: slots, Rows: rows, Facts: facts, Line: line,
-		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims, Stranded: in.Stranded,
+		Blocked: projected.Admission.Blocked, Claims: in.HolderClaims,
 	})
 	projected.Admission.Slots = &reading
 	for key, holder := range holders {
@@ -484,7 +483,7 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		projected.Issues[issue.Key] = view
 	}
 	running := record.RunningRoots(own, facts)
-	whyStates(&projected, own, running, in.Stranded, rows, facts)
+	whyStates(&projected, own, running, rows, facts)
 	for _, issue := range own {
 		view, shown := projected.Issues[issue.Key]
 		if !shown {
@@ -551,11 +550,11 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
@@ -595,16 +594,16 @@ type shownWorker struct {
 	ran   bool
 }
 
-func byIssue(runs []record.Run) map[string][]record.Run {
-	grouped := make(map[string][]record.Run)
+func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
+	grouped := make(map[string][]R)
 	for _, run := range runs {
-		key := run.Ref.Issue()
+		key := issue(run)
 		grouped[key] = append(grouped[key], run)
 	}
 	return grouped
 }
 
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -616,7 +615,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		runs := entryRuns[issue.Key]
 		for _, role := range record.IssueRoles(rows) {
 			var now record.PhaseRow
-			var chose record.Run
+			var chose record.ProjectedRun
 			var ran bool
 			if role == claim.RoleArchitect {
 				now = record.ArchitectRow(rows)
@@ -909,11 +908,11 @@ func countedTask(key string, generation uint64, tasks []record.PlanTask, worker 
 	return nil
 }
 
-func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task string) record.PhaseRow {
-	var latest record.Run
+func reviewerOfTask(rows []record.PhaseRow, runs []record.ProjectedRun, issue, task string) record.PhaseRow {
+	var latest record.ProjectedRun
 	for _, run := range runs {
 		if run.Ref.Issue() == issue && run.Ref.Task().String() == task && run.Role == claim.RoleReviewer &&
-			run.Entry.Entry > latest.Entry.Entry {
+			run.Entry > latest.Entry {
 			latest = run
 		}
 	}
@@ -971,7 +970,7 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 	return entry, given, role
 }
 
-func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs []record.ProjectedRun, open []record.Run, project string) api.TaskView {
 	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
 	if act.Phase == "" && joinedReview {
 		latest := int64(-1)

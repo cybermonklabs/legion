@@ -176,6 +176,7 @@ func setClaim(t *testing.T, store *Store, owner, repo, number, sha string, claim
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -243,6 +244,7 @@ func TestSummaryTickRequiresCompletedSuitesWhenRecorded(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickRearmsGenerationForCheckAndNewSuite(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -319,6 +321,7 @@ func TestSummaryTickRearmsGenerationForCheckAndNewSuite(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name          string
 		secondName    string
@@ -391,6 +394,7 @@ func TestSummaryTickCarriesGenerationAcrossResettlements(t *testing.T) {
 }
 
 func TestSummaryTickKeepsLegacyFailureAfterFreshCheckArrives(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -427,6 +431,7 @@ func TestSummaryTickKeepsLegacyFailureAfterFreshCheckArrives(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickKeepsLatestCheckRunAcrossSuites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -479,6 +484,7 @@ func TestSummaryTickKeepsLatestCheckRunAcrossSuites(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickAcceptsNewerRunFromEarlierSuite(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -562,6 +568,7 @@ func TestSummaryTickAcceptsNewerRunFromEarlierSuite(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickUsesLatestCheckRunIDAfterStateExpiration(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -614,6 +621,7 @@ func TestSummaryTickUsesLatestCheckRunIDAfterStateExpiration(t *testing.T) {
 }
 
 func TestSummaryTickConcurrentExactlyOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -677,6 +685,7 @@ func TestSummaryTickConcurrentExactlyOnce(t *testing.T) {
 }
 
 func TestSummaryTickRefusesReclaimedClaimWhoseSnapshotWasReplaced(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -796,6 +805,7 @@ func TestSummaryTickRefusesReclaimedClaimWhoseSnapshotWasReplaced(t *testing.T) 
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickSkipsClaimRearmedBeforePublish(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -874,6 +884,7 @@ func TestSummaryTickSkipsClaimRearmedBeforePublish(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickPublishesObsoleteSettlementThenSupersedingLatestCheckRunID(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -952,6 +963,7 @@ func TestSummaryTickPublishesObsoleteSettlementThenSupersedingLatestCheckRunID(t
 	}
 }
 func TestSummaryTickWaitsForChecksThenPublishesOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -982,6 +994,7 @@ func TestSummaryTickWaitsForChecksThenPublishesOnce(t *testing.T) {
 }
 
 func TestSummaryTickRetriesSettlementAfterPublishFailure(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -1019,6 +1032,7 @@ func TestSummaryTickRetriesSettlementAfterPublishFailure(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickReclaimsStaleClaim(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -1054,6 +1068,7 @@ func TestSummaryTickReclaimsStaleClaim(t *testing.T) {
 }
 
 func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -1100,6 +1115,7 @@ func TestSummaryTickWaitsForQuietChangedTerminalObservation(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestSummaryTickPublishesLegacyResettledRecordWithoutTimestamps(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
