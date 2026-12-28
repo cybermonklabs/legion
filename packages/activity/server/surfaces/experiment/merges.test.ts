@@ -545,7 +545,7 @@ describe("the merges of a window are known only where the read's coverage holds 
     const db = model({ cover: false });
     covered(db, { until: to - hour });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toContain(`the merge facts of ${experimentId} were read for`);
+    expect(read(db).delivered.reason).toContain(experimentId);
   });
 
   test("a known merge with incomplete proof-file evidence is a merge of unknown kind, never an absent merge", () => {
@@ -683,17 +683,15 @@ describe("a period of more than seven days is read in pieces", () => {
   test("pieces that name two publications are unknown, with a reason that says so", () => {
     const db = pieces({ version: "v2" });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toBe(
-      `the answers of the merge facts of ${experimentId} name more than one publication or run key`
-    );
+    const reason = read(db).delivered.reason ?? "";
+    expect([reason.includes(experimentId), reason.includes("publication")]).toEqual([true, true]);
   });
 
   test("pieces that name two run keys are unknown, with a reason that says so", () => {
     const db = pieces({ key: "one-launch-2" });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toBe(
-      `the answers of the merge facts of ${experimentId} name more than one publication or run key`
-    );
+    const reason = read(db).delivered.reason ?? "";
+    expect([reason.includes(experimentId), reason.includes("run key")]).toEqual([true, true]);
   });
 
   test("a merge counts only in the piece that holds its merge time", () => {

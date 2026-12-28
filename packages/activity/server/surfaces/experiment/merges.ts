@@ -309,7 +309,9 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
           const registration =
             source.registration === null
               ? "no registration version"
-              : `registration version ${source.registration}`;
+              : source.registration === ""
+                ? "an empty registration version"
+                : `registration version ${source.registration}`;
           reasons.push(
             `${answer} recorded no coverage for ${source.repo} (repository ${source.repositoryId}, ${registration})`
           );

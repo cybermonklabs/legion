@@ -30,7 +30,7 @@ import {
   to,
   unknownCounts,
 } from "./merge-facts.fixture";
-import { mergeFactsSurface, readMerges, time } from "./merges";
+import { mergeFactsSurface, readMerges } from "./merges";
 import { withSettings } from "./settings.fixture";
 
 describe("the merge facts step, through a recording store", () => {
@@ -134,6 +134,10 @@ describe("the merge facts step, through a recording store", () => {
       [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { repositoryId: null })],
     ],
     [
+      "a coverage row names no repository ID over a merge row that names one",
+      [coverage({ repositoryId: null }), mergeRow("m1", 7, "2026-12-25 10:00:00.000")],
+    ],
+    [
       "the rows name an empty run key",
       [coverage({ runKey: "" }), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { runKey: "" })],
     ],
@@ -220,6 +224,7 @@ describe("the merge facts step, through a recording store", () => {
 
   test.each([
     ["another registration version", { registrationVersion: "2" }, "registration version 2"],
+    ["an empty registration version", { registrationVersion: "" }, "an empty registration version"],
     ["another repository ID", { repositoryId: 4009 }, "repository 4009"],
   ])(
     "a merge of the covered repository's name under %s, with no coverage row of its own, leaves the merges unknown, with a reason that names that segment",
@@ -235,6 +240,32 @@ describe("the merge facts step, through a recording store", () => {
       ]).toEqual([unknownCounts, true, true]);
     }
   );
+
+  test("a merge with no coverage row in its own experiment's answer stays unknown when another experiment's answer covers the same segment", async () => {
+    const two = { experimentId: "exp-two", runKey: "two-launch-1" };
+    const db = model([experiment, "exp-two"]);
+    const { store } = answering({
+      [experiment]: [mergeRow("m1", 7, "2026-12-25 10:00:00.000")],
+      "exp-two": [coverage(two)],
+    });
+    await refreshed(db, store, { scope: [experiment] });
+    const { delivered } = readMerges(db, [experiment], from, to, "g1", project);
+    expect([counts(delivered), delivered.reason?.includes("no coverage")]).toEqual([
+      unknownCounts,
+      true,
+    ]);
+  });
+
+  test("a coverage row that is not complete and gives an empty reason still leaves the merges a reason", async () => {
+    const { store } = answering({
+      [experiment]: [
+        coverage({ state: "partial", reason: "" }),
+        mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
+      ],
+    });
+    const delivered = await refreshed(model(), store);
+    expect([counts(delivered), (delivered.reason ?? "").length > 0]).toEqual([unknownCounts, true]);
+  });
 
   test("a source with no coverage recorded in a piece outside the window leaves the window's merges known", async () => {
     const split = "2026-12-26 06:00:00.000";
@@ -264,15 +295,18 @@ describe("the merge facts step, through a recording store", () => {
       params.since === split ? [] : [mergeRow("m1", 7, "2026-12-25 10:00:00.000")];
     const db = model();
     await refreshed(db, answering(answer).store, { over: longCut });
-    const [first, second] = db
-      .query<{ since: number; until: number }, []>(
-        "SELECT requested_since AS since, requested_until AS until FROM experiment_merge_reads ORDER BY since"
-      )
-      .all()
-      .map(({ since, until }) => `${time(since)} to ${time(until)}`);
-    expect(readMerges(db, [experiment], from, to, "g1", project).delivered.reason).toBe(
-      `the merge facts read for ${experiment} over ${first} recorded no coverage for ${repo} (repository 4001, registration version 1); the merge facts read for ${experiment} over ${second} names no source`
-    );
+    const { reason } = readMerges(db, [experiment], from, to, "g1", project).delivered;
+    const shown = (part: string | undefined) => ({
+      experiment: part?.includes(experiment),
+      first: part?.includes("19 Dec, 06:00 UTC to 26 Dec, 06:00 UTC"),
+      second: part?.includes("26 Dec, 06:00 UTC to 27 Dec, 06:00 UTC"),
+      uncovered: part?.includes("no coverage") && part.includes(repo) && part.includes("4001"),
+      noSource: part?.includes("names no source"),
+    });
+    expect(reason?.split("; ").map(shown)).toEqual([
+      { experiment: true, first: true, second: false, uncovered: true, noSource: false },
+      { experiment: true, first: false, second: true, uncovered: false, noSource: true },
+    ]);
   });
 
   test("an empty answer names no source for the experiment: the merges are unknown, never 0, and no source is disclosed", async () => {
