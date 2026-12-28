@@ -113,7 +113,16 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 	type asked struct{ user, account string }
 	seen := map[asked]string{}
 	kinds := map[NATSServiceKind]string{}
-	for _, text := range strings.Fields(raw) {
+	entries := strings.Fields(raw)
+	for index, text := range entries {
+		if bus.HoldsSeed(text) {
+			return nil, fmt.Errorf("%s entry %d holds an nkey seed; the value it holds is not printed", NATSServicesVariable, index+1)
+		}
+	}
+	if bus.HoldsSeed(strings.Join(entries, "")) {
+		return nil, fmt.Errorf("%s: the entries hold parts of one nkey seed; the values they hold are not printed", NATSServicesVariable)
+	}
+	for _, text := range entries {
 		entry, err := parseNATSService(text, identities)
 		if err != nil {
 			return nil, err
