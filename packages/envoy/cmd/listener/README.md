@@ -202,7 +202,11 @@ it fails with messages missing on v2.10.29.
   otherwise once the dead pod's messages are back, or when a message waits out the rest of a retry's delay (a failed delivery's 30 s, an unplaceable delivery's 5 s, a copy held for its session's own consumer's 9 s, `consumerCopyHold`), once that rest ends or at the cap, whichever comes first.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
-  The tests bound it at 15 s.
+  The tests bound it at 15 s, except for an idle session after a node or network loss.
+  The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
+  Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
+  A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
+  A pod that is killed or stops closes its connection, which ends its requests.
 
 - **Subscription evidence and a clean stop after a hard one.**
   `subscribed` is written by an immediate renewal only after the server has accepted this holder's subscription.
@@ -498,13 +502,11 @@ The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForwa
 ### When a session can see a message twice
 
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
-Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every frame above the consumer's ack floor.
-That includes a frame the session answered `done` out of order above one it is still holding:
+Every restart of a session's consumer (`bus.SessionConsumers.RestartAtFloor`) sends again every message that awaits an ack.
+Most restarts keep the consumer and have the server put those messages back (`keepAtFloor`).
+A few delete it and create it again after its ack floor; `docs/architecture.md` names them.
+Such a restart also sends again a frame the session answered `done` out of order above one it is still holding:
 the server cannot move the floor past a frame still unacked, so the frames acked after it are above the floor and come again.
-A consumer with a message that awaits an ack is deleted and created again at the sequence after its ack floor.
-A consumer with nothing that awaits an ack has no frame above its floor, so the restart updates it in place (`keepAtFloor`):
-the sequence it examines next is already the one after its floor, and the restart sends no delete and no create.
-The exception is a consumer whose next sequence is past the stream's end, which the restart deletes and creates again too.
 Every repeat carries the message's own event id, and the client's dedupe writes it once
 — it joins a copy of a frame it still holds, and drops one it has already written (`packages/envoy-client`'s consumer delivery).
 

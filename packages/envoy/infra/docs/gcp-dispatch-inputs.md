@@ -578,6 +578,9 @@ image whose listener does all of this:
   (cybermonklabs/legion#6206).
 - Its relay restart keeps the session's consumer (cybermonklabs/legion#14818), and a restart that
   still deletes the consumer stores the session's floor first.
+- After a take-over from a lost node, an idle session gets its next message in time and in order: the
+  lost pod's pull request takes none (`packages/envoy/cmd/listener/README.md`, "Hard stop"). No build
+  does this yet.
 
 This repository's listener does the first alone, so keep one replica per machine id. A pod that
 stops while it restarts a relay can leave that session without messages until its next registration

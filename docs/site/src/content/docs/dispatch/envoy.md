@@ -1613,12 +1613,15 @@ only the one holding the machine's delivery lease, the active pod, delivers what
 consumer carries, and the others are standbys. When the active pod stops, a standby takes over
 within a few seconds. When the active pod is killed or its node is lost, a standby takes the lease
 after 5 to 6 seconds, and holds what it receives until the messages the lost pod left are back. Each
-session still gets its events in order. The listener's NATS user needs the `envoy_listener` bucket
-in its grant for that; without it the listener logs an error naming the bucket and runs as the
-machine's only deliverer, so run one listener per machine id until the grant is in place. A listener
-with `ENVOY_EDGE_PROJECTS` set, an edge listener, opens no delivery lease whatever its grant, so
-always run one per machine id: a second one, a rolling update's surge pod included, can deliver a
-message twice.
+session still gets its events in order, with one exception: after a lost node, an idle session can
+get its next message about a minute late and behind later ones, because the NATS server keeps the
+lost pod's pull request for up to 30 seconds.
+
+The listener's NATS user needs the `envoy_listener` bucket in its grant to run beside a standby;
+without it the listener logs an error naming the bucket and runs as the machine's only deliverer, so
+run one listener per machine id until the grant is in place. A listener with `ENVOY_EDGE_PROJECTS`
+set, an edge listener, opens no delivery lease whatever its grant, so always run one per machine id:
+a second one, a rolling update's surge pod included, can deliver a message twice.
 
 In production, keep one replica per machine id until the listener's image meets the conditions of
 [Replicas and graceful shutdown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#replicas-and-graceful-shutdown).
