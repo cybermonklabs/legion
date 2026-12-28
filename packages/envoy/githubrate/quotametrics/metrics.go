@@ -118,7 +118,7 @@ type refusalSeries struct {
 
 func quotaLabels(source githubrate.QuotaSource, extra [2]string) [][2]string {
 	labels := make([][2]string, 0, 5)
-	labels = append(labels, [2]string{"installation", cmp.Or(source.Installation, githubrate.UnknownInstallation)})
+	labels = append(labels, [2]string{"installation", cmp.Or(source.Installation, "")})
 	if source.App != "" {
 		labels = append(labels, [2]string{"app", source.App})
 	}
