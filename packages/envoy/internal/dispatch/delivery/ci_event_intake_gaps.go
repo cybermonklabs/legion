@@ -423,9 +423,6 @@ func MarkCIPurged(ctx context.Context, pool *store.Pool, epoch int64, cutoff uin
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := cievents.LockCIGapRows(ctx, tx); err != nil {
-		return err
-	}
 	if _, err := recordCIPurgeLoss(ctx, tx, epoch, 0, cutoff-1, at); err != nil {
 		return err
 	}
