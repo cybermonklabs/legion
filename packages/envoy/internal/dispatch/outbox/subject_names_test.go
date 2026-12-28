@@ -37,21 +37,19 @@ var sessionForms = []string{
 
 var legionForms = []string{
 	contracts.RoleTopicPrefix + namedLegion, contracts.RoleSubject("TEST", namedLegion), contracts.RoleSubject("OTHER", namedLegion),
+	contracts.RoleSubject(contracts.NoProject, namedLegion),
 }
 
 // TestEachReaderOfARecordedNameReadsBothForms holds each reader of a recorded name in the outbox to
 // one reading of a session's subject, whether it was recorded in the old form, under its project or
 // on Dispatch's form of the session's copy, and of a role's topic in the old form or under its
 // project: the delivered graph points its delivered_to at the session and at the role's claim (a
-// free-form role under a project being that project's own claim); an event recorded routed to
-// a Legion role's topic, under another project's name too, was routed to the role, by its own record
-// or by a fallback row an older build left; a destination in one form was reached by a copy recorded
-// in any other; an event that reached any form of a session's destination sends it
-// nothing again and owes it nothing; the publish of an event whose write recorded no recipients
-// writes the row of the session or the role for a copy an earlier batch recorded in any form, and
-// none for an address that batch was refused at; a delivery intent's lane is decided for the session
-// its subject names; and a copy behind an earlier event that owes a role's
-// topic waits for the holder of the role that topic names.
+// free-form role under a project being that project's own claim); an event recorded routed to a
+// Legion role's topic, under another project's name or none too, was routed to the role, by its own
+// record or by a fallback row an older build left; an event that reached any form of a session's
+// destination sends it nothing again and owes it nothing; a delivery intent's lane is decided for
+// the session its subject names; and a copy behind an earlier event that owes a role's topic waits
+// for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	nodes := []struct{ form, kind, id string }{
