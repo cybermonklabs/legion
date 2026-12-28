@@ -1192,7 +1192,7 @@ test.each([
 
 const sweepFails = "stop_env_processes() { echo planted-sweep-failure >&2; return 2; }";
 const givenServices = [
-  "listener_pid='' pg_socket='' services_env=$1/services-env services_postgres=$1/services-pg S=$1",
+  "listener_pid='' pg_socket='' batch_containers='' services_env=$1/services-env services_postgres=$1/services-pg S=$1",
   "SKILL_SCENARIOS_POSTGRES_URL=given SKILL_SCENARIOS_NATS_URL=given",
   "release_nats_host() { :; }",
 ];

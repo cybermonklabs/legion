@@ -213,6 +213,7 @@ isolate_prerequisites() {
   read_role_apps() { :; }
   choose_rig_backend() { rig_backend=docker; }
   refuse_leftovers() { :; }
+  require_postgres() { :; }
   rig_docker() { [[ "$*" == "compose version" ]]; }
   model_key_preflight() { :; }
   write_role_apps() { :; }
