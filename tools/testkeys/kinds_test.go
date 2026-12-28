@@ -270,7 +270,8 @@ func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
 	}
 	for _, name := range append(slices.Sorted(maps.Keys(kinds)), "") {
 		c, dir := withRule(t, name)
-		before, why := c.held(dir)
+		held := c.holds()
+		before, why := held(dir)
 		if why != "" {
 			t.Errorf("a test that gets what a %q makes has no key: %s", name, why)
 			continue
@@ -282,7 +283,7 @@ func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			put(t, dir, file, string(raw)+map[bool]string{true: "\n// another\n", false: "\n# another\n"}[file == "go.work"])
-			after, why := c.held(dir)
+			after, why := held(dir)
 			if moved, want := !slices.Equal(after, before), slices.Contains(by, name); why != "" || moved != want {
 				t.Errorf("an edit to %s changes the keys of a test that gets what a %q makes: %t, want %t (%s)", file, name, moved, want, why)
 			}

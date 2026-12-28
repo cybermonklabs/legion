@@ -11,15 +11,23 @@ import (
 // that are both dir, or the reason why no test has a key.
 func (c *captured) held(dir string) (lines []string, why string) {
 	c.t.Helper()
+	return c.holds()(dir)
+}
+
+// holds reads the capture once, for a test that then edits only the files of the checkout.
+func (c *captured) holds() func(dir string) (lines []string, why string) {
+	c.t.Helper()
 	view := c.view()
 	differ := view.mismatches("/r", view.listed())
-	lines, unread := view.contents(dir, dir)
-	for _, reason := range []string{differ[ownPackage], unread} {
-		if reason != "" {
-			return nil, reason
+	return func(dir string) (lines []string, why string) {
+		lines, unread := view.contents(dir, dir)
+		for _, reason := range []string{differ[ownPackage], unread} {
+			if reason != "" {
+				return nil, reason
+			}
 		}
+		return append(lines, view.settings...), ""
 	}
-	return append(lines, view.settings...), ""
 }
 
 // The list that Bazel gives is all that a test gets, and every file on it has a place: the go command
@@ -34,7 +42,8 @@ func TestEveryFileThatATestGetsHasAPlace(t *testing.T) {
 		c.place(dir)
 		put(t, dir, "go.work", "go 1.27\n\nuse ./tools\n")
 		put(t, dir, "tools/go.mod", "module x\n")
-		before, why := c.held(dir)
+		held := c.holds()
+		before, why := held(dir)
 		if why != "" {
 			t.Fatalf("%s has no key as Bazel wrote it: %s", target, why)
 		}
@@ -67,7 +76,7 @@ func TestEveryFileThatATestGetsHasAPlace(t *testing.T) {
 			default:
 				places["content"]++
 				put(t, dir, f[3], "another\n")
-				if after, why := c.held(dir); why != "" || slices.Equal(after, before) {
+				if after, why := held(dir); why != "" || slices.Equal(after, before) {
 					t.Errorf("%s gets %s, and an edit to it changes no key (%s)", target, f[3], why)
 				}
 				put(t, dir, f[3], f[3])

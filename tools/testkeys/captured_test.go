@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
@@ -55,31 +57,71 @@ type captured struct {
 	Configurations []node `json:"configurations"`
 }
 
+// captures holds each capture as capture.sh wrote it, read once. Each test gets a copy of its own.
+var captures sync.Map
+
 func capture(t *testing.T, target string) *captured {
 	t.Helper()
-	_, name, _ := strings.Cut(target, ":")
-	c := &captured{t: t, target: target}
-	read := func(kind string) []byte {
-		raw, err := os.ReadFile(filepath.Join("testdata", "bazel", name+"."+kind))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return raw
-	}
-	if err := json.Unmarshal(read("cquery.json"), c); err != nil {
+	once, _ := captures.LoadOrStore(target, sync.OnceValues(func() (*captured, error) { return readCapture(target) }))
+	read, err := once.(func() (*captured, error))()
+	if err != nil {
 		t.Fatal(err)
 	}
-	for line := range strings.Lines(string(read("bep.json"))) {
+	c := &captured{t: t, target: target, gets: slices.Clone(read.gets)}
+	for _, to := range []struct{ from, into *[]node }{{&read.Results, &c.Results}, {&read.Configurations, &c.Configurations}, {&read.events, &c.events}} {
+		for _, n := range *to.from {
+			*to.into = append(*to.into, copied(n).(node))
+		}
+	}
+	return c
+}
+
+func readCapture(target string) (*captured, error) {
+	_, name, _ := strings.Cut(target, ":")
+	c := &captured{target: target}
+	raw := map[string]string{}
+	for _, kind := range []string{"cquery.json", "bep.json", "runfiles.txt"} {
+		b, err := os.ReadFile(filepath.Join("testdata", "bazel", name+"."+kind))
+		if err != nil && (kind != "runfiles.txt" || target != marginTest) {
+			return nil, err
+		}
+		raw[kind] = string(b)
+	}
+	if err := json.Unmarshal([]byte(raw["cquery.json"]), c); err != nil {
+		return nil, err
+	}
+	for line := range strings.Lines(raw["bep.json"]) {
 		var event node
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		c.events = append(c.events, event)
 	}
 	if target != marginTest {
-		c.gets = slices.Collect(strings.Lines(string(read("runfiles.txt"))))
+		c.gets = slices.Collect(strings.Lines(raw["runfiles.txt"]))
 	}
-	return c
+	return c, nil
+}
+
+// copied is a copy of what JSON gave, which shares nothing with it.
+func copied(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, x := range v {
+			out[k] = copied(x)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, x := range v {
+			out[i] = copied(x)
+		}
+		return out
+	case string, float64, bool, nil:
+		return v
+	}
+	panic(fmt.Sprintf("JSON gives no %T", v))
 }
 
 // again is a copy of the capture for one more edit, with each of these texts replaced by the next.
