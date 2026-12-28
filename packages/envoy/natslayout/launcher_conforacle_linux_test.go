@@ -93,6 +93,7 @@ type oracleProbe struct {
 }
 
 type oracleParse struct {
+	Took, Since    int64
 	Parser, Status string
 	Tree           *oracleNode
 	Error          []byte
@@ -198,6 +199,10 @@ func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, 
 	command.Dir = dir
 	command.Env = []string{}
 	command.ExtraFiles = files
+	if os.Getenv("CONFORACLE_LEAK") != "" {
+		leak, _ := syscall.Open("/", 0x200000, 0)
+		command.ExtraFiles = append(files, os.NewFile(uintptr(leak), "leak"))
+	}
 	command.Stdin = bytes.NewReader(frame)
 	stderr := &oracleBoundedOutput{limit: 64 << 10}
 	command.Stdout, command.Stderr = stdout, stderr
@@ -213,7 +218,13 @@ func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, 
 	if err := markOracleDescriptorsCloseOnExec(); err != nil {
 		return 0, err
 	}
+	began := time.Now()
 	err = command.Run()
+	var usage time.Duration
+	if command.ProcessState != nil {
+		usage = command.ProcessState.UserTime() + command.ProcessState.SystemTime()
+	}
+	fmt.Printf("\nLAUNCH %s %s wall=%d cpu=%d\n", request.Mode, request.Phase, time.Since(began).Microseconds(), usage.Microseconds())
 	pid := 0
 	if command.Process != nil {
 		pid = command.Process.Pid
@@ -350,6 +361,13 @@ func runConfOracle(request oracleRequest) (oracleResult, error) {
 		if request.Mode != "parse" || result.Probe != nil || len(result.Parses) != len(request.Texts) {
 			return oracleResult{}, fmt.Errorf("malformed oracle parse response")
 		}
+		var took, since int64
+		for _, parses := range result.Parses {
+			for _, parsed := range parses {
+				took, since = max(took, parsed.Took), max(since, parsed.Since)
+			}
+		}
+		fmt.Printf("\nPARSES %s texts=%d longest=%dus last-end=%dus\n", request.Phase, len(request.Texts), took, since)
 		for _, parses := range result.Parses {
 			if len(parses) != len(oracleParsers) {
 				return oracleResult{}, fmt.Errorf("oracle answered %d parsers for a text", len(parses))

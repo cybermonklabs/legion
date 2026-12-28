@@ -103,6 +103,7 @@ type probeResult struct {
 }
 
 type parseResult struct {
+	Took, Since    int64
 	Parser, Status string
 	Tree           *node
 	Error          []byte
@@ -265,12 +266,16 @@ func parseTexts(texts [][]byte) [][]parseResult {
 		parsed       parseResult
 	}
 	answers := make(chan answer, len(texts)*len(parsers))
+	began := time.Now()
 	parses := make([][]parseResult, len(texts))
 	for text := range texts {
 		for index, parser := range parsers {
 			parses[text] = append(parses[text], parseResult{Parser: parser.name, Status: "hang", Error: []byte("no end after " + parseLimit.String())})
 			go func() {
-				answers <- answer{text, index, parseText(parser.name, parser.parse, string(texts[text]))}
+				started := time.Now()
+				parsed := parseText(parser.name, parser.parse, string(texts[text]))
+				parsed.Took, parsed.Since = time.Since(started).Microseconds(), time.Since(began).Microseconds()
+				answers <- answer{text, index, parsed}
 			}()
 		}
 	}
