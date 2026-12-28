@@ -190,6 +190,14 @@ class CorpusTest(unittest.TestCase):
                                  case["password"] if case["password"] is not None
                                  else "the-callers-own-not-a-secret")
 
+    def test_each_refused_case_is_refused_naming_its_fault(self):
+        for case in self.corpus["refused"]:
+            with self.subTest(fault=case["fault"]):
+                with self.assertRaises(SystemExit) as refused:
+                    pg.split_dsn(case["url"])
+                self.assertEqual(str(refused.exception),
+                                 f"pg: refused a Postgres URL: {case['fault']} (the URL is not printed)")
+
     def test_each_refused_case_is_refused_without_disclosing_the_URL(self):
         for case in self.corpus["refused"]:
             with self.subTest(fault=case["fault"]):
