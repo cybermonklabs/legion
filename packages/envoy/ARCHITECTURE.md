@@ -170,6 +170,13 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Ending a session's subscription to an issue or a document belongs to the session's own program, which can register a topic again from its own list whatever the listener's record says.
+  So Dispatch's removal of a subscriber is a request: it commits one `subscription.remove_requested` event, and only then takes the topics out of the listener's record, a change whose failure leaves the request standing.
+  It leaves the record alone where the request is reported by then, since the program can have followed the topic again.
+  A change that is already on its way to the listener can still take such a new follow out of the record: the program puts it back with its next heartbeat, at most 90 seconds later, and most messages published in between do not reach it.
+  A request has no time limit, and only the program's report ends it, a `subscription.removed` event with `reported: true`; no page or route says "unsubscribed" before that.
+  The events are the only record of a request: no table, setting or sweep holds a second copy, and `unsubscribeRequests` (`internal/dispatch/api/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
+
 - Dispatch sends each `controller.feed` copy only to the project's controller role.
   It publishes no copy on an owner topic, issue route or follower's subject.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
@@ -266,6 +273,10 @@ The three share one module, which pins their dependency versions, and one image;
   Nil clocks preserve product IO bounds; the shared reader's armed bounds also affect judge runs and assignee reads, while earlier parents still win.
   Armed callers can also end their own wait for another trade or token invalidation; one caller's cancellation never ends the trade another caller owns.
   An inactive-token refusal still invalidates the matching cached token when that wait is canceled, without clearing a replacement.
+
+- No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
+  A first start with the sequence ahead of its clock is outside this limit.
+  Each starting process raises the sequence to the database clock in milliseconds when it stands more than sixty seconds behind.
 
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
   Its build stage holds no copy of the root `go.work`, so it makes a workspace of this module and the Envoy module in `infra` alone, and the image's other binaries build from `packages/envoy/go.mod`.

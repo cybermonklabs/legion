@@ -251,7 +251,7 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
-			Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Status: http.StatusNoContent,
+			Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				document := tour.document(t)
 				return tourRequest{Path: map[string]string{"id": document, "session_id": tour.subscribeToDocument(t, document)}, As: alice}

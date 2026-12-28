@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,8 +76,6 @@ func provesResultsToken(credential *model.Credential) bool {
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
-	follower, issue := rule.Kind == callerFollower, rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
-	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -86,15 +85,44 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 			next(w, r)
 			return
 		}
-		if issue {
+		supplied, ok := s.bodyActor(w, r, limit, optional)
+		if !ok {
+			return
+		}
+		acting := caller
+		var err error
+		if !credentialProvesSession(caller) {
+			acting, err = bearerSessionActor(r, caller, supplied)
+		}
+		if err == nil && acting.ID != strings.TrimSpace(r.PathValue(sessionPath)) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *server) gateSubscriptionRemover(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
+	issue, decoded := patternNames(route.Pattern, "key"), route.decoded()
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if human || caller.Credential.Holds(model.ScopePerson) {
+			next(w, r)
+			return
+		}
+		switch {
+		case issue:
 			key := r.PathValue("key")
 			project, ok := s.requireSeenIssue(w, r, key)
 			if !ok {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), seenIssueKey{}, seenIssueRow{key: key, project: project}))
-		}
-		if document && !route.decoded() {
+		case !decoded:
 			artifact, ok := s.pathDocument(w, r)
 			if !ok {
 				return
@@ -105,21 +133,58 @@ func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.Han
 		if !ok {
 			return
 		}
-		path := r.PathValue(sessionPath)
-		if follower {
-			path = strings.TrimSpace(path)
+		proven := credentialProvesSession(caller)
+		session, err := bearerSessionActor(r, caller, supplied)
+		if proven && err == nil && session.ID == r.PathValue(sessionPath) {
+			next(w, r)
+			return
+		}
+		if !issue && decoded {
+			if _, ok := s.pathDocument(w, r); !ok {
+				return
+			}
+		}
+		switch {
+		case !proven:
+			refuseUnprovenRemover(w, r, session.ID)
+		case caller.ID != r.PathValue(sessionPath):
+			s.refuseCaller(w, r, rule)
+		default:
+			s.writeHandlerError(w, r, err)
+		}
+	}
+}
+
+func (s *server) gateNamedSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
+	reads := route.Method == http.MethodGet
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if human {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		addressed, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
 		}
 		acting := caller
-		var err error
-		if !credentialProvesSession(caller) {
+		switch {
+		case credentialProvesSession(caller):
+		case reads:
+			acting.ID = cmp.Or(requestSession(r), addressed)
+		default:
+			supplied, ok := s.bodyActor(w, r, limit, optional)
+			if !ok {
+				return
+			}
 			acting, err = bearerSessionActor(r, caller, supplied)
 		}
-		if err == nil && acting.ID != path {
-			if document && route.decoded() {
-				if _, ok := s.pathDocument(w, r); !ok {
-					return
-				}
-			}
+		if err == nil && acting.ID != addressed {
 			s.refuseCaller(w, r, rule)
 			return
 		}
