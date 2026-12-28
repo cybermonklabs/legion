@@ -1053,6 +1053,37 @@ func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
 	}
 }
 
+func TestAPostKeptWithItsAnswerLostReachesTheNextHolderOnce(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]func(request *native.RolePassRequest){
+		"sent again under its own id": func(*native.RolePassRequest) {},
+		"sent again as a second attempt": func(request *native.RolePassRequest) {
+			request.PublicationID = bus.KeptAttemptMsgID(request.PublicationID, passRole, 2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			rig.loseAKeepsAck(t)
+			post := passPost(passRole)
+			request := passOf(t, passDispatch(), post)
+			if answer := rig.send(t, request).require(t, "the post whose answer is lost", http.StatusServiceUnavailable); answer.refusal.Code != listenerwire.CodeMaybeStored {
+				t.Fatalf("the post was answered %s, want one that says it may be stored", answer.body)
+			}
+			rig.one(t, bus.KeptRoleSubject(passRole))
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+			rig.one(t, contracts.LegacyAgentSubject(passHolder))
+			again(&request)
+			rig.send(t, request).require(t, "the post sent again", http.StatusOK)
+			if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != post.PayloadSummary {
+				t.Fatalf("the holder has %q, want the post", held.PayloadSummary)
+			}
+			rig.one(t, bus.KeptRoleSubject(passRole))
+		})
+	}
+}
+
 func TestAPostHandedOverAgainGoesPastItsWithdrawnForward(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
