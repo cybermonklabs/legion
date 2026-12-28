@@ -1,6 +1,9 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // commentStateTypes are the events whose payload is the whole comment (model.CommentEventPayload):
 // the comment.* events but the delivery receipt, and the suggestion's accept and reject. The
@@ -215,6 +218,20 @@ func commentsShadow(cut string) string {
 	if ZZOn(ZZRewrite) {
 		bodies = `cross join lateral (select ` + zzBodyAtCut("c", "comment_id", commentStateList, commentRewriteList, cut) + ` as body) b`
 	}
+	states, created := `cross join lateral (
+		select from (`+postEvents("c.id", commentCreatedList)+`) r
+		where r.created_at <= `+cut+`
+		limit 1
+	) created
+	cross join lateral (
+		select r.id, r.payload from (`+postEvents("c.id", commentStateList)+`) r
+		where r.created_at <= `+cut+`
+		order by r.id desc limit 1
+	) p`, ``
+	if ZZOn(ZZPostOnce) {
+		states, created = zzCommentStates(cut)
+		bodies = strings.Replace(bodies, rewriteAfterCut("c", commentStateList, commentRewriteList, cut), zzRewriteOfEdited("c", commentStateList, commentRewriteList, cut), 1)
+	}
 	return `select c.id as id,
 		c.issue_key as issue_key,
 		c.author as author,
@@ -241,17 +258,8 @@ func commentsShadow(cut string) string {
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence
 	from public.comments c
-	cross join lateral (
-		select from (` + postEvents("c.id", commentCreatedList) + `) r
-		where r.created_at <= ` + cut + `
-		limit 1
-	) created
-	cross join lateral (
-		select r.id, r.payload from (` + postEvents("c.id", commentStateList) + `) r
-		where r.created_at <= ` + cut + `
-		order by r.id desc limit 1
-	) p
-	` + bodies + ``
+	` + states + `
+	` + bodies + created
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
@@ -278,6 +286,9 @@ func messagesShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageStateList, messageRewriteList, cut) + ` as body) b`
 	if ZZOn(ZZRewrite) {
 		bodies = `cross join lateral (select ` + zzBodyAtCut("m", "message_id", messageStateList, messageRewriteList, cut) + ` as body) b`
+	}
+	if ZZOn(ZZPostOnce) {
+		bodies = strings.Replace(bodies, rewriteAfterCut("m", messageStateList, messageRewriteList, cut), zzRewriteOfEdited("m", messageStateList, messageRewriteList, cut), 1)
 	}
 	return `select m.id as id,
 		m.issue_key as issue_key,

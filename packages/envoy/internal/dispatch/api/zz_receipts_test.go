@@ -81,6 +81,11 @@ func (r *zzReader) slow(variant string, first bool, at zzTimes, route zzRoute) {
 		events, attempts = events+plan.eventRows, attempts+plan.attemptRows
 	}
 	fmt.Printf("ZZPLAN %-28s %-6s %-26s planning %.1f execution %.1f ms buffers %.0f | rows of events %.0f, of attempts %.0f | %d statements\n", variant, at.name, route.name, planning, execution, buffers, events, attempts, len(plans))
+	if zzStatements {
+		for index, plan := range plans {
+			fmt.Printf("ZZSTMT %-28s %-6s %-26s %2d planning %.1f execution %.1f ms buffers %.0f sql %d | %.90s ... %.90s\n", variant, at.name, route.name, index, plan.planning, plan.execution, plan.buffers, len(plan.text), zzHead(plan.text), plan.text[max(0, len(plan.text)-90):])
+		}
+	}
 	slices.SortFunc(plans, func(a, b zzPlan) int { return int(1000 * (b.execution - a.execution)) })
 	for _, plan := range plans[:min(2, len(plans))] {
 		fmt.Printf("ZZTOP %-28s %-6s %-26s %.1f ms, rows of events %.0f, of attempts %.0f, buffers %.0f | ... %.70s\n", variant, at.name, route.name, plan.execution, plan.eventRows, plan.attemptRows, plan.buffers, plan.text[max(0, len(plan.text)-70):])
@@ -219,4 +224,13 @@ func (w *zzWorld) writeCost(conn *pgx.Conn, name, statement, index string) {
 	}
 	fmt.Printf("ZZWRITE 5,000 %-28s with %.1f ms, without %.1f ms: %.2f us and %.0f WAL bytes more for each\n", name, zzMedian(took[true]), zzMedian(took[false]),
 		(zzMedian(took[true])-zzMedian(took[false]))/5, (slices.Min(wal[true])-slices.Min(wal[false]))/5000)
+}
+
+var zzStatements bool
+
+func zzHead(text string) string {
+	if at := strings.LastIndex(text, "::timestamptz) select "); at >= 0 {
+		return text[at+len("::timestamptz) "):]
+	}
+	return text
 }

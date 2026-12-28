@@ -23,6 +23,8 @@ const (
 	ZZAsksRow
 	ZZAskDocument
 	ZZListKeyed
+	ZZPostOnce
+	ZZCountRow
 )
 
 var zzMask atomic.Int64
@@ -39,7 +41,7 @@ func ZZOn(bit int64) bool { return zzMask.Load()&bit != 0 }
 var zzTemplates sync.Map
 
 func zzTemplatesNow() *[len(shadows)]shadowTemplate {
-	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite)
+	mask := zzMask.Load() & (ZZReceipts | ZZMessages | ZZRewrite | ZZPostOnce)
 	if held, ok := zzTemplates.Load(mask); ok {
 		return held.(*[len(shadows)]shadowTemplate)
 	}
@@ -93,6 +95,11 @@ func zzBodyAtCut(post, column, states, rewrites, cut string) string {
 }
 
 func ZZCommentCount(cut Cut) string {
+	if ZZOn(ZZCountRow) {
+		return `select count(*) from public.comments c where c.issue_key = $1 and c.created_at <= ` + cut.Literal() + ` + interval '1 hour'
+			and (c.created_at <= ` + cut.Literal() + ` or exists (
+				select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut.Literal() + `))`
+	}
 	return `select count(*) from public.comments c cross join lateral (
 			select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut.Literal() + ` limit 1
 		) created where c.issue_key = $1`
@@ -106,4 +113,25 @@ func ZZAsksOfDocument(document string) string {
 func ZZAsksOfDocuments(documents, owner string) string {
 	return ` and a.id in (select p.id from public.asks p where p.block_artifact_id in (select d.id from public.artifacts d where ` + documents + `)
 		or p.issue_key = ` + owner + `)`
+}
+
+func zzEditedAfter(post, cut string) string {
+	return ` and ` + post + `.deleted_at is null and ` + post + `.edited_at > ` + cut + ` - interval '1 hour'`
+}
+
+func zzRewriteOfEdited(post, states, rewrites, cut string) string {
+	return `select r.id, r.created_at from (` + postEvents(post+".id", states) + `) r
+		where r.type in ` + rewrites + ` and r.created_at > ` + cut + zzEditedAfter(post, cut) + `
+		order by r.id limit 1`
+}
+
+func zzCommentStates(cut string) (joins, filter string) {
+	joins = `cross join lateral (
+		select r.id, r.type, r.payload from (` + postEvents("c.id", commentStateList) + `) r
+		where r.created_at <= ` + cut + `
+		order by r.id desc limit 1
+	) p`
+	return joins, `
+	where (p.type in ` + commentCreatedList + ` or exists (
+		select from (` + postEvents("c.id", commentCreatedList) + `) r where r.created_at <= ` + cut + `))`
 }
