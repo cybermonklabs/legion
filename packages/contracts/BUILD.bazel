@@ -711,7 +711,9 @@ filegroup(
     srcs = glob(["fixtures/checks-settlement/*"]),
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/workflow:__pkg__",
         "//packages/envoy/internal/cistore:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
 )
 

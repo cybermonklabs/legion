@@ -837,3 +837,67 @@ func TestAnUnrequestedHeadKeepsItsReadStampAfterAWorkflowListingFailure(t *testi
 		t.Fatalf("the requested head was read %d times inside its workflow retry wait", len(asked))
 	}
 }
+
+func TestAStampedHeadIsReadAgainOnceTheListenerAsksForIt(t *testing.T) {
+	t.Parallel()
+	const at, later = "2026-11-05T03:01:00Z", "2026-11-05T03:09:00Z"
+	const number = 7
+	names := func(o object) object { return listsPulls(o, gitHubRepository, number) }
+	run := func(id, suite int64, name, conclusion, ended string) object {
+		return names(inActionsSuite(suite, checkRun(id, name, "completed", conclusion, otherApp, ended)))
+	}
+	suite := func(id int64, conclusion string, count int, ended string) object {
+		s := checkSuite(id, "completed", conclusion, githubActionsApp, ended)
+		s["latest_check_runs_count"] = count
+		return names(s)
+	}
+	queued := func(id int64) object {
+		s := checkSuite(id, "queued", "", githubActionsApp, at)
+		s["latest_check_runs_count"], s["conclusion"] = 0, nil
+		return names(s)
+	}
+	flow := func(id int64) object {
+		return workflowRun(id+5000, id, "pull_request", ".github/workflows/ci.yaml", 1, at)
+	}
+	passed := suite(900, "success", 1, at)
+	for _, tc := range []struct {
+		name          string
+		flows         []object
+		before, after []object
+		suite         int64
+	}{
+		{"a second workflow has started", []object{flow(900), flow(901)}, []object{passed, queued(901)}, []object{passed, suite(901, "failure", 1, later)}, 901},
+		{"its suite counts a run that the list lacks", []object{flow(900)}, []object{suite(900, "failure", 2, later)}, []object{suite(900, "failure", 2, later)}, 900},
+		{"a finished run whose suite has no end", []object{flow(900)}, []object{queued(900)}, []object{suite(900, "failure", 2, later)}, 900},
+		{"a whole record that a later workflow adds to", []object{flow(900)}, []object{passed}, []object{passed, suite(901, "failure", 1, later)}, 901},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			h.besideAListenerThatMarksRecords()
+			pull := fakePull{number: number, sha: headSHA}
+			h.listHeads(pull)
+			first := run(1, 900, "test", "success", at)
+			h.github.setCheckRuns(gitHubRepository, headSHA, first)
+			h.github.setCheckSuites(gitHubRepository, headSHA, tc.before...)
+			h.github.setWorkflowRuns(gitHubRepository, headSHA, tc.flows...)
+			h.pass()
+			if read := h.ciReadSHA(gitHubRepository, number); read != headSHA || h.recordOf(pull, number).Webhook {
+				t.Fatalf("the first read stamped %q, want the head, whose record no webhook marked", read)
+			}
+			h.github.setCheckRuns(gitHubRepository, headSHA, first, run(2, tc.suite, "lint", "failure", later))
+			h.github.setCheckSuites(gitHubRepository, headSHA, tc.after...)
+			advance(UnrecordedRetry)
+			h.pass()
+			if reads := len(h.github.sincePath(0, runsOf(pull))); reads != 1 {
+				t.Fatalf("the stamped head was read %d times with no request, want once", reads)
+			}
+			h.writeReadRequest(pull)
+			h.verifyPass()
+			if left, lost := len(h.readRequests()), h.recordOf(pull, number).Checks["lint"].Conclusion; left != 0 || lost != "failure" {
+				t.Fatalf("after the request's pass %d requests are left and the lost run reads %q, want none and the failure", left, lost)
+			}
+		})
+	}
+}

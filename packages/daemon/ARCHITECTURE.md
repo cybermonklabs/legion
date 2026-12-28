@@ -172,6 +172,24 @@ A fact passes through one pipeline:
 
 - A CI settlement relays conclusions to the workers and moves no issue's phase.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+  A separate optional run-level report keeps distinct same-named runs and their own outcomes without entering that ordering fence or required-check policy.
+  Its accepted head, generation, snapshot, details, and explicit unknown state survive persistence and replay into CI notices.
+  An accepted newer settlement without readable details makes the report unknown, so no notice shows or counts an earlier report's runs; stale settlements and another head's report cannot replace it.
+  Such a notice says that the result is unknown and lists the name-level results, without each run that the stored report names as replaced: it leaves a run out by its id, and changes neither the stored results nor any decision.
+  The name-level results hold one run of each name, so where that run was replaced the notice names another run of the name that failed or was cancelled and that the report still keeps: no failure the daemon knows goes with a replaced run.
+  The unknown report still keeps, uncounted, each run of the head that no settlement has accounted for, so the next readable one lists it as unresolved rather than reading as complete because evidence was lost.
+  One with readable details keeps its runs as it lists them, and each held run it does not account for stays beside them, unresolved, because the listener's record of a head expires and one that began again lists only what ran since.
+  A settlement accounts for a held run only by listing its id in `check_run_details` or by naming it in `superseded_run_ids`.
+  The listener alone decides what replaced a run: that needs suite membership and execution starts which a settlement does not carry, so the daemon keeps no replacement rule of its own.
+  A finished run that the settlement's own name-level fields give is kept the same way, unless that settlement lists it or it or an earlier one of the head named it as replaced.
+  Of one run's outcomes the listed one stands until a later settlement's name-level field gives a different one; a field that repeats the stored name-level result is no news of the run.
+  A mention in a name-level field, a higher check-run or workflow-run id, a newer generation, and `superseded_settlement` prove no replacement.
+  A failed or cancelled check that a settlement gives no run id for is kept by name alone and qualifies each later readable report of the head.
+  Notice counts come from complete readable nonempty details, not supplied counters or green legacy groups.
+  Only successful current entries in such a list support an all-passed claim.
+  Legacy observations remain labelled with an unknown complete run-level result in settlement and review-stuck notices alike.
+  Bounded notices put failed, cancelled, and unresolved runs before successful runs, unresolved ones that failed or were cancelled first among theirs, and count omitted runs by outcome; commit statuses remain separate.
+  A notice with an unresolved run says that the result is incomplete before any run or count, since zero current failures beside unresolved runs is not a pass.
 
 - The daemon submits no pull request merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
   The merging agent can close the issue's other open pull requests that its merge made obsolete, and reports the closes it makes.

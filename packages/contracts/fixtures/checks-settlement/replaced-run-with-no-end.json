@@ -1,0 +1,142 @@
+{
+  "about": "A workflow run's first attempt lists the job build (a), whose end was never delivered. The second attempt runs whole and has the job build (b) alone. The first job was replaced, so the commit settles. check_runs still names it, with no conclusion, and its name is in the group skipped, because an earlier daemon reads a run in none of the groups failed, cancelled and skipped as a success.",
+  "verdictAppId": "271000",
+  "checkRuns": [
+    {
+      "id": 101,
+      "name": "build (a)",
+      "status": "in_progress",
+      "conclusion": null,
+      "started_at": "2026-11-19T15:30:00Z",
+      "completed_at": null,
+      "html_url": "https://example-host/runs/101",
+      "app": {
+        "id": 15368
+      },
+      "check_suite": {
+        "id": 501
+      }
+    },
+    {
+      "id": 201,
+      "name": "build (b)",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-11-19T16:01:00Z",
+      "completed_at": "2026-11-19T16:05:00Z",
+      "html_url": "https://example-host/runs/201",
+      "app": {
+        "id": 15368
+      },
+      "check_suite": {
+        "id": 501
+      }
+    }
+  ],
+  "workflowRuns": [
+    {
+      "id": 701,
+      "name": "ci",
+      "check_suite_id": 501,
+      "event": "pull_request",
+      "path": ".github/workflows/ci.yaml",
+      "run_attempt": 1,
+      "run_started_at": "2026-11-19T15:29:00Z"
+    },
+    {
+      "id": 701,
+      "name": "ci",
+      "check_suite_id": 501,
+      "event": "pull_request",
+      "path": ".github/workflows/ci.yaml",
+      "run_attempt": 2,
+      "run_started_at": "2026-11-19T16:00:00Z"
+    }
+  ],
+  "workflowJobs": [
+    {
+      "id": 201,
+      "run_id": 701,
+      "name": "build (b)",
+      "status": "completed",
+      "conclusion": "success",
+      "run_attempt": 2
+    }
+  ],
+  "checkSuites": [
+    {
+      "id": 501,
+      "status": "completed",
+      "conclusion": "success",
+      "latest_check_runs_count": 1,
+      "updated_at": "2026-11-19T16:06:00Z",
+      "app": {
+        "id": 15368
+      }
+    }
+  ],
+  "settlement": {
+    "check_runs": [
+      {
+        "name": "build (a)",
+        "id": 101,
+        "app_id": 15368
+      },
+      {
+        "name": "build (b)",
+        "id": 201,
+        "conclusion": "success",
+        "app_id": 15368
+      }
+    ],
+    "failed": {
+      "count": 0,
+      "checks": []
+    },
+    "running": {
+      "count": 0,
+      "checks": []
+    },
+    "queued": {
+      "count": 0,
+      "checks": []
+    },
+    "passed": {
+      "count": 1,
+      "checks": ["build (b)"]
+    },
+    "skipped": {
+      "count": 1,
+      "checks": ["build (a)"]
+    },
+    "failing_checks": [],
+    "check_run_details": [
+      {
+        "name": "build (b)",
+        "id": 201,
+        "status": "completed",
+        "conclusion": "success",
+        "group": "passed",
+        "disposition": "current",
+        "app_id": 15368,
+        "check_suite_id": "501",
+        "url": "https://example-host/runs/201",
+        "workflow": "ci",
+        "workflow_path": ".github/workflows/ci.yaml",
+        "workflow_run_id": "701",
+        "workflow_event": "pull_request",
+        "run_attempt": 2
+      }
+    ],
+    "superseded_run_ids": [101],
+    "run_counts": {
+      "passed": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "skipped": 0,
+      "running": 0,
+      "queued": 0,
+      "unresolved": 0
+    }
+  }
+}

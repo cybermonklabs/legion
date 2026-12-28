@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+  CI notices report distinct same-named check runs with their own outcomes and
+  workflow identities. Run details survive persistence and
+  replay separately from the existing check-ordering policy. Missing or unreadable
+  details report unknown instead of all passed, before the list of checks, so an
+  inbox summary shows it. A failure that an earlier notice of its
+  Dispatch check reported is listed again where the settlement gives its run details,
+  since that notice names no run.
+  Review-stuck notices also qualify legacy observations as an unknown complete
+  run-level result when detailed evidence is absent or stale.
+  A notice with an unresolved run says the result is incomplete before its runs
+  and counts.
+  A settlement that leaves out a run the daemon holds for the head keeps its own
+  runs as reported, and the held run stays beside them as unresolved until a
+  settlement lists its id or names it as superseded. A failure that came with no run id
+  is kept by name and qualifies each later readable report of the head.
+  A settlement without readable details still reads as unknown, and the runs it does
+  not account for come back as unresolved with the next readable one. Its notice, and
+  a review-stuck notice, leave out each run that an earlier settlement named as
+  replaced, by its run id, and name a failed run of the same check that still stands.
+  A finished run that only the settlement's check_runs_by_app names is listed as
+  unresolved where the settlement's run details are readable. Failures with no
+  run id leave room for the failed runs, unresolved runs that failed or were cancelled
+  come before the other unresolved ones, and a notice of an unknown result stays inside
+  its size limit.
+  A notice still reports one record of a commit, the one under the repository name
+  that the daemon is configured with, which can lack a failure that a record under
+  another name holds.
+  Historical session fixtures copy their completed event and output-chunk history
+  in bounded batches before the driver starts, preserving checkpoint coverage and
+  released session metadata without per-event database round trips.
