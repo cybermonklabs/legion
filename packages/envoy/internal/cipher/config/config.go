@@ -1062,8 +1062,9 @@ type Config struct {
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS: the NATS auth service the broker
-	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
@@ -1211,6 +1212,20 @@ type Config struct {
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
+	//
+	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
+	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
+	// paths are set again after a restore of the broker's database: no session is admitted, no token
+	// names a path, and the operator may set each session's path whatever is stored.
+	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
+	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
+	// line with the versions of the programs that can run native, which the listener tells the owner of
+	// an older one. The broker refuses to start where native is offered and it has no grant for a
+	// session on native or no install line, where new sessions get native and it is not offered to
+	// every session, and where session ids are named and native is not offered; with restore, only
+	// a value that is wrong on its own is refused.
 	NATS NATSCallout
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
@@ -1433,6 +1448,7 @@ type NATSCallout struct {
 	HoldPoolSize                           int
 	Account                                string
 	ClickHouseIssuer                       string
+	SessionPaths                           NATSSessionPaths
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }

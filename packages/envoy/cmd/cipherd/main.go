@@ -206,6 +206,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
+	fatal(refuseSessionPathSettings(cfg.NATS.SessionPaths, nativeGrant() != nil))
 	giveUp, apiClock := testGiveUp(cfg)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
@@ -435,6 +436,11 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
+	pathPool, err := openPool(st, "the sessions' mail paths", sessionPathPoolSize)
+	fatal(err)
+	defer pathPool.Close()
+	paths := newSessionPaths(pathPool, holdSchema, cfg.NATS.SessionPaths)
+	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -445,6 +451,7 @@ func main() {
 		Approve:          approveSettings,
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
+		Paths:            paths.inTokens(),
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -522,7 +529,8 @@ func main() {
 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
 			}
 		},
-		NATSHold: holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		NATSHold:     holdRoutes(cfg, st, holdSchema, cfg.NATS.Services, natsTokens, holdFloor),
+		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
@@ -599,13 +607,16 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
+		label, err := connectionLabel(ctx, st.Pool, holdSchema)
+		fatal(err)
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
+			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Label: label,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := openHoldPool(st, cfg.NATS.HoldPoolSize)
+			holdPool, err := openPool(st, "the hold read", cfg.NATS.HoldPoolSize)
 			fatal(err)
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, holdSchema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
