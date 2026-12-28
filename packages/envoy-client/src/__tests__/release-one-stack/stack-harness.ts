@@ -65,6 +65,7 @@ import {
 export const {
   LEGION_TEST_OMP,
   LEGION_TEST_CLAUDE,
+  LEGION_TEST_CODEX,
   DISPATCH_BASE_BINARY,
   DISPATCH_RELEASE_ONE_WEB_DIST,
   TEST_TMPDIR,
@@ -179,6 +180,9 @@ const LANES = {
   "direct-acts": { omp: ["S", "T"], frames: true },
   "message-acts": { omp: ["T"], frames: true, issue: true },
   claude: { claude: ["S2"], issue: true, baseProcess: true, frameHold: true },
+  "answer-not-stored-omp": { ompRows: true, baseProcess: true },
+  "answer-not-stored-claude": { claudeRows: true, baseProcess: true },
+  "answer-not-stored-codex": { baseProcess: true },
   browser: { omp: ["S"] },
   "base-first": { baseFirst: true, claudeRows: true },
   "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
@@ -1192,3 +1196,5 @@ export function createStackHarness(lane: Lane) {
     },
   };
 }
+
+export type StackHarness = ReturnType<typeof createStackHarness>;
