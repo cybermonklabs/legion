@@ -16,7 +16,7 @@ import {
   codexRoleBindingPath,
   readPrivateRoleState,
 } from "../legion/codex-role-binding"
-import { writeAtomicStateFile } from "../session-state"
+import { withStagedStateFile, writeAtomicStateFile } from "../session-state"
 import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
 const UNIX_REMOTE_PREFIX = "unix://"
@@ -108,16 +108,17 @@ export function queueMessage(
 }
 
 interface NativeQueueSocket {
+  readonly readyState: number
   on(event: "open" | "close" | "error", callback: () => void): void
   on(event: "message", callback: (data: Buffer) => void): void
   send(message: string): void
   terminate(): void
 }
 
-const NativeWebSocket: new (
-  url: string,
-  options: { createConnection: () => Socket },
-) => NativeQueueSocket = require("ws")
+const NativeWebSocket: {
+  new (url: string, options: { createConnection: () => Socket }): NativeQueueSocket
+  readonly OPEN: number
+} = require("ws")
 
 const relayClientID = z.uuidv7()
 const RelayNewsTarget = z.discriminatedUnion("kind", [
@@ -213,7 +214,12 @@ const QueueAddRefusedBeforeAdmission = z.object({
 
 export interface CodexQueueAdmission {
   readonly clientId: string
-  readonly attempt: (prepare: () => Promise<void>) => Promise<void>
+  /**
+   * Record that the add is about to be sent. Send it before a turn of the event loop: a queue that
+   * closes after this is not seen. `requireOpen` throws once the queue has closed. `place` runs
+   * inside a write transaction. Their return type refuses an async callback.
+   */
+  readonly attempt: (requireOpen: () => undefined, place: () => undefined) => Promise<void>
   readonly accept: () => Promise<void>
   readonly retry: () => Promise<void>
 }
@@ -348,19 +354,19 @@ export async function queueCodexRelayDelivery(
   const file = join(directory, `${clientId}.json`)
   let submitted = false
   let refused = false
-  const writeReceipt = () =>
-    writeAtomicStateFile(file, JSON.stringify({ threadId, deliveryKey, prepared }))
-  if (admission === undefined) await writeReceipt()
+  const receipt = JSON.stringify({ threadId, deliveryKey, prepared })
+  if (admission === undefined) await writeAtomicStateFile(file, receipt)
   try {
     bound.throwIfAborted()
     const socket = new NativeWebSocket("ws://localhost/", {
       createConnection: () => createConnection(socketPath),
     })
     const reply = Promise.withResolvers<void>()
-    let closing = false
-    function requireOpenQueue(): void {
+    function requireOpenQueue(): undefined {
       bound.throwIfAborted()
-      if (closing) throw new Error("The private Codex queue closed before submission")
+      if (socket.readyState !== NativeWebSocket.OPEN) {
+        throw new Error("The private Codex queue closed before submission")
+      }
     }
     const stop = (): void => reply.reject(bound.reason)
     const send = (message: object): void =>
@@ -395,14 +401,9 @@ export async function queueCodexRelayDelivery(
           requireOpenQueue()
           send({ method: "initialized" })
           if (admission !== undefined) {
-            await admission.attempt(async () => {
-              await writeReceipt()
-              requireOpenQueue()
-            })
-            if (closing || bound.aborted) {
-              await admission.retry()
-              requireOpenQueue()
-            }
+            await withStagedStateFile(file, receipt, (placeReceipt) =>
+              admission.attempt(requireOpenQueue, placeReceipt),
+            )
           }
           submitted = true
           send({
@@ -442,7 +443,6 @@ export async function queueCodexRelayDelivery(
     try {
       await reply.promise
     } finally {
-      closing = true
       bound.removeEventListener("abort", stop)
       socket.terminate()
     }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -121,7 +122,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build cookie router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 		rig.handler = handler
 
@@ -203,7 +204,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build header router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 
 		send := func(method, target, login string, wantStatus int) {
@@ -252,7 +253,7 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			t.Fatalf("build dev sign-in router context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, background := New(ctx, api.Register)
+		handler, background := New(ctx, api.Register, roles.All)
 		cleanupRouterBackground(t, background)
 
 		requireAuthSeriesMoved(t, registry, "GET /auth/_dev/signin", map[string]int64{}, func() {
